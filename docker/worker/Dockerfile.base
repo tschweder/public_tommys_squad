@@ -1,0 +1,32 @@
+# tomsquad-worker-base:1 — the Worker base image.
+#
+# A project overlay is a Dockerfile starting `FROM tomsquad-worker-base:1`,
+# built by the builder and used only by that project. This image carries the
+# common toolchain and NO application code: the builder copies a Task's files
+# into /workspace at run time, and the Worker sees nothing else. No Docker
+# CLI, no credentials, no harness — the agent loop runs in the builder.
+FROM python:3.12-slim
+
+# One apt layer: the toolchain a Worker's tool calls use.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        git build-essential make pkg-config ca-certificates curl xz-utils unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Node.js 24 LTS via NodeSource.
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x -o /tmp/nodesource_setup.sh \
+    && bash /tmp/nodesource_setup.sh \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/* /tmp/nodesource_setup.sh
+
+RUN pip install --no-cache-dir pytest
+
+# The Worker runs as uid/gid 10001; /workspace is the only place it owns
+# (the Sandbox mounts an anonymous volume there; /tmp is its scratch).
+RUN groupadd -g 10001 worker \
+    && useradd -m -u 10001 -g 10001 -s /bin/sh worker \
+    && mkdir -p /workspace \
+    && chown 10001:10001 /workspace
+
+USER 10001:10001
+WORKDIR /workspace

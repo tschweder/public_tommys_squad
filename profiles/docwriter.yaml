@@ -1,0 +1,15 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+# Agent Profile — the doc writer a docs Task's `docs` Stage runs.
+# It writes unit bodies and nothing else, so it holds no `run`: a
+# docs Task has no Acceptance Command and no test to run.
+name: docwriter
+stage: docs
+system_prompt: prompts/docwriter.md
+allowed_tools: [read_file, write_file, list_dir]
+# 60, not 30: a unit that covers a dozen files costs one `read_file` per file
+# before a line is written, and Task 134 on `lunch-order-app` failed twice at 30
+# with `budget: max_turns` on a unit covering twenty-five. The budget bounds a
+# runaway loop, not reading a module before describing it; the unit itself was
+# split as well.
+max_turns: 60
+timeout: 1800

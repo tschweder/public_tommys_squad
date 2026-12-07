@@ -1,0 +1,378 @@
+"""agentctl/agent/model.py — the model client.
+
+ModelClient POSTs to the endpoint ``config.worker_model()`` resolves from the
+deployment (.env) when it is given none, and to the Endpoint Settings
+a profile names when it is: the body is built by that provider's own rules —
+``temperature`` only where the provider honours it, a reasoning level in the
+provider's own wire spelling, ``tool_choice`` omitted where the provider does
+not take it — and the model's reasoning is read back from
+``reasoning_content`` or ``reasoning``. No model id or URL is committed.
+
+Every request and its reply are recorded by the loop. The client raises
+``InfraError`` when the endpoint stayed unreachable or kept answering 5xx after
+its own retries, ``ModelError`` when the model or its reply is at fault, and
+``EndpointRefused`` when the endpoint refused the request as configuration: an
+unset key variable, a 401, 403 or 404, a 400 naming the model or a parameter, or
+an exceeded context window. A refused endpoint is never a model failure — the
+Scheduler spends it from the infrastructure budget with the gate ``config``
+— so a typo in the panel costs a bounded number of attempts
+and never a burned model budget or a false verdict.
+
+A key is read from the environment at request time and is only ever *named*: the
+name must end in ``_API_KEY``, and no value ever reaches an exception,
+an event or a log line.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+
+from .. import debuglog
+
+COMPONENT = "agent"
+
+_BACKOFF = (2.0, 4.0, 8.0)  # seconds before retry 2, 3 and 4
+
+# How much of a refused endpoint's own words an exception carries.
+DETAIL_LIMIT = 300
+
+# Why an endpoint refused a request: one of these, and nothing else.
+REASONS = ("key", "auth", "model", "parameter", "context")
+
+# The body keys this client may send, so a 400 that names one of them is a
+# parameter refusal rather than a model failure. `tool_choice` is always a
+# candidate because a provider that honours it gets it on every request.
+_PARAMETER_KEYS = ("temperature", "reasoning_effort", "reasoning", "thinking",
+                   "chat_template_kwargs", "tool_choice")
+
+# What a 400 says when it is about a parameter it does not accept…
+_PARAMETER_WORDS = ("unsupported", "not supported", "unknown parameter")
+
+# …and when it is about the context window.
+_CONTEXT_WORDS = ("length", "window", "maximum")
+
+
+class InfraError(RuntimeError):
+    """The endpoint stayed unreachable or kept answering 5xx."""
+
+
+class ModelError(RuntimeError):
+    """Any other HTTP error or a malformed reply — a model failure."""
+
+
+class EndpointRefused(RuntimeError):
+    """The endpoint refused the request as configuration.
+
+    Deliberately neither a :class:`ModelError` nor an :class:`InfraError`: the
+    caller decides what it costs, and the Scheduler spends it from the
+    infrastructure budget with the gate ``config``. ``reason`` is one of
+    :data:`REASONS` and ``detail`` carries at most :data:`DETAIL_LIMIT`
+    characters of what the endpoint said — a key's *name*, never its value.
+    """
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Reply:
+    content: str
+    tool_calls: list  # [{"id": ..., "name": ..., "arguments": dict}]
+    tokens_in: int
+    tokens_out: int
+    finish_reason: str
+    reasoning: str = ""  # the model's own reasoning, when it returns any
+
+
+def _request_json(url: str, body: bytes, headers: dict, timeout: float):
+    """POST one request and return its decoded JSON body.
+
+    A body that cannot be decoded — not UTF-8, or not JSON — is a *malformed
+    reply*, and it is classified here, at the seam where the decode happens:
+    a :class:`ModelError` spends the model budget and finishes
+    the Attempt on the bounded retry path, where the raw ``JSONDecodeError`` or
+    ``UnicodeDecodeError`` this used to raise was none of the three failures a
+    caller classifies and escaped the execution to the lease reaper. The message
+    names what was wrong and never carries the provider's body.
+    """
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        payload = response.read()
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ModelError("malformed reply: the body is not UTF-8") from None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        raise ModelError("malformed reply: the body is not JSON") from None
+
+
+def _sleep_real(seconds: float) -> None:
+    time.sleep(seconds)  # resolved at call time, so tests can patch it
+
+
+def _endpoint_body(endpoint, messages, tools) -> dict:
+    """The request one provider's rules build.
+
+    One wire protocol, one body: the model and the conversation, then only what
+    the provider accepts — ``tool_choice`` where it honours it, ``temperature``
+    where it honours it and the reasoning rule allows, and the reasoning level in
+    the provider's own spelling.
+    """
+    provider = endpoint.provider
+    body = {"model": endpoint.model, "messages": messages, "tools": tools}
+
+    if provider.tool_choice:
+        body["tool_choice"] = "auto"
+
+    if _temperature_sent(endpoint, provider):
+        body["temperature"] = endpoint.temperature
+
+    _reasoning(body, endpoint, provider)
+    return body
+
+
+def _temperature_sent(endpoint, provider) -> bool:
+    """Whether this request may carry ``temperature``.
+
+    ``always`` sends it whenever the profile set one; ``when_reasoning_off``
+    sends it only while the provider is not reasoning; ``never`` never sends it.
+    Validation refuses the two combinations a provider cannot take, so this is
+    the second, mechanical guard on the way out.
+    """
+    if endpoint.temperature is None:
+        return False
+    if provider.temperature == "always":
+        return True
+    if provider.temperature == "when_reasoning_off":
+        return endpoint.reasoning in (None, "off")
+    return False
+
+
+def _reasoning(body: dict, endpoint, provider) -> None:
+    """Write the reasoning level in the provider's own spelling.
+
+    ``none`` sends nothing at all — the level is still recorded on the endpoint,
+    it is simply not this provider's business — and a level the provider maps to
+    null has no wire spelling to send.
+    """
+    level = endpoint.reasoning
+    if level is None:
+        return
+    wire = (provider.levels or {}).get(level)
+    spelling = provider.thinking_format
+
+    if spelling == "openai":
+        if wire is not None:
+            body["reasoning_effort"] = wire
+    elif spelling == "openrouter":
+        body["reasoning"] = {"effort": wire}
+    elif spelling == "deepseek":
+        body["thinking"] = {"type": "disabled" if level == "off" else "enabled"}
+        if level != "off" and wire is not None:
+            body["reasoning_effort"] = wire
+    elif spelling == "qwen-chat-template":
+        body["chat_template_kwargs"] = {"enable_thinking": level != "off"}
+
+
+def _endpoint_headers(endpoint) -> dict:
+    """The headers for one endpoint, resolving its key at request time.
+
+    A provider that names no key variable sends no ``Authorization`` header — a
+    keyless local server — and one that names a variable whose value is unset or
+    empty is refused *before any I/O*, naming the variable and never a value.
+    """
+    headers = {"Content-Type": "application/json"}
+    name = endpoint.api_key_env
+    if not name:
+        return headers
+    value = os.environ.get(name) or ""
+    if not value.strip():
+        raise EndpointRefused("key", f"key {name} is unset or empty")
+    headers["Authorization"] = f"Bearer {value}"
+    return headers
+
+
+def _error_body(error) -> str:
+    """What the endpoint said, at most :data:`DETAIL_LIMIT` characters of it."""
+    try:
+        raw = error.read()
+    except Exception:
+        return ""
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw or "")
+    return text.strip()[:DETAIL_LIMIT]
+
+
+def _mentions_parameter(body: str, model_id: str, sent) -> bool:
+    """Whether a 400 is about the model or about a parameter this request sent."""
+    if model_id and model_id.lower() in body:
+        return True
+    if any(key in body for key in sent):
+        return True
+    return any(word in body for word in _PARAMETER_WORDS)
+
+
+def _not_found(detail: str, model_id: str) -> str:
+    """What a 404 said, and whether the provider or the address said it.
+
+    A 404 stays a *refused endpoint* with the reason word ``model``: the
+    request never reached a model, so it is configuration. But "the model is
+    missing" is only the provider's way to answer 404; an address that does not
+    match the path answers the same status, and this client used to pin both on
+    the model without a word.
+
+    On 2026-09-27 every Worker attempt was refused with
+    ``{"error": {"message": "Not Found", "code": 404}}`` — a body that names no
+    model — because the endpoint path sent a doubled slash: the deployment's
+    base URL ends in ``/`` and only the no-endpoint path stripped it. The same
+    request with one slash answered 200, from the same container. A 404 whose
+    body names the model is the provider's own words
+    and is handed on unchanged; one that names nothing is the *address*
+    answering, and the detail says so rather than blaming the model.
+    """
+    said = detail or "the endpoint answered 404"
+    if model_id and model_id.lower() in said.lower():
+        return said
+    return (f"{said} — the 404 named no model: the address answered, not the "
+            f"provider's model list — check the base URL's path before the "
+            f"model id")
+
+
+def _http_failure(error, *, model_id: str, sent) -> Exception:
+    """Classify a non-5xx HTTP error.
+
+    A 401, 403 or 404, a 400 about the model, a parameter or the context window
+    is a *refused endpoint*: configuration, never the model's fault. Every other
+    4xx stays a model failure, as it always was.
+
+    A 404 is the one status that says nothing about who answered it, so its
+    detail carries the provenance :func:`_not_found` reads from the body:
+    the reason word stays ``model`` — the record's vocabulary has no
+    other — but a 404 that named no model is not reported as if the provider
+    had said its model was gone.
+    """
+    code = error.code
+    detail = _error_body(error)
+    if code in (401, 403):
+        return EndpointRefused("auth", detail)
+    if code == 404:
+        return EndpointRefused("model", _not_found(detail, model_id))
+    if code == 400:
+        body = detail.lower()
+        if _mentions_parameter(body, model_id, sent):
+            return EndpointRefused("parameter", detail)
+        if "context" in body and any(word in body for word in _CONTEXT_WORDS):
+            return EndpointRefused("context", detail)
+    return ModelError(f"HTTP {code}: {error.reason}")
+
+
+def _redacted_payload(body: dict) -> bytes:
+    """The body's bytes with the one redaction function applied.
+
+    ``debuglog._redact`` is the repository's one redaction: the sink uses it,
+    the panel's endpoint route uses it, and this is the same function on the
+    request body. Replacing a configured secret value or a credential-shaped
+    string with ``<redacted>`` keeps the JSON well formed, because every
+    replacement is plain text. A body without credentials is byte for byte the
+    body the client always sent.
+    """
+    return debuglog._redact(json.dumps(body)).encode("utf-8")
+
+
+class ModelClient:
+    def __init__(self, settings, timeout: float = 300, sleep=_sleep_real):
+        self.settings = settings
+        self.timeout = timeout
+        self._sleep = sleep
+
+    def chat(self, messages, tools, *, endpoint=None) -> Reply:
+        """One request, built for ``endpoint`` or for the deployment default.
+
+        With no endpoint the request is exactly the one this client has always
+        sent, so an existing caller keeps working; with one, the provider's rules
+        decide the body.
+        """
+        if endpoint is None:
+            url = self.settings.base_url.rstrip("/") + "/chat/completions"
+            body = {"model": self.settings.model_id, "messages": messages,
+                    "tools": tools, "tool_choice": "auto"}
+            headers = {"Content-Type": "application/json"}
+            if self.settings.api_key:
+                headers["Authorization"] = f"Bearer {self.settings.api_key}"
+            model_id = self.settings.model_id
+        else:
+            provider = endpoint.provider
+            # The strip is load-bearing, not tidiness. The deployment's
+            # base URL ends in "/", and without this ``rstrip`` the endpoint
+            # path sent ".../v1//chat/completions" — which the provider
+            # answered with a bare 404 Not Found while the identical request
+            # with one slash answered 200. Every Worker attempt of 2026-09-27
+            # died on that doubled slash, and three readers went looking for a
+            # missing model instead. Pinned by
+            # tests/workflow/test_endpoint_bisect.py.
+            base = (endpoint.base_url or provider.base_url).rstrip("/")
+            url = base + "/chat/completions"
+            body = _endpoint_body(endpoint, messages, tools)
+            headers = _endpoint_headers(endpoint)
+            model_id = endpoint.model
+
+        sent = tuple(key for key in _PARAMETER_KEYS if key in body)
+        # What leaves the host is the sink's own
+        # redaction of the same text — one implementation, `debuglog._redact`,
+        # so a rule added there protects both the log and the wire. The body
+        # is rendered once, redacted once, and then sent; a retry re-sends the
+        # redacted payload, never the raw one.
+        payload = _redacted_payload(body)
+
+        last_error: Exception | None = None
+        for attempt in range(4):  # one call plus three retries
+            try:
+                answer = _request_json(url, payload, headers, self.timeout)
+                return self._parse(answer)
+            except urllib.error.HTTPError as error:
+                if 500 <= error.code < 600:
+                    last_error = error
+                else:
+                    raise _http_failure(error, model_id=model_id,
+                                        sent=sent) from None
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                last_error = error
+            if attempt < 3:
+                self._sleep(_BACKOFF[attempt])
+        raise InfraError(f"the model endpoint did not answer: {last_error}")
+
+    def _parse(self, payload) -> Reply:
+        try:
+            choice = payload["choices"][0]
+            message = choice["message"]
+            usage = payload.get("usage") or {}
+            tool_calls = []
+            for call in message.get("tool_calls") or []:
+                function = call["function"]
+                tool_calls.append({
+                    "id": call.get("id", ""),
+                    "name": function["name"],
+                    "arguments": json.loads(function.get("arguments") or "{}"),
+                })
+            return Reply(
+                content=message.get("content") or "",
+                tool_calls=tool_calls,
+                tokens_in=int(usage.get("prompt_tokens", 0)),
+                tokens_out=int(usage.get("completion_tokens", 0)),
+                finish_reason=choice.get("finish_reason", ""),
+                # The model's own reasoning, whichever field this provider uses:
+                # vLLM answers `reasoning` and used to answer an empty
+                # `reasoning_content` (the research note's pitfall 8).
+                reasoning=(message.get("reasoning_content")
+                           or message.get("reasoning") or ""),
+            )
+        except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise ModelError(f"malformed reply: {error}") from None

@@ -1,0 +1,6 @@
+# The check-only pins: test tooling, declared apart from the runtime pins.
+# The check image installs this file and no service image does, so a test
+# dependency can never become a runtime one. The
+# browser image adds the Chromium this exact driver drives, and nothing else
+# installs one.
+playwright==1.55.0

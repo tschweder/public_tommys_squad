@@ -1,0 +1,80 @@
+*.log
+
+# The Forgejo API tokens — secret material, never committed.
+config/forgejo-token
+config/planner-token
+.env
+# .env and every copy of it: a rotation backup (`.env.bak-…`), an editor's
+# swap file, a hand-made `.env.local`. Each holds the deployment's passwords.
+.env.*
+!.env.example
+
+# A deployment's provider keys, and each profile's Endpoint Settings, are
+# deployment values like .env — never committed; only their examples are.
+# The Endpoint Settings live in the deployment's own
+# folder and are mounted over `profiles/endpoints/`; the rule stays as
+# the guard for a file written into this checkout by hand.
+providers.env
+profiles/endpoints/*
+!profiles/endpoints/_example.yaml
+
+# Python
+__pycache__/
+*.pyc
+
+# Forgejo data directory — local instance state, never committed. The name is a
+# symlink into ../tommys_squad.deploy/, so the pattern has no trailing
+# slash: a `dir/` pattern matches only a directory, never a link.
+/forgejo-data
+
+# llama-swap runtime artifacts (binaries + downloaded GGUFs)
+llama-swap/bin/
+llama-swap/models/
+llama-swap/__pycache__/
+scripts/__pycache__/
+
+# Forgejo runtime artifacts
+forgejo-start.log
+forgejo-restart.log
+forgejo.pid
+
+# planning panel runtime config (holds the fallback auth token)
+planner_panel/config.json
+
+# the builder's live status/heartbeat file (Q9) — runtime state, not code
+.agentctl/
+# the debug log (transcripts + blobs) — contains the Target Project's source;
+# keep it out of git even if a future change moves the debug dir out of .agentctl/
+.agentctl/debug/
+
+# the browser pass's failure artefacts: a screenshot beside the step
+# that failed. Evidence of a run, never a committed file
+.browser-shots/
+
+# stray test scratch (older test wrote a fixture here; now uses tempfile)
+tests/_remote_sample.yaml
+
+# panel runtime artifacts (accidentally committed once; keep them out)
+planner-panel.log
+planner-panel.pid
+# builder runtime artifacts
+builder.log
+builder.pid
+# additional service logs (not git-ignored before)
+forgejo.log
+llama-swap.log
+# smoke-test scratch
+.smoke_ticket
+
+# A deployment's project files live in the deployment's own folder
+# and are mounted over `config/projects/`. The repository
+# commits the template and the two rigs its own commands build in; the rule
+# stays as the guard for a project file written into this checkout by hand.
+/config/projects/*
+!/config/projects/_example.yaml
+!/config/projects/proof.yaml
+!/config/projects/smoke.yaml
+
+# A screenshot captured by hand while a session looks at a view; evidence of a
+# run, never a committed file (the browser pass's own artefacts are .browser-shots/)
+/screenshots/

@@ -1,0 +1,813 @@
+/* view-board.js — the Board, the human's actions on it, and the Task view
+ * that opens over any view, with "Suggest a skill" on a Task and on each of its
+ * attempts.
+ *
+ * Reads: GET /api/board?project=, GET /api/tasks/<id>.
+ * Writes: postAction (release, requeue, cancel), POST /api/skills/suggest.
+ */
+(function () {
+  'use strict';
+
+  const TS = window.TS;
+  const { h, icon, clear, replace, append, fmt, noValue, STATES, STATE_LABEL, OUTCOME_LABEL } = TS.ui;
+
+  const REFRESH_MS = 5000;
+  const NEEDS_HUMAN = ['parked', 'failed', 'reviewing'];
+
+  /* Which controls a Task's state offers, and why. The derivation, from
+   * the lifecycle table: each row names the state it starts in and who
+   * performs it, and the human's rows are the three actions the panel's role may
+   * execute — release, requeue and cancel (routes/tasks.py's HUMAN_ACTIONS). Read
+   * off the table, by the state each human row starts in:
+   *
+   *   parked    → queued      release
+   *   parked    → cancelled   cancel
+   *   parked    → parked      edit      (the fields change, the state does not)
+   *   queued    → cancelled   cancel
+   *   failed    → queued      requeue
+   *   failed    → cancelled   cancel
+   *   reviewing → cancelled   cancel
+   *
+   * Edit is the one entry that is not a transition of the lifecycle table: it
+   * writes a parked Task's own fields through ``tomsquad_edit_parked``, which
+   * refuses any Task that is not parked, so it is offered exactly where the
+   * table admits the human and with the same rule — a state with no human row
+   * offers no control at all.
+   *
+   * Every other row belongs to the builder, the reaper or the reconciler, and
+   * ``done`` and ``cancelled`` are terminal — so a state with no human row offers
+   * no control at all, and a control the table does not allow must be **absent**,
+   * never disabled: a person must not be offered a button that cannot work. Those
+   * states carry an empty entry rather than being left out, so the map answers
+   * for every state the board draws and a state added to the table cannot be
+   * silently missing from it.
+   *
+   * This map is the ONE source of truth for that question — the card and the Task
+   * drawer both draw from it (``actionButtons``). The panel offers every human transition in the table, and
+   * tests/browser/test_panel_actions.py pins this map against the derivation, so
+   * the next state added to the table without its control fails there. */
+  const ACTIONS = {
+    parked: ['release', 'edit', 'cancel'],
+    queued: ['cancel'],
+    claimed: [],
+    building: [],
+    reviewing: ['cancel'],
+    failed: ['requeue', 'cancel'],
+    done: [],
+    cancelled: [],
+  };
+  const ACTION_LOOK = {
+    release: { label: 'Release', icon: 'send', kind: 'primary' },
+    requeue: { label: 'Requeue', icon: 'requeue' },
+    cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
+    // The human's fourth control, and the only one that opens a dialog
+    // rather than calling a function directly. A Task the table admits no
+    // transition from — a queued one, a building one — offers it not at all:
+    // absence, not a greyed button.
+    edit: { label: 'Edit', icon: 'edit' },
+  };
+
+  /* ================================================================== the Board */
+
+  const board = {
+    name: 'board',
+    title: 'Board',
+    subtitle: 'Every Task of the project, by state. Releasing a Task is yours alone.',
+    group: 'work',
+    icon: 'board',
+    order: 1,
+
+    data: null,
+    error: null,
+    seen: new Set(),
+    filter: '',
+    stop: null,
+
+    init(section) {
+      this.search = h('input', {
+        class: 'input input-s', type: 'search', placeholder: 'Filter by title or #id',
+        'aria-label': 'Filter Tasks',
+      });
+      this.search.addEventListener('input', TS.ui.debounce(() => {
+        this.filter = this.search.value.trim().toLowerCase();
+        this.render();
+      }, 120));
+      this.summary = h('div', { class: 'board-legend' });
+      this.updated = h('span', { class: 'muted', text: '' });
+      const refresh = TS.ui.button('Refresh', { small: true, icon: 'refresh', onClick: () => this.load(true) });
+      this.toolbar = h('div', { class: 'toolbar' },
+        h('div', { class: 'input-group' }, icon('search', 'icon-s'), this.search),
+        this.summary,
+        h('div', { class: 'toolbar-spacer' }),
+        this.updated,
+        refresh);
+      /* The overview the route answers, above the columns. Its sections
+       * arrive in the route's one order — what needs you, problems, the last
+       * day, builder load — and an empty one is absent, never a heading with
+       * nothing under it. The view draws whatever it is sent and names no
+       * problem kind: the closed taxonomy is the route's, so a kind it did not
+       * close cannot reach this element at all. */
+      this.overview = h('div', { class: 'stack-s', 'aria-label': 'Overview' });
+      this.host = h('div', {});
+      append(section, [this.toolbar, this.overview, this.host]);
+      TS.bus.addEventListener('task-changed', () => {
+        if (!this.section.hidden) this.load();
+      });
+    },
+
+    show(parts) {
+      this.load(true);
+      this.stop = TS.app.every(REFRESH_MS, () => this.load());
+      this.route(parts);
+    },
+
+    route(parts) {
+      if (parts && parts[0] === 'task' && parts[1]) TS.taskView.open(Number(parts[1]), { fromRoute: true });
+    },
+
+    hide() {
+      if (this.stop) this.stop();
+      this.stop = null;
+    },
+
+    project() {
+      this.data = null;
+      this.seen = new Set();
+      this.load(true);
+    },
+
+    async load(showSkeleton) {
+      const slug = TS.app.requireProject(this.host);
+      if (!slug) return;
+      if (showSkeleton && !this.data) this.renderSkeleton();
+      try {
+        const data = await TS.api.board(slug);
+        if (TS.app.project() !== slug) return;
+        const changed = JSON.stringify(data) !== JSON.stringify(this.data);
+        this.data = data;
+        this.error = null;
+        this.updated.textContent = 'Updated ' + fmt.clock(new Date()).slice(0, 8);
+        if (changed || showSkeleton) this.render();
+      } catch (err) {
+        this.error = err;
+        this.data = null;
+        replace(this.host, TS.ui.errorState(err, 'The board', () => this.load(true)));
+        replace(this.summary);
+      }
+    },
+
+    renderSkeleton() {
+      const row = h('div', { class: 'board' });
+      for (const s of STATES.slice(0, 6)) {
+        row.appendChild(h('div', { class: 'column', dataset: { state: s } },
+          h('div', { class: 'column-head' }, h('span', { class: 'dot' }), h('span', { class: 'column-name', text: STATE_LABEL[s] })),
+          h('div', { class: 'column-body' }, TS.ui.skeletons('card', s === 'parked' ? 3 : 1))));
+      }
+      replace(this.host, row);
+    },
+
+    collapsed() {
+      try {
+        const raw = TS.app.store.get('board.collapsed');
+        return new Set(raw ? JSON.parse(raw) : ['done', 'cancelled']);
+      } catch (_) {
+        return new Set(['done', 'cancelled']);
+      }
+    },
+
+    toggleColumn(state) {
+      const c = this.collapsed();
+      if (c.has(state)) c.delete(state);
+      else c.add(state);
+      TS.app.store.set('board.collapsed', JSON.stringify([...c]));
+      this.render();
+    },
+
+    matches(t) {
+      if (!this.filter) return true;
+      const f = this.filter.replace(/^#/, '');
+      return String(t.id) === f || String(t.id).startsWith(f) || (t.title || '').toLowerCase().includes(this.filter);
+    },
+
+    render() {
+      const data = this.data;
+      if (!data) return;
+      const groups = data.groups || {};
+      const counts = data.counts || {};
+      const collapsed = this.collapsed();
+      const scroller = this.host.querySelector('.board');
+      const scrollLeft = scroller ? scroller.scrollLeft : 0;
+
+      const row = h('div', { class: 'board', role: 'list', 'aria-label': 'Tasks by state' });
+      let needs = 0;
+      const nextSeen = new Set();
+      for (const state of STATES) {
+        const tasks = (groups[state] || []).filter((t) => this.matches(t));
+        const total = counts[state] !== undefined ? counts[state] : (groups[state] || []).length;
+        if (NEEDS_HUMAN.includes(state)) needs += (groups[state] || []).length;
+        const isCollapsed = collapsed.has(state);
+        const toggle = h('button', {
+          class: 'icon-btn', type: 'button',
+          'aria-label': isCollapsed ? `Expand ${STATE_LABEL[state]}` : `Collapse ${STATE_LABEL[state]}`,
+          'aria-expanded': String(!isCollapsed),
+          on: { click: (e) => { e.stopPropagation(); this.toggleColumn(state); } },
+        }, icon(isCollapsed ? 'chevron-right' : 'chevron-left', 'icon-s'));
+        const head = h('div', { class: 'column-head' },
+          h('span', { class: 'dot' }),
+          h('span', { class: 'column-name', text: STATE_LABEL[state] }),
+          h('span', {
+            class: 'column-count',
+            text: total > (groups[state] || []).length ? `${(groups[state] || []).length} of ${total}` : String(total),
+          }),
+          toggle);
+        const body = h('div', { class: 'column-body' });
+        if (!tasks.length) {
+          body.appendChild(h('div', { class: 'column-empty', text: this.filter ? 'No match' : emptyText(state) }));
+        }
+        for (const t of tasks) {
+          nextSeen.add(t.id);
+          body.appendChild(taskCard(t, state, this.seen.size > 0 && !this.seen.has(t.id)));
+        }
+        if (total > (groups[state] || []).length) {
+          body.appendChild(h('div', { class: 'column-more', text: `Showing the newest ${(groups[state] || []).length}` }));
+        }
+        const col = h('div', { class: 'column' + (isCollapsed ? ' is-collapsed' : ''), dataset: { state }, role: 'listitem' }, head, body);
+        if (isCollapsed) col.addEventListener('click', () => this.toggleColumn(state));
+        row.appendChild(col);
+      }
+      this.seen = nextSeen;
+      replace(this.host, row);
+      row.scrollLeft = scrollLeft;
+
+      this.renderOverview(data.overview || []);
+
+      const parts = NEEDS_HUMAN
+        .map((s) => [s, (groups[s] || []).length])
+        .filter(([, n]) => n > 0)
+        .map(([s, n]) => h('span', { class: 'row' }, h('span', { class: 'dot', style: { '--c': `var(--st-${s})` } }), `${n} ${STATE_LABEL[s].toLowerCase()}`));
+      replace(this.summary, parts.length ? [h('span', { text: 'Needs you:' }), ...parts] : [h('span', { text: 'Nothing waits on you.' })]);
+      TS.app.setCount('board', needs, needs > 0);
+    },
+
+    /** The route's sections, in the route's order, and nothing else.
+     * One item is a line: a Task's own link when it names one, the source's
+     * sentence, and the detail that sentence carries. */
+    renderOverview(sections) {
+      replace(this.overview, sections.map((s) => h('section', { class: 'drawer-section', dataset: { section: s.id } },
+        h('h2', { class: 'section-title' }, h('span', { text: s.title }), s.count ? h('span', { class: 'muted', text: ` ${s.count}` }) : null),
+        h('div', { class: 'row-wrap' }, (s.items || []).map((item) => h('span', { class: 'row' },
+          item.task !== null && item.task !== undefined ? TS.ui.taskLink(item.task) : null,
+          h('span', { text: item.label }),
+          item.detail ? h('span', { class: 'muted', text: item.detail }) : null))))));
+    },
+  };
+
+  function emptyText(state) {
+    return {
+      parked: 'Nothing parked. Plan in the Planning tab.',
+      queued: 'Nothing queued',
+      claimed: 'Nothing claimed',
+      building: 'Nothing building',
+      reviewing: 'No pull request waits for review',
+      failed: 'No failures',
+      done: 'Nothing done yet',
+      cancelled: 'Nothing cancelled',
+    }[state];
+  }
+
+  function actionButtons(task, state, small) {
+    return (ACTIONS[state] || []).map((action) => {
+      const look = ACTION_LOOK[action];
+      const btn = TS.ui.button(look.label, {
+        kind: look.kind, small, icon: look.icon,
+        onClick: async (e) => {
+          e.stopPropagation();
+          if (action === 'edit') {
+            await TS.taskEditor.open(task.id);
+            return;
+          }
+          await TS.ui.busy(btn, () => TS.app.taskAction(task, action));
+        },
+      });
+      return btn;
+    });
+  }
+
+  /* ================================================================== the edit dialog */
+
+  /**
+   * The human's edit of a parked Task, one dialog for both doors: the Board's
+   * drawer and the Planning view's Filed rail. The fields
+   * are the Task's own intent, read from `GET /api/tasks/<id>`'s plan — the
+   * paths and the profiles each Stage holds, and the rendered body — and
+   * saving POSTs them to `/api/tasks/<id>/edit`, where `stages.plan_from_intent`
+   * and `stages.validate_plan` re-check them exactly as `create_task` would. A
+   * refusal names every problem and changes nothing.
+   */
+  const taskEditor = {
+    async open(taskId, opts = {}) {
+      let data;
+      try {
+        data = await TS.api.task(taskId);
+      } catch (err) {
+        TS.ui.toast('error', `Task #${taskId} could not be read: ${err.message}`);
+        return null;
+      }
+      const fields = editorFields(data);
+      const values = await TS.ui.dialog({
+        title: `Edit Task #${taskId}`,
+        icon: 'edit',
+        body: h('p', { class: 'muted', text: 'It stays parked; only Release moves it to the queue.' }),
+        fields,
+        confirm: { label: 'Save' },
+      });
+      if (!values) return null;
+      let result;
+      try {
+        result = await TS.api.editTask(taskId, editorPayload(values));
+      } catch (err) {
+        const problems = err.data && err.data.problems;
+        TS.ui.toast('error', problems && problems.length
+          ? `Nothing changed — ${problems.length} problem${problems.length === 1 ? '' : 's'}: ${problems.join(' ')}`
+          : `Nothing changed: ${err.message}`);
+        return null;
+      }
+      TS.ui.toast('success', `Task #${taskId} saved.`);
+      TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { id: taskId, action: 'edit', result } }));
+      if (opts.onSaved) opts.onSaved(result);
+      return result;
+    },
+  };
+
+  /** The dialog's fields, filled from the Task's own plan and body. */
+  function editorFields(data) {
+    const plan = data.plan || {};
+    const body = (data.task && data.task.body) || '';
+    const stages = plan.stages || [];
+    const stageOf = (type) => stages.find((s) => s.type === type);
+    const pathsOf = (type) => workersOf(stageOf(type)).flatMap((w) => w.paths || []).join('\n');
+    // A report Stage holding a `reviewer` is the reviewer before the Reporter;
+    // the view names the profile, exactly as the route reads it back.
+    const hasReviewer = workersOf(stageOf('report'))
+      .some((w) => w.profile === 'reviewer');
+    return [
+      { name: 'title', label: 'Title', required: true, value: data.task.title },
+      { name: 'goal', label: 'Goal', type: 'textarea', value: goalOf(body) },
+      { name: 'acceptance_criteria', label: 'Acceptance criteria, one per line', type: 'textarea', value: criteriaOf(body).join('\n') },
+      { name: 'test_paths', label: 'Test paths, one per line', type: 'textarea', mono: true, value: pathsOf('test') },
+      { name: 'impl_paths', label: 'Implementation paths, one per line', type: 'textarea', mono: true, value: pathsOf('implementation') },
+      { name: 'acceptance', label: 'Acceptance command', type: 'textarea', mono: true, value: plan.acceptance || '' },
+      { name: 'review', label: 'Review before the Reporter', value: hasReviewer ? 'yes' : 'no',
+        options: [{ value: 'no', label: 'no' }, { value: 'yes', label: 'yes' }] },
+      { name: 'priority', label: 'Priority', value: String(data.task.priority === undefined || data.task.priority === null ? 0 : data.task.priority) },
+    ];
+  }
+
+  function workersOf(stage) {
+    return (stage && stage.workers) || [];
+  }
+
+  function goalOf(body) {
+    const lines = [];
+    let section = null;
+    for (const line of String(body || '').split('\n')) {
+      if (line.trim() === '## Goal') { section = 'goal'; continue; }
+      if (line.trim() === '## Acceptance criteria') { section = 'criteria'; continue; }
+      if (line.startsWith('## ')) { section = null; continue; }
+      if (section === 'goal') lines.push(line);
+    }
+    return lines.join('\n').trim();
+  }
+
+  function criteriaOf(body) {
+    const out = [];
+    let section = null;
+    for (const line of String(body || '').split('\n')) {
+      if (line.trim() === '## Acceptance criteria') { section = 'criteria'; continue; }
+      if (line.startsWith('## ')) { section = null; continue; }
+      if (section === 'criteria' && line.trim().startsWith('- ')) out.push(line.trim().slice(2));
+    }
+    return out;
+  }
+
+  /** The dialog's values as the route's own payload: textareas split on lines. */
+  function editorPayload(values) {
+    const lines = (text) => String(text || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    return {
+      title: values.title,
+      goal: values.goal,
+      acceptance_criteria: lines(values.acceptance_criteria),
+      test_paths: lines(values.test_paths),
+      impl_paths: lines(values.impl_paths),
+      acceptance: values.acceptance,
+      review: values.review === 'yes',
+      priority: values.priority,
+    };
+  }
+
+  /** The one line that says where an attempt got to. A stage and a worker are
+   * nullable foreign keys (migration 0001) and the board route returns them as
+   * null, so each goes through noValue, so a card never reads "null · worker
+   * null". */
+  function attemptLine(a) {
+    if (!a) return null;
+    const cls = `outcome-${a.outcome}`;
+    const iconName = { pass: 'circle-check', fail: 'circle-x', infra_error: 'alert', running: 'zap' }[a.outcome] || 'info';
+    return h('div', { class: 'tc-line' },
+      icon(iconName),
+      h('span', { class: 'grow' },
+        noValue('stage', a.stage), ' · worker ', noValue('worker', a.worker),
+        ' · attempt ', noValue('attempt', a.attempt_no), ' · ',
+        h('span', { class: cls, text: OUTCOME_LABEL[a.outcome] || a.outcome }),
+        a.reason && a.outcome !== 'pass' ? h('span', { class: 'tc-reason', text: a.reason }) : null));
+  }
+
+  function taskCard(t, state, isNew) {
+    const unfinished = (t.blockers || []).filter((b) => b.state !== 'done');
+    const card = h('article', {
+      class: 'task-card' + (isNew ? ' is-new' : ''),
+      tabindex: '0',
+      style: { '--c': `var(--st-${state})` },
+      'aria-label': `Task ${t.id}: ${t.title}`,
+      dataset: { task: String(t.id) },
+    },
+      h('div', { class: 'tc-top' },
+        h('span', { class: 'id', text: `#${t.id}` }),
+        TS.ui.prio(t.priority),
+        t.kind === 'docs' ? TS.ui.chip('docs', 'chip-accent', { title: 'A docs Task: it rewrites documentation units only' }) : null,
+        h('span', { class: 'tc-time', title: fmt.dateTime(t.updated_at), text: fmt.ago(t.updated_at) })),
+      h('div', { class: 'tc-title', text: t.title }),
+      unfinished.length ? h('div', { class: 'tc-line is-blocked' }, icon('ban'),
+        h('span', {}, 'Blocked by ', unfinished.map((b, i) => [i ? ', ' : '', TS.ui.taskLink(b.id), ` ${b.title} (${STATE_LABEL[b.state] || b.state})`]))) : null,
+      state === 'queued' && t.workable ? h('div', { class: 'tc-line' }, icon('check'), h('span', { class: 'outcome-pass', text: 'Workable — next when a slot frees' })) : null,
+      attemptLine(t.latest_attempt),
+      state === 'failed' && t.failure_reason ? h('div', { class: 'tc-line is-failed' }, icon('alert'), h('span', { text: t.failure_reason })) : null,
+      h('div', { class: 'tc-foot' },
+        TS.ui.prLink(t.pr_number, t.pr_url),
+        h('span', { class: 'grow' }),
+        actionButtons(t, state, true)));
+    const open = () => TS.taskView.open(t.id, { card: t, state });
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('a, button')) return;
+      open();
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target === card) open();
+    });
+    return card;
+  }
+
+  /* ================================================================== the Task view */
+
+  const taskView = {
+    id: null,
+    layer: null,
+    fromRoute: false,
+
+    open(id, opts = {}) {
+      if (!id) return;
+      this.id = id;
+      this.fromRoute = !!opts.fromRoute;
+      this.hint = opts.card ? { card: opts.card, state: opts.state } : this.hintFromBoard(id);
+      if (!this.layer) this.mount();
+      this.renderLoading();
+      this.load();
+    },
+
+    hintFromBoard(id) {
+      const groups = (board.data && board.data.groups) || {};
+      for (const state of STATES) {
+        const t = (groups[state] || []).find((x) => x.id === id);
+        if (t) return { card: t, state };
+      }
+      return null;
+    },
+
+    mount() {
+      this.backdrop = h('div', { class: 'drawer-backdrop', on: { click: () => this.close() } });
+      this.drawer = h('aside', { class: 'drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Task' });
+      this.layer = h('div', {}, this.backdrop, this.drawer);
+      document.body.appendChild(this.layer);
+      this.onKey = (e) => {
+        if (e.key === 'Escape' && !document.getElementById('dialog').open) this.close();
+      };
+      document.addEventListener('keydown', this.onKey);
+      this.onChanged = (e) => {
+        if (e.detail && e.detail.id === this.id) this.load();
+      };
+      TS.bus.addEventListener('task-changed', this.onChanged);
+    },
+
+    close() {
+      if (!this.layer) return;
+      document.removeEventListener('keydown', this.onKey);
+      TS.bus.removeEventListener('task-changed', this.onChanged);
+      this.layer.remove();
+      this.layer = null;
+      this.id = null;
+      if (/^#\/board\/task\//.test(location.hash)) history.replaceState(null, '', '#/board');
+    },
+
+    renderLoading() {
+      const t = this.hint && this.hint.card;
+      replace(this.drawer,
+        this.head(t ? Object.assign({ state: this.hint.state }, t) : { id: this.id, title: 'Loading…' }),
+        h('div', { class: 'drawer-body' }, TS.ui.skeletons('row', 6)));
+    },
+
+    async load() {
+      const id = this.id;
+      try {
+        const data = await TS.api.task(id);
+        if (this.id !== id) return;
+        this.render(data);
+      } catch (err) {
+        if (this.id !== id) return;
+        this.renderFallback(err);
+      }
+    },
+
+    head(task) {
+      return h('div', { class: 'drawer-head' },
+        h('div', { class: 'drawer-head-top' },
+          h('span', { class: 'id', text: `#${task.id}` }),
+          task.state ? TS.ui.stateBadge(task.state) : null,
+          task.kind === 'docs' ? TS.ui.chip('docs Task', 'chip-accent') : null,
+          task.priority !== undefined ? TS.ui.prio(task.priority) : null,
+          h('span', { class: 'grow' }),
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', on: { click: () => this.close() } }, icon('x'))),
+        h('h2', { class: 'drawer-title', text: task.title || '' }),
+        h('div', { class: 'tv-meta' },
+          task.project ? h('span', { class: 'row' }, icon('folder', 'icon-s'), task.project) : null,
+          task.created_by ? h('span', { text: `by ${task.created_by}` }) : null,
+          task.created_at ? h('span', { title: fmt.dateTime(task.created_at), text: `created ${fmt.ago(task.created_at)}` }) : null,
+          task.released_at ? h('span', { title: fmt.dateTime(task.released_at), text: `released ${fmt.ago(task.released_at)}` }) : null,
+          task.branch ? TS.ui.chip(task.branch, 'mono') : null,
+          TS.ui.prLink(task.pr_number, task.pr_url)));
+    },
+
+    foot(task) {
+      const epochs = (this.executions || []).map((e) => e.epoch);
+      const latest = epochs.length ? Math.max(...epochs) : null;
+      return h('div', { class: 'drawer-foot' },
+        actionButtons(task, task.state, false),
+        h('span', { class: 'grow' }),
+        latest !== null ? h('a', { class: 'btn btn-ghost', href: `#/debug/${task.id}/${latest}`, on: { click: () => this.close() } }, icon('debug'), 'Debug') : null,
+        TS.ui.button('Suggest a skill', { kind: 'ghost', icon: 'bulb', onClick: () => suggestSkill({ task: task.id }, `Task #${task.id} — ${task.title}`) }));
+    },
+
+    render(data) {
+      const task = data.task;
+      this.executions = data.executions || [];
+      const body = h('div', { class: 'drawer-body' });
+
+      if (task.state === 'failed' && task.failure_reason) {
+        body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
+      }
+
+      const blockers = task.blockers || [];
+      const blocking = task.blocking || [];
+      if (blockers.length || blocking.length) {
+        body.appendChild(section('Blocking relations', h('div', { class: 'stack-s' },
+          blockers.length ? relationList('Blocked by', blockers) : null,
+          blocking.length ? relationList('Blocks', blocking) : null)));
+      }
+
+      if (task.body) {
+        body.appendChild(section('Description', h('pre', { class: 'code', text: task.body })));
+      }
+
+      body.appendChild(section('Skills', skillsView(task)));
+      body.appendChild(section('Plan', planView(data.plan || {}, task)));
+      body.appendChild(section('Executions', executionsView(this.executions, task)));
+      // What agents said about this Task through the message gate, and
+      // the human's own note for the next execution's Workers.
+      const messages = h('div', { class: 'stack-s', id: 'task-messages' }, TS.ui.skeletons('row', 1));
+      body.appendChild(section('Messages', messages));
+      this.loadMessages(task.id, messages);
+
+      replace(this.drawer, this.head(task), body, this.foot(task));
+    },
+
+    /**
+     * The Task's Agent Messages: a Worker's note to the Workers after it,
+     * a Worker's request for attention, and the human's own notes. A Worker's
+     * text is a model's and is drawn through TS.ui.untrusted, as text.
+     */
+    async loadMessages(id, host) {
+      let rows = [];
+      try {
+        rows = (await TS.api.taskMessages(id)).messages || [];
+      } catch (err) {
+        replace(host, h('span', { class: 'muted', text: err.noRoute
+          ? `Messages are not available in this build.` : `Messages are unavailable: ${err.message}` }));
+        return;
+      }
+      if (String(this.id) !== String(id)) return;   // another Task was opened meanwhile
+      const note = h('textarea', { class: 'textarea', id: 'task-note', rows: '2',
+        'aria-label': 'A note for the next execution',
+        placeholder: 'A note for the Workers of the next execution — what to do differently.' });
+      const send = TS.ui.button('Leave note', { small: true, icon: 'send', onClick: async () => {
+        const text = note.value.trim();
+        if (!text) { TS.ui.toast('error', 'A note has text.'); return; }
+        try {
+          const done = await TS.ui.busy(send, () => TS.api.taskNote(id, text));
+          TS.ui.toast('success', done.applies || 'Kept.');
+          this.loadMessages(id, host);
+        } catch (err) {
+          TS.ui.toast('error', err.noRoute ? `Notes are not available in this build.` : err.message);
+        }
+      } });
+      replace(host,
+        rows.length ? rows.map((m) => h('div', { class: 'message-row stack-s', dataset: { message: String(m.id) } },
+          h('div', { class: 'row-wrap' },
+            TS.ui.chip(m.kind === 'attention_request' ? 'attention' : m.kind, m.kind === 'attention_request' ? 'chip-accent' : ''),
+            h('span', { text: `from ${m.sender}` }),
+            h('span', { class: 'grow' }),
+            m.kind === 'note' ? TS.ui.badge(m.delivered ? 'passed on to the next Workers' : 'refused by the message gate',
+              m.delivered ? 'success' : 'warning') : null,
+            h('span', { class: 'muted', text: TS.ui.fmt.ago(m.created_at) })),
+          m.untrusted ? TS.ui.untrusted(m.text, 'A Worker’s words — untrusted model text')
+            : h('pre', { class: 'code', text: m.text }),
+          m.gate && !m.delivered && m.kind === 'note' ? h('span', { class: 'field-hint', text: m.gate }) : null))
+          : h('span', { class: 'muted', text: 'Nothing was said about this Task yet.' }),
+        h('div', { class: 'stack-s' }, note, h('div', { class: 'row-wrap' },
+          h('span', { class: 'field-hint', text: 'Kept with the Task; the next execution’s Workers read it first. Requeue the Task for it to run.' }),
+          h('span', { class: 'grow' }), send)));
+    },
+
+    /** The Task route is not built yet: show what the Board knows, and say what is missing. */
+    renderFallback(err) {
+      const hint = this.hint;
+      if (!hint) {
+        replace(this.drawer, this.head({ id: this.id, title: `Task #${this.id}` }),
+          h('div', { class: 'drawer-body' }, TS.ui.errorState(err, 'The Task view', () => this.load())));
+        return;
+      }
+      const t = Object.assign({ state: hint.state }, hint.card);
+      const body = h('div', { class: 'drawer-body' },
+        err.noRoute
+          ? TS.ui.notice('neutral', 'The full Task view is not available in this build', 'Its plan, every execution and every attempt come from GET /api/tasks/<id>. This shows what the Board knows.')
+          : TS.ui.errorState(err, 'The Task view', () => this.load()),
+        t.state === 'failed' && t.failure_reason ? TS.ui.notice('danger', 'Failed', t.failure_reason) : null,
+        t.latest_attempt ? section('Latest attempt', h('div', { class: 'execution' }, attemptRow(t.latest_attempt, t))) : null);
+      this.executions = [];
+      replace(this.drawer, this.head(t), body, this.foot(t));
+    },
+  };
+
+  function section(title, content) {
+    return h('div', { class: 'drawer-section' }, h('h3', { class: 'section-title', text: title }), content);
+  }
+
+  function relationList(label, items) {
+    return h('div', { class: 'row-wrap' },
+      h('span', { class: 'muted', text: `${label}:` }),
+      items.map((b) => h('span', { class: 'row' }, TS.ui.taskLink(b.id), h('span', { text: b.title }), TS.ui.stateBadge(b.state, true))));
+  }
+
+  /**
+   * The approved skills the Planner named for this Task, in the order it
+   * gave them. An unnamed Task is not empty guidance — it takes every active
+   * skill for its project and Stage types, and the view says so
+   * rather than drawing nothing.
+   */
+  function skillsView(task) {
+    const names = task.skills || [];
+    if (!names.length) {
+      return h('span', { class: 'muted', text: 'No skills named: this Task takes every active skill for its Stage.' });
+    }
+    return h('div', { class: 'row-wrap' }, names.map((name) => TS.ui.chip(name, 'mono')));
+  }
+
+  function planView(plan, task) {
+    const stages = plan.stages || [];
+    const wrap = h('div', { class: 'stack' });
+    if (task.kind !== 'docs' && plan.acceptance !== undefined) {
+      wrap.appendChild(h('div', { class: 'stack-s' },
+        h('div', { class: 'field-label', text: 'Acceptance Command' }),
+        plan.acceptance ? h('pre', { class: 'code', text: plan.acceptance }) : h('span', { class: 'muted', text: '—' })));
+    }
+    if (!stages.length) {
+      wrap.appendChild(h('span', { class: 'muted', text: 'No Stages recorded.' }));
+      return wrap;
+    }
+    const list = h('div', { class: 'stage-list' });
+    for (const s of stages) {
+      list.appendChild(h('div', { class: 'stage' },
+        h('span', { class: 'stage-num', text: String(s.ordinal) }),
+        h('div', { class: 'stage-body' },
+          h('span', { class: 'stage-type', text: s.type }),
+          (s.workers || []).map((w) => h('div', { class: 'worker-line' },
+            h('span', { text: `Worker ${w.ordinal}` }),
+            TS.ui.chip(w.profile, 'chip-accent'),
+            (w.paths || []).length ? (w.paths || []).map((p) => TS.ui.chip(p, 'mono')) : h('span', { class: 'muted', text: 'no paths' }))))));
+    }
+    wrap.appendChild(list);
+    return wrap;
+  }
+
+  function executionsView(executions, task) {
+    if (!executions.length) {
+      return h('span', { class: 'muted', text: task.state === 'parked' || task.state === 'queued' ? 'Not run yet.' : 'No executions recorded.' });
+    }
+    const wrap = h('div', { class: 'stack' });
+    for (const ex of executions.slice().sort((a, b) => b.epoch - a.epoch)) {
+      const box = h('div', { class: 'execution' },
+        h('div', { class: 'execution-head' },
+          h('b', { text: `Execution e${ex.epoch}` }),
+          h('span', { class: 'muted', text: ex.started_at ? `started ${fmt.ago(ex.started_at)}` : '' }),
+          h('span', { class: 'grow' }),
+          h('span', { class: 'muted', text: fmt.plural((ex.attempts || []).length, 'attempt') }),
+          h('a', { class: 'btn btn-ghost btn-sm', href: `#/debug/${task.id}/${ex.epoch}`, on: { click: () => taskView.close() } }, icon('debug'), 'Events')));
+      for (const tr of ex.transitions || []) {
+        box.appendChild(h('div', { class: 'transition-line' },
+          icon('arrow-right', 'icon-s'),
+          h('span', { class: 'mono', text: fmt.dateTime(tr.ts) }),
+          TS.ui.stateBadge(tr.from, true), icon('chevron-right', 'icon-s'), TS.ui.stateBadge(tr.to, true),
+          tr.actor ? h('span', { text: `by ${tr.actor}` }) : null));
+      }
+      for (const a of ex.attempts || []) box.appendChild(attemptRow(a, task));
+      wrap.appendChild(box);
+    }
+    return wrap;
+  }
+
+  function attemptRow(a, task) {
+    const tone = { pass: 'success', fail: 'danger', infra_error: 'warning', running: 'accent' }[a.outcome] || 'neutral';
+    const stats = [];
+    if (a.tests_total !== null && a.tests_total !== undefined) {
+      const failing = (a.tests_failed || 0) + (a.tests_errors || 0);
+      stats.push(a.stage === 'test'
+        ? `red run: ${failing} of ${a.tests_total} tests failing`
+        : failing ? `${failing} of ${a.tests_total} tests failing` : `all ${a.tests_total} tests passing`);
+    }
+    if (a.tokens_in !== undefined && a.tokens_in !== null) stats.push(`${fmt.compact(a.tokens_in)} in · ${fmt.compact(a.tokens_out)} out tokens`);
+    if (a.duration_ms) stats.push(fmt.duration(a.duration_ms / 1000));
+    else if (a.outcome === 'running' && a.started_at) stats.push(`running ${fmt.since(a.started_at)}`);
+    if (a.model_id) stats.push(a.model_id);
+    const row = h('div', { class: 'attempt' },
+      h('div', { class: 'attempt-top' },
+        TS.ui.badge(OUTCOME_LABEL[a.outcome] || a.outcome, tone, a.outcome === 'running' ? 'pulse' : ''),
+        h('b', {}, noValue('stage', a.stage), ' · worker ', noValue('worker', a.worker),
+           ' · attempt ', noValue('attempt', a.attempt_no)),
+        h('span', { class: 'grow' }),
+        a.id ? TS.ui.button('Suggest a skill', {
+          kind: 'ghost', small: true, icon: 'bulb',
+          onClick: () => suggestSkill({ attempt: a.id }, ['Attempt ', a.id, ' — ',
+            noValue('stage', a.stage), ' · worker ', noValue('worker', a.worker),
+            ' · attempt ', noValue('attempt', a.attempt_no), ' of Task #', task.id]),
+        }) : null),
+      stats.length ? h('div', { class: 'attempt-stats' }, stats.map((s) => h('span', { text: s }))) : null,
+      a.reason && a.outcome !== 'pass' ? h('div', { class: 'tc-reason', text: a.reason }) : null,
+      (a.skills || []).length ? h('div', { class: 'attempt-stats row-wrap' },
+        h('span', { text: 'Skills carried:' }),
+        a.skills.map((s) => TS.ui.chip(`${s.skill} v${s.version}`, 'chip-accent'))) : null,
+      // The scan's flags for this attempt's Failure Report, in one line
+      // beside that report. They are a report to the human and decide nothing:
+      // the attempt's own outcome and reason are above.
+      (a.flags || []).length ? h('div', { class: 'attempt-stats' },
+        h('span', { text: 'Failure Report flags:' }),
+        a.flags.map((name) => TS.ui.chip(name, 'chip-warn'))) : null,
+      a.failure_report ? h('details', {},
+        h('summary', { text: 'Failure Report' }),
+        TS.ui.untrusted(a.failure_report)) : null);
+    return row;
+  }
+
+  /* ================================================================== suggest a skill */
+
+  /** ``context`` is text or nodes: an attempt's line holds placeholders, which
+   * are elements, and a string built around them would read "null" again. */
+  async function suggestSkill(target, context) {
+    const values = await TS.ui.dialog({
+      title: 'Suggest a skill',
+      icon: 'bulb',
+      body: h('div', { class: 'stack-s' },
+        h('p', {}, 'From ', h('b', {}, context), '.'),
+        h('p', { text: 'A suggestion carries evidence, never skill text. Ask the Planner to draft a skill from it in the Planning tab; you decide on the draft in Skills.' })),
+      fields: [{
+        name: 'note',
+        label: 'What should the next Worker know?',
+        type: 'textarea',
+        placeholder: 'In your own words — for example: import the package, not the module path.',
+        hint: 'Stored as your note with the suggestion.',
+      }],
+      confirm: { label: 'Raise suggestion' },
+    });
+    if (!values) return;
+    try {
+      const res = await TS.api.suggest(target, values.note);
+      TS.ui.toast('success', `Suggestion${res && res.suggestion ? ' #' + res.suggestion : ''} raised.`, {
+        link: { href: '#/skills/suggestions', text: 'Open Skills' },
+      });
+    } catch (err) {
+      TS.ui.toast('error', err.noRoute ? `Suggestions are not available in this build.` : err.message);
+    }
+  }
+
+  TS.taskView = taskView;
+  TS.taskEditor = taskEditor;
+  TS.suggestSkill = suggestSkill;
+  TS.app.registerView(board);
+})();

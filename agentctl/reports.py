@@ -1,0 +1,157 @@
+"""reports.py — the reports the Scheduler assembles from its own facts.
+
+Both forms are templates in ``templates/`` — plain text, tuned there, not in
+code — and both are rendered by the Scheduler, never by a model. Every factual
+field of a pull request's body comes from facts the Scheduler holds; on the
+success path the model contributes exactly one free-text line, the Reporter's
+note, and on the failure path the Worker's note is the only text it wrote.
+A Task whose plan named an independent reviewer also carries that
+reviewer's note, marked as untrusted model text.
+
+- ``failure_report(facts)`` — the body of the draft pull request a failed Task
+  opens, from ``templates/report-failure.md``: the gate that failed, what the
+  Acceptance Command printed, the files the attempt changed, the frozen files
+  with the hashes they must still have, the advisory Findings and the
+  independent review.
+- ``success_report(facts)`` — the body of the pull request a Task that reached
+  ``reviewing`` opens, from ``templates/report-success.md``: one table row per
+  Worker, the frozen files, the advisory Findings, the independent review and
+  the Reporter's note.
+
+``findings`` are the advisory Findings of the Task's implementation
+attempts, one line each — rule, path and line — or ``(none)``. They decide
+nothing, so the section says so in its own heading.
+
+``review`` is the independent reviewer's note, under *Independent
+review — untrusted model text*, below the Findings and above the Reporter's
+note. It is one model's text about the diff, graded by nothing; a plan with no
+reviewer, or a reviewer that failed, reads ``(none)``. Only the human merges.
+
+A fact that is missing reads `—`; a missing note reads `(none)`, so a Reporter
+that produced nothing still leaves a complete form.
+"""
+
+# debug: exempt — pure rendering
+from __future__ import annotations
+
+from pathlib import Path
+
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+DASH = "—"
+NONE = "(none)"
+TAIL_LINES = 50
+WORKER_ROW = ("| {stage} | {worker} | {profile} | {attempts} | {tests} | "
+              "{tokens_in} | {tokens_out} | {duration} |")
+
+
+# --- the reports ----------------------------------------
+
+
+def _text(facts: dict, key: str, default: str = DASH) -> str:
+    """One fact, or `default` when it is absent or empty."""
+    value = facts.get(key)
+    if value is None or value == "":
+        return default
+    return str(value)
+
+
+def _frozen_lines(frozen) -> str:
+    if not frozen:
+        return ""
+    return "\n".join(f"- {path} {digest}"
+                     for path, digest in sorted(dict(frozen).items()))
+
+
+def _change_lines(changes) -> str:
+    if not changes:
+        return ""
+    return "\n".join(f"- {status} {path}" for status, path in changes)
+
+
+def _tail(output) -> str:
+    """The last `TAIL_LINES` lines of the Acceptance Command's own output."""
+    if not output:
+        return ""
+    return "\n".join(str(output).splitlines()[-TAIL_LINES:])
+
+
+def _finding_lines(findings) -> str:
+    """One line per Finding — its rule, its path and its line.
+
+    The Findings are advisory and read by a human: they name where to look, and
+    they change no verdict. No Findings renders `(none)`, so a report
+    of a clean diff says so under the same heading rather than leaving it
+    dangling.
+    """
+    return "\n".join(f"- {item.get('rule')}: {item.get('path')}:{item.get('line')}"
+                     for item in findings or ())
+
+
+def failure_report(facts: dict) -> str:
+    """The body of the draft pull request a failed Task opens.
+
+    Rendered only from facts the Scheduler holds: the gate that failed, what
+    the Acceptance Command printed, the files the attempt changed, and the
+    frozen files with the hashes they must still have. The Worker's note and
+    the reviewer's note are the only text a model wrote.
+    """
+    return (TEMPLATES / "report-failure.md").read_text().format(
+        task_id=_text(facts, "task_id"),
+        task_title=_text(facts, "task_title"),
+        stage=_text(facts, "stage"),
+        stage_type=_text(facts, "stage_type"),
+        worker=_text(facts, "worker"),
+        worker_count=_text(facts, "worker_count"),
+        profile=_text(facts, "profile"),
+        attempt=_text(facts, "attempt"),
+        gate=_text(facts, "gate"),
+        detail=_text(facts, "detail"),
+        exit_code=_text(facts, "exit_code"),
+        tests_total=_text(facts, "tests_total"),
+        tests_failed=_text(facts, "tests_failed"),
+        tests_errors=_text(facts, "tests_errors"),
+        duration=_text(facts, "duration"),
+        acceptance=_text(facts, "acceptance"),
+        output_tail=_tail(facts.get("output")) or DASH,
+        changes=_change_lines(facts.get("changes")) or DASH,
+        frozen=_frozen_lines(facts.get("frozen")) or DASH,
+        findings=_finding_lines(facts.get("findings")) or NONE,
+        review=_text(facts, "review", NONE),
+        note=_text(facts, "note", NONE),
+    )
+
+
+def _worker_rows(workers) -> str:
+    rows = []
+    for worker in workers or []:
+        rows.append(WORKER_ROW.format(
+            stage=_text(worker, "stage"),
+            worker=_text(worker, "worker"),
+            profile=_text(worker, "profile"),
+            attempts=_text(worker, "attempts"),
+            tests=_text(worker, "tests"),
+            tokens_in=_text(worker, "tokens_in"),
+            tokens_out=_text(worker, "tokens_out"),
+            duration=_text(worker, "duration", _text(worker, "duration_ms")),
+        ))
+    return "\n".join(rows)
+
+
+def success_report(facts: dict) -> str:
+    """The body of the pull request a Task that reached `reviewing` opens.
+
+    One table row per Worker, from the attempt facts the Scheduler recorded;
+    the frozen files with their hashes; and the Reporter's note — the single
+    line of free text the model was ever allowed to contribute. The reviewer's
+    note is one model's text about the diff and sits above it.
+    """
+    return (TEMPLATES / "report-success.md").read_text().format(
+        task_id=_text(facts, "task_id"),
+        task_title=_text(facts, "task_title"),
+        acceptance=_text(facts, "acceptance"),
+        rows=_worker_rows(facts.get("workers")) or DASH,
+        frozen=_frozen_lines(facts.get("frozen")) or DASH,
+        findings=_finding_lines(facts.get("findings")) or NONE,
+        review=_text(facts, "review", NONE),
+        note=_text(facts, "note", NONE),
+    )

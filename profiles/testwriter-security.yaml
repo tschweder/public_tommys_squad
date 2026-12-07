@@ -1,0 +1,12 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+# Agent Profile — the security test writer: the test
+# Stage of a security Task. Its `name` is the Task's own mark — a code Task
+# whose test Stage names this profile is a security Task, and the briefing
+# then carries the fixed security scope. Names must stay distinct: the Task
+# selects a profile by `name`, and two files sharing a name shadow.
+name: testwriter-security
+stage: test
+system_prompt: prompts/testwriter-security.md
+allowed_tools: [read_file, write_file, list_dir, run]
+max_turns: 40
+timeout: 900

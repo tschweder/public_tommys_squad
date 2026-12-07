@@ -1,0 +1,2937 @@
+"""agentctl/carry.py — the Scheduler on the queue.
+
+``carry()`` takes one claimed Task through its Stages and ends it in exactly one
+pull request. Every Worker of every Stage, in list order, is a
+*position*: the agent loop runs in the builder, its tool calls execute in a
+sealed Sandbox, its output is imported into the Scheduler's own
+checkout, judged by the gates, and committed only when it passes. The change a
+gate judges is the one the Scheduler computes in its own checkout against the
+commit the Worker started from — never anything a model says about its own work.
+
+The Task's state lives in the queue, and every build-state write is fenced with
+the claimant and the claim epoch. A write the fence refuses, or a push
+the remote refuses, means this builder lost the Task: it abandons it at once,
+touching nothing more — no pull request, no transition.
+
+Each position is a bounded series of attempts that all start from the
+same commit: a failed attempt's changes stay on its attempt row as evidence and
+never reach the branch, the next attempt reads the previous Failure Report, and
+model failures and infrastructure failures spend separate, finite budgets.
+Tasks run in parallel, and ``paused`` is the
+control plane's own.
+
+A frozen test file is immovable. The frozen set is the queue's
+``frozen_files`` rows for (task, epoch), insert-only, and it is read
+fresh from the queue at every use — never from memory, a file or a pull request
+body. ``check_frozen`` runs at every implementation gate, at the report gate,
+before every push and before the pull request is opened or edited, each time on
+a clean export of the commit about to be judged, pushed or proposed; a mismatch
+is a ``StageFailure`` with gate ``frozen``, so the commit is discarded and the
+position follows the retry and failure path.
+
+Once a Task has ended in its one pull request, the suggestion detector is
+asked what the Task repeated; the detector spends no tokens, reads no model
+text to decide anything, and cannot change the Task's outcome.
+
+The documentation of a project that opted in is left honest, at no token
+cost. Before the first position the Scheduler reads the units of the
+Task's start tree and adds every unit path and the changelog-fragment directory
+to the protected paths of every Worker, so a code Task cannot write one; after
+each Worker a file it added under the docs directory that reads as a unit fails
+the same gate. On the success path, after the report Stage and before the Task's
+one pull request, the Scheduler writes the Task's changelog fragment, recomputes
+the stamp of every unit whose covered paths the Task changed and marks the ones
+that moved stale, commits both as itself, upserts their ``doc_units`` rows, and
+lists them in the pull request body. No model runs in any of it, the failure
+path writes neither, and a project without ``docs`` is byte for byte unchanged.
+
+What each unit **says** is recorded, so the panel can read a project's
+documentation rather than only its stale list. The
+pass already parses every unit of the directory into a ``pdocs.Unit``, so its own
+text — title, body, inline link targets — is written from what is already in
+hand, at no token cost and with no second read of the tree. A row is written for
+**every** unit the pass read, not only the ones it flagged: a flagged unit keeps
+the Task that made it stale, and every other row carries the status, the
+stale-since Task and the stamp the unit's own front matter declares, because the
+pass recomputed nothing for it. It writes no front matter and moves no stamp.
+
+The **docs Task** is the Task someone asks for when a stale unit must be
+rewritten. Its Stages are ``docs`` and ``report``, it has no test
+Stage and no Acceptance Command, and each of its ``docwriter`` Workers owns
+exactly one unit file. Its only gate is the path gate — the change must stay
+inside that one unit, so a docs Task can never change code — and
+after the gate the Scheduler writes the unit's front matter itself: the globs
+the Task declared or the unit already had, a stamp recomputed on the committed
+tree, ``status: fresh``, discarding any front matter the Worker wrote. It writes
+no changelog fragment, and nothing in this module creates one of these Tasks:
+only two SQL functions do, and only the human releases it.
+
+Every Worker gets a map of the commit it starts from. It is
+rendered here, from the Scheduler's own export of that commit — the same export
+the Worker's tree is copied from, taken before `.tomsquad/facts.md` is written
+into it — with the Worker's own paths first, and it is passed to the briefing as
+text below the rules. It is computed without a model, it names no untracked file
+because an export holds a commit's tracked files only, and it changes nothing
+else: not a path, a tool, a gate, the Sandbox or the Acceptance Command.
+
+The advisory **Findings** of every implementation attempt whose
+gate accepted it are recorded. The scan is a fixed, deterministic rule set over
+the Scheduler's own change list and its own exports of the attempt's two
+commits — the commit it started from and the one it produced — never over
+anything a model said about its work. It runs *after* the implementation gate,
+so the Findings describe the diff that reaches the branch and the pull request
+body, and a change a gate refused is never described by one. They are stored in
+the attempt's `evidence`, emitted as `gates.findings`, and listed in both
+reports under *Findings — advisory (they change no verdict)*. Nothing in it can
+change a verdict, a retry, a Task's state or a draft status: it emits, it
+records, and it returns.
+
+There is an **independent reviewer**. A code Task's report Stage
+may hold, before the Reporter, one Worker whose profile is ``reviewer``. It is
+an ordinary report-Stage position — same briefing, same Sandbox, same loop —
+with two fixed differences. It runs **once**: a review is one
+report-Stage attempt, so a reviewer is never retried and spends no budget. And
+it may leave **nothing**: its diff must be empty — an addition counts, because
+the report gate otherwise lets the Stage add files — so a non-empty diff is a
+model failure of that Worker's own attempt and nothing else. Either way the
+Task's verdict, state, retry budget and draft status are untouched, the
+Reporter after it runs exactly as it would have, and the only thing the
+reviewer contributes is its note. That note is kept apart from the Reporter's
+(``_Run.review_note``, never ``_Run.note``), emitted as ``gates.review`` with
+its byte count, and rendered under *Independent review — untrusted model text*
+below the Findings and above the Reporter's note. Nothing here inserts a
+reviewer: its presence is the plan's.
+
+That note is scanned: ``_read_note`` runs ``textscan.scan``
+over it, so the note's invisible characters never reach the pull request, and a
+flagged note adds one ``Reviewer note flags:`` line to the reviewer section —
+a report to the human that changes no verdict, no retry and no state.
+The flags ride the ``gates.review`` event with the note's byte count.
+
+A Failure Report is scanned before the queue stores it. The report is
+model-authored text — the refused Worker's own note and acceptance output — and
+the next attempt's briefing reads it back, so a hidden payload could ride into a
+prompt. The stored text is the scanned one, with the zero-width and bidi control
+characters gone and every visible byte unchanged, its flags are the attempt's
+``evidence`` and one ``skills.text_flagged`` event, and the Task's outcome,
+state, retry budget and draft status are the ones the gate that refused the
+attempt already settled. A flag is shown to the human; it decides nothing.
+
+A refused endpoint is configuration, never a model failure.
+The client's ``EndpointRefused`` — an unset key variable, a 401, 403 or 404, a
+400 naming the model or a parameter, an exceeded context window — is caught
+beside ``InfraError``, so it spends the infrastructure budget and never the model
+one, the attempt records the gate ``config`` with a reason naming the profile and
+the refusal, and ``scheduler.endpoint_refused`` carries the profile and the
+reason. A Task whose every attempt is refused ends in its one draft pull request
+with that reason, exactly as any other infrastructure exhaustion does.
+
+Every Worker gets its profile's own endpoint, resolved again before every
+request. ``Deps.endpoints`` is the builder's ``endpoints.Resolver``;
+the loop is handed an ``endpoint_for`` that re-reads it per turn, and the attempt
+records the model id resolved when it *starts*, never the deployment's
+``model_id``. ``Deps.model`` stays the one client — only the endpoint it is given
+changes. A Scheduler built with ``endpoints=None`` (a test that does not care)
+keeps the deployment default everywhere.
+
+The **Architecture Snapshot** of each claimed Task's starting
+commit is recorded. A project that opted in through its project file names one
+Structurizr DSL workspace, and from the Scheduler's own export of that commit —
+before the first Stage — the workspace is pre-screened and parsed through
+``agentctl.architecture``, and one insert-only row is recorded: the commit, the
+DSL's sha256, a status (``valid``, ``invalid``, ``refused``, ``absent`` or
+``unavailable``), the normalised graph and the errors. A snapshot decides
+nothing: no claim, gate, retry, state or draft status reads it, a failure is one
+``scheduler.snapshot_error`` event rather than an exception, and a project
+without the section is byte for byte unchanged.
+
+Every Worker gets the model as briefing text and never as a tool.
+Before a position's briefing is rendered, the record just
+stored is read from the facts: only a **valid** snapshot of this execution
+supplies an excerpt — ``architecture.excerpt`` over the graph, matched against
+the Worker's own paths — and every other status passes ``None``, so the briefing
+is byte for byte the one it always was. The excerpt follows the repository map,
+it is capped and scanned, and it changes nothing else: not a path, a tool, a
+frozen set, a gate, the Sandbox or the Acceptance Command.
+
+The two advisory architecture Findings join an accepted implementation
+attempt's own: ``architecture-invalid`` when this
+execution's snapshot is not valid, and ``architecture-unmapped`` for each file
+the attempt added that no element of the snapshot's graph covers. They are read
+from the same record and the same change list as every other Finding, they are
+listed in the pull request body, and they change nothing: not a verdict, a
+retry, the state or the draft flag.
+
+The execution that lost its lease is stopped. ``queue.heartbeat``
+already answers ``False`` for a renewal this claimant and epoch may not make, and
+the builder's heartbeat thread records that answer on the execution's own signal
+(:class:`LostLease`, keyed by the Task and the claim epoch). The Scheduler reads
+it at its next **dispatch**, **gate** or **pause** boundary — the three places
+below — and abandons the Task there: no further model request, no push and no
+pull-request write, and the Sandboxes carrying this execution's own labels are
+the ones the builder destroys. A human's pause is never a lost lease: it is
+observed at the same boundary and waits, exactly as it always did.
+
+Every Worker attempt runs through ``agentctl/attempt.py``.
+The mechanics of one attempt — export the starting commit, render the
+Task Briefing, seal the Worker, run the loop, collect what it left, import it as
+hostile data and apply the gates — are the ones Replay needs too, so they live
+in that one module and this file states only what is *its own*: what the request
+is built from, which gates it applies (``_gate_policy``), and what a refused or
+finished attempt costs — a retry, a budget, a state, a draft, a push and the
+Task's one pull request. The lost-lease signal travels as the request's
+``cancellation``, so the dispatch and gate boundaries are read where the attempt
+actually crosses them, and the pause boundary stays here, where the human's
+control of the project is known.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import shutil
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from typing import Callable
+
+from psycopg.types.json import Jsonb
+
+from . import (agent_messages, architecture, attempt, briefing, codegraph,
+               codegraph_store,
+               control, debuglog, endpoints, findings, gates, pdocs, projects, queue,
+               repomap, reports, settings, skill_detector, skills, stages,
+               textscan)
+from .agent.model import EndpointRefused, InfraError, ModelError
+from .profiles import select_by_name
+from .sandbox import Limits, SandboxError, UnsafeOutput, image_for
+from .workspace import Checkout, CheckoutError, PushRejected
+
+COMPONENT = "scheduler"
+
+FACTS_LIMIT = 64 * 1024   # `.tomsquad/facts.md` is capped, like any briefing
+NOTE_LIMIT = 2000         # the Worker's note, its first characters only
+OUTPUT_LIMIT = 8 * 1024   # the acceptance output kept as attempt evidence
+_PARSED_SUFFIXES = (".py", ".js", ".mjs", ".cjs")
+
+# The outcome words carry() returns, and the lifecycle states they name.
+REVIEWING, FAILED, ABANDONED = "reviewing", "failed", "abandoned"
+
+# The Task kind and the Stage type a docs Task runs.
+DOCS_KIND = "docs"
+
+
+class LostLease:
+    """The lost-lease signals of a builder's Task Executions.
+
+    A refused lease renewal is not only a write the fence rejected: it is the
+    *Task Execution* losing the Task it is working on, and an execution that has
+    lost it must stop. ``queue.heartbeat`` reports that — ``True`` when the
+    renewal landed, ``False`` when the claimant, the epoch or the state no
+    longer match — and the builder's heartbeat thread records the ``False`` here.
+
+    One signal per execution, keyed by the Task and its claim epoch
+    (:class:`agentctl.queue.Claim`), never one switch for the process: a lease
+    lost by one execution says nothing about another Task, or about the same
+    Task under a later epoch — those are different Task Executions, with their
+    own Sandboxes and their own slots. The Scheduler reads the signal at its next
+    dispatch, gate or pause boundary; a human's pause is never a lost lease.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._lost: set[tuple[int, int]] = set()
+
+    def lose(self, task, epoch) -> bool:
+        """Record the refusal; ``True`` when this is the execution's first."""
+        key = (int(task), int(epoch))
+        with self._lock:
+            first = key not in self._lost
+            self._lost.add(key)
+        return first
+
+    def lost(self, task, epoch) -> bool:
+        """Whether this Task Execution has lost its lease."""
+        with self._lock:
+            return (int(task), int(epoch)) in self._lost
+
+    def clear(self, task, epoch) -> None:
+        """The execution ended: its signal is no longer anyone's to read."""
+        with self._lock:
+            self._lost.discard((int(task), int(epoch)))
+
+
+@dataclass(frozen=True)
+class Deps:
+    """What one project's loop runs against.
+
+    ``engine`` holds the lease and budget knobs, ``forge`` the bot's
+    pull-request client, ``model`` and ``model_id`` the Workers' endpoint,
+    ``git_user`` and ``git_token`` the bot's Git identity, ``forge_url`` the
+    internal Forgejo URL a ``clone_url`` is built from, ``root`` the checkout
+    root, ``paused`` the human's control of this project, and ``clock`` a
+    monotonic clock.
+
+    There are two optional seams, and neither changes what a caller must pass:
+    ``waker`` is the control channel's doorbell, used by the project loop to
+    wake the moment the row changes (a loop without one simply polls), and
+    ``in_flight`` is the loop's own record of where a Worker is, called when an
+    attempt starts so ``builder_status`` names the Stage, the Worker and the
+    attempt — never the position the slot was taken with.
+
+    A third, also optional: ``watchdog`` is the builder's deadline
+    watchdog. The attempt that creates a Sandbox arms it with this
+    profile's own timeout and disarms it when the attempt ends, so a Sandbox
+    outlives its deadline only if the loop is blocked — and then the watchdog,
+    outside the loop, is what destroys it.
+
+    A fourth: ``endpoints`` is the builder's ``endpoints.Resolver``,
+    or None in a test that does not care. With one, every request of
+    every Worker is built from the profile's own Endpoint Settings, resolved
+    again before each request, and the attempt records the model id resolved
+    when it started — never the deployment's. ``model`` stays the client.
+
+    A fifth, also optional: ``lost_lease`` is the registry of the Task
+    Executions' lost-lease signals. The project loop supplies one, its
+    heartbeat thread sets the signal of the execution whose renewal was refused,
+    and the three boundary checks read it; a Scheduler built without one — a test
+    that does not care about leases — behaves exactly as it did before.
+    """
+
+    engine: object
+    forge: object
+    model: object
+    model_id: str
+    git_user: str
+    git_token: str
+    forge_url: str
+    root: Path
+    paused: Callable[[int], bool]
+    clock: Callable[[], float]
+    waker: object | None = None
+    in_flight: Callable | None = None
+    watchdog: object | None = None
+    endpoints: object | None = None
+    lost_lease: LostLease | None = None
+
+
+# --- the Scheduler's own bookkeeping ------------------------------------------
+
+
+@dataclass
+class _Run:
+    """One position's facts, as the Scheduler gathered them itself.
+
+    ``attempt_no`` and ``counts`` are the position's own series — a position is
+    a loop of attempts that all start from ``start``. ``previous`` is
+    the Failure Report handed to *this* attempt when it follows a model failure,
+    and ``budget`` names the budget that ran out when one did.
+    """
+
+    stage: dict
+    worker: dict
+    profile: dict
+    attempt_id: int
+    start: str
+    attempt_no: int = 1
+    previous: str | None = None
+    counts: dict = field(default_factory=dict)   # kind -> attempts spent so far
+    budget: str = ""
+    changes: list = field(default_factory=list)
+    exit_code: int | None = None
+    tests: tuple | None = None          # (total, failures, errors, skipped)
+    output: str = ""
+    note: str = ""
+    head_sha: str | None = None
+    gate: str = ""
+    detail: str = ""
+    # The facts the refusing gate recorded, kept whole so a report can
+    # name what the gate saw — the size gate's limit, its count and the ten
+    # paths it recorded. Empty for every error that is not a StageFailure.
+    gate_facts: dict = field(default_factory=dict)
+    infra: bool = False
+    tokens_in: int = 0
+    tokens_out: int = 0
+    turns: int = 0
+    # What each model that served this attempt spent, ``{model id:
+    # [tokens_in, tokens_out]}`` — the totals above stay the totals.
+    usage: dict = field(default_factory=dict)
+    duration: str = "—"
+    skills: tuple = ()          # the versions this attempt's briefing carried
+    unit: str = ""              # the one unit a docs Worker rewrites
+    covers: tuple = ()          # the globs its front matter will carry
+    findings: tuple = ()        # the advisory Findings of this attempt
+    scanned: bool = False       # whether the Findings scan ran at all
+    review_note: str = ""       # the reviewer's note, never the Reporter's
+    review_flags: tuple = ()    # the flags the scan raised on that note
+    failure_text: str = ""      # the scanned report the queue stores
+    # What this Worker left in the exchange directory for the message
+    # gate — its note for the Workers after it, and its request for the human's
+    # attention — each already cut to its cap and scanned, with the scan's flags.
+    message: str = ""
+    message_flags: tuple = ()
+    attention: str = ""
+    attention_flags: tuple = ()
+
+    @property
+    def position(self) -> str:
+        return f"{self.stage['ordinal']}.{self.worker['ordinal']}"
+
+
+@dataclass
+class _Facts:
+    """Everything the two reports are rendered from — the Scheduler's facts."""
+
+    task: dict
+    project: object
+    plan: dict
+    correlation: dict
+    connection: object
+    database: str
+    base: str
+    runs: list = field(default_factory=list)
+    # The project's documentation opt-in, the paths a Worker may not
+    # touch because of it, and the same paths on their own — the briefing and
+    # the implementation gate take the merged list, the other gates only the
+    # documentation ones, so a project without docs is unchanged everywhere.
+    docs: dict = field(default_factory=lambda: {"enabled": False,
+                                                "directory": projects.DEFAULT_DOCS_DIR})
+    protected: tuple = ()
+    docs_protected: tuple = ()
+    # The Architecture Snapshot of this Task execution's starting commit,
+    # as recorded at claim — the one thing the briefing's Architecture Excerpt is
+    # rendered from, so a Worker reads this execution's own model and never
+    # another's.
+    snapshot: dict | None = None
+    # The Code-Graph Snapshot of the same commit, as the claim recorded
+    # it — the row's id and never its bytes (they are 4,310,549 bytes for this
+    # repository's own export, and only `codegraph_store.document` reads them).
+    # It is a fact the briefing and the panel show; nothing here reads it to
+    # decide a claim, a gate, a retry, a state or a draft.
+    codegraph: dict | None = None
+    # This project's settings as the claim resolved them from the project
+    # file. Resolved once, so every attempt of this execution
+    # runs under the same values whatever is saved while it runs; a Scheduler
+    # built without a project file runs under the catalog's defaults.
+    settings: settings.Resolved = field(default_factory=settings.resolve)
+    # The tokens every attempt of this execution has spent so far, the
+    # one number ``limits.task_tokens`` is read against.
+    tokens: int = 0
+    # The Workers' notes the message gate passed on in this execution, in
+    # the order they were left, and the human's own notes on this Task. Both are
+    # text a later briefing quotes and nothing else reads.
+    messages: list = field(default_factory=list)
+    human_notes: list = field(default_factory=list)
+
+
+class _Abandoned(Exception):
+    """This builder lost the Task: a fence refused a write, or a push did."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _Refused(Exception):
+    """A gate refused the work, the output was unsafe, the model failed, or the
+    infrastructure did: the Task ends in a draft pull request."""
+
+    def __init__(self, run: _Run):
+        super().__init__(f"{run.gate}: {run.detail}")
+        self.run = run
+
+
+# --- carry --------------------------------------------------------------------
+
+
+def carry(conn, claim, project, deps) -> str:
+    """Carry one claimed Task to its end; ``reviewing``, ``failed`` or ``abandoned``."""
+    task = claim.task
+    task_id = task["id"]
+    epoch = claim.epoch
+    claimant = task["claimed_by"]
+    correlation = {"project": project.id, "task": task_id, "epoch": epoch}
+
+    plan = queue.plan(conn, task_id)
+    branch = f"task/{task_id}"
+    root = Path(deps.root) / f"p{project.id}" / f"t{task_id}-e{epoch}"
+    clone_url = f"{str(deps.forge_url).rstrip('/')}/{project.owner}/{project.repo}.git"
+
+    if not queue.transition(conn, task_id, "building",
+                            claimant=claimant, epoch=epoch):
+        return _abandoned(correlation, "transition claimed->building")
+
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        checkout = Checkout.create(root, clone_url=clone_url, username=deps.git_user,
+                                   token=deps.git_token,
+                                   default_branch=project.default_branch,
+                                   branch=branch, correlation=correlation)
+    except CheckoutError as error:
+        return _abandoned(correlation, f"checkout: {error}")
+
+    base = checkout.head()
+    if not queue.set_branch(conn, task_id, claimant, epoch, branch, base):
+        return _abandoned(correlation, "set_branch")
+
+    # The project's documentation opt-in, and the paths it makes
+    # untouchable for every Worker of this Task.
+    docs = _docs_config(conn, project.id)
+    docs_protected = _docs_protected(checkout, base, docs)
+
+    facts = _Facts(task=task, project=project, plan=plan, correlation=correlation,
+                   connection=conn, database=conn.info.dbname, base=base, docs=docs,
+                   protected=tuple(_protected(project)) + docs_protected,
+                   docs_protected=docs_protected)
+    facts.settings = _resolve_settings(project, deps, correlation)
+    facts.human_notes = _human_notes(conn, task_id, correlation)
+    refusal: _Refused | None = None
+    # One Architecture Snapshot of this Task execution's starting commit,
+    # taken from the Scheduler's own export before the first Stage. It is
+    # evidence, never a decision: no claim, gate, retry, state or draft status
+    # reads it, and a failure is one event.
+    #
+    # The record is kept on the facts: it is this execution's own snapshot,
+    # and the excerpt a later Worker's briefing carries is rendered from it.
+    #
+    # The Code-Graph Snapshot is taken at the same boundary, from the same
+    # export — one export per claim, never a second one — and is exactly as
+    # inert.
+    _claim_snapshots(conn, facts, checkout)
+    try:
+        for stage in plan["stages"]:
+            for worker in stage["workers"]:
+                _position(conn, claim, project, deps, checkout, facts, stage, worker)
+    except _Abandoned as lost:
+        return _abandoned(correlation, lost.reason)
+    except _Refused as refused:
+        refusal = refused
+
+    try:
+        if refusal is None:
+            outcome = _succeed(conn, claim, project, deps, checkout, facts, branch)
+        else:
+            outcome = _fail(conn, claim, project, deps, checkout, facts, refusal)
+    except _Abandoned as lost:
+        return _abandoned(correlation, lost.reason)
+
+    # The Task has already ended in its one pull request; noticing
+    # what a skill would have prevented cannot change that.
+    _detect_skills(conn, task_id, correlation)
+    return outcome
+
+
+def _deployment_settings(deps) -> dict:
+    """The deployment's own values for the settings it has a knob for.
+
+    Two today: the retry budgets ``EngineSettings`` reads from ``.env``. A value
+    the catalog would refuse — a budget of zero, or one above its bound — is
+    read at the nearest bound, because a deployment that always ran must still
+    run; the catalog's bounds are the same for a project either way.
+    """
+    values = {}
+    for key, raw in (("retries.model", getattr(deps.engine, "retry_max_attempts", None)),
+                     ("retries.infrastructure", getattr(deps.engine, "infra_retry_max", None))):
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            continue
+        entry = settings.entry_for(key)
+        values[key] = max(entry.low, min(entry.high, raw))
+    return values
+
+
+def _resolve_settings(project, deps, correlation) -> settings.Resolved:
+    """This execution's settings, read from the project file at the claim.
+
+    The file is the statement, so it is read here and never
+    from the queue's cache, and it is read once: what a human saves while the
+    Task runs applies to the next execution, and the evidence of this one names
+    one set of values. The event carries the keys the project changed — never a
+    value, because a role's guidance is free text — and says when the file was
+    absent or refused, in which case the catalog's defaults are what ran.
+    """
+    slug = getattr(project, "slug", "") or ""
+    resolved, facts = projects.settings_for(slug, deployment=_deployment_settings(deps))
+    debuglog.emit(COMPONENT, "scheduler.settings", **correlation,
+                  overrides=sorted(resolved.overrides()), found=facts["found"],
+                  refused=facts["refused"])
+    return resolved
+
+
+def _detect_skills(conn, task_id, correlation) -> None:
+    """Ask the suggestion detector what this ended Task repeated.
+
+    The detector reads the queue's own facts and writes nothing except through
+    ``tomsquad_raise_suggestion``; promotion then offers
+    a pattern open in two or more projects once, globally. A failure of either
+    is one ``skills.detector_error`` event and nothing else — never a different
+    outcome, a different pull request or an exception into the builder.
+    """
+    try:
+        skill_detector.detect(conn, task_id)
+        skill_detector.promote(conn)
+    except Exception as error:
+        # A detector that raised leaves its own transaction unusable; discard
+        # it so the connection this carry holds stays well-formed.
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        debuglog.emit(skill_detector.COMPONENT, "skills.detector_error",
+                      **correlation, error=f"{type(error).__name__}: {error}")
+
+
+def _abandoned(correlation, reason: str) -> str:
+    """Record the loss and touch nothing else — no push, no pull request."""
+    debuglog.emit(COMPONENT, "scheduler.abandoned", **correlation, reason=reason)
+    return ABANDONED
+
+
+# --- the lost lease ------------------------------------------------------------
+
+
+def _check_lost_lease(deps, facts, boundary: str) -> None:
+    """Stop at ``boundary`` when this execution's renewal was refused.
+
+    The refusal is a fact about the Task Execution, not about one write: the
+    heartbeat thread set this execution's signal when ``queue.heartbeat``
+    answered False for its claimant and its claim epoch, so the Task belongs to
+    someone else now. Abandoning at the next boundary — the dispatch of a Worker,
+    the gate that would judge one, or the pause it waits at — is what stops an
+    obsolete execution before it spends another model request, pushes a branch or
+    writes a pull request.
+
+    A Scheduler whose ``Deps`` carry no registry — a test that does not care
+    about leases — checks nothing and behaves exactly as it did before.
+    """
+    signal = deps.lost_lease
+    if signal is None:
+        return
+    task_id = facts.task["id"]
+    epoch = facts.correlation["epoch"]
+    if not signal.lost(task_id, epoch):
+        return
+    debuglog.emit(COMPONENT, "scheduler.lease_lost", **facts.correlation,
+                  boundary=boundary)
+    raise _Abandoned(f"lost lease at the {boundary} boundary")
+
+
+# --- the Architecture Snapshot -------------------------------------------------
+#
+# A project that opted in through its project file keeps one
+# Structurizr DSL workspace, and the Scheduler records what its starting commit
+# held. The snapshot is taken here, at claim, from the Scheduler's own export of
+# that commit — the same kind of export the repository map is rendered from,
+# never a live tree and never a Sandbox — and it is evidence only: no claim, gate,
+# retry, state or draft status reads it, and every failure is an event rather
+# than an exception into `carry`. A project without the
+# section is byte for byte unchanged.
+
+
+def _architecture_config(conn, project_id) -> dict:
+    """The project's architecture opt-in, as its row in the queue holds it.
+
+    A project that has not opted in answers ``{"enabled": False, "path": None}``
+    — the default the migration carries — and no snapshot is taken.
+    """
+    row = conn.execute(
+        "SELECT architecture_enabled, architecture_path FROM projects WHERE id = %s",
+        (project_id,)).fetchone()
+    conn.commit()
+    if row is None:
+        return {"enabled": False, "path": None}
+    return {"enabled": bool(row[0]), "path": row[1]}
+
+
+def _record_snapshot(conn, *, project_id, task_id, epoch, commit_sha, tree, config,
+                     client=None) -> dict | None:
+    """Record one Architecture Snapshot from an exported starting commit.
+
+    The status is the tree's own, never a model's: ``absent`` when the workspace
+    is not in the export, ``refused`` when the pre-screen names the size or a
+    directive, ``invalid`` when the sealed service answers the parser's own
+    message, ``unavailable`` when it cannot be reached, and ``valid`` when the
+    normalised graph is recorded. The full DSL never travels inline — the pre-screen's
+    own events carry it to a blob.
+    """
+    if not config.get("enabled") or not config.get("path"):
+        return None
+    path = config["path"]
+    try:
+        text = (Path(tree) / path).read_text(encoding="utf-8")
+    except OSError:
+        return _insert_snapshot(
+            conn, project_id=project_id, task_id=task_id, epoch=epoch,
+            commit_sha=commit_sha, status="absent", dsl_sha256=None, graph=None,
+            errors=f"{path} is not in the starting commit", path=path)
+
+    dsl_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    graph = None
+    errors = None
+    try:
+        graph = architecture.parse(text, client or architecture.Client())
+        status = "valid"
+    except architecture.ArchitectureRefused as error:
+        status, errors = "refused", str(error)
+    except architecture.ArchitectureInvalid as error:
+        status, errors = "invalid", str(error)
+    except architecture.ArchitectureUnavailable as error:
+        status, errors = "unavailable", str(error)
+    return _insert_snapshot(
+        conn, project_id=project_id, task_id=task_id, epoch=epoch,
+        commit_sha=commit_sha, status=status, dsl_sha256=dsl_sha256,
+        graph=graph.to_json() if graph is not None else None, errors=errors,
+        path=path)
+
+
+def _insert_snapshot(conn, *, project_id, task_id, epoch, commit_sha, status,
+                     dsl_sha256, graph, errors, path=None) -> dict:
+    """The one insert-only row, and the ``architecture.snapshot`` event.
+
+    The record also carries the workspace ``path`` the project file named: the
+    table has no such column — the path is the project's, not the row's — and
+    the ``architecture-invalid`` Finding is on that path, so it travels with
+    the record the facts hold.
+    """
+    row = conn.execute(
+        "INSERT INTO architecture_snapshots (project_id, task_id, epoch, commit_sha,"
+        " dsl_sha256, status, graph, errors)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (project_id, task_id, epoch, commit_sha, dsl_sha256, status,
+         Jsonb(graph) if graph is not None else None, errors)).fetchone()
+    conn.commit()
+    record = {"id": row[0], "status": status, "commit_sha": commit_sha,
+              "dsl_sha256": dsl_sha256, "graph": graph, "errors": errors,
+              "path": path}
+    try:
+        debuglog.emit(
+            architecture.COMPONENT, "architecture.snapshot",
+            project=project_id, task=task_id, epoch=epoch, status=status,
+            commit=commit_sha, dsl_sha256=dsl_sha256,
+            elements=len(graph["elements"]) if graph else 0,
+            relationships=len(graph["relationships"]) if graph else 0)
+    except Exception:
+        pass  # instrumentation never raises into its caller
+    return record
+
+
+def _snapshot_error(conn, facts, error) -> None:
+    """One ``scheduler.snapshot_error`` event and no row.
+
+    A failed statement leaves this carry's transaction unusable; discard it so
+    the connection stays well-formed, exactly as the detector does. Nothing here
+    may raise into ``carry`` or change its outcome.
+    """
+    try:
+        conn.rollback()
+    except Exception:
+        pass
+    try:
+        debuglog.emit(COMPONENT, "scheduler.snapshot_error", **facts.correlation,
+                      error=f"{type(error).__name__}: {error}")
+    except Exception:
+        pass
+
+
+def _claim_snapshots(conn, facts, checkout) -> None:
+    """Both claim-time snapshots, from **one** export of the starting commit.
+
+    The Architecture Snapshot and the Code-Graph Snapshot are facts about
+    the same commit, so they are read from the same ``_tree(checkout, facts.base)``
+    export: one export per claim, never a second one, and never a live checkout.
+    Each records its own row and each failure is its own event, so one snapshot
+    failing leaves the other's row and this Task's outcome exactly as they were.
+    """
+    try:
+        with _tree(checkout, facts.base) as tree:
+            facts.snapshot = _snapshot(conn, facts, checkout, tree=tree)
+            facts.codegraph = _codegraph_snapshot(conn, facts, tree)
+    except Exception as error:
+        _snapshot_error(conn, facts, error)
+
+
+def _snapshot(conn, facts, checkout, tree=None) -> dict | None:
+    """Take the Architecture Snapshot of the Task's starting commit.
+
+    The config is read from the queue, the export is the Scheduler's own export
+    of ``facts.base`` — the one :func:`_claim_snapshots` already opened, handed in
+    as ``tree``, or one of its own when it is called alone — and nothing here may
+    raise into ``carry`` or change its outcome: any failure is one
+    ``scheduler.snapshot_error`` event and no row.
+    """
+    try:
+        opt_in = _architecture_config(conn, facts.project.id)
+        if not opt_in.get("enabled") or not opt_in.get("path"):
+            return None
+        if tree is not None:
+            return _record_snapshot(
+                conn, project_id=facts.project.id, task_id=facts.task["id"],
+                epoch=facts.correlation["epoch"], commit_sha=facts.base,
+                tree=tree, config=opt_in)
+        with _tree(checkout, facts.base) as exported:
+            return _record_snapshot(
+                conn, project_id=facts.project.id, task_id=facts.task["id"],
+                epoch=facts.correlation["epoch"], commit_sha=facts.base,
+                tree=exported, config=opt_in)
+    except Exception as error:
+        _snapshot_error(conn, facts, error)
+        return None
+
+
+def _codegraph_snapshot(conn, facts, tree) -> dict | None:
+    """Record this execution's Code-Graph Snapshot from the claim's own export.
+
+    One insert-only row per claim, from the export
+    :func:`_claim_snapshots` already holds, with the status its own facts decided
+    — a missing or unreadable export is ``unavailable`` before ``prescreen`` runs,
+    a refusal is ``refused`` with its reason, a readable tree with no element is
+    ``absent``, an extraction that raises is ``invalid``, and anything extracted
+    is ``valid``. The record kept on the facts is the row's id and never its
+    bytes. Nothing here may raise into ``carry``: a failure is one
+    ``scheduler.snapshot_error`` event and no row, exactly like the Architecture Snapshot's.
+    """
+    try:
+        snapshot_id = codegraph_store.record(
+            conn, project=facts.project.id, task=facts.task["id"],
+            epoch=facts.correlation["epoch"], commit=facts.base, tree=tree)
+    except Exception as error:
+        _snapshot_error(conn, facts, error)
+        return None
+    return {"id": snapshot_id}
+
+
+def _architecture_excerpt(facts, run) -> str | None:
+    """The Architecture Excerpt this Worker's briefing carries.
+
+    Only a **valid** snapshot of this Task execution supplies one: every other
+    status — ``invalid``, ``refused``, ``absent``, ``unavailable`` — and a Task
+    whose project has not opted in pass ``None``, so the Worker's briefing is
+    byte for byte the one it always was. The graph is read from the
+    record stored on the facts, never from the queue, the service or a
+    repository, and the Worker's own paths are what ``architecture.excerpt``
+    matches against.
+
+    ``getattr`` rather than ``facts.snapshot``: a caller that builds a smaller
+    stand-in (the ``_dispatch`` test) simply carries no snapshot, and gets no
+    excerpt. Nothing here can raise into the Scheduler, change a path, a gate,
+    a frozen set, the Sandbox or the Acceptance Command.
+    """
+    snapshot = getattr(facts, "snapshot", None)
+    if not isinstance(snapshot, dict) or snapshot.get("status") != "valid":
+        return None
+    if not snapshot.get("graph"):
+        return None
+    graph = architecture.Graph.from_json(snapshot["graph"])
+    return architecture.excerpt(graph, run.worker.get("paths") or ())
+
+
+def _code_neighbourhood(facts, run) -> str:
+    """The code-neighbourhood block this Worker's briefing carries.
+
+    Only a **valid** Code-Graph Snapshot of
+    this Task execution supplies one. The status is read with
+    ``codegraph_store.for_task`` — this execution's own row, by task and epoch,
+    never another's and never the bytes — and only a ``valid`` row's document is
+    then read, once, through ``codegraph_store.document``. ``absent``,
+    ``refused``, ``unavailable`` and ``invalid`` answer ``""``, and so does an
+    execution whose claim recorded no snapshot at all, which does not ask the
+    queue: the briefing is then byte for byte the one it always was.
+
+    A ``valid`` row whose document is missing or does not match its own hash is
+    **not** "absent": it is one ``scheduler.snapshot_error`` health event, and
+    still no block. Nothing here may raise into the Scheduler or change a path,
+    a gate, a frozen set, the Sandbox or the Acceptance Command — the block is
+    text ``codegraph.excerpt`` rendered, capped and scanned, and nothing else.
+    Both store reads commit this execution's connection, as ``_frozen`` does.
+
+    ``getattr`` rather than ``facts.codegraph``: a caller that builds a smaller
+    stand-in simply carries no snapshot, and gets no block.
+    """
+    record = getattr(facts, "codegraph", None)
+    if not isinstance(record, dict) or record.get("id") is None:
+        return ""
+    conn = facts.connection
+    try:
+        document = _codegraph_document(facts)
+        if document is None:
+            return ""
+        return codegraph.excerpt(
+            document, run.worker.get("paths") or (),
+            correlation={**facts.correlation, "attempt": run.attempt_id})
+    except Exception as error:
+        _snapshot_error(conn, facts, error)
+        return ""
+
+
+def _codegraph_document(facts) -> dict | None:
+    """This execution's **valid** Code-Graph Snapshot document, or None.
+
+    The one read of the stored document in the Scheduler, shared by the
+    briefing's block and the ``codegraph-dependents`` Finding:
+    the status comes from ``codegraph_store.for_task`` — this execution's own
+    row, by task and epoch — and only a ``valid`` row's bytes are then read
+    through ``codegraph_store.document``. Every other status, and no row, is
+    None. A ``valid`` row that holds no document raises ``LookupError`` and a
+    tampered one raises the store's own error: the caller owns the health
+    event, because what an unreadable record costs differs by caller and is
+    never a verdict.
+    """
+    conn = facts.connection
+    row = codegraph_store.for_task(conn, facts.task["id"],
+                                   facts.correlation["epoch"])
+    if row is None or row.get("status") != "valid":
+        return None
+    document = codegraph_store.document(conn, row["id"])
+    if document is None:
+        raise LookupError(
+            f"code-graph snapshot {row['id']} is valid and holds no document")
+    return document
+
+
+def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> None:
+    """Run one Worker position as a loop of attempts.
+
+    ``start`` is read once, and every attempt begins with ``reset_to(start)``:
+    a failed attempt's commit is discarded and never pushed, so nothing it
+    changed escapes the gate that refused it. A model failure spends
+    ``retry_max_attempts``; an infrastructure failure spends
+    ``infra_retry_max`` and never the model budget. Exhausting either ends the
+    Task in its one draft pull request.
+
+    The human's control row is read *before every attempt*. A
+    paused or stopped project starts no Worker — and the pause is observed here,
+    at the boundary, so a Worker already running is never interrupted: it
+    finishes, its gate judges what it produced, and only the next attempt waits.
+
+    The execution's own lost-lease signal is read at the same boundary: an
+    execution whose renewals are being refused starts no further attempt.
+
+    The attempt itself runs through ``agentctl/attempt.py``, which reads
+    the same signal at its own dispatch and gate boundaries. What stays here is
+    everything that is the Scheduler's and not an attempt's: the budgets, the
+    retry, the Failure Report the next attempt reads, the push of a passing
+    Stage, and the Task's fate.
+    """
+    task = facts.task
+    task_id = task["id"]
+    epoch = claim.epoch
+    claimant = task["claimed_by"]
+    stage_type = stage["type"]
+
+    start = checkout.head()
+    # The Agent Profile with this project's own bounds for it on top.
+    # The row an attempt writes pins this resolved profile, so
+    # the evidence names the bounds the Worker actually ran under.
+    profile = _settings_of(facts).profile(select_by_name(worker["profile"]))
+    # The Worker skills this attempt carries are the versions the claim
+    # pinned — resolved once, against the queue, when the Task was taken — and
+    # never today's active set. The pins are read from the Task's own build
+    # state, once for this position and before the first attempt, so every
+    # retry of the position loads the same record. They are text in the briefing
+    # and they change nothing else: not a path, a tool, a gate, the Sandbox or
+    # the Acceptance.
+    skill_set = _load_skills(conn, queue.claim_skill_pins(conn, task_id),
+                             project.id, stage_type, facts.correlation)
+    budgets = {"model": _settings_of(facts).get("retries.model"),
+               "infra": _settings_of(facts).get("retries.infrastructure")}
+    ceiling = _settings_of(facts).get("limits.task_tokens")
+    spent = {"model": 0, "infra": 0}
+    attempt_no = 0
+    previous = None      # the Failure Report the next model retry reads
+
+    while True:
+        # The human's control row is read *before every attempt*.
+        # The pause is observed here, at the boundary between two Workers, so a
+        # Worker already running is never interrupted: it finishes, its gate
+        # judges what it produced, and only the next attempt waits.
+        _wait_for_running(conn, project, deps, facts, stage, worker)
+        attempt_no += 1
+        started = deps.clock()
+        checkout.reset_to(start)
+        # The model id this attempt records is the one the profile's
+        # Endpoint Settings resolve to when the attempt *starts*,
+        # never the deployment's. The loop resolves again before every request,
+        # so the attempt itself may still be served by more than one model.
+        endpoint = _endpoint_now(deps, profile, _settings_of(facts))
+        attempt_id = queue.start_attempt(
+            conn, task_id=task_id, epoch=epoch, stage_id=stage["id"],
+            worker_id=worker["id"], attempt_no=attempt_no, base_sha=start,
+            model_id=endpoint.model if endpoint is not None else deps.model_id,
+            # The instructions this attempt runs under, pinned on the
+            # row it writes and named in the briefing it renders.
+            profile=profile)
+        if deps.in_flight is not None:
+            # The heartbeat's in_flight entry names where this Worker is,
+            # written at the moment the attempt starts.
+            deps.in_flight(project=project, task=task_id, stage=stage_type,
+                           worker=worker["ordinal"], attempt=attempt_no)
+
+        run = _Run(stage=stage, worker=worker, profile=profile,
+                   attempt_id=attempt_id, start=start, attempt_no=attempt_no,
+                   previous=previous, counts=dict(spent), skills=skill_set)
+        correlation = {**facts.correlation, "attempt": attempt_id}
+        failure = ""
+
+        try:
+            # One attempt, through the one seam. The request states what
+            # this position runs with, the hooks lend it the Scheduler's own
+            # Checkout, its model client and its watchdog, and the gate policy
+            # below is the one that judges what came back.
+            # The lost-lease signal rides in the request: the seam reads it
+            # at the dispatch boundary and again before any gate judges.
+            request = _attempt_request(run, facts, checkout, project, deps,
+                                       endpoint, stage, worker)
+            result = attempt.run_attempt(
+                request, hooks=_attempt_hooks(run, facts, checkout, deps))
+            run.duration = f"{deps.clock() - started:.1f}s"
+            run.turns = result.turns
+            run.tokens_in = result.tokens_in
+            run.tokens_out = result.tokens_out
+            run.usage = result.usage
+            run.changes = list(result.changed_paths)
+            # The Acceptance Command's exit code and test counts are the gate
+            # policy's own — it is the code that ran it — and the seam reports
+            # the same facts on the result for a caller that has no policy.
+            run.head_sha = checkout.head()
+            if result.verdict != attempt.PASS:
+                # A refused gate or a Worker that stopped before it finished:
+                # both spend the model budget, and the gate policy has already
+                # recorded its own gate and detail for a refusal.
+                failure = "model"
+                if result.stop_reason != attempt.DONE:
+                    run.gate, run.detail = result.verdict, result.stop_reason
+            else:
+                if stage_type in ("test", "implementation"):
+                    # The commit about to be pushed, on the queue's record as it
+                    # stands now.
+                    _frozen_now(checkout, facts, run)
+                if stage_type == "implementation":
+                    # The advisory Findings of the attempt this gate
+                    # accepted. It runs after the gate and it can change nothing
+                    # the gate decided.
+                    _scan_findings(checkout, facts, run)
+        except PushRejected:
+            # This builder lost the Task; it is not a retryable failure.
+            raise
+        except (gates.StageFailure, UnsafeOutput, ModelError) as error:
+            failure = "model"
+            _classify(run, error)
+            run.head_sha = checkout.head()
+        except (InfraError, EndpointRefused, SandboxError, CheckoutError) as error:
+            failure = "infra"
+            run.infra = True
+            if isinstance(error, EndpointRefused):
+                # A refused endpoint is configuration, never a model
+                # failure. It spends the infrastructure budget, and
+                # the attempt records the gate `config` with a reason naming the
+                # profile and the refusal — a key variable's *name*, never a
+                # value. Exhausting the budget ends the Task like any other
+                # infrastructure exhaustion.
+                run.gate = "config"
+                run.detail = _config_reason(error, run.profile["name"])
+                debuglog.emit(COMPONENT, "scheduler.endpoint_refused",
+                              **correlation, profile=run.profile["name"],
+                              reason=error.reason)
+            else:
+                run.gate = "infra"
+                run.detail = f"{type(error).__name__}: {error}"
+            run.head_sha = checkout.head()
+
+        facts.tokens = getattr(facts, "tokens", 0) + run.tokens_in + run.tokens_out
+        # The message gate. What the Worker left is recorded whatever
+        # the attempt's fate; a note is passed on only from an attempt that
+        # passed, and only when the scan found nothing in it.
+        _record_messages(conn, facts, run, passed=not failure)
+        if not failure:
+            # The attempt passed its gates; keep it and move to the next position.
+            run.head_sha = checkout.head()
+            _finish(conn, run, head=run.head_sha)
+            facts.runs.append(run)
+            if _is_reviewer(run):
+                # A review is one attempt whose whole product is its note.
+                # It pushes nothing (the report Stage commits nothing anyway),
+                # and the Reporter that follows is the Stage's other Worker.
+                _review_event(run, correlation)
+            elif stage_type in ("test", "implementation", DOCS_KIND):
+                # A Stage whose commit is part of the Task's product reaches the
+                # branch as soon as its gate passes; the report Stage commits
+                # nothing, and a docs Stage's unit is the whole product.
+                if not queue.heartbeat(conn, task_id, claimant, epoch,
+                                       deps.engine.lease_seconds):
+                    raise _Abandoned("heartbeat")
+                try:
+                    checkout.push()
+                except PushRejected as rejected:
+                    # The remote refused the compare-and-set: this builder does
+                    # not own the Task's branch. A push refusal is never a
+                    # retryable failure — it abandons.
+                    raise _Abandoned(f"push: {rejected}") from None
+            debuglog.emit(COMPONENT, "scheduler.position", **correlation,
+                          position=run.position, stage=stage_type,
+                          worker=worker["ordinal"], outcome="pass")
+            return
+
+        # A refused attempt: its changes are evidence, and its commit is
+        # discarded by the next attempt's reset_to(start) — never pushed.
+        run.head_sha = checkout.head()
+        if _is_reviewer(run):
+            # The reviewer's failure is its own and nothing more.
+            # It is recorded as this attempt's outcome — a model or an
+            # infrastructure failure, with no retry and no budget spent — and the
+            # position ends there, so the Reporter after it runs exactly as it
+            # would have and the Task's verdict, state, retry budget and draft
+            # status are untouched. A reviewer that failed leaves the empty note
+            # it had — its words are a review of work that never passed, and the
+            # section reads `(none)`.
+            run.review_note = ""
+            _record_failure(conn, checkout, run, correlation,
+                            outcome="fail" if failure == "model" else "infra_error")
+            debuglog.emit(COMPONENT, "reviewer.failed", **correlation,
+                          position=run.position, budget_kind=failure,
+                          reason=f"{run.gate}: {run.detail}")
+            _review_event(run, correlation)
+            return
+        spent[failure] += 1
+        exhausted = spent[failure] >= budgets[failure]
+        if exhausted:
+            run.budget = failure
+            run.counts = dict(spent)
+        elif ceiling is not None and facts.tokens >= ceiling:
+            # The project's token ceiling (`limits.task_tokens`). A
+            # refused attempt is not retried once the execution has spent it —
+            # the Task ends in its one draft pull request like any other
+            # exhausted budget, and the report names the ceiling and the spend.
+            exhausted = True
+            run.budget = "tokens"
+            run.counts = {**spent, "tokens": facts.tokens, "ceiling": ceiling}
+
+        # The row is written once the position's fate is known, so a refused
+        # attempt's own evidence says which budget ran out.
+        _record_failure(conn, checkout, run, correlation,
+                        outcome="fail" if failure == "model" else "infra_error")
+        debuglog.emit(COMPONENT,
+                      "attempt.exhausted" if exhausted else "attempt.retrying",
+                      **correlation, position=run.position, budget_kind=failure,
+                      attempt_no=attempt_no,
+                      attempts=spent[failure] if exhausted else budgets[failure],
+                      reason=f"{run.gate}: {run.detail}")
+        if exhausted:
+            raise _Refused(run) from None
+
+        # Only a model failure's report is context for the next attempt; an
+        # infrastructure failure judged no work. The text is the one
+        # `_record_failure` just scanned and stored, so what re-enters a
+        # prompt is what the queue holds — never the raw model text.
+        previous = run.failure_text if failure == "model" else None
+
+
+def _endpoint_now(deps, profile, resolved=None):
+    """The endpoint this profile's next request uses, or None.
+
+    ``None`` means this Scheduler was built without a resolver — a test that
+    does not care about Endpoint Settings — in which case the deployment's own
+    client and model id serve exactly as they always did.
+    """
+    if deps.endpoints is None:
+        return None
+    return _role_model(deps.endpoints.resolve(profile["name"]), profile, resolved)
+
+
+def _role_model(endpoint, profile, resolved):
+    """The endpoint with this project's model for the role, when it names one.
+
+    ``roles.<profile>.model`` changes **which model** the profile's endpoint is
+    asked for and nothing else: the provider, the address, the key variable and
+    the declared locality are the Endpoint Settings' own, so the remote-source consent is
+    judged on the same host as before and a project cannot reach a provider the
+    human did not configure.
+    """
+    if endpoint is None or resolved is None:
+        return endpoint
+    model = resolved.role(profile.get("name", "")).get("model")
+    return dataclasses.replace(endpoint, model=model) if model else endpoint
+
+
+def _locality_refusal(endpoint, project, profile) -> str | None:
+    """Why this endpoint may not carry this project's source, or ``None``.
+
+    A project file may carry ``allow_remote_source: true`` and
+    absent means no. The refusal names the project, the profile and the
+    endpoint's host, and it is raised as an :class:`EndpointRefused` — so this
+    is a *configuration* failure with the gate ``config``, it spends the
+    infrastructure budget and never the model budget, and no request is built
+    or sent. A declared-local endpoint is never refused; an **undeclared**
+    locality is a refusal too, never an assumption of ``local``.
+    The host is read through
+    :func:`agentctl.endpoints.endpoint_host`, so userinfo and port stay out.
+    """
+    locality = getattr(endpoint, "locality", None)
+    if locality == endpoints.LOCALITY_LOCAL:
+        return None
+    slug = getattr(project, "slug", "") or ""
+    host = endpoints.endpoint_host(endpoint) or "its endpoint"
+    if locality is None:
+        return (f"the endpoint's locality is undeclared: profile {profile},"
+                f" project {slug}, host {host} — an undeclared locality is a"
+                f" configuration refusal, never assumed local")
+    if projects.allows_remote_source(slug):
+        return None
+    return (f"project {slug} has not allowed a remote source: profile"
+            f" {profile} would send Target Project source to {host}, and the"
+            f" project file carries no allow_remote_source: true")
+
+
+def _endpoint_for(deps, profile, project=None, resolved=None):
+    """``run_worker``'s ``endpoint_for``: re-resolved before every request.
+
+    A profile's Endpoint Settings are re-resolved before every model request,
+    and the remote-source consent is checked on the same snapshot: a save that points a
+    profile at a remote endpoint mid-attempt is refused at the next request
+    rather than slipping past a check made only when the attempt began. The
+    loop calls this once per turn, before it builds a request, so a refusal
+    means nothing is sent.
+    """
+    if deps.endpoints is None:
+        return None
+    name = profile["name"]
+
+    def resolve():
+        endpoint = _role_model(deps.endpoints.resolve(name), profile, resolved)
+        if endpoint is not None:
+            reason = _locality_refusal(endpoint, project, name)
+            if reason is not None:
+                raise EndpointRefused("locality", reason)
+        return endpoint
+
+    return resolve
+
+
+def _wait_for_running(conn, project, deps, facts, stage, worker) -> None:
+    """Wait at the Worker boundary while the human has this project paused.
+
+    The row is read fresh through ``deps.paused`` — the panel's callable, which
+    is ``control.desired() != "running"`` — so the wait ends the moment
+    the human starts the project again. Nothing here touches the Worker, the
+    Sandbox or the Task's lease: the carry's own heartbeat keeps the claim alive
+    for as long as the Scheduler legitimately holds it.
+
+    The execution's lost-lease signal is read here too, before the wait and
+    on every poll of it. A human pause is not a termination — a Worker already
+    running finishes, and a paused execution waits — but an execution
+    whose lease renewals are being refused must not hold its slot at this
+    boundary until the human happens to resume the project.
+    """
+    _check_lost_lease(deps, facts, "pause")
+    paused = deps.paused(project.id)
+    if not paused:
+        return
+    debuglog.emit(COMPONENT, "builder.paused_at_boundary", **facts.correlation,
+                  position=f"{stage['ordinal']}.{worker['ordinal']}",
+                  stage=stage["type"], worker=worker["ordinal"])
+    while paused:
+        time.sleep(control.POLL_SECONDS)
+        _check_lost_lease(deps, facts, "pause")
+        paused = deps.paused(project.id)
+
+
+def _classify(run: _Run, error: Exception) -> None:
+    """Record a model failure's gate and detail on the attempt."""
+    if isinstance(error, gates.StageFailure):
+        run.gate = error.facts.get("gate", "gate")
+        run.detail = error.facts.get("detail", str(error))
+        # Keep the gate's own facts. Later gates have only a name and a
+        # detail; the size gate also carries the limit, the count and the ten
+        # paths it recorded, and the Failure Report names them as it saw them.
+        run.gate_facts = dict(error.facts)
+    elif isinstance(error, UnsafeOutput):
+        run.gate, run.detail = "unsafe", str(error)
+    else:
+        run.gate, run.detail = "model", str(error)
+
+
+def _config_reason(error: EndpointRefused, profile: str) -> str:
+    """The attempt's reason for a refused endpoint: the profile and the refusal.
+
+    The endpoint's own words where it said any, else the reason word — never a
+    key value, which :class:`EndpointRefused` never carries. With
+    ``run.gate`` at ``config`` this is what the attempt row and the Failure
+    Report read, for example ``config: key DEEPSEEK_API_KEY is unset or empty
+    for profile implementer``.
+    """
+    return f"{error.detail or error.reason} for profile {profile}"
+
+
+def _load_skills(conn, pins, project_id, stage_type, correlation) -> tuple:
+    """The Worker skills one attempt carries, read from the claim's pins.
+
+    ``pins`` is the claimed Task's ``skill_pins`` — the list the claim statement
+    wrote, ``[{name, version, sha256}]`` — and ``queue.parse_skill_pins`` turns it
+    into ``(name, version, sha256)`` triples. The queue is still the only source,
+    but no longer the *current* one: each pin is read from
+    ``skill_versions`` at exactly the version it names, never at the name's
+    ``current_version``, so a version superseded or retired between the claim and
+    the attempt still runs as it was pinned, and a retry runs the instructions
+    the attempt before it ran.
+
+    A pin's version the queue does not hold is a :class:`ValueError` naming the
+    skill and the version, raised here — before any model request and before the
+    attempt's run record — because a Task whose pinned instructions cannot be
+    loaded must not run with different ones. It is the same refusal a replay
+    gets. The other two answers are unchanged: a version whose bytes
+    are not the bytes the pin's sha256 covers is left out and reported, because
+    a version whose bytes moved is a version no human approved;
+    and a version's skill that declares no Stage type of this one is not this
+    Worker's to receive. The briefing's cap is still the briefing's own bound:
+    injection stops at it in name order, reports every skill it leaves out
+    (``skills.cap_exceeded``), and never truncates a skill's text to fit.
+
+    The returned triples are ``(name, version, body)`` — the shape
+    ``worker_briefing`` renders and ``attempts.skills`` records. With no pins the
+    answer is empty: a Task's pin is the whole set it may carry.
+    """
+    carried: list = []
+    total = 0
+    for name, version, sha256 in queue.parse_skill_pins(pins):
+        row = conn.execute(
+            "SELECT s.stages, v.body FROM skills s"
+            " JOIN skill_versions v ON v.skill_id = s.id"
+            " WHERE s.audience = 'worker' AND s.name = %s AND v.version = %s"
+            " AND (s.project_id IS NULL OR s.project_id = %s)"
+            " ORDER BY s.project_id NULLS LAST",
+            (name, version, project_id)).fetchone()
+        if row is None:
+            raise ValueError(
+                f"the Task pins version {version} of the skill {name!r}, which"
+                f" the queue does not hold")
+        stages, body = row
+        if stage_type not in (stages or ()):
+            continue
+        if skills.sha256(body) != sha256:
+            debuglog.emit("skills", "skills.hash_mismatch", **correlation,
+                          skill=name, version=version)
+            continue
+        size = len((body or "").encode("utf-8"))
+        if total + size > skills.WORKER_SKILL_CAP_BYTES:
+            debuglog.emit("skills", "skills.cap_exceeded", **correlation,
+                          skill=name, version=version, total=total,
+                          cap=skills.WORKER_SKILL_CAP_BYTES)
+            continue
+        total += size
+        carried.append((name, version, body))
+
+    if carried:
+        debuglog.emit("skills", "skills.injected", **correlation,
+                      skills=[{"skill": name, "version": version}
+                              for name, version, _body in carried])
+    return tuple(carried)
+
+
+def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
+                     endpoint, stage, worker) -> attempt.AttemptRequest:
+    """The one request this position's attempt is stated with.
+
+    Everything the seam needs that is *data* is gathered here, once, before the
+    Worker runs: the frozen set read fresh from the queue, the
+    project's protected paths, the Skills this project and Stage type receive,
+    and the map of the commit the Worker starts from — rendered from
+    the Scheduler's own export of it, never from the live working tree and never
+    from a Sandbox, with the Worker's own paths first, and before
+    ``.tomsquad/facts.md`` is written into the tree the Worker is given, so the
+    exchange directory is never in it.
+    """
+    stage_type = stage["type"]
+    with _tree(checkout, run.start) as tree:
+        # The code neighbourhood of this Worker's own paths follows the
+        # map, from this execution's own valid snapshot and from nothing else;
+        # every other status adds not one byte.
+        map_text = repomap.render(tree, own_paths=worker.get("paths") or (),
+                                  neighbourhood=_code_neighbourhood(facts, run))
+    if stage_type == DOCS_KIND:
+        # The one unit this Worker owns, and the globs its front matter
+        # will carry. Both are read once, before the Worker runs, so the
+        # briefing, the gate and the stamp all speak of the same unit.
+        run.unit = _docs_unit(worker)
+        run.covers = _docs_covers(facts.connection, checkout, facts.task["id"],
+                                  run.unit, run.start)
+    return attempt.AttemptRequest(
+        start_sha=run.start,
+        profile=run.profile,
+        endpoint=endpoint,
+        worker=worker,
+        stage_type=stage_type,
+        briefing_inputs={
+            "task": facts.task, "plan": facts.plan, "stage": stage,
+            "worker": worker,
+            "failure": run.previous,   # a model retry reads the previous report
+            # This execution's own snapshot, when it is valid, as the
+            # excerpt the briefing carries after the repository map.
+            # Any other status passes None, so the briefing is byte for byte the
+            # one it always was.
+            "architecture": _architecture_excerpt(facts, run),
+            # This project's guidance for this role, when its settings
+            # carry any (`roles.<profile>.instructions`). Text below the binding
+            # rules and nothing else: it changes no path, tool, gate or Sandbox.
+            "guidance": _settings_of(facts).role(
+                run.profile.get("name", "")).get("instructions"),
+            # What was said to this Worker — the human's notes on the
+            # Task and the notes the message gate passed on from the Workers
+            # before it — and whether it may leave a note of its own.
+            "messages": _briefing_messages(facts, stage_type),
+            # The project's own gates for this Stage, stated as the
+            # Acceptance Command is, so a Worker can meet one before it refuses.
+            "checks": _settings_of(facts).checks(stage_type)},
+        skills=tuple(run.skills or ()),
+        frozen=tuple(sorted(_frozen(facts))),
+        protected=tuple(facts.protected),
+        repomap=map_text,
+        # The execution's own lost-lease signal, read by the seam at the
+        # dispatch and gate boundaries it owns. The pause boundary stays here.
+        cancellation=partial(_check_lost_lease, deps, facts),
+        deadline_s=run.profile["timeout"],
+        gate_policy=partial(_gate_policy, facts, run),
+        image=image_for({"slug": project.slug,
+                         "worker_image": project.worker_image}),
+        labels=_labels(facts, "worker"),
+        # The project's own Sandbox limits (`sandbox.*`). They size the
+        # container and never unseal it: `create_argv` writes the same flags.
+        limits=_limits(facts),
+        correlation={**facts.correlation, "attempt": run.attempt_id})
+
+
+def _attempt_hooks(run: _Run, facts: _Facts, checkout, deps) -> attempt.AttemptHooks:
+    """The Scheduler's own side of the seam for one attempt.
+
+    ``checkout`` is the Scheduler's, never a Worker's, and no Worker ever sees it.
+    ``client`` is the one model client, handed the endpoint
+    re-resolved before every request; ``watchdog`` is the deadline watchdog, armed for exactly
+    the Sandbox's life. ``prepare`` writes the report Stage's own facts into the
+    tree the Worker is given and ``output`` reads the Worker's note back out of
+    what it left; ``brief`` is the docs briefing — the one Worker that is not
+    briefed by ``worker_briefing``.
+    """
+    stage_type = run.stage["type"]
+    prepare = None
+    if stage_type == "report":
+        prepare = partial(_write_facts, facts=facts, checkout=checkout,
+                          diff_text=_is_reviewer(run))
+    brief = None
+    if stage_type == DOCS_KIND:
+        brief = partial(_docs_renderer, run, facts)
+    return attempt.AttemptHooks(
+        checkout=checkout, client=deps.model,
+        endpoint_for=_endpoint_for(
+            deps, run.profile, getattr(facts, "project", None), _settings_of(facts)),
+        prepare=prepare,
+        brief=brief, output=partial(_read_output, run), watchdog=deps.watchdog)
+
+
+def _docs_renderer(run: _Run, facts: _Facts, request) -> str:
+    """The briefing for one docs Worker, from the request's own inputs.
+
+    A docs Task has no test Stage and no Acceptance Command, so it is not the
+    code Task briefing: the unit the Worker must describe and the
+    globs that unit covers stand where the Acceptance Command and the frozen set
+    stand there.
+    """
+    return _docs_briefing(
+        facts.task, facts.plan, run.stage, run.worker, run.unit, run.covers,
+        forbidden=_docs_forbidden(facts, run.worker),
+        failure=request.briefing_inputs.get("failure"), skills=request.skills)
+
+
+def _read_output(run: _Run, tree) -> None:
+    """The Worker's note — the one piece of free text a model contributes.
+
+    The reviewer's note is kept apart from the Reporter's, which is the
+    one the Success Report's own section carries. Both are
+    read through ``_read_note``, so both lose their invisible characters, and
+    the reviewer's flags are kept on the run beside its note — where
+    ``_review_note`` renders them, and only as a report.
+    """
+    note, flags = _read_note(tree)
+    if _is_reviewer(run):
+        run.review_note = note
+        run.review_flags = tuple(flags)
+    else:
+        run.note = note
+    # The two files of the message gate, read the same way.
+    run.message, message_flags = _read_exchange(tree, MESSAGE_FILE)
+    run.attention, attention_flags = _read_exchange(tree, ATTENTION_FILE)
+    run.message_flags, run.attention_flags = tuple(message_flags), tuple(attention_flags)
+
+
+def _gate_policy(facts: _Facts, run: _Run, view) -> attempt.AttemptGate:
+    """carry's gate policy for one attempt.
+
+    The gates are the ones this file has always applied, in the order it has
+    always applied them; what this adds is the shape the seam reads — the gate's
+    own word, its reason and the Acceptance Command's result — and the
+    classification the Failure Report and the attempt row read. That
+    classification belongs to the caller, because what a refusal costs — a
+    retry, a budget, a state and a draft — is the caller's decision and never
+    the seam's.
+    """
+    run.changes = list(view.changed_paths)
+    try:
+        return _judge(facts.connection, view, facts, run)
+    except gates.StageFailure as failure:
+        _classify(run, failure)
+        raise
+
+
+def _size_limit(conn, project_id) -> int | None:
+    """The project's own file cap, as its row in the queue holds it.
+
+    A project that names no ``max_changed_files`` — and every project that
+    existed before the limit — answers ``None``, which is no limit: its attempts are
+    gated exactly as they were. The value is the project file's, copied into the
+    ``projects`` cache by ``sync_projects``, never a rule this engine
+    invents.
+    """
+    row = conn.execute(
+        "SELECT max_changed_files FROM projects WHERE id = %s",
+        (project_id,)).fetchone()
+    conn.commit()
+    if row is None or row[0] is None:
+        return None
+    return int(row[0])
+
+
+def _size_detail(changes, limit) -> str:
+    """The size gate's passing detail — what it measured, and under what cap."""
+    if limit is None:
+        return "no limit"
+    return f"{len(list(changes))} of at most {limit} files"
+
+
+def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """Apply this Stage's gates to the Scheduler's own change list.
+
+    The change list is the Scheduler's own — computed in its own checkout against
+    the commit the Worker started from — and the tree judged is that checkout,
+    never anything a model says about its own work. Every branch answers with the
+    gate's own result, which is what the seam folds into the attempt's facts.
+    """
+    checkout = view.checkout
+    stage_type = view.stage_type
+    task_id = facts.task["id"]
+    epoch = facts.correlation["epoch"]
+    changes = run.changes
+    labels = _labels(facts, "gate")
+    image = view.image
+    # The project's own limits and timeout, as keyword arguments: empty when the
+    # project changed neither, so the gates are then called exactly as before.
+    limits = {} if _limits(facts) is None else {"limits": _limits(facts)}
+    timeout = _settings_of(facts).get("limits.acceptance_timeout")
+
+    if stage_type == DOCS_KIND:
+        # A docs Task has no red or green verdict — its one gate is the
+        # path gate, and the front matter is the Scheduler's own.
+        _judge_docs(conn, checkout, facts, run)
+        return attempt.AttemptGate()
+
+    if stage_type == "test":
+        _check(facts, run, "paths",
+               lambda: gates.check_paths(changes, run.worker["paths"],
+                                         protected=facts.docs_protected))
+        _check_units(facts, checkout, run)
+        run.head_sha = checkout.commit(f"Task {task_id}: {_label(run)} tests")
+        frozen = _frozen(facts)   # the record as the test gate finds it
+        with _tree(checkout, run.head_sha) as tree:
+            # A test Worker may add test files, which freeze when this gate
+            # passes; a file already frozen is frozen for it too.
+            _check(facts, run, "frozen",
+                   lambda: gates.check_frozen(tree, frozen),
+                   detail=_frozen_detail(frozen))
+            parsed = [path for status, path in changes
+                      if status in ("A", "M") and path.endswith(_PARSED_SUFFIXES)]
+            if _settings_of(facts).get("gates.parse"):
+                _check(facts, run, "parse",
+                       lambda: gates.check_parse(tree, parsed, image=image,
+                                                 labels=labels, **limits),
+                       detail=", ".join(parsed))
+            else:
+                _gate_skipped(facts, run, "parse", "gates.parse")
+            acceptance = gates.run_acceptance(tree, facts.plan["acceptance"],
+                                              image=image, labels=labels,
+                                              timeout=timeout, **limits)
+            run.exit_code, run.tests, run.output = _summarise(acceptance)
+            _check(facts, run, "red", lambda: gates.verdict_red(acceptance),
+                   detail=_tests_detail(run.tests))
+            # The project's own gates for this Stage, after the engine's
+            # verdict and on the same commit. They are added, never substituted.
+            _project_checks(facts, run, tree, image, labels, limits)
+        queue.freeze(conn, task_id, epoch, run.attempt_id,
+                     {path: checkout.file_hash(path) for status, path in changes
+                      if status in ("A", "M")})
+        return attempt.AttemptGate(exit_code=run.exit_code,
+                                   junit=acceptance.junit)
+
+    if stage_type == "implementation":
+        _check(facts, run, "paths",
+               lambda: gates.check_paths(changes, run.worker["paths"],
+                                         protected=facts.protected))
+        # The project's own file cap, on this attempt's diff against the
+        # commit it started from — the same list the other gates read, and before
+        # the pull request exists. The test Stage is deliberately not capped: a
+        # regression test it writes must not eat the budget, and its
+        # paths are already its own gate's business.
+        limit = _size_limit(facts.connection, facts.project.id)
+        _check(facts, run, "size",
+               lambda: gates.check_size(changes, limit),
+               detail=_size_detail(changes, limit))
+        _check_units(facts, checkout, run)
+        run.head_sha = checkout.commit(f"Task {task_id}: {_label(run)}")
+        frozen = _frozen(facts)
+        summary = None
+        with _tree(checkout, run.head_sha) as tree:
+            _check(facts, run, "frozen",
+                   lambda: gates.check_frozen(tree, frozen),
+                   detail=_frozen_detail(frozen))
+            if run.worker is run.stage["workers"][-1]:
+                acceptance = gates.run_acceptance(tree, facts.plan["acceptance"],
+                                                  image=image, labels=labels,
+                                                  timeout=timeout, **limits)
+                run.exit_code, run.tests, run.output = _summarise(acceptance)
+                summary = acceptance.junit
+                _check(facts, run, "green",
+                       lambda: gates.verdict_green(
+                           acceptance, queue.red_tests(conn, task_id, epoch),
+                           red_skipped=queue.red_skipped(conn, task_id, epoch),
+                           max_new_skips=_settings_of(facts).get(
+                               "gates.green.max_new_skips")),
+                       detail=_tests_detail(run.tests))
+                # The project's own gates, once the Stage is green.
+                _project_checks(facts, run, tree, image, labels, limits)
+        return attempt.AttemptGate(exit_code=run.exit_code, junit=summary)
+
+    if _is_reviewer(run):
+        # The reviewer commits nothing and adds nothing. `check_report`
+        # lets a report Worker *add* files, because the Reporter's job is a note
+        # and not a change; the reviewer's whole rule is stricter, so an addition
+        # is a change too and the diff must be empty.
+        _check(facts, run, "report", lambda: _review_changes(changes))
+    else:
+        _check(facts, run, "report", lambda: gates.check_report(changes))
+    # No Worker of a code Task writes a documentation unit, the report
+    # Stage's Worker included.
+    _check_units(facts, checkout, run)
+    # The report gate's own frozen check, on the commit the Reporter is given.
+    _frozen_now(checkout, facts, run)
+    # Nothing the Reporter leaves is committed: the note is its whole output.
+    checkout.reset_to(run.start)
+    return attempt.AttemptGate()
+
+
+# --- the message gate -----------------------------------------------------------
+#
+# A Worker has no tool that sends anything. It may leave a
+# file in the exchange directory, and everything after that is the Scheduler's:
+# read as hostile data, cut to a cap, scanned, recorded as an Agent Message and
+# — for a note, from an attempt that passed, when the scan flagged nothing —
+# quoted in the briefings of the Workers after it. A message is text and nothing
+# else: no gate, verdict, budget, retry or state reads one.
+
+#: The two files, in the exchange directory `.tomsquad/` — which is never
+#: imported into the checkout, so neither can reach a commit or a gate.
+MESSAGE_FILE = "message.md"
+ATTENTION_FILE = "attention.md"
+#: The cap, in characters, of a message a Worker leaves.
+MESSAGE_LIMIT = 2000
+#: How many of the human's notes on a Task a briefing carries, newest last.
+HUMAN_NOTES = 3
+
+
+def _read_exchange(tree, name: str) -> tuple[str, list]:
+    """``(text, flags)`` of one exchange file, cut to its cap and scanned.
+
+    The same reading ``_read_note`` gives the Worker's note: the scan removes
+    the invisible characters and names the payloads it found, and decides
+    nothing. A missing file is ``("", [])``.
+    """
+    path = Path(tree) / ".tomsquad" / name
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "", []
+    cleaned, flags = textscan.scan(raw)
+    return cleaned.strip()[:MESSAGE_LIMIT].strip(), flags
+
+
+def _sender(run: _Run) -> str:
+    return (f"{run.stage['type']} Worker {run.worker['ordinal']}"
+            f" ({run.profile.get('name', 'unnamed')})")
+
+
+def _human_notes(conn, task_id, correlation) -> list:
+    """The human's own notes on this Task, oldest first.
+
+    Written by the panel through ``tomsquad_task_note`` and read here once,
+    at the claim. A read that fails costs the notes and never the Task.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT body FROM agent_messages WHERE owner_id = %s"
+            " AND source_kind = 'human_note' ORDER BY id DESC LIMIT %s",
+            (task_id, HUMAN_NOTES)).fetchall()
+        conn.commit()
+    except Exception as error:   # noqa: BLE001 — a note never costs an execution
+        conn.rollback()
+        debuglog.emit(COMPONENT, "scheduler.message_failed", **correlation,
+                      reason=f"{type(error).__name__}: {error}")
+        return []
+    return [row[0] for row in reversed(rows)]
+
+
+def _briefing_messages(facts: _Facts, stage_type: str):
+    """What one Worker's briefing says about messages, or ``None`` for nothing.
+
+    The human's notes reach every Worker. The Workers' own notes and the offer
+    to leave one are the project's to switch (``messages.enabled``), and the
+    offer is made only to a Worker that has a Worker after it: the report
+    Stage's Workers end the Task and a docs Worker has its own briefing.
+    """
+    if stage_type == DOCS_KIND:
+        return None
+    enabled = bool(_settings_of(facts).get("messages.enabled"))
+    incoming = [{"sender": "the human", "text": note}
+                for note in getattr(facts, "human_notes", ())]
+    if enabled:
+        incoming.extend(getattr(facts, "messages", ()))
+    outbox = enabled and stage_type in ("test", "implementation")
+    if not incoming and not outbox:
+        return None
+    return {"incoming": incoming, "outbox": outbox}
+
+
+def _record_messages(conn, facts: _Facts, run: _Run, *, passed: bool) -> None:
+    """Pass what one attempt left through the message gate.
+
+    An attention request is recorded whatever happened to the attempt — a
+    Worker that could not finish is exactly who needs the human — and reaches
+    no Worker. A note is recorded only from an attempt that passed its gates,
+    and it joins ``facts.messages`` only when the scan flagged nothing: a
+    flagged note is kept as evidence with the flags in its ``reason`` and is
+    quoted to nobody. Nothing here can change the attempt's outcome: a failure
+    to record is one event and the Task goes on.
+    """
+    sender = _sender(run)
+    pending = []
+    if run.attention:
+        why = f"attention requested by {sender}"
+        if run.attention_flags:
+            why += f"; scan flags: {', '.join(run.attention_flags)}"
+        pending.append(("attention_request", "worker_attention", run.attention,
+                        run.attention_flags, False, why))
+    if run.message and passed and _settings_of(facts).get("messages.enabled"):
+        delivered = not run.message_flags
+        why = (f"passed on to the later Workers, from {sender}" if delivered else
+               f"refused by the message gate: {', '.join(run.message_flags)};"
+               f" from {sender}")
+        pending.append(("note", "worker_message", run.message, run.message_flags,
+                        delivered, why))
+    correlation = {**facts.correlation, "attempt": run.attempt_id}
+    for kind, source_kind, text, flags, delivered, why in pending:
+        digest = hashlib.sha256(
+            f"{facts.task['id']}:{facts.correlation['epoch']}:{run.attempt_id}:"
+            f"{kind}:{text}".encode("utf-8")).hexdigest()
+        try:
+            agent_messages.append(
+                conn, kind=kind, owner_id=facts.task["id"], body=text,
+                source_kind=source_kind, source_sha=digest, reason=why,
+                source_ref=f"attempt:{run.attempt_id}")
+        except Exception as error:   # noqa: BLE001 — a message never costs an attempt
+            conn.rollback()
+            debuglog.emit(COMPONENT, "scheduler.message_failed", **correlation,
+                          message_kind=kind,
+                          reason=f"{type(error).__name__}: {error}")
+            continue
+        debuglog.emit(COMPONENT, "scheduler.message", **correlation,
+                      position=run.position, message_kind=kind,
+                      delivered=delivered, flags=list(flags), chars=len(text))
+        if delivered and isinstance(getattr(facts, "messages", None), list):
+            facts.messages.append({"sender": sender, "text": text})
+
+
+def _settings_of(facts):
+    """The execution's resolved settings; the catalog's defaults when it holds none.
+
+    ``carry`` resolves them at the claim. A caller that built its own facts
+    without them — a test of one gate, a path that never claimed — runs under
+    the defaults, exactly as every execution did before settings existed.
+    """
+    resolved = getattr(facts, "settings", None)
+    return resolved if resolved is not None else _DEFAULT_SETTINGS
+
+
+_DEFAULT_SETTINGS = settings.resolve()
+
+
+def _limits(facts: _Facts) -> Limits | None:
+    """This project's Sandbox limits, or ``None`` when it changed none of them.
+
+    ``None`` is "say nothing": the Sandbox is then created exactly as it always
+    was, with the contract's own defaults, and a caller that never knew about
+    limits is handed no new argument.
+    """
+    limits = Limits(**_settings_of(facts).sandbox())
+    return None if limits == Limits() else limits
+
+
+def _gate_skipped(facts: _Facts, run: _Run, name: str, setting: str) -> None:
+    """Record that a switchable gate did not run, and which setting said so.
+
+    A gate that is off is a fact about the attempt, so it is an event of its own
+    rather than a silence: the evidence of an execution shows every gate that
+    judged it and every one its project switched off.
+    """
+    debuglog.emit(COMPONENT, "scheduler.gate_skipped", **facts.correlation,
+                  attempt=run.attempt_id, position=run.position, gate=name,
+                  setting=setting)
+
+
+def _project_checks(facts: _Facts, run: _Run, tree, image, labels, limits) -> None:
+    """Run the project's own gates for this Stage type, in the file's order.
+
+    Each one is a command from the project file's ``gates.checks``, run by
+    ``gates.run_check`` in a fresh Sandbox on the commit under judgment — the
+    Scheduler's own run, with no model near it. The first that refuses ends the
+    attempt exactly as an engine gate does: its gate is ``check:<name>``, the end
+    of its output is the attempt's output, and the Failure Report the next
+    attempt reads carries both.
+    """
+    for check in _settings_of(facts).checks(run.stage["type"]):
+        def judge(check=check):
+            try:
+                gates.run_check(tree, check, image=image, labels=labels, **limits)
+            except gates.StageFailure as failure:
+                run.output = failure.facts.get("output", "")
+                raise
+        _check(facts, run, f"check:{check['name']}", judge, detail=check["command"])
+
+
+def _scan_findings(checkout, facts: _Facts, run: _Run) -> None:
+    """Record the advisory Findings of an accepted implementation attempt.
+
+    The scan gets three of the Scheduler's own facts and nothing else: the
+    change list it computed against the commit the Worker started from, a clean
+    export of that commit and one of the commit the Worker produced. Both trees
+    are needed — a status flag cannot tell a removed line from an untouched one,
+    which is why ``scan`` demands the base tree.
+
+    The two architecture rules join the diff's own Findings:
+    ``findings.scan_architecture`` reads this execution's snapshot — the record
+    stored on the facts, or None for a project that has not opted in — and
+    the same change list, and its Findings follow the diff's in the attempt's
+    evidence and the pull request body. They decide exactly as little.
+
+    ``codegraph-dependents`` joins last:
+    :func:`_codegraph_findings` compares this execution's Code-Graph Snapshot
+    with an extraction of the same head export the diff rules just read.
+
+    It runs only where the implementation gate accepted the attempt, so the
+    Findings describe the diff that reaches the branch and the pull request body;
+    the changes a refused attempt left are evidence and are not in that diff.
+    Nothing here can change an outcome: a scan that raises is one event, the
+    attempt keeps the empty record it had, and the position carries on exactly
+    as it would have.
+    """
+    correlation = {**facts.correlation, "attempt": run.attempt_id}
+    try:
+        with _tree(checkout, run.start) as base_tree:
+            with _tree(checkout, run.head_sha) as tree:
+                scanned = list(findings.scan(
+                    run.changes, tree, base_tree=base_tree,
+                    frozen=sorted(_frozen(facts))))
+                dependents = _codegraph_findings(facts, run, tree, correlation)
+        scanned += list(findings.scan_architecture(
+            run.changes, getattr(facts, "snapshot", None)))
+        scanned += dependents
+    except Exception as error:
+        debuglog.emit(COMPONENT, "scheduler.findings_error", **correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return
+    run.findings = tuple(scanned)
+    run.scanned = True
+    debuglog.emit("gates", "gates.findings", **correlation,
+                  count=len(run.findings))
+
+
+def _codegraph_findings(facts, run, tree, correlation) -> list:
+    """The ``codegraph-dependents`` Findings of one accepted attempt.
+
+    The base graph is this execution's own valid
+    Code-Graph Snapshot, read through :func:`_codegraph_document` — the same
+    read the briefing's block makes — and the head graph is extracted here from
+    ``tree``, the Scheduler's clean export of the commit the attempt produced.
+    That tree is a Worker's work, so it meets ``codegraph.prescreen`` before any
+    reader: a head tree the pre-screen refuses gives no Finding at all, rather
+    than a comparison against half a graph. So does an execution whose claim
+    recorded no snapshot, or one that is not ``valid`` — and then nothing is
+    read and nothing extracted.
+
+    It decides nothing, and it cannot cost another rule its answer: any failure
+    — an unreadable record, an extraction that raises — is one
+    ``scheduler.findings_error`` event and an empty list, and the diff's and the
+    architecture's Findings stand exactly as they were.
+    """
+    record = getattr(facts, "codegraph", None)
+    if not isinstance(record, dict) or record.get("id") is None:
+        return []
+    try:
+        base = _codegraph_document(facts)
+        if base is None or codegraph.prescreen(tree) is not None:
+            return []
+        return list(findings.scan_codegraph(
+            run.changes, base, codegraph.extract(tree)))
+    except Exception as error:
+        debuglog.emit(COMPONENT, "scheduler.findings_error", **correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return []
+
+
+# --- the independent reviewer --------------------------------------------------
+#
+# A reviewer is a report-Stage Worker and nothing more: no fourth Stage, no
+# second model, no second engine. What sets it apart is that it leaves nothing
+# and decides nothing. Its presence is the plan's — nothing here, in the
+# validator or anywhere else, inserts one — and every function below is a no-op
+# for a Task whose plan names none.
+
+
+def _is_reviewer(run: _Run) -> bool:
+    """Whether this position is the independent reviewer.
+
+    The mark is the profile, not the ordinal: the plan names a profile, the
+    validator requires that profile to be the report Stage's first Worker when
+    the Stage holds two, and the profile is what gives the position its own
+    prompt, its own tools and its own deadline.
+    """
+    return (run.stage["type"] == "report"
+            and run.profile["name"] == stages.REVIEWER_PROFILE)
+
+
+def _review_changes(changes) -> None:
+    """The reviewer's whole gate: it leaves nothing at all.
+
+    ``gates.check_report`` allows a report Worker to add files, which is right
+    for the Reporter — the note is an addition — and wrong for the reviewer,
+    whose diff must be empty. A refusal here is a model failure of the
+    reviewer's own attempt, so it names the report gate and the attempt is
+    recorded like any other refused one.
+    """
+    if changes:
+        status, path = changes[0]
+        raise gates.StageFailure(
+            f"the reviewer changed a file: {status} {path}",
+            {"gate": "report",
+             "detail": f"the independent reviewer changed {status} {path} — it"
+                       f" changes no tracked file and adds none"})
+
+
+def _review_event(run: _Run, correlation) -> None:
+    """Record the bytes of a reviewer's note.
+
+    ``(attempt, bytes)`` and the flags the scan raised on it, passed or
+    failed: the note is model text that belongs in the pull request body as
+    untrusted text, never in a log line, and a reviewer that left none is a fact
+    the stream holds too. The flags are names, not text, and they decide nothing.
+    The attempt is the correlation's own, as every other event
+    of the position is.
+    """
+    debuglog.emit("gates", "gates.review", **correlation,
+                  position=run.position,
+                  bytes=len(run.review_note.encode("utf-8")),
+                  flags=list(run.review_flags))
+
+
+def _review_note(facts: _Facts) -> str:
+    """The reviewer's note, if this plan held one — else the empty string.
+
+    It is read from the reviewer's own position, never from the Reporter's,
+    whose note is the Success Report's own section. ``facts.runs`` holds the
+    positions that passed, so a reviewer that failed contributes nothing and the
+    report renders `(none)`; a reviewer that passed but whose Task failed later
+    still contributes its note, because what it said is still true.
+
+    A note the scan flagged carries one ``Reviewer note flags:`` line
+    after it — the flags' names, in the scan's own order — so the human reading
+    the reviewer's section sees what the scan named. The line
+    is a report: it changes no verdict, no retry and no Task state, and a clean
+    note renders exactly as it did.
+    """
+    for run in facts.runs:
+        if _is_reviewer(run):
+            if not run.review_flags:
+                return run.review_note
+            return (f"{run.review_note}\n\nReviewer note flags:"
+                    f" {', '.join(run.review_flags)}")
+    return ""
+
+
+def _check(facts, run: _Run, name: str, check, *, detail: str = "") -> None:
+    """Run one gate and record its verdict as the Scheduler's own fact.
+
+    The pure gate functions emit nothing; this is where their verdict reaches
+    the event stream, with the attempt and position that produced it.
+    """
+    correlation = {**facts.correlation, "attempt": run.attempt_id}
+    try:
+        check()
+    except gates.StageFailure as failure:
+        debuglog.emit(COMPONENT, "scheduler.gate", **correlation,
+                      position=run.position, gate=name, passed=False,
+                      detail=failure.facts.get("detail") or str(failure))
+        raise
+    debuglog.emit(COMPONENT, "scheduler.gate", **correlation,
+                  position=run.position, gate=name, passed=True, detail=detail)
+
+
+# --- documentation in every Task -----------------------------------------------
+#
+# Everything below applies only to a code Task of a project that opted in; a
+# project without `docs` gets no fragment, no protected path and no flag, and
+# every briefing, gate and pull request body it produces is the one it always
+# was. The opt-in is the project row's, which the bootstrap copied from the
+# project file; the units are read from the Task's own trees, never
+# from Git history.
+
+
+def _docs_config(conn, project_id) -> dict:
+    """The project's documentation opt-in, as its row in the queue holds it.
+
+    A project that has not opted in answers ``{"enabled": False, ...}`` — the
+    default the migration carries — and nothing is ever written into its
+    repository.
+    """
+    row = conn.execute(
+        "SELECT docs_enabled, docs_dir FROM projects WHERE id = %s",
+        (project_id,)).fetchone()
+    conn.commit()
+    if row is None:
+        return {"enabled": False, "directory": projects.DEFAULT_DOCS_DIR}
+    return {"enabled": bool(row[0]),
+            "directory": row[1] or projects.DEFAULT_DOCS_DIR}
+
+
+def _docs_protected(checkout, base: str, docs: dict) -> tuple:
+    """The documentation paths no Worker of this Task may touch.
+
+    Every unit of the Task's start tree, by its path, plus the changelog
+    fragment directory: they are the Scheduler's own files, and the gate
+    compares the path a Worker changed against this list. A project without
+    docs gets the empty tuple, so its gates are exactly what they were.
+    """
+    if not docs.get("enabled"):
+        return ()
+    directory = docs["directory"]
+    with _tree(checkout, base) as tree:
+        units = sorted(pdocs.units(tree, directory))
+    return tuple([*units, f"{directory}/changes/**"])
+
+
+def _check_units(facts: _Facts, checkout, run: _Run) -> None:
+    """No Worker of a code Task writes a documentation unit.
+
+    A unit that existed when the Task started is protected by path, which the
+    path gate refuses. This is the other half of the same rule: a file a Worker
+    *adds* under the docs directory that ``pdocs.load_unit`` reads as a unit is
+    a unit too, and no list written before the Worker ran could have named it.
+    A project without docs is not checked at all, and a file under the docs
+    directory that is not a unit — prose, a changelog fragment — is left to the
+    path gate like any other file.
+    """
+    docs = facts.docs
+    if not docs.get("enabled"):
+        return
+    prefix = docs["directory"].rstrip("/") + "/"
+    for status, path in run.changes:
+        if status not in ("A", "M") or not path.startswith(prefix):
+            continue
+        text = _checkout_text(checkout, path)
+        if text is None or pdocs.load_unit(text) is None:
+            continue
+        _check(facts, run, "protected", lambda: _unit_failure(status, path))
+
+
+def _unit_failure(status: str, path: str) -> None:
+    """The protected-gate failure a Worker's documentation unit deserves."""
+    raise gates.StageFailure(
+        f"{status} {path}: a documentation unit",
+        {"gate": "protected",
+         "detail": f"{status} {path}: a documentation unit — only the Scheduler "
+                   f"and a docs Task write one"})
+
+
+def _write_docs(conn, checkout, facts: _Facts) -> list | None:
+    """The Task's fragment, its stale flags and the units' text.
+
+    Runs on the success path, after the report Stage and before the Task's one
+    pull request: the fragment is rendered from the Scheduler's own
+    facts, and every unit whose covered paths this Task changed against its base
+    commit has its stamp recomputed on the committed tree and is marked stale
+    when the stamp moved. Both are committed as the Scheduler, and the
+    ``doc_units`` rows of **every unit this pass read** are written with the text
+    that unit says — the flagged ones with the Task that made them stale,
+    the rest with the status and the stamp their own front matter declares — so
+    the panel can read a project's whole documentation rather than only the units
+    some Task happened to touch. The paths it flagged come back for the pull
+    request body. No model is involved, nothing here can write a body, and a
+    project that has not opted in returns None and writes nothing.
+    """
+    docs = facts.docs
+    if not docs.get("enabled"):
+        return None
+    if facts.task.get("kind") == DOCS_KIND:
+        # A docs Task writes no changelog fragment and flags nothing: its whole
+        # product is the unit front matter it stamped itself.
+        return None
+    task_id = facts.task["id"]
+    directory = docs["directory"]
+    changed = checkout.changes(facts.base)
+
+    read = checkout.head()
+    stale: list = []
+    records: dict = {}
+    with _tree(checkout, read) as tree:
+        for path, unit in sorted(pdocs.units(tree, directory).items()):
+            # Recorded before the flagging below, so what a row holds is
+            # the text of the tree this pass read — a unit this Task did not
+            # touch is recorded too, and its row keeps its own status.
+            records[path] = pdocs.recorded(unit, path, read)
+            if not _covers_any(unit.covers, changed):
+                continue
+            fresh = pdocs.stamp(tree, unit.covers)
+            if fresh == unit.stamp:
+                continue          # the unit still describes what it covers
+            text = _checkout_text(checkout, path)
+            if text is None:
+                continue
+            # Only the front matter changes; the body and the stamp stay byte
+            # for byte, because a stale unit still describes the revision it
+            # was stamped against (``mark_stale``).
+            _write_text(checkout, path, pdocs.mark_stale(text, task_id))
+            stale.append((path, unit.stamp))
+
+    fragment = (Path(directory) / "changes" / f"{task_id}.md").as_posix()
+    _write_text(checkout, fragment, pdocs.changelog_fragment(
+        _fragment_facts(facts, changed)))
+    checkout.commit("docs: changelog fragment and stale units")
+    _upsert_units(conn, facts.project.id, task_id, stale, records)
+
+    debuglog.emit(COMPONENT, "docs.fragment", **facts.correlation, path=fragment)
+    debuglog.emit(COMPONENT, "docs.flagged", **facts.correlation,
+                  units=[path for path, _stamp in stale])
+    return [path for path, _stamp in stale]
+
+
+def _covers_any(covers, changes) -> bool:
+    """Whether any path this Task changed matches one of a unit's globs."""
+    return any(gates.matches(path, cover)
+               for _status, path in changes for cover in covers)
+
+
+def _fragment_facts(facts: _Facts, changes) -> dict:
+    """The changelog fragment's facts, every one of them the Scheduler's own."""
+    return {"task_id": facts.task["id"], "task_title": facts.task["title"],
+            "stages": [{"type": run.stage["type"], "verdict": _stage_verdict(run)}
+                       for run in facts.runs],
+            "changes": changes, "note": _reporter_note(facts)}
+
+
+# The verdict each Stage's own gate drew, as the fragment reports it: a test
+# Stage that passed is the red run the implementation had to make green.
+_STAGE_VERDICTS = {"test": "red", "implementation": "green", "report": "pass"}
+
+
+def _stage_verdict(run: _Run) -> str:
+    return _STAGE_VERDICTS.get(run.stage["type"], run.stage["type"])
+
+
+def _stale_section(units) -> str:
+    """The pull request's list of the units this Task made stale."""
+    lines = ["", "Stale documentation units:"]
+    lines += [f"- {path}" for path in units] or ["none"]
+    return "\n".join(lines) + "\n"
+
+
+def _upsert_units(conn, project_id, task_id, stale, records) -> None:
+    """Record every unit this pass read, and the flags it wrote.
+
+    ``records`` holds one :func:`pdocs.recorded` row per unit the pass parsed —
+    **every** unit, not only the ones it flagged — and each row is written with
+    the text that unit says, which is what the panel reads the documentation
+    from. A flagged unit's row carries the Task that made it stale and
+    the stamp it started with, because a stale unit still says which revision of
+    its covered files it describes; every other row carries the status, the
+    stale-since Task and the stamp the unit's own front matter declares, because
+    the pass recomputed nothing for it and claims no verdict. The builder role
+    holds SELECT, INSERT and UPDATE on ``doc_units``; a pass that read no unit
+    writes nothing.
+    """
+    flagged = dict(stale)
+    for path in sorted(records):
+        record = records[path]
+        if path in flagged:
+            status, stale_since, stamp_value = "stale", task_id, flagged[path]
+        else:
+            status = record["status"]
+            stale_since = record["stale_since"]
+            stamp_value = record["stamp"]
+        conn.execute(
+            "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
+            " stamp, title, body, links, truncated, read_commit, read_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())"
+            " ON CONFLICT (project_id, path) DO UPDATE SET"
+            " status = EXCLUDED.status,"
+            " stale_since_task = EXCLUDED.stale_since_task,"
+            " stamp = EXCLUDED.stamp, title = EXCLUDED.title,"
+            " body = EXCLUDED.body, links = EXCLUDED.links,"
+            " truncated = EXCLUDED.truncated,"
+            " read_commit = EXCLUDED.read_commit, read_at = now(),"
+            " updated_at = now()",
+            (project_id, path, status, stale_since, stamp_value,
+             record["title"], record["body"], Jsonb(record["links"]),
+             record["truncated"], record["read_commit"]))
+    if records:
+        conn.commit()
+
+
+def _checkout_text(checkout, path: str) -> str | None:
+    """One file of the Scheduler's own checkout as text, or None."""
+    try:
+        return (Path(checkout.path) / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _write_text(checkout, path: str, text: str) -> None:
+    """Write one file the Scheduler rendered into its own checkout."""
+    target = Path(checkout.path) / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+# --- docs Tasks ----------------------------------------------------------------
+#
+# A docs Task rewrites the documentation units it names and nothing else. Its
+# Stages are `docs` and `report`, it has no test Stage and no Acceptance Command,
+# and each of its `docwriter` Workers owns exactly one unit file. The only gate
+# is the path gate; the front matter of every unit it touches is written here, by
+# the Scheduler, and never by the model. Nothing below creates a docs Task.
+
+# The one briefing a docs Worker receives. A docs Task has no test Stage and no
+# Acceptance Command, so it is not the code Task briefing: the unit
+# the Worker must describe and the globs that unit covers stand where the
+# Acceptance Command and the frozen set stand there. The binding rules, the
+# forbidden paths and the skills section are `briefing`'s own, so no rule is
+# restated here and no skill is rendered in a second format.
+DOCS_BRIEFING = """# Task {task_id} — {task_title}
+
+## Stage {stage_no} of {stage_count}: docs — Worker {worker_no} of {worker_count}
+
+Rewrite the documentation unit below so that it describes the files it covers as
+they are now. Write only the unit's body: the Scheduler writes its front matter —
+`covers`, `stamp`, `status` — itself, and discards any front matter you write.
+This Task has no test Stage and no Acceptance Command; its only gate is that you
+changed the one unit below and nothing else.
+
+## Unit
+
+- {unit}
+
+## Covers
+
+{covers}
+
+## Goal
+
+{goal}
+
+## You may change
+
+- {unit}
+
+## You may not change
+
+{may_not_change}
+
+## Rules
+
+{rules}{skills}{previous_attempt}
+"""
+
+
+def _docs_briefing(task, plan, stage, worker, unit, covers, *, forbidden=(),
+                   failure=None, skills=()) -> str:
+    """The briefing one docs Worker receives."""
+    previous = ""
+    if failure:
+        previous = f"\n## Previous attempt\n\n{failure}\n"
+    return DOCS_BRIEFING.format(
+        task_id=task["id"],
+        task_title=task["title"],
+        stage_no=stage["ordinal"],
+        stage_count=len(plan["stages"]),
+        worker_no=worker["ordinal"],
+        worker_count=len(stage["workers"]),
+        unit=unit,
+        covers="\n".join(f"- {cover}" for cover in covers)
+               or "(none declared — the unit's own front matter must name them)",
+        goal=task["body"],
+        may_not_change="\n".join(f"- {path}" for path in forbidden)
+                       or "(nothing else — every other path is refused)",
+        rules="\n".join(f"- {rule}" for rule in briefing.BINDING_RULES),
+        skills=briefing._skills_section(skills),
+        previous_attempt=previous,
+    )
+
+
+def _docs_forbidden(facts: _Facts, worker) -> list:
+    """What a docs Worker may not change: every other unit, and the fragments.
+
+    A docs Task's own units are its Workers' paths, so the forbidden list is the
+    other Workers' paths — every unit but this one — plus the changelog-fragment
+    directory, which is the Scheduler's own. The project's protected
+    runner-configuration paths are deliberately absent: a docs Task's gate is the
+    path gate alone, and a path it does not enforce has no business in a
+    briefing.
+    """
+    directory = facts.docs.get("directory") or projects.DEFAULT_DOCS_DIR
+    return [*briefing._others(facts.plan["stages"], worker),
+            f"{directory}/changes/**"]
+
+
+def _docs_unit(worker) -> str:
+    """The one unit a docs Worker names — its whole ``paths``."""
+    paths = list(worker.get("paths") or ())
+    if len(paths) != 1:
+        raise gates.StageFailure(
+            f"a docs Worker names exactly one unit, not {len(paths)}",
+            {"gate": DOCS_KIND,
+             "detail": f"worker {worker.get('ordinal')} names {len(paths)} paths"})
+    return paths[0]
+
+
+def _docs_covers(conn, checkout, task_id, unit, start) -> tuple:
+    """What one unit covers: the Task's declaration, else the unit's own.
+
+    ``task_doc_units`` is the Task's own word for it and wins. A NULL there means
+    the unit keeps the globs its front matter already declares, which are read
+    from the commit the position started from — never from the Worker's output,
+    whose front matter the Scheduler discards. A unit with neither is refused by
+    the ``docs`` gate: nothing would say which files it documents.
+    """
+    declared = _declared_covers(conn, task_id, unit)
+    if declared:
+        return declared
+    return _covers_at(checkout, start, unit)
+
+
+def _declared_covers(conn, task_id, unit) -> tuple:
+    """The globs this Task declared for one unit, or () when it declared none."""
+    row = conn.execute(
+        "SELECT covers FROM task_doc_units WHERE task_id = %s AND path = %s",
+        (task_id, unit)).fetchone()
+    conn.commit()
+    return tuple(row[0]) if row is not None and row[0] is not None else ()
+
+
+def _covers_at(checkout, ref: str, unit: str) -> tuple:
+    """The globs a unit's own front matter declares at ``ref``, or ()."""
+    with _tree(checkout, ref) as tree:
+        try:
+            text = (Path(tree) / unit).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return ()
+    loaded = pdocs.load_unit(text)
+    return tuple(loaded.covers) if loaded is not None else ()
+
+
+def _no_covers(unit: str) -> None:
+    """The ``docs`` gate's refusal: nothing says what this unit covers."""
+    raise gates.StageFailure(
+        f"{unit}: no covers",
+        {"gate": DOCS_KIND,
+         "detail": f"{unit} declares no covers and its Task named none — nothing"
+                   f" says which files it documents"})
+
+
+def _judge_docs(conn, checkout, facts: _Facts, run: _Run) -> None:
+    """A docs Worker's one gate, and the front matter only the Scheduler writes.
+
+    The gate is the path gate and nothing else: the change must stay inside the
+    one unit this Worker was given, so a docs Task cannot change code.
+    There is no Acceptance Command and no red or green verdict. After
+    the gate the Scheduler writes the unit's front matter itself — the globs the
+    Task declared or the unit already had, a stamp recomputed on the committed
+    tree, ``status: fresh`` — discarding any front matter the Worker wrote, and
+    records the row the panel lists.
+    """
+    task_id = facts.task["id"]
+    unit = run.unit
+
+    _check(facts, run, "paths",
+           lambda: gates.check_paths(run.changes, run.worker["paths"]))
+    if not run.covers:
+        _check(facts, run, DOCS_KIND, lambda: _no_covers(unit))
+        return
+
+    # The Worker's own text: its body, and whatever front matter it wrote, which
+    # `mark_fresh` below replaces.
+    text = _checkout_text(checkout, unit) or ""
+    # The Worker's unit is committed first, and the stamp is computed on that
+    # commit — never on the working directory, where an ignored file the change
+    # list never saw could still move a stamp.
+    run.head_sha = checkout.commit(f"Task {task_id}: docs {unit}")
+    with _tree(checkout, run.head_sha) as tree:
+        fresh = pdocs.stamp(tree, run.covers)
+    _write_text(checkout, unit, pdocs.mark_fresh(text, run.covers, fresh))
+    run.head_sha = checkout.commit(f"Task {task_id}: docs {unit} front matter")
+    # What is recorded is the committed unit — the body the Worker left
+    # and the front matter the Scheduler just wrote — read back from the tree it
+    # was committed in, never from the Worker's own output.
+    final = _checkout_text(checkout, unit) or ""
+    loaded = pdocs.load_unit(final) or pdocs.Unit(
+        covers=run.covers, stamp=fresh, status=pdocs.FRESH, body=final)
+    _upsert_fresh(conn, facts.project.id, unit, fresh,
+                  pdocs.recorded(loaded, unit, run.head_sha))
+
+    debuglog.emit(COMPONENT, "docs.stamped", **{**facts.correlation,
+                                                "attempt": run.attempt_id},
+                  path=unit, covers=list(run.covers), stamp=fresh)
+
+
+def _upsert_fresh(conn, project_id, path: str, stamp_value: str,
+                  record: dict) -> None:
+    """Record the fresh unit the Scheduler just stamped.
+
+    A unit a docs Task rewrote is fresh by construction: its stamp was computed
+    from the tree it was written against, so it carries no ``stale_since``. The
+    row also carries the unit's own text, which is what the panel reads
+    the documentation from.
+    """
+    conn.execute(
+        "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
+        " stamp, title, body, links, truncated, read_commit, read_at)"
+        " VALUES (%s, %s, 'fresh', NULL, %s, %s, %s, %s, %s, %s, now())"
+        " ON CONFLICT (project_id, path) DO UPDATE SET"
+        " status = EXCLUDED.status, stale_since_task = NULL,"
+        " stamp = EXCLUDED.stamp, title = EXCLUDED.title,"
+        " body = EXCLUDED.body, links = EXCLUDED.links,"
+        " truncated = EXCLUDED.truncated,"
+        " read_commit = EXCLUDED.read_commit, read_at = now(),"
+        " updated_at = now()",
+        (project_id, path, stamp_value, record["title"], record["body"],
+         Jsonb(record["links"]), record["truncated"], record["read_commit"]))
+    conn.commit()
+
+
+# --- the frozen record ---------------------------------------------------------
+
+
+def _frozen(facts: _Facts) -> dict:
+    """The execution's frozen record, read fresh from the queue every time.
+
+    The queue's ``frozen_files`` rows for (task, epoch) are the only frozen set
+    — never a list held in memory across attempts or positions, a file, or a
+    pull request body — and a reclaimed or requeued Task is a new execution with
+    its own empty record.
+    """
+    return queue.frozen(facts.connection, facts.task["id"],
+                        facts.correlation["epoch"])
+
+
+def _frozen_detail(frozen) -> str:
+    """The frozen files with their hashes, as the gate's own verdict records them."""
+    return ", ".join(f"{path} {digest}"
+                     for path, digest in sorted(dict(frozen).items())) or "(none)"
+
+
+def _frozen_now(checkout, facts: _Facts, run: _Run) -> None:
+    """``check_frozen`` on a clean export of the commit in hand.
+
+    The record is read fresh and the tree is exported from the commit about to
+    be judged, pushed or proposed — never the Scheduler's working directory.
+    """
+    frozen = _frozen(facts)
+    with _tree(checkout, checkout.head()) as tree:
+        _check(facts, run, "frozen", lambda: gates.check_frozen(tree, frozen),
+               detail=_frozen_detail(frozen))
+
+
+def _guard_frozen(checkout, facts: _Facts, run: _Run, where: str) -> None:
+    """The same check, immediately before a push or a pull request.
+
+    Every position has already judged the commit it produced, so this is the
+    last look at the commit the Scheduler is about to make public. A commit that
+    no longer holds the frozen hashes is a commit that may not be pushed, and
+    there is no other commit to push or propose in its place: the Scheduler
+    abandons the Task rather than publish a change the record refuses. No
+    position is left to retry, so this is deliberately not a ``StageFailure``:
+    the Task stays claimed, its lease expires, and the reaper makes it a new
+    execution with its own frozen record.
+    """
+    try:
+        _frozen_now(checkout, facts, run)
+    except gates.StageFailure as failure:
+        raise _Abandoned(f"frozen at {where}: "
+                         f"{failure.facts.get('detail') or failure}") from None
+
+
+# --- the Task's two ends -------------------------------------------------------
+
+
+def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
+    """Green: the Success Report, one pull request, and `reviewing`."""
+    task = facts.task
+    task_id = task["id"]
+    epoch = claim.epoch
+    claimant = task["claimed_by"]
+
+    # The Scheduler's own documentation work, after the report Stage and
+    # before its one pull request. None for a project without docs,
+    # in which case the body is the report it always was.
+    stale = _write_docs(conn, checkout, facts)
+    body = reports.success_report(_success_facts(facts))
+    if stale is not None:
+        body += _stale_section(stale)
+
+    if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
+        raise _Abandoned("heartbeat")
+    _guard_frozen(checkout, facts, facts.runs[-1], "push")
+    try:
+        checkout.push()
+    except PushRejected as rejected:
+        raise _Abandoned(f"push: {rejected}") from None
+
+    head = checkout.head()
+    _guard_frozen(checkout, facts, facts.runs[-1], "pull request")
+    number, url = _open_pull(deps, project, branch,
+                             title=f"Task {task_id} — {task['title']}", body=body)
+    if not queue.set_pr(conn, task_id, claimant, epoch, number, url, head):
+        raise _Abandoned("set_pr")
+    if not queue.transition(conn, task_id, REVIEWING, claimant=claimant, epoch=epoch):
+        raise _Abandoned("transition building->reviewing")
+    debuglog.emit(COMPONENT, "scheduler.reviewing", **facts.correlation,
+                  pull=number, url=url)
+    return REVIEWING
+
+
+def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
+    """Refused: the Failure Report on the last passing commit, a draft pull
+    request, and `failed` — there is no second channel."""
+    task = facts.task
+    task_id = task["id"]
+    epoch = claim.epoch
+    claimant = task["claimed_by"]
+    run = refusal.run
+    reason = f"{run.gate}: {run.detail}"
+    body = reports.failure_report(_failure_facts(facts, run))
+
+    debuglog.emit(COMPONENT, "scheduler.refused", **facts.correlation,
+                  attempt=run.attempt_id, position=run.position, gate=run.gate,
+                  detail=run.detail)
+
+    # The failed attempt's changes were evidence and are already discarded, so
+    # this lands on the last commit that passed a gate.
+    path = Path(checkout.path) / "sorry" / "reports" / f"{task_id}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    head = checkout.commit(f"Task {task_id}: failure report")
+
+    if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
+        raise _Abandoned("heartbeat")
+    _guard_frozen(checkout, facts, run, "push")
+    try:
+        checkout.push()
+    except PushRejected as rejected:
+        raise _Abandoned(f"push: {rejected}") from None
+
+    _guard_frozen(checkout, facts, run, "pull request")
+    number, url = _open_pull(deps, project, checkout.branch,
+                             title=f"WIP: Task {task_id} — {task['title']}", body=body)
+    if not queue.set_pr(conn, task_id, claimant, epoch, number, url, head):
+        raise _Abandoned("set_pr")
+    if not queue.transition(conn, task_id, FAILED, claimant=claimant, epoch=epoch,
+                            reason=reason):
+        raise _Abandoned("transition building->failed")
+    debuglog.emit(COMPONENT, "scheduler.failed", **facts.correlation,
+                  pull=number, url=url, reason=reason)
+    return FAILED
+
+
+def _open_pull(deps, project, branch, *, title, body) -> tuple:
+    """The Task's one pull request: reuse the branch's open one, else open it."""
+    found = deps.forge.find_open_pull(project.owner, project.repo, branch)
+    if found is not None:
+        pull = deps.forge.edit_pull(project.owner, project.repo, found["number"],
+                                    title=title, body=body)
+    else:
+        pull = deps.forge.create_pull(project.owner, project.repo,
+                                      base=project.default_branch, head=branch,
+                                      title=title, body=body)
+    return pull["number"], pull.get("html_url")
+
+
+# --- attempt bookkeeping -------------------------------------------------------
+
+
+def _tests_facts(run: _Run) -> dict:
+    if run.tests is None:
+        return {}
+    return {"tests_total": run.tests[0], "tests_failed": run.tests[1],
+            "tests_errors": run.tests[2], "tests_skipped": run.tests[3]}
+
+
+def _finish(conn, run: _Run, *, head: str) -> None:
+    """Close a passing attempt with the facts the Scheduler holds."""
+    queue.finish_attempt(conn, run.attempt_id, outcome="pass", head_sha=head,
+                         exit_code=run.exit_code, tokens_in=run.tokens_in,
+                         tokens_out=run.tokens_out, turns=run.turns,
+                         skills=_skills_fact(run), **_evidence_facts(run),
+                         model_usage=run.usage,
+                         **_tests_facts(run))
+
+
+def _evidence_facts(run: _Run) -> dict:
+    """What an accepted attempt adds to its ``evidence`` column.
+
+    The advisory Findings of an implementation attempt are recorded, so the
+    queue holds what the Scheduler found and the panel can show it. An attempt
+    no rule was run against — a test Worker, a Reporter, a docs Worker — keeps
+    the ``NULL`` it always had rather than an empty object that would read like
+    a clean scan.
+    """
+    if not run.scanned:
+        return {}
+    return {"evidence": {"findings": _findings_fact(run)}}
+
+
+def _findings_fact(run: _Run) -> list:
+    """This attempt's Findings, as ``evidence`` and a report hold them."""
+    return [finding.as_dict() for finding in run.findings]
+
+
+def _findings_of(runs) -> list:
+    """Every Finding of a Task execution, in the order its attempts ran.
+
+    The Findings of the whole execution reach both reports: they describe the
+    diffs the pull request proposes, so the human reading it sees the one list,
+    whichever report they are reading.
+    """
+    return [finding for run in runs for finding in _findings_fact(run)]
+
+
+def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str) -> None:
+    """Close a refused attempt, then discard everything it left.
+
+    The Failure Report is scanned before this call stores it: the row
+    keeps the cleaned text, the flags the scan named are added to the attempt's
+    ``evidence``, and a non-empty flag list is emitted with the attempt. The
+    outcome written here is the one the gate that refused the attempt chose;
+    nothing the scan finds changes it.
+    """
+    report, flags = _scan_report(run, correlation)
+    evidence = {"changes": [f"{status} {path}" for status, path in run.changes],
+                "diff": _diff(checkout, run.start)[:FACTS_LIMIT]}
+    if flags:
+        # An attempt the scan found nothing in keeps the evidence it always had:
+        # an empty list would read like a scan that was never run.
+        evidence["flags"] = flags
+    queue.finish_attempt(conn, run.attempt_id, outcome=outcome,
+                         reason=f"{run.gate}: {run.detail}",
+                         head_sha=checkout.head(), exit_code=run.exit_code,
+                         tokens_in=run.tokens_in, tokens_out=run.tokens_out,
+                         turns=run.turns, failure_report=report,
+                         evidence=evidence, skills=_skills_fact(run),
+                         model_usage=run.usage,
+                         **_tests_facts(run))
+    checkout.reset_to(run.start)
+
+
+def _scan_report(run: _Run, correlation) -> tuple[str, list]:
+    """Scan an attempt's Failure Report before the queue stores it.
+
+    The report is model-authored text — the refused Worker's note and the
+    Acceptance Command's output — and the next attempt's briefing reads it back,
+    so it is scanned on the way in, not on the way out. The cleaned
+    text is kept on the run, where the retry's ``previous`` reads it, and a
+    non-empty flag list reaches the event stream with the attempt it belongs to.
+    This is a pure transformation of text: it changes no verdict, no
+    budget and no Task state, and ``textscan.scan`` cannot raise.
+    """
+    cleaned, flags = textscan.scan(_failure_text(run))
+    run.failure_text = cleaned
+    if flags:
+        debuglog.emit("skills", "skills.text_flagged", **correlation, flags=flags)
+    return cleaned, flags
+
+
+def _skills_fact(run: _Run) -> list:
+    """What this attempt's briefing carried, as ``attempts.skills`` holds it.
+
+    Every attempt records its own versions, passing or refused: the
+    row is the record of what the Worker was given, and an attempt that carried
+    none says so with an empty list rather than with nothing.
+    """
+    return [{"skill": name, "version": version} for name, version, _body in run.skills]
+
+
+def _budget_status(run: _Run) -> str:
+    """The statement the Failure Report's ``Attempt`` line carries.
+
+    Which budget ran out, how many attempts of each kind were made, and which
+    attempt this was; ``""`` while no budget has run out, so an attempt that
+    simply failed says nothing about a budget. The same string reaches the
+    attempt row and the pull request body. The counts are the position's own
+    attempt series and the budget comes from ``EngineSettings``.
+    """
+    if not run.budget:
+        return str(run.attempt_no)
+    counts = run.counts or {}
+    if run.budget == "tokens":
+        return (f"{run.attempt_no} — the project's token ceiling was reached"
+                f" ({counts.get('tokens', 0)} tokens spent, ceiling"
+                f" {counts.get('ceiling', 0)})")
+    budget = "model" if run.budget == "model" else "infrastructure"
+    return (f"{run.attempt_no} — the {budget} budget ran out (attempts: model "
+            f"{counts.get('model', 0)}, infra {counts.get('infra', 0)})")
+
+
+def _failure_text(run: _Run) -> str:
+    """The attempt's Failure Report, rendered from the Scheduler's facts.
+
+    This is the report *before* the scan: what the queue stores and what the
+    next attempt's briefing reads is ``_scan_report``'s cleaned form of it,
+    and this function renders the text that scan is applied to.
+    """
+    lines = [f"gate: {run.gate}", f"detail: {run.detail}",
+             f"stage: {run.stage['type']}", f"worker: {run.worker['ordinal']}",
+             f"attempt: {_budget_status(run)}", f"note: {run.note or '(none)'}",
+             f"output:\n{run.output[-OUTPUT_LIMIT:]}"]
+    return "\n".join(lines)
+
+
+def _attempt_counts(conn, task_id, epoch, worker_id) -> dict:
+    """How many attempts of each kind this position made, as the queue holds it.
+
+    The attempt row has no ``kind`` column: the kind is its ``outcome``
+    (``pass``, ``fail``, ``infra_error``), and ``attempt_no`` counts every
+    attempt of one position. ``total`` is every attempt of the
+    position, so a Worker that passed on its fourth try reads as four attempts
+    in the Success Report, not as one.
+    """
+    counts = {"model": 0, "infra": 0, "pass": 0, "total": 0}
+    for row in queue.attempts_for(conn, task_id, epoch, worker_id):
+        counts["total"] += 1
+        outcome = row.get("outcome")
+        if outcome == "fail":
+            counts["model"] += 1
+        elif outcome == "infra_error":
+            counts["infra"] += 1
+        elif outcome == "pass":
+            counts["pass"] += 1
+    return counts
+
+
+# --- the reports ---------------------------------------------------------------
+
+
+def _worker_row(run: _Run, attempts: int) -> dict:
+    tests = "—" if run.tests is None else f"{run.tests[0]} ({run.tests[1]} failed)"
+    return {"stage": f"{run.stage['ordinal']} {run.stage['type']}",
+            "worker": f"{run.worker['ordinal']} of {len(run.stage['workers'])}",
+            "profile": run.profile["name"], "attempts": attempts, "tests": tests,
+            "tokens_in": run.tokens_in, "tokens_out": run.tokens_out,
+            "duration": run.duration}
+
+
+def _reporter_note(facts: _Facts) -> str:
+    for run in reversed(facts.runs):
+        if run.stage["type"] == "report":
+            return run.note
+    return ""
+
+
+def _success_facts(facts: _Facts) -> dict:
+    epoch = facts.correlation["epoch"]
+    return {"task_id": facts.task["id"], "task_title": facts.task["title"],
+            "acceptance": facts.plan["acceptance"],
+            "workers": [_worker_row(run, _attempt_counts(
+                facts.connection, facts.task["id"], epoch,
+                run.worker["id"])["total"]) for run in facts.runs],
+            # the frozen files with their hashes, from the queue
+            "frozen": _frozen(facts), "note": _reporter_note(facts),
+            # Every Finding of this execution, advisory only
+            "findings": _findings_of(facts.runs),
+            # The reviewer's own note, or "" for its `(none)`
+            "review": _review_note(facts)}
+
+
+def _failure_facts(facts: _Facts, run: _Run) -> dict:
+    tests = run.tests or (None, None, None, None)
+    # A size refusal recorded its own facts: the cap, the count and the
+    # first ten changed paths. The Failure Report is rendered from them, so the
+    # draft pull request states the cap the attempt exceeded and the files the
+    # Scheduler saw when it refused — the requeue-or-cancel question itself.
+    size = run.gate_facts if run.gate == "size" else {}
+    paths = size.get("paths")
+    return {"task_id": facts.task["id"], "task_title": facts.task["title"],
+            "stage": run.stage["ordinal"], "stage_type": run.stage["type"],
+            "worker": run.worker["ordinal"],
+            "worker_count": len(run.stage["workers"]),
+            "profile": run.profile["name"], "attempt": _budget_status(run),
+            "attempt_no": run.attempt_no,
+            "gate": run.gate, "detail": run.detail, "exit_code": run.exit_code,
+            "tests_total": tests[0], "tests_failed": tests[1],
+            "tests_errors": tests[2], "duration": run.duration,
+            "acceptance": facts.plan["acceptance"], "output": run.output,
+            "changes": run.changes if paths is None else paths,
+            "limit": size.get("limit"), "changed": size.get("changed"),
+            # the frozen files with their hashes, from the queue
+            "frozen": _frozen(facts), "note": run.note,
+            # The Findings of the attempts that reached the branch, and of
+            # this refused one — which is none — advisory only
+            "findings": _findings_of([*facts.runs, run]),
+            # The reviewer's own note, or "" for its `(none)`
+            "review": _review_note(facts)}
+
+
+# --- small helpers -------------------------------------------------------------
+
+
+def _protected(project) -> list:
+    """The project's protected paths, through the one definition."""
+    return projects.protected_paths(
+        {"protected_paths": list(getattr(project, "protected_paths", ()) or ())})
+
+
+def _labels(facts: _Facts, role: str) -> dict:
+    """Every Sandbox carries the Task execution it belongs to."""
+    return {"tomsquad.role": role, "tomsquad.db": facts.database,
+            "tomsquad.task": str(facts.task["id"]),
+            "tomsquad.epoch": str(facts.correlation["epoch"])}
+
+
+def _label(run: _Run) -> str:
+    return f"{run.stage['type']} {run.worker['ordinal']}"
+
+
+def _summarise(run) -> tuple:
+    summary = run.junit
+    tests = None if summary is None else (summary.tests, summary.failures,
+                                          summary.errors, summary.skipped)
+    return run.exit_code, tests, run.output
+
+
+def _tests_detail(tests) -> str:
+    if tests is None:
+        return "no report"
+    return f"{tests[0]} tests, {tests[1]} failed, {tests[2]} errors"
+
+
+def _read_note(tree) -> tuple[str, list]:
+    """``(note, flags)``: the Worker's note, scanned before anything keeps it.
+
+    The note is the one piece of free text a model contributes, and two of them
+    re-enter a later prompt — the Reporter's as the Success Report's section and
+    the reviewer's as the reviewer section — so ``textscan.scan`` runs
+    here, on the way in. What comes back has lost its
+    invisible characters and nothing else; ``flags`` names the payloads the scan
+    found, in its fixed order, and is a report rather than a decision. A note
+    with no file is ``("", [])``.
+    """
+    path = Path(tree) / ".tomsquad" / "note.md"
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")[:NOTE_LIMIT]
+    except OSError:
+        return "", []
+    return textscan.scan(raw)
+
+
+class _tree:
+    """A clean export of one commit, tracked files only, removed afterwards."""
+
+    def __init__(self, checkout, ref: str):
+        self.checkout = checkout
+        self.ref = ref
+        self.directory = None
+
+    def __enter__(self) -> Path:
+        self.directory = tempfile.TemporaryDirectory(prefix="tsq-tree-")
+        path = Path(self.directory.name)
+        self.checkout.export_tree(path, self.ref)
+        return path
+
+    def __exit__(self, *exc) -> None:
+        self.directory.cleanup()
+
+
+def _diff(checkout, base: str) -> str:
+    """The attempt's diff, in the Scheduler's own checkout.
+
+    It runs through the Checkout's own runner so the hooks and fsmonitor
+    discipline and the credential handling stay in the one place that defines
+    them. This is the Scheduler's checkout; no Worker ever sees it.
+    """
+    return checkout._run("diff", base, check=False).stdout.decode("utf-8", "replace")
+
+
+def _diff_stat(checkout, base: str) -> str:
+    """The shape of the Task's change — what the Reporter is given, not the text."""
+    return checkout._run("diff", "--stat", base,
+                         check=False).stdout.decode("utf-8", "replace")
+
+
+def _write_facts(tree: Path, facts: _Facts, checkout, *,
+                 diff_text: bool = False) -> None:
+    """`.tomsquad/facts.md` — the report Stage's facts, from the Scheduler alone.
+
+    The Task's diff against its base and the attempt table, capped. The exchange
+    directory is never imported, so this is never committed.
+
+    The reviewer is given the change in full, because reading the diff is
+    its whole job. The Reporter keeps the shape it always had — the
+    diff's own stat — so a Task with no reviewer writes byte for byte the same
+    file this function has always written.
+    """
+    task = facts.task
+    change = (_diff(checkout, facts.base) if diff_text
+              else _diff_stat(checkout, facts.base))
+    lines = [f"# Task {task['id']} — {task['title']}", "",
+             f"Acceptance command: {facts.plan['acceptance']}", "",
+             "## Diff against the base", "", "```",
+             change.rstrip() or "(no changes)", "```", "",
+             "## Attempts", "",
+             "| Stage | Worker | Attempt | Outcome | Reason | Tests | In | Out |",
+             "|---|---|---|---|---|---|---|---|"]
+    for row in _attempt_rows(facts):
+        lines.append(
+            "| {stage_no} {stage} | {worker} | {attempt_no} | {outcome} | {reason} |"
+            " {tests} | {tokens_in} | {tokens_out} |".format(
+                tests=f"{row['tests_total']} ({row['tests_failed']} failed)",
+                reason=row["reason"] or "—",
+                **{key: (row[key] if row[key] is not None else "—")
+                   for key in ("stage_no", "stage", "worker", "attempt_no",
+                               "outcome", "tokens_in", "tokens_out")}))
+    directory = tree / ".tomsquad"
+    directory.mkdir(parents=True, exist_ok=True)
+    text = ("\n".join(lines) + "\n")[:FACTS_LIMIT]
+    (directory / "facts.md").write_text(text, encoding="utf-8")
+
+
+def _attempt_rows(facts: _Facts) -> list:
+    """The attempt table for this Task execution, as the queue holds it."""
+    rows = facts.connection.execute(
+        "SELECT s.ordinal, s.type, w.ordinal, a.attempt_no, a.outcome, a.reason,"
+        " a.tests_total, a.tests_failed, a.tokens_in, a.tokens_out"
+        " FROM attempts a LEFT JOIN task_stages s ON s.id = a.stage_id"
+        " LEFT JOIN task_workers w ON w.id = a.worker_id"
+        " WHERE a.task_id = %s AND a.epoch = %s ORDER BY a.id",
+        (facts.task["id"], facts.correlation["epoch"])).fetchall()
+    names = ("stage_no", "stage", "worker", "attempt_no", "outcome", "reason",
+             "tests_total", "tests_failed", "tokens_in", "tokens_out")
+    return [dict(zip(names, row)) for row in rows]

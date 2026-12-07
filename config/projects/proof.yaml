@@ -1,0 +1,35 @@
+# The sandbox project the end-to-end proof runs on.
+#
+# The `bootstrap` service creates the organisation `tomsquad-proof` and the
+# repository `proof-sandbox` from this file on every `docker compose up`
+# (agentctl/bootstrap.py), copies it into the queue's `projects` table, and
+# opens the projection labels and branch protection that let only the human
+# merge. A real model then carries a Task the human released to a
+# pull request the human merges.
+#
+# One Task at a time: a proof is read, not raced.
+slug: proof
+owner: tomsquad-proof
+repo: proof-sandbox
+default_branch: main
+concurrency_limit: 1
+worker_image: null
+protected_paths: []
+
+# Maintained documentation, enabled for the documentation proof: a code Task
+# writes a changelog fragment and flags the units its changes made stale in its
+# own pull request, and a docs Task the human releases rewrites one. `directory`
+# is the docs directory in this project's own repository. Without this section
+# the project gets nothing written into its repository, and the Planner's
+# `create_task` refuses its docs kind.
+docs:
+  enabled: true
+  directory: docs
+
+# The architecture model the architecture proof reads: one
+# Structurizr DSL workspace in this project's own repository, written by the
+# human and read by the system. `path` is a Protected Path for every Worker of
+# every Task, so no Worker and no docs Task changes it.
+architecture:
+  enabled: true
+  path: docs/architecture/workspace.dsl

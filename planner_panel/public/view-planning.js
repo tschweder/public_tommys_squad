@@ -1,0 +1,913 @@
+/* view-planning.js — the Planning tab is the panel's own chat over TPH.
+ *
+ * Sessions, the conversation streamed as it is written, a tool call as a
+ * collapsible card, the Planner's questions as buttons to click, assistant
+ * text drawn as plain Markdown elements (never HTML — every text node is set
+ * through h()'s `text`), and a project picker that scopes a new session. Every
+ * request goes through the panel's own `/tph/` proxy and session (api.js); TPH
+ * itself has no login of its own.
+ *
+ * TPH is the Planner's runtime, so the
+ * view has one surface and it is this chat.
+ */
+(function () {
+  'use strict';
+
+  const TS = window.TS;
+  const { h, icon, replace, append, fmt, extLink } = TS.ui;
+  /* -------------------------------------------------------------- Markdown */
+
+  // Inline marks, leftmost first: `code`, **strong**, *emphasis* and
+  // _emphasis_. An asterisk or underscore with a space inside it is not a mark
+  // ("2 * 3 * 4"), and an underscore inside a word is part of a name
+  // (some_var_name), so its match carries the character before it.
+  const INLINE = /(`[^`\n]+`)|(\*\*[^*\s](?:[^\n]*?[^*\s])??\*\*)|(\*[^*\s](?:[^*\n]*[^*\s])?\*)|(^|[^\w`])(_[^_\s](?:[^_\n]*[^_\s])?_)(?![\w`])/g;
+
+  const INLINE_LIMIT = 8192;
+
+  /**
+   * One line of the Planner's prose as text nodes and inline elements: inline
+   * code, strong and emphasis. Code is matched first where it starts first, so
+   * its content is never parsed; what strong and emphasis enclose is rendered
+   * by this same function, on a strictly shorter string. Every character
+   * reaches the DOM as a text node or through h()'s `text` — never as markup —
+   * and a mark that is not closed stays the characters it is. No links: a
+   * reply's URL is text a person reads, not a place the panel sends them.
+   */
+  function inlineNodes(text) {
+    const source = String(text === null || text === undefined ? '' : text);
+    // Bounded: a run of prose longer than this is shown as the text it is.
+    if (source.length > INLINE_LIMIT) return [source];
+    const out = [];
+    let last = 0;
+    for (const m of source.matchAll(INLINE)) {
+      const lead = m[4] || '';
+      const start = m.index + lead.length;
+      if (start > last) out.push(source.slice(last, start));
+      if (m[1]) out.push(h('code', { class: 'doc-inline-code', text: m[1].slice(1, -1) }));
+      else if (m[2]) out.push(h('strong', {}, inlineNodes(m[2].slice(2, -2))));
+      else out.push(h('em', {}, inlineNodes((m[3] || m[5]).slice(1, -1))));
+      last = m.index + m[0].length;
+    }
+    if (last < source.length) out.push(source.slice(last));
+    return out;
+  }
+
+  /**
+   * A bounded, plain-elements rendering of the Planner's own Markdown text:
+   * headings, fenced code, lists and paragraphs, with inline code, strong and
+   * emphasis inside the prose (inlineNodes). Every piece of text reaches
+   * the DOM as a text node or through h()'s `text` option (textContent), so a
+   * "<script>" the model wrote is a string a person reads, never a tag a
+   * browser parses.
+   * Anything this small subset does not cover is a paragraph of its own text.
+   */
+  function markdownNodes(text) {
+    const lines = String(text === null || text === undefined ? '' : text).split('\n');
+    const out = [];
+    let i = 0;
+    const isHeading = (line) => /^(#{1,6})\s+(.*)$/.exec(line);
+    const isFence = (line) => /^```(\S*)\s*$/.exec(line);
+    const isBullet = (line) => /^\s*[-*]\s+(.*)$/.exec(line);
+    const isOrdered = (line) => /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    while (i < lines.length) {
+      const line = lines[i];
+      const heading = isHeading(line);
+      const fence = isFence(line);
+      const bullet = isBullet(line);
+      const ordered = isOrdered(line);
+      if (heading) {
+        const level = Math.min(6, heading[1].length);
+        out.push(h(`h${level}`, { class: 'planning-md-heading' }, inlineNodes(heading[2])));
+        i++;
+      } else if (fence) {
+        const lang = fence[1];
+        const body = [];
+        i++;
+        while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+          body.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++; // the closing fence
+        out.push(h('div', { class: 'planning-md-code' },
+          lang ? h('span', { class: 'planning-md-code-lang', text: lang }) : null,
+          h('pre', {}, h('code', { text: body.join('\n') }))));
+      } else if (bullet || ordered) {
+        const ordered_ = !!ordered;
+        const items = [];
+        while (i < lines.length) {
+          const m = ordered_ ? isOrdered(lines[i]) : isBullet(lines[i]);
+          if (!m) break;
+          items.push(m[1]);
+          i++;
+        }
+        out.push(h(ordered_ ? 'ol' : 'ul', { class: 'planning-md-list' },
+          items.map((item) => h('li', {}, inlineNodes(item)))));
+      } else if (line.trim() === '') {
+        i++;
+      } else {
+        const para = [line];
+        i++;
+        while (i < lines.length && lines[i].trim() !== ''
+               && !isHeading(lines[i]) && !isFence(lines[i])
+               && !isBullet(lines[i]) && !isOrdered(lines[i])) {
+          para.push(lines[i]);
+          i++;
+        }
+        out.push(h('p', { class: 'planning-md-paragraph' }, inlineNodes(para.join(' '))));
+      }
+    }
+    return out;
+  }
+
+  /* -------------------------------------------------------------- the transcript */
+
+  function messageBubble(kind, text) {
+    return h('div', { class: `planning-msg planning-msg-${kind}` },
+      h('div', { class: 'planning-msg-body', text: text || '' }));
+  }
+
+  function assistantBubble(text) {
+    return h('div', { class: 'planning-msg planning-msg-assistant' },
+      h('div', { class: 'planning-msg-body' }, markdownNodes(text)));
+  }
+
+  function noteBubble(kind, text) {
+    return h('div', { class: `planning-msg planning-msg-${kind}` },
+      icon('info'), h('span', { text: text || '' }));
+  }
+
+  /** A pasted attachment: a chip naming it, never the paste itself —
+   * the Planner reads the text with `read_attachment(id, offset)`, so the
+   * conversation shows a reference and the whole paste stays one event. */
+  function attachmentChip(payload) {
+    const label = `${payload.id || 'attachment'} · ${payload.chars || 0} characters`;
+    return h('div', { class: 'planning-msg planning-msg-attachment' },
+      TS.ui.chip(label, 'mono',
+        { title: 'The Planner reads this with read_attachment(id, offset)' }));
+  }
+
+  /** The two research tools: `web_search` asks one to four queries and
+   * `web_read` reads one URL, and both are read by a person later — so the
+   * queries and the URLs are shown as text, a URL as a link that opens in a
+   * new tab. The link comes from `TS.ui.extLink`, the panel's one external-link
+   * helper, so it carries `target="_blank"` and `rel="noopener noreferrer"`
+   * like every other link out of the panel. */
+  const RESEARCH_TOOLS = new Set(['web_search', 'web_read']);
+
+  function researchArgs(args, subject) {
+    const a = args || {};
+    if (subject === 'web_search') {
+      const queries = Array.isArray(a.queries) ? a.queries : [a.queries];
+      for (const query of queries) {
+        if (typeof query === 'string' && query.trim()) {
+          return h('div', { class: 'planning-card-query' }, icon('search'),
+            h('span', { text: query }));
+        }
+      }
+      return h('div', { class: 'muted', text: '(no query)' });
+    }
+    if (typeof a.url !== 'string' || !a.url.trim()) return h('span', { class: 'muted', text: '(no URL)' });
+    return h('div', { class: 'planning-card-url' }, extLink(a.url.trim(), a.url.trim()));
+  }
+
+  /** A tool call: a collapsed card named by the tool; opening it shows the
+   * arguments and the result, both as text. */
+  function toolCard(name, args, result) {
+    const resultEl = h('pre', { class: 'code planning-tool-result', text: 'Running…' });
+    if (result !== undefined && result !== null) resultEl.textContent = String(result);
+    const details = h('details', { class: 'planning-card planning-card-tool' },
+      h('summary', { class: 'planning-card-summary' },
+        icon('builder'), h('span', { text: name || '(tool)' })),
+      h('div', { class: 'planning-card-body' },
+        h('div', { class: 'planning-card-sub', text: 'Arguments' }),
+        RESEARCH_TOOLS.has(name)
+          ? researchArgs(args, name)
+          : h('pre', { class: 'code', text: JSON.stringify(args || {}, null, 2) }),
+        h('div', { class: 'planning-card-sub', text: 'Result' }),
+        resultEl));
+    return {
+      node: details,
+      setResult(text) {
+        resultEl.textContent = text || '';
+      },
+    };
+  }
+
+  /** A question: every option as a button, the recommended one first (the
+   * Planner's own order), and beneath them a free-text field so the human can
+   * answer in their own words when none of the options fits.
+   *
+   * Clicking an option only *chooses* it — and a choice stays changeable,
+   * because the human is thinking through ten questions and a misclick is not
+   * an answer. Typing in the text field is a choice too: it is that question's
+   * answer, and it clears the option marks (and vice versa — choosing an option
+   * clears the text) so a question always has exactly one answer. A typed
+   * answer counts only when it has non-whitespace text: a field someone focused
+   * and left empty is not an answer. Nothing is posted until the card's own
+   * Submit button is pressed, and Submit says how many questions are still
+   * unanswered. The card is not locked by a choice, so a re-render (a stream
+   * event, a sign-in after the panel's in-memory session ended) cannot leave it
+   * half-answered. */
+  function questionCard(payload, onAnswer, choices, carried) {
+    const questions = (payload.arguments && payload.arguments.questions) || [];
+    const chosen = {};
+    // Free text per question id, kept apart from `chosen` so choosing an option
+    // afterwards does not silently reopen what was typed: one answer per
+    // question, whichever kind it is.
+    const typed = {};
+    const allButtons = [];
+    const buttonsOf = new Map();  // question id -> its own option buttons
+    // The free-text field per question id, so a choice elsewhere can clear it.
+    const fieldsOf = new Map();
+    let answered = false;
+    let markAnswered = () => {};
+
+    /** What answers a question right now, or undefined: its typed text when it
+     * has any non-whitespace, otherwise the option that was chosen. */
+    function answerFor(q) {
+      const text = (typed[q.id] || '').trim();
+      return text || chosen[q.id];
+    }
+
+    /** The answer exactly as TPH receives it: one ``question: label`` line per
+     * question, in the Planner's own order — the model reads this text. */
+    function answerText() {
+      return questions
+        .map((q) => `${q.question}: ${answerFor(q)}`)
+        .join('\n');
+    }
+
+    const unansweredNote = h('span', { class: 'planning-question-unanswered muted' });
+    // No `title` on this button: a title becomes the button's accessible name,
+    // and the panel's own `open_view` finds a sidebar entry by a name regex —
+    // a Submit button titled "Choose an answer for every question first" would
+    // match the "Choose" prefix of no view but would shadow one that did.
+    // What blocks Submit is said beside it, in `unansweredNote`.
+    const submit = h('button', {
+      class: 'btn btn-sm btn-primary planning-question-submit',
+      type: 'button', text: 'Submit answers',
+    });
+    submit.disabled = true;
+
+    function refresh() {
+      const missing = questions.filter((q) => answerFor(q) === undefined);
+      submit.disabled = missing.length > 0 || answered;
+      unansweredNote.textContent = missing.length
+        ? `${missing.length} of ${questions.length} unanswered` : '';
+      unansweredNote.hidden = !missing.length;
+    }
+
+    const blocks = questions.map((q) => {
+      const mine = [];
+      buttonsOf.set(q.id, mine);
+      const options = (q.options || []).map((opt) => {
+        const btn = h('button', {
+          class: 'btn btn-sm planning-question-option',
+          type: 'button', title: opt.description || null,
+          text: opt.label,
+          // Read by a screen reader: which option of this question is chosen.
+          'aria-pressed': 'false',
+        });
+        // The button carries the value it stands for, so one function paints
+        // whichever is chosen — on a click, and on a rebuild from the carried
+        // choices (a click compares to `opt` by reference, so two options with
+        // the same label must still mark only the one that was pressed).
+        btn.dataset.value = opt.label;
+        function paintChosen() {
+          for (const b of mine) {
+            const on = b.dataset.value === chosen[q.id];
+            b.classList.toggle('is-chosen', on);
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+          }
+        }
+        btn.addEventListener('click', () => {
+          if (answered) return;
+          // One answer per question: the click replaces whatever was chosen
+          // before, and every button of this question stays live so it can be
+          // changed again until Submit. Choosing an option is an answer, so it
+          // takes the place of anything typed for this question.
+          chosen[q.id] = opt.label;
+          delete typed[q.id];
+          if (carried) delete carried[q.id];
+          if (choices) choices[q.id] = opt.label;
+          const field = fieldsOf.get(q.id);
+          if (field) field.value = '';
+          paintChosen();
+          refresh();
+        });
+        mine.push(btn);
+        allButtons.push(btn);
+        return btn;
+      });
+      // The free-text answer: the option that never fits. Its value is the
+      // question's answer when it has text; the option buttons are the other
+      // kind of answer, and choosing one empties this field.
+      const field = h('input', {
+        class: 'input input-s planning-question-text-answer',
+        type: 'text',
+        placeholder: options.length ? 'Or type your own answer\u2026' : 'Your answer\u2026',
+        'aria-label': `Your own answer: ${q.question}`,
+        autocomplete: 'off',
+      });
+      fieldsOf.set(q.id, field);
+      function paintChosen() {
+        for (const b of mine) {
+          const on = b.dataset.value === chosen[q.id] && !(typed[q.id] || '').trim();
+          b.classList.toggle('is-chosen', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+      }
+      function paintField() {
+        const text = typed[q.id] || '';
+        if (field.value !== text) field.value = text;
+        field.classList.toggle('is-chosen', Boolean(text.trim()));
+      }
+      const setTyped = (text) => {
+        if (answered) return;
+        typed[q.id] = text;
+        if (carried) {
+          if (text.trim()) carried[q.id] = text;
+          else delete carried[q.id];
+        }
+        // A typed answer replaces a chosen option, exactly as an option
+        // replaces typed text: one answer per question.
+        if (text.trim()) delete chosen[q.id];
+        paintChosen();
+        paintField();
+        refresh();
+      };
+      field.addEventListener('input', () => setTyped(field.value));
+
+      if (choices && choices[q.id] !== undefined) chosen[q.id] = choices[q.id];
+      if (carried && typeof carried[q.id] === 'string') typed[q.id] = carried[q.id];
+      paintChosen();
+      paintField();
+
+      return h('div', { class: 'planning-question-item' },
+        q.header ? h('div', { class: 'planning-question-header', text: q.header }) : null,
+        h('div', { class: 'planning-question-text', text: q.question }),
+        options.length ? h('div', { class: 'planning-question-options' }, options) : null,
+        h('div', { class: 'planning-question-own' }, field));
+    });
+
+    const answeredNote = h('div', { class: 'planning-question-answered muted', hidden: true });
+    const node = h('div', { class: 'planning-card planning-card-question' },
+      h('div', { class: 'planning-card-label' }, icon('info'), 'Question'),
+      ...blocks,
+      unansweredNote,
+      h('div', { class: 'planning-question-actions' }, submit),
+      answeredNote);
+
+    submit.addEventListener('click', () => {
+      if (answered || submit.disabled) return;
+      const content = answerText();
+      // The card shows what was submitted the moment it posts, not only when
+      // the `answer` event comes back — the same note the transcript's replay
+      // sets, so a reload looks identical to the click.
+      markAnswered(content);
+      onAnswer(payload.id, content);
+    });
+
+    markAnswered = (content) => {
+      answered = true;
+      // Only now are the choices final: after this card has posted, changing
+      // them would disagree with the answer TPH already recorded.
+      for (const b of allButtons) b.disabled = true;
+      submit.disabled = true;
+      unansweredNote.hidden = true;
+      answeredNote.hidden = false;
+      answeredNote.textContent = `Answered: ${content}`;
+    };
+    refresh();
+    return { node, setAnswered: markAnswered, answerText };
+  }
+
+  /** The whole transcript, from the session's own events in order — a tool
+   * call and its result, and a question and its answer, each one card.
+   *
+   * ``choices`` is the view's own map of what the human has chosen on cards
+   * not yet submitted, keyed by question-call id and then question id. The
+   * transcript is rebuilt on every stream event, so without it a single event
+   * from the Planner would wipe answers the human was still working through —
+   * the "it resets itself" this map exists to stop. */
+  function transcriptNodes(events, onAnswer, choices, typed) {
+    const nodes = [];
+    const byId = new Map();
+    for (const ev of events || []) {
+      const p = ev.payload || {};
+      if (ev.kind === 'user') {
+        nodes.push(messageBubble('user', p.content));
+      } else if (ev.kind === 'assistant') {
+        if (p.content) nodes.push(assistantBubble(p.content));
+      } else if (ev.kind === 'notice' || ev.kind === 'error') {
+        nodes.push(noteBubble(ev.kind, p.content));
+      } else if (ev.kind === 'attachment') {
+        nodes.push(attachmentChip(p));
+      } else if (ev.kind === 'tool_call') {
+        const card = toolCard(p.name, p.arguments, p.content);
+        byId.set(p.id, card);
+        nodes.push(card.node);
+      } else if (ev.kind === 'tool_result') {
+        const card = byId.get(p.id);
+        if (card) card.setResult(p.content);
+        else nodes.push(noteBubble('notice', p.content));
+      } else if (ev.kind === 'question') {
+        if (choices && !choices[p.id]) choices[p.id] = {};
+        if (typed && !typed[p.id]) typed[p.id] = {};
+        const card = questionCard(p, onAnswer, choices && choices[p.id],
+                                  typed && typed[p.id]);
+        byId.set(p.id, card);
+        nodes.push(card.node);
+      } else if (ev.kind === 'answer') {
+        const card = byId.get(p.id);
+        if (card) card.setAnswered(p.content);
+      } else if (ev.kind === 'compaction') {
+        nodes.push(noteBubble('notice',
+          `Earlier messages were summarised (through event ${p.through_seq || '?'}).`));
+      }
+    }
+    return nodes;
+  }
+
+  /* -------------------------------------------------------------- the Filed rail */
+
+  /**
+   * The Tasks this session filed (`tasks.planner_session`), newest first, each
+   * with its title, its paths, its Acceptance Command and three controls:
+   * Release, Edit and Cancel. The list is the route's own
+   * (`GET /api/planning/sessions/<id>/tasks`); this view renders it and
+   * calls `TS.app.taskAction` for Release and Cancel, so the rail moves a Task
+   * through exactly the human's own function the Board's cards do.
+   */
+  const RAIL_ACTIONS = ['release', 'edit', 'cancel'];
+  const RAIL_LOOK = {
+    release: { label: 'Release', icon: 'send', kind: 'primary' },
+    edit: { label: 'Edit', icon: 'edit', kind: 'ghost' },
+    cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
+  };
+
+  function pathsLine(label, entries) {
+    const paths = (entries || []).flatMap((entry) => entry.paths || []);
+    if (!paths.length) return null;
+    return h('div', { class: 'planning-rail-line' },
+      h('span', { class: 'planning-rail-key', text: label }),
+      ...paths.map((path) => TS.ui.chip(path, 'mono')));
+  }
+
+  function filedCard(task, { onChanged }) {
+    const foot = h('div', { class: 'planning-rail-foot' });
+    for (const action of RAIL_ACTIONS) {
+      const look = RAIL_LOOK[action];
+      const btn = TS.ui.button(look.label, {
+        small: true, kind: look.kind, icon: look.icon,
+        onClick: async () => {
+          if (action === 'edit') {
+            await TS.taskEditor.open(task.id, { onSaved: onChanged });
+            return;
+          }
+          await TS.ui.busy(btn, () => TS.app.taskAction(task, action));
+          onChanged();
+        },
+      });
+      foot.appendChild(btn);
+    }
+    return h('article', {
+      class: `planning-rail-card is-${task.state}`,
+      'aria-label': `Task ${task.id}: ${task.title}`,
+    },
+      h('div', { class: 'planning-rail-top' },
+        h('span', { class: 'id', text: `#${task.id}` }),
+        TS.ui.stateBadge(task.state),
+        h('span', { class: 'planning-rail-title', text: task.title })),
+      pathsLine('Tests', task.test_paths),
+      pathsLine('Implementation', task.impl_paths),
+      h('div', { class: 'planning-rail-line' },
+        h('span', { class: 'planning-rail-key', text: 'Acceptance' }),
+        task.acceptance
+          ? h('code', { class: 'mono planning-rail-command', text: task.acceptance })
+          : h('span', { class: 'muted', text: '\u2014' })),
+      task.review ? h('div', { class: 'planning-rail-line' },
+        h('span', { class: 'planning-rail-key', text: 'Review' }),
+        h('span', { text: 'the reviewer runs before the Reporter' })) : null,
+      foot);
+  }
+
+  /* -------------------------------------------------------------- the view */
+
+  const planning = {
+    name: 'planning',
+    title: 'Planning',
+    subtitle: 'Talk to the Planner. It creates parked Tasks; only you release them.',
+    group: 'work',
+    icon: 'planning',
+    order: 2,
+
+    init(section) {
+      this.sessions = null;
+      this.sessionsError = null;
+      this.sessionId = null;
+      this.events = null;
+      this.eventsError = null;
+      this.stream = null;
+      this.filed = null;
+      this.filedError = null;
+      // What the human has chosen on the current session's question cards and
+      // not yet submitted (the transcript is rebuilt on every event, so this
+      // is what keeps the choices across a rebuild). Keyed by question-call
+      // id and then question id; reset only when a different session opens.
+      this.choices = {};
+      // The same, for free-text answers: question-call id, then question id,
+      // then the text. Kept apart from `choices` because an option and text
+      // are two kinds of the one answer, and the card clears the other.
+      this.typed = {};
+
+      this.sidebar = h('div', { class: 'planning-sidebar' });
+      this.conversation = h('div', { class: 'planning-conversation' });
+      this.rail = h('aside', { class: 'planning-rail', 'aria-label': 'Tasks this session filed' });
+      this.chatHost = h('div', { class: 'planning-chat' },
+        this.sidebar, this.conversation, this.rail);
+
+      const note = h('div', { class: 'planning-note' },
+        icon('info'),
+        h('span', { class: 'grow' },
+          'The Planner files parked Tasks and skill proposals through its board tools. Nothing runs until you release it on the ',
+          h('a', { href: '#/board', text: 'Board' }), '.'));
+
+      replace(section, note, this.chatHost);
+    },
+
+    show(rest) {
+      if (TS.preview) {
+        replace(this.conversation, TS.ui.empty({
+          icon: 'planning',
+          title: 'The Planner chat appears here',
+          text: 'The panel\u2019s own chat over TPH. A preview with mock data has no TPH to show.',
+        }));
+        return;
+      }
+      this.loadSessions();
+      this.follow(rest);
+    },
+
+    hide() {
+      this.closeStream();
+    },
+
+    route(rest) {
+      this.follow(rest);
+    },
+
+    /** The session the address names — reload and a pasted link land here too. */
+    follow(rest) {
+      const id = (rest && rest[0]) || null;
+      if (id !== this.sessionId || (id && !this.stream)) this.openSession(id);
+    },
+
+    closeStream() {
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+      }
+      if (this.stream) {
+        this.stream.close();
+        this.stream = null;
+      }
+    },
+
+    /* ---------------------------------------------------------- sessions */
+
+    async loadSessions() {
+      this.sessionsError = null;
+      this.renderSidebar();
+      try {
+        const answer = await TS.api.tphSessions();
+        this.sessions = answer.sessions || [];
+      } catch (err) {
+        this.sessions = [];
+        this.sessionsError = err;
+      }
+      this.renderSidebar();
+    },
+
+    async newSessionDialog() {
+      const projects = TS.app.projects();
+      if (!projects.length) {
+        TS.ui.toast('warning', 'No projects yet.');
+        return;
+      }
+      const select = h('select', { class: 'select', 'aria-label': 'Project' },
+        projects.map((p) => h('option', { value: p.slug, text: p.slug })));
+      select.value = TS.app.project() || projects[0].slug;
+      const values = await TS.ui.dialog({
+        title: 'New planning session',
+        icon: 'planning',
+        body: h('div', { class: 'field' },
+          h('label', { class: 'field-label', text: 'Project' }), select),
+        fields: [{ name: 'title', label: 'Title', placeholder: 'What should this session be about?' }],
+        confirm: { label: 'Start session' },
+      });
+      if (!values) return;
+      try {
+        const res = await TS.api.tphCreateSession(select.value, values.title || 'New session');
+        await this.loadSessions();
+        TS.app.go(`#/planning/${encodeURIComponent(res.id)}`);
+      } catch (err) {
+        TS.ui.toast('error', err.message);
+      }
+    },
+
+    async archiveSession() {
+      if (!this.sessionId) return;
+      const id = this.sessionId;
+      try {
+        await TS.api.tphArchive(id);
+        TS.ui.toast('success', 'Session archived.');
+      } catch (err) {
+        TS.ui.toast('error', err.message);
+        return;
+      }
+      await this.loadSessions();
+      if (this.sessionId === id) {
+        this.closeStream();
+        this.sessionId = null;
+        TS.app.go('#/planning');
+      }
+    },
+
+    sessionListNodes() {
+      const visible = (this.sessions || []).filter((s) => !s.archived_at);
+      if (!visible.length) {
+        return TS.ui.empty({
+          icon: 'planning', small: true, title: 'No sessions yet',
+          text: 'Start one to talk to the Planner.',
+        });
+      }
+      return h('div', { class: 'planning-session-list' }, visible.map((s) => {
+        const item = h('button', {
+          class: 'planning-session-item' + (s.id === this.sessionId ? ' is-active' : ''),
+          type: 'button',
+        },
+          h('span', { class: 'planning-session-title', text: s.title || '(untitled)' }),
+          h('span', { class: 'planning-session-meta' },
+            h('span', { class: 'planning-session-project', text: s.project }),
+            h('span', { class: 'planning-session-time', text: fmt.ago(s.created_at) })));
+        item.addEventListener('click', () => { TS.app.go(`#/planning/${encodeURIComponent(s.id)}`); });
+        return item;
+      }));
+    },
+
+    renderSidebar() {
+      const newBtn = TS.ui.button('New session', {
+        kind: 'primary', icon: 'plus', onClick: () => this.newSessionDialog(),
+      });
+      const body = this.sessionsError
+        ? TS.ui.errorState(this.sessionsError, 'The sessions', () => this.loadSessions())
+        : this.sessions === null
+          ? TS.ui.skeletons('row', 4)
+          : this.sessionListNodes();
+      replace(this.sidebar, h('div', { class: 'planning-sidebar-head' }, newBtn), body);
+    },
+
+    /* ---------------------------------------------------------- one session */
+
+    async openSession(id) {
+      this.closeStream();
+      if (id !== this.sessionId) { this.choices = {}; this.typed = {}; }
+      this.sessionId = id;
+      this.events = null;
+      this.eventsError = null;
+      this.filed = null;
+      this.filedError = null;
+      this.renderConversation();
+      this.renderSidebar();
+      this.renderRail();
+      if (!id) return;
+
+      // The rail is the panel's own route and the conversation is TPH's; the
+      // two are read separately so a session the panel knows and TPH does not
+      // still shows what it filed.
+      this.loadFiled(id);
+
+      let answer;
+      try {
+        answer = await TS.api.tphEvents(id);
+      } catch (err) {
+        if (this.sessionId !== id) return;
+        this.eventsError = err;
+        this.renderConversation();
+        return;
+      }
+      if (this.sessionId !== id) return;
+      this.events = answer.events || [];
+      this.renderMessages();
+      this.followEvents(id);
+    },
+
+    /** The session's stream, re-opened from the last event this view holds.
+     *
+     * TPH's stream ends by itself at ``STREAM_MAX_S`` and the proxy can drop
+     * it, so a long-idle tab used to stop hearing the Planner entirely — an
+     * answer the human had just submitted never came back, and the only way
+     * on was a reload. Each close re-opens it ``after`` the last seq, with the
+     * same backoff a browser applies to an EventSource, and the carried
+     * choices are untouched because they live on the view, not the DOM. */
+    followEvents(id) {
+      this.closeStream();
+      let retries = 0;
+      let opened = false;
+      const open = () => {
+        if (this.sessionId !== id) return;
+        // One stream per session: the stream this open() replaces is closed
+        // before the next one is made, so a retry or a re-render cannot leave
+        // two EventSources reading the same session.
+        this.closeStream();
+        const events = this.events || [];
+        const lastSeq = events.length ? events[events.length - 1].seq : 0;
+        opened = false;
+        const stream = TS.api.tphStream(id, lastSeq, {
+          onEvent: (ev) => {
+            if (this.sessionId !== id) return;
+            if (!this.events.some((e) => e.seq === ev.seq)) this.events.push(ev);
+            this.renderMessages();
+            // A `create_task` call files a Task: the rail is the panel's own
+            // read of what this session filed, so it re-reads when the
+            // Planner's tool has run rather than guessing from the event.
+            if (ev.kind === 'tool_result') this.loadFiled(id);
+          },
+          onState: (state) => {
+            if (this.sessionId !== id) return;
+            if (state === 'live') {
+              // Only an opened stream resets the backoff; one that never opens
+              // (the proxy is down) keeps backing off instead of spinning.
+              opened = true;
+              retries = 0;
+              return;
+            }
+            // api.js reports "connecting" synchronously, inside
+            // TS.api.tphStream, before this open() has even stored its handle:
+            // it is the state a stream is *made* in, not a failure. A retry
+            // armed from it would open a second stream every two seconds and
+            // tear the healthy one down.
+            if (state === 'connecting') return;
+            // "down" (and the panel's own refusals) mean this stream is
+            // finished: TPH ended it at its own ceiling, the proxy dropped it,
+            // or the panel's session is gone. Only this stream is closed here,
+            // never through `closeStream` — that would also cancel the retry
+            // being scheduled just below.
+            stream.close();
+            if (!opened) retries += 1;
+            const wait = Math.min(30_000, 1000 * 2 ** Math.min(retries, 5));
+            this.retryTimer = setTimeout(open, wait);
+          },
+        });
+        this.stream = stream;
+      };
+      open();
+    },
+
+    /* ---------------------------------------------------------- the rail */
+
+    async loadFiled(id) {
+      try {
+        const answer = await TS.api.planningTasks(id);
+        if (this.sessionId !== id) return;
+        this.filed = answer.tasks || [];
+        this.filedError = null;
+      } catch (err) {
+        if (this.sessionId !== id) return;
+        this.filed = [];
+        this.filedError = err;
+      }
+      this.renderRail();
+    },
+
+    renderRail() {
+      if (!this.rail) return;
+      if (!this.sessionId) {
+        replace(this.rail, h('div', { class: 'planning-rail-head' },
+          h('span', { class: 'planning-rail-heading', text: 'Filed' })),
+          h('p', { class: 'muted planning-rail-empty',
+                   text: 'Open a session to see the Tasks it filed.' }));
+        return;
+      }
+      const head = h('div', { class: 'planning-rail-head' },
+        h('span', { class: 'planning-rail-heading', text: 'Filed' }),
+        this.filed ? h('span', { class: 'planning-rail-count',
+                                 text: String(this.filed.length) }) : null,
+        TS.ui.button('Refresh', {
+          small: true, kind: 'ghost', icon: 'refresh',
+          onClick: () => this.loadFiled(this.sessionId),
+        }));
+      let body;
+      if (this.filedError) {
+        body = TS.ui.errorState(this.filedError, 'The filed Tasks',
+                                () => this.loadFiled(this.sessionId));
+      } else if (this.filed === null) {
+        body = TS.ui.skeletons('row', 3);
+      } else if (!this.filed.length) {
+        body = TS.ui.empty({
+          icon: 'board', small: true, title: 'Nothing filed yet',
+          text: 'When the Planner files a Task, it appears here \u2014 parked, until you release it.',
+        });
+      } else {
+        body = h('div', { class: 'planning-rail-list' },
+          this.filed.map((task) => filedCard(task, {
+            onChanged: () => this.loadFiled(this.sessionId),
+          })));
+      }
+      replace(this.rail, head, body);
+    },
+
+    async sendMessage() {
+      const text = (this.composeInput.value || '').trim();
+      if (!text || !this.sessionId) return;
+      try {
+        await TS.api.tphSendMessage(this.sessionId, text);
+        // The text stays in the box until TPH has the message: a refusal (a
+        // turn already running is a 409) or a queued request must not leave
+        // the human with an empty field and no bubble. Text typed
+        // while the request was in flight is not thrown away either.
+        if (this.composeInput.value.trim() === text) this.composeInput.value = '';
+      } catch (err) {
+        TS.ui.toast('error', err.message);
+      }
+    },
+
+    async answerQuestion(id, content) {
+      if (!this.sessionId) return;
+      try {
+        await TS.api.tphAnswer(this.sessionId, id, content);
+        // Submitted: the answer is TPH's event now. The card has already
+        // marked itself answered, and the read that follows (the stream's own
+        // event, or the reload's replay) rebuilds it from the `answer` row.
+        this.renderMessages();
+      } catch (err) {
+        // A refused answer — a turn already running answers 409 — leaves the
+        // card as it was: the choices stay carried and are still changeable.
+        TS.ui.toast('error', err.message);
+        this.renderMessages();
+      }
+    },
+
+    /** The head and the compose box, rebuilt once per session; the messages
+     * area is a stable node (`this.messagesEl`) so a new event never steals
+     * the compose box's focus. */
+    renderConversation() {
+      if (!this.sessionId) {
+        // Nothing to file: the rail says so beside the empty conversation.
+        this.renderRail();
+        replace(this.conversation, TS.ui.empty({
+          icon: 'planning', title: 'No session open',
+          text: 'Pick one from the list, or start a new one.',
+        }));
+        return;
+      }
+      if (this.eventsError) {
+        replace(this.conversation, TS.ui.errorState(
+          this.eventsError, 'The session', () => this.openSession(this.sessionId)));
+        return;
+      }
+      const session = (this.sessions || []).find((s) => s.id === this.sessionId);
+      const head = h('div', { class: 'planning-conv-head' },
+        h('span', { class: 'planning-conv-title', text: (session && session.title) || 'Session' }),
+        h('span', { class: 'grow' }),
+        TS.ui.button('Archive', {
+          small: true, kind: 'ghost', icon: 'x',
+          onClick: () => this.archiveSession(),
+        }));
+      this.messagesEl = h('div', { class: 'planning-messages' },
+        this.events === null ? TS.ui.skeletons('row', 3) : null);
+      this.composeInput = h('input', {
+        class: 'input', type: 'text', placeholder: 'Message the Planner\u2026',
+        'aria-label': 'Message the Planner',
+      });
+      const compose = h('form', { class: 'planning-compose' },
+        this.composeInput, TS.ui.button('Send', { kind: 'primary', icon: 'send', type: 'submit' }));
+      compose.addEventListener('submit', (e) => { e.preventDefault(); this.sendMessage(); });
+      replace(this.conversation, head, this.messagesEl, compose);
+    },
+
+    renderMessages() {
+      if (!this.messagesEl) return;
+      replace(this.messagesEl,
+        transcriptNodes(this.events, (id, content) => this.answerQuestion(id, content),
+                        this.choices, this.typed));
+      this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
+    },
+  };
+
+  // The research card, reachable by a test that checks the link it
+  // draws without a Planner turn behind it — the same function the transcript
+  // calls for a tool call.
+  TS.planningCard = (name, args, result) => toolCard(name, args, result).node;
+  // The question card, likewise reachable by a test that presses its buttons
+  // without a scripted Planner turn behind them. It returns the card itself —
+  // `.node`, `.setAnswered(...)` and `.answerText()` — the same object the
+  // transcript holds, so a test can re-render the way the transcript does;
+  // ``onAnswer`` receives ``(callId, content)`` exactly as the transcript's
+  // callback does, and ``choices`` is the map a re-render carries.
+  TS.planningQuestionCard = (payload, onAnswer, choices, typed) =>
+    questionCard(payload, onAnswer, choices, typed);
+  TS.app.registerView(planning);
+})();

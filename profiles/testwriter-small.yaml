@@ -1,0 +1,7 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+name: testwriter-small
+stage: test
+system_prompt: prompts/testwriter.md
+allowed_tools: [read_file, write_file, list_dir, run]
+max_turns: 40
+timeout: 900

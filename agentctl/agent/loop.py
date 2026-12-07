@@ -1,0 +1,484 @@
+"""agentctl/agent/loop.py — run_worker, the loop that drives a Worker.
+
+The loop runs in the builder: it starts from the profile's system prompt
+and the briefing, offers only the profile's tools, executes every tool
+call in the Sandbox, and records every request, response and tool call
+with blobs for the full transcripts. InfraError propagates
+to the builder; a model failure or a budget ends the loop as a result.
+
+The loop bounds what the conversation keeps, and notices a Worker that is not
+getting anywhere. A tool result longer than ``RESULT_CAP`` is stored as its
+head and its tail around a line naming what was left out — the untruncated
+result still reaches the debug sink as a blob. From the ninth turn on, every
+tool result older than the last ``AGE_KEEP_TURNS`` turns is replaced by a
+one-line stub; the system message, the briefing and every assistant message
+are never altered. And the loop decides a stall only from the calls it
+executed, and only while the workspace does not change: the same call
+``STALL_REPEATS`` times **in a row**, or a
+``run`` returning the same exit code and the same last characters that many
+times with no write between them, ends the attempt with ``stop_reason``
+``stalled``. A call that writes the workspace starts the run count again,
+because the next ``run`` may answer differently — so ``write, run, write, run,
+write, run`` is a Worker working, while ``run, run, run`` with nothing changing
+in between is a Worker stuck — and the write's own identity still counts, so a
+Worker rewriting the same bytes three times in a row is stalled too. A stall is
+always the loop's own facts, never the model's own words.
+
+The endpoint is a per-request fact. ``endpoint_for``, when
+the caller gives one, is called before *every* ``client.chat`` and its result
+is the snapshot that request is built from — so a save from the panel reaches
+the next turn of a running attempt, and a request already in flight keeps the
+snapshot it started with. Every request and response event names the profile,
+the snapshot's version, the provider and the model, and the result lists the
+distinct model ids that served the attempt, in first-use order.
+
+The conversation stays valid across a switch. Tool-call ids are
+recorded in one canonical form — ``call_<turn>_<index>`` — so no provider's own
+id is ever stored or resent; each assistant turn keeps the reasoning that
+produced it and the endpoint that wrote it, and the request carries the history
+rendered for *this* endpoint's ``passback`` rule (``agentctl/agent/history``); a
+change of provider or model adds one user-role notice naming the model that
+wrote the turns above; and a history larger than the target's context window is
+refused before it is sent, never truncated or summarised to fit.
+
+The loop records what each of those models spent. Every reply's tokens are added to
+the totals and, beside them, to the count of the model that served *that*
+request, so an attempt's ``usage`` is ``{model id: [tokens_in, tokens_out]}``
+and cost can price each model's tokens by its own price.
+
+The profile's tools are a capability and not an advertisement.
+The set the schemas were built from is retained, and every call a
+reply returns is checked against it *before* ``tools.execute``: a name the
+profile did not offer — a known tool outside its list, or a name no tool
+answers to — is refused with one line as an ordinary tool result, emits
+``tool.refused``, and touches no Sandbox method. The refusal is appended like
+any other result, so the cap and the read-before-write rule are unchanged.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import debuglog
+from . import tools
+from .history import estimate_tokens, identity, render
+from .model import EndpointRefused
+
+COMPONENT = "agent"
+
+# The cap: over this many characters, a tool result is stored as
+# its first RESULT_HEAD and last RESULT_TAIL characters.
+RESULT_CAP = 12_000
+RESULT_HEAD = 8_000
+RESULT_TAIL = 2_000
+
+# The ageing: from this turn on, keep the last AGE_KEEP_TURNS
+# turns of tool results and stub everything older.
+AGE_FROM_TURN = 9
+AGE_KEEP_TURNS = 6
+
+# How much of a call's canonical arguments a stub names, so the stub stays a
+# line and not a transcript.
+ARGS_DIGEST_CHARS = 120
+
+# The stall: the same call this many times IN A ROW, or the
+# same `run` signature this many times with no write in between, ends the
+# attempt. Consecutive means consecutive: a different call in between starts the
+# count again, and a write clears both counts.
+STALL_REPEATS = 3
+RUN_TAIL = 500
+
+# The tools that change the workspace. A call to one of these starts the run
+# count again, because the next `run` may answer differently: what came before a
+# write says nothing about what comes after it. The write's own call still
+# counts, so three identical writes in a row are a stall and not an escape.
+# `run` is deliberately not here — the loop cannot know whether a command wrote
+# anything, and the consecutive rule already stops `run, run, run` while letting
+# `write, run` iterate.
+WORKSPACE_WRITING_TOOLS = ("write_file",)
+
+
+@dataclass(frozen=True)
+class WorkerResult:
+    turns: int
+    tokens_in: int
+    tokens_out: int
+    finished: bool
+    stop_reason: str  # done | max_turns | deadline | stalled
+    # The distinct model ids that served this attempt, in first-use order.
+    models: list = field(default_factory=list)
+    # What each of those models spent — model id -> [tokens_in, tokens_out].
+    # The two fields above stay the totals, so a reader that never learned of
+    # this one sees exactly the numbers it always saw.
+    usage: dict = field(default_factory=dict)
+
+
+def _served_model(endpoint, client) -> str:
+    """The model id that serves one request.
+
+    The endpoint the resolver handed the loop when there is one — the profile's
+    Endpoint Settings, whose model id is the one the request names — else the
+    deployment default the client itself would send.
+    """
+    if endpoint is not None:
+        return endpoint.model
+    settings = getattr(client, "settings", None)
+    return getattr(settings, "model_id", "") or ""
+
+
+def _endpoint_fields(profile, endpoint, model: str) -> dict:
+    """What every request event says about what served it.
+
+    The profile's name, the snapshot's version, the provider and the model — the
+    four recorded facts, so a request can be read back against the save
+    that produced it. A loop given no ``endpoint_for`` has no snapshot to name,
+    and says so with ``None`` rather than with a guess.
+    """
+    return {"profile": profile.get("name"),
+            "endpoint_version": endpoint.version if endpoint is not None else None,
+            "provider": (endpoint.provider.name if endpoint is not None else None),
+            "model": model}
+
+
+def _tool_schema(allowed: list[str]) -> list[dict]:
+    return [schema for schema in tools.TOOLS
+            if schema["function"]["name"] in allowed]
+
+
+def _offered(tool_schemas: list[dict]) -> set[str]:
+    """The names the profile actually offered.
+
+    Read from the schemas the request carried rather than from the profile's
+    list, so the two can never drift: a name the profile wrote that no tool
+    answers to builds no schema, and so is not offered.
+    """
+    return {schema["function"]["name"] for schema in tool_schemas}
+
+
+def _refused(name: str) -> str:
+    """The one-line tool result an unoffered call gets."""
+    return f"refused: tool {name!r} was not offered by this profile"
+
+
+# No assistant message has been recorded yet: there is nothing to switch from.
+_NO_TURN = object()
+
+
+def _call_id(turn: int, index: int) -> str:
+    """A tool call's canonical id: ``call_<turn>_<index>``.
+
+    One provider's ids are 450 characters long (OpenAI's Responses API) and
+    another accepts at most 64 characters of its own alphabet (Anthropic), so
+    the loop records its own form when the reply is recorded and never stores or
+    resends the provider's.
+    """
+    return f"call_{turn}_{index}"
+
+
+def _last_by(messages):
+    """The ``_by`` of the last assistant message, or :data:`_NO_TURN`."""
+    for message in reversed(messages):
+        if message.get("role") == "assistant":
+            return message.get("_by")
+    return _NO_TURN
+
+
+def _model_of(by) -> str:
+    """The model id of an endpoint identity, or "" when there is none."""
+    return by[2] if by else ""
+
+
+def _switch_notice(previous: str, current: str) -> str:
+    """The one user-role notice a change of model adds.
+
+    The wording is the erased harness's (kept byte for byte, so a
+    saved history still reads as it was written), and it names the model that
+    wrote the turns above, so
+    a Worker reading its own history is told why they look different. The notice
+    is part of the conversation from then on; it is never repeated for the same
+    switch, because the assistant message that follows carries the new ``_by``.
+    """
+    return (f"[model changed: the assistant turns above were written by "
+            f"{previous}; the session continues with {current}]")
+
+
+def _canonical(arguments) -> str:
+    """One call's arguments as the canonical JSON every signature uses.
+
+    Sorted keys and no whitespace, so the same call written two ways is one
+    signature — and the loop never has to compare a model's spelling.
+    """
+    return json.dumps(arguments, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, default=str)
+
+
+def _args_digest(arguments) -> str:
+    """The arguments as a stub names them: one line, never a transcript."""
+    canonical = _canonical(arguments)
+    if len(canonical) <= ARGS_DIGEST_CHARS:
+        return canonical
+    return canonical[:ARGS_DIGEST_CHARS] + "..."
+
+
+def _stub(name: str, arguments, size: int) -> str:
+    """What an aged tool message is replaced by."""
+    return f"[tool {name} {_args_digest(arguments)}: {size} bytes, elided]"
+
+
+def _cap_result(result: str) -> str:
+    """A tool result as the conversation keeps it.
+
+    Over ``RESULT_CAP`` characters, the first ``RESULT_HEAD`` and the last
+    ``RESULT_TAIL`` around a line naming how much was left out. This is only
+    what the model is shown next turn: the caller still blobs the whole result.
+    """
+    if len(result) <= RESULT_CAP:
+        return result
+    elided = len(result) - RESULT_HEAD - RESULT_TAIL
+    marker = f"[... {elided} chars elided; full text in the debug sink ...]"
+    return f"{result[:RESULT_HEAD]}\n{marker}\n{result[-RESULT_TAIL:]}"
+
+
+def _age_tools(messages: list, history: list, turn: int) -> None:
+    """Stub the tool messages older than the last ``AGE_KEEP_TURNS`` turns.
+
+    ``history`` is what the loop executed: the index of each tool message in
+    ``messages``, the turn it belongs to, and the stub that replaces it. Only
+    those indices are written, so the system message, the briefing and every
+    assistant message stay byte for byte.
+    """
+    cutoff = turn - AGE_KEEP_TURNS
+    for record in history:
+        if record["stubbed"] or record["turn"] >= cutoff:
+            continue
+        messages[record["index"]]["content"] = record["stub"]
+        record["stubbed"] = True
+
+
+def _run_signature(result: str) -> tuple:
+    """A ``run`` result's stall signature: its exit code and its last chars.
+
+    ``tools.execute`` returns the exit code on the result's first line and the
+    command's output after it; the signature is exactly two facts — the exit
+    code and the last ``RUN_TAIL`` characters of the output —
+    never the command that produced them.
+    """
+    head, newline, output = result.partition("\n")
+    code = None
+    if head.startswith("exit "):
+        try:
+            code = int(head[len("exit "):].strip())
+        except ValueError:
+            code = None
+    else:
+        newline = ""          # not an exit line: the whole result is the output
+    return (code, (output if newline else result)[-RUN_TAIL:])
+
+
+def _stalled(signature, repeats: int, correlation, *, source: str) -> None:
+    """Record the repeat that ends the attempt, with the signature itself.
+
+    ``source`` is ``call`` for a repeated tool call and ``run`` for a repeated
+    ``run`` result — never guessed from the signature, which is a pair of the
+    facts the loop executed either way.
+    """
+    if source == "run":
+        code, tail = signature
+        tool, text = "run", f"run exit={code} {tail}"
+    else:
+        tool, text = signature[0], f"{signature[0]} {signature[1]}"
+    debuglog.emit(COMPONENT, "agent.stalled", tool=tool, source=source,
+                  signature=text, repeats=repeats, **correlation)
+
+
+def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
+               endpoint_for=None) -> WorkerResult:
+    system_path = Path(profile["system_prompt"])
+    if not system_path.is_absolute():
+        system_path = Path(__file__).resolve().parent.parent.parent / system_path
+    system = system_path.read_text(encoding="utf-8")
+
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": briefing},
+    ]
+    tool_schemas = _tool_schema(list(profile.get("allowed_tools") or []))
+    offered = _offered(tool_schemas)
+    max_turns = int(profile["max_turns"])
+    deadline = time.monotonic() + float(deadline_s)
+
+    tokens_in = tokens_out = 0
+    turns = 0
+    history: list[dict] = []          # the tool messages the ageing may stub
+    tool_repeats: dict[tuple, int] = {}
+    run_repeats: dict[tuple, int] = {}
+    previous_call: tuple | None = None   # the call just executed
+    previous_run: tuple | None = None    # the last `run` signature
+    models: list[str] = []            # the models that served this attempt
+    # What each of those models spent, summed over the requests it served.
+    usage: dict[str, list[int]] = {}
+    while turns < max_turns:
+        if time.monotonic() >= deadline:
+            return WorkerResult(turns, tokens_in, tokens_out, False, "deadline",
+                                models, usage=usage)
+        turns += 1
+        if turns >= AGE_FROM_TURN:
+            _age_tools(messages, history, turns)
+        started = time.monotonic()
+        # The profile's Endpoint Settings are resolved before *every*
+        # request, so a save from the panel reaches this attempt's next turn.
+        # The snapshot is the one this request uses, start to
+        # finish: nothing re-resolves under a request already in flight.
+        endpoint = endpoint_for() if endpoint_for is not None else None
+        model = _served_model(endpoint, client)
+        if model and model not in models:
+            models.append(model)
+        named = _endpoint_fields(profile, endpoint, model)
+        here = identity(endpoint)
+
+        # A change of provider or model adds one user-role notice naming
+        # the model that wrote the turns above. It is added once per
+        # switch: the assistant message that follows carries the new `_by`, so
+        # the next request finds them equal. A temperature- or reasoning-only
+        # change is not a change of model and adds nothing.
+        previous_by = _last_by(messages)
+        if previous_by is not _NO_TURN and previous_by != here:
+            old, new = _model_of(previous_by), _model_of(here)
+            messages.append({"role": "user",
+                             "content": _switch_notice(old, new)})
+            debuglog.emit(COMPONENT, "agent.endpoint_switched", old=old, new=new,
+                          **correlation)
+
+        # The request carries the conversation rendered for *this*
+        # endpoint, and a history larger than its context window is refused
+        # before it is sent — never truncated, and never summarised by a model.
+        rendered = render(messages, endpoint)
+        if endpoint is not None and endpoint.context_window is not None:
+            estimated = estimate_tokens(rendered, tool_schemas)
+            if estimated > endpoint.context_window:
+                raise EndpointRefused(
+                    "context",
+                    f"the history is about {estimated} tokens and the context"
+                    f" window is {endpoint.context_window}")
+
+        debuglog.emit(COMPONENT, "model.request", turn=turns, messages=len(messages),
+                      **named, **correlation)
+        debuglog.emit_blob(COMPONENT, "model.request", "messages",
+                           json.dumps(messages, ensure_ascii=False), **correlation)
+        reply = client.chat(rendered, tool_schemas, endpoint=endpoint)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        tokens_in += reply.tokens_in
+        tokens_out += reply.tokens_out
+        # The same tokens, counted under the model that served this
+        # request — the endpoint's own model id.
+        if model:
+            counted = usage.setdefault(model, [0, 0])
+            counted[0] += reply.tokens_in
+            counted[1] += reply.tokens_out
+        debuglog.emit(COMPONENT, "model.response", turn=turns,
+                      tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
+                      finish_reason=reply.finish_reason, duration_ms=duration_ms,
+                      **named, **correlation)
+        debuglog.emit_blob(COMPONENT, "model.response", "reply",
+                           json.dumps({"content": reply.content,
+                                       "tool_calls": reply.tool_calls},
+                                      ensure_ascii=False), **correlation)
+
+        # The turn keeps the reasoning that produced it and the endpoint
+        # that wrote it; the ids are the loop's own canonical form, so nothing a
+        # provider issued is ever stored or resent.
+        assistant = {"role": "assistant", "content": reply.content,
+                     "_reasoning": reply.reasoning, "_by": here}
+        if reply.tool_calls:
+            assistant["tool_calls"] = [
+                {"id": _call_id(turns, index), "type": "function",
+                 "function": {"name": call["name"],
+                              "arguments": json.dumps(call["arguments"])}}
+                for index, call in enumerate(reply.tool_calls)
+            ]
+        messages.append(assistant)
+
+        if not reply.tool_calls:
+            return WorkerResult(turns=turns, tokens_in=tokens_in,
+                                tokens_out=tokens_out, finished=True,
+                                stop_reason="done", models=models, usage=usage)
+
+        results_blob = []
+        for index, call in enumerate(reply.tool_calls):
+            name = str(call.get("name", ""))
+            arguments = call.get("arguments") or {}
+            debuglog.emit(COMPONENT, "tool.call", turn=turns, tool=name,
+                          argument_bytes=len(json.dumps(arguments).encode()),
+                          **correlation)
+            debuglog.emit_blob(COMPONENT, "tool.call", "arguments",
+                               json.dumps(arguments, ensure_ascii=False), **correlation)
+            # The profile's tools are enforced here, where the call is
+            # dispatched. A name it did not offer is refused by name, as an
+            # ordinary tool result, and no Sandbox method runs for it.
+            if name not in offered:
+                result = _refused(name)
+                debuglog.emit(COMPONENT, "tool.refused", turn=turns, tool=name,
+                              **correlation)
+            else:
+                result = tools.execute(sandbox, name, arguments)
+                debuglog.emit(COMPONENT, "tool.result", turn=turns, tool=name,
+                              result_bytes=len(result.encode("utf-8")), **correlation)
+                # The whole result reaches the sink; the conversation gets the cap.
+                debuglog.emit_blob(COMPONENT, "tool.result", "result",
+                                   result, **correlation)
+            results_blob.append({"tool": name, "result": result})
+            messages.append({"role": "tool",
+                             "tool_call_id": _call_id(turns, index),
+                             "content": _cap_result(result)})
+            history.append({"index": len(messages) - 1, "turn": turns,
+                            "stubbed": False,
+                            "stub": _stub(name, arguments,
+                                          len(result.encode("utf-8")))})
+
+            # A stall is decided from the calls
+            # this loop executed, and only while the workspace does not change.
+            # The identical calls must be CONSECUTIVE — a different call in
+            # between starts the count again. So write, run, write, run, write,
+            # run is a Worker working; run, run, run with nothing changing in
+            # between is a Worker stuck. The decision is never the model's words.
+            signature = (name, _canonical(arguments))
+            if signature == previous_call:
+                tool_repeats[signature] = tool_repeats.get(signature, 1) + 1
+            else:
+                tool_repeats[signature] = 1
+            if name in WORKSPACE_WRITING_TOOLS:
+                # The workspace changed, so what came before says nothing about
+                # the next `run`: the run-signature run starts again here. The
+                # write's own identity still counts above, which is what stops a
+                # Worker rewriting the same bytes from looping forever.
+                run_repeats.clear()
+                previous_run = None
+            previous_call = signature
+            if tool_repeats[signature] >= STALL_REPEATS:
+                _stalled(signature, tool_repeats[signature], correlation,
+                         source="call")
+                return WorkerResult(turns=turns, tokens_in=tokens_in,
+                                    tokens_out=tokens_out, finished=False,
+                                    stop_reason="stalled", models=models,
+                                    usage=usage)
+            if name == "run":
+                run_signature = _run_signature(result)
+                if run_signature == previous_run:
+                    run_repeats[run_signature] = run_repeats.get(run_signature, 1) + 1
+                else:
+                    run_repeats[run_signature] = 1
+                previous_run = run_signature
+                if run_repeats[run_signature] >= STALL_REPEATS:
+                    _stalled(run_signature, run_repeats[run_signature],
+                             correlation, source="run")
+                    return WorkerResult(turns=turns, tokens_in=tokens_in,
+                                        tokens_out=tokens_out, finished=False,
+                                        stop_reason="stalled", models=models)
+        debuglog.emit_blob(COMPONENT, "tool.result", "turn",
+                           json.dumps(results_blob, ensure_ascii=False), **correlation)
+    return WorkerResult(turns=turns, tokens_in=tokens_in, tokens_out=tokens_out,
+                        finished=False, stop_reason="max_turns", models=models,
+                        usage=usage)

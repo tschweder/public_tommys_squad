@@ -1,0 +1,104 @@
+# A template project file. Copy it to config/projects/<slug>.yaml and fill
+# it in. Files whose name starts with "_" are templates and are skipped by
+# load_all() — a copied file must not keep the "_" prefix.
+slug: example
+owner: change-me
+repo: change-me
+default_branch: main
+concurrency_limit: 1
+worker_image: null
+protected_paths: []
+
+# Optional: maintained documentation. `enabled: true` opts this
+# project in — every code Task then writes a changelog fragment under
+# `<directory>/changes/` and flags the units its changes made stale, in that
+# Task's own pull request. `directory` is the docs directory in this
+# project's own repository, relative to its root. A project that leaves this
+# section out gets nothing written into its repository.
+docs:
+  enabled: false
+  directory: docs
+
+# Optional: one C4 model in Structurizr DSL. `enabled: true` opts
+# this project in, and `path` names the single workspace in this project's own
+# repository, relative to its root. The file is a Protected Path for every
+# Worker of every Task — the human writes it, the system only reads it — and at
+# claim the Scheduler records a snapshot of what this project's starting commit
+# held. A snapshot is evidence and decides nothing. A project that leaves this
+# section out, or disables it, keeps no model and sees no change.
+architecture:
+  enabled: false
+  path: docs/architecture/workspace.dsl
+
+# Optional: how this project's tests run. The
+# Acceptance Command is the one field where a guess decides whether a Task can
+# ever go green, and only the person who knows the project can say how its tests
+# run. `runner` is a name for the Planner's prompt, `test_dir` is where the
+# tests live, and `command` is the template the Planner's `selector` fills: it
+# must write its JUnit report to `$TOMSQUAD_JUNIT`, because the Scheduler reads
+# the verdict from that report, and it must carry exactly one `{selector}`
+# placeholder. A project that leaves this section out declares no convention,
+# and `create_task` then needs an explicit `acceptance` from the Planner.
+acceptance:
+  runner: pytest
+  test_dir: tests
+  command: "pytest {selector} --junitxml=$TOMSQUAD_JUNIT"
+
+# Optional: how this project's repository comes to exist.
+# Absent means `bootstrap` -- the bootstrap creates the repository on every
+# `up`, with its labels and its branch protection. `imported` means an operator
+# step creates it instead: `scripts/import_case.py` migrates an upstream copy
+# for a Public-Source Case, and that is a repository migration, which fails on
+# a repository that is already there -- so the bootstrap leaves it alone until
+# it exists, and adds the bot, the labels and the protection only then.
+repo_origin: bootstrap
+
+# Optional: may this project's source be sent to a *remote* model endpoint?
+# Absent or false means no, which is the narrow
+# default. A remote endpoint is refused by the builder with the gate
+# `config` until this file says true; a declared-local endpoint needs no
+# consent. The field is the statement, so put `true` here only when this
+# project's source may leave the host.
+allow_remote_source: false
+
+# Optional: this project's own settings. Every key is declared in the
+# settings catalog (`agentctl/settings.py`); a key the catalog does not declare
+# refuses the file. Leave a key out and the layer below answers: the
+# deployment's value where it has one, then the catalog's default. The
+# Scheduler reads this block when a Task is claimed, so a change applies to
+# the next Task and never to one that is running. The panel's "Project
+# settings" view edits it, and an agent may only propose a change there.
+# No key can switch off the path gate, the frozen files, red, green or the
+# report gate, unseal a Sandbox or grant a tool: the catalog has none.
+#
+# settings:
+#   retries:
+#     model: 2                  # attempts per Worker position when its work is refused
+#     infrastructure: 3
+#   limits:
+#     acceptance_timeout: 600   # seconds the Acceptance Command may take
+#     task_tokens: 400000       # after this many tokens a refused attempt is not retried
+#   sandbox:
+#     cpus: "2"
+#     memory: 2g
+#   stages:
+#     test: {profile: testwriter}        # the Worker a Stage gets when a Task names none
+#     review: false                      # an advisory review for a Task that does not say
+#   roles:
+#     implementer-small:
+#       max_turns: 60
+#       timeout: 1800
+#       model: vendor/model-id           # only in a file that is not committed
+#       instructions: |
+#         Use pnpm, never npm.
+#   gates:
+#     parse: true
+#     green:
+#       max_new_skips: 0                 # green refuses newly skipped tests
+#     checks:                            # this project's own gates, added to the engine's
+#       - name: lint
+#         stage: implementation
+#         command: ruff check .
+#         timeout: 120
+#   messages:
+#     enabled: true                      # Workers' notes to the Workers after them

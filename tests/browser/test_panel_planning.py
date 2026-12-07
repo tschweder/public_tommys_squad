@@ -1,0 +1,389 @@
+"""tests/browser/test_panel_planning.py — the Planning view is the
+panel's own chat.
+
+The Planning tab stops being an iframe of DeepSeek Harness and becomes the
+panel's own chat over TPH: a list of sessions, a project picker
+for a new one, the conversation streamed as it is written, a tool call as a
+collapsible card, and the Planner's questions as buttons to click. Every answer
+is read through the accessibility tree, never ``window.TS`` or a ``data-``
+attribute — a sentence a person reads, a role a screen
+reader announces.
+
+The Planner behind these clicks is a real ``agentctl.tph.server``, run in a
+thread over this test's own throwaway database, with a scripted
+:class:`agentctl.testing.fake_model.FakeModel` underneath (``ScriptedPlanner``)
+— never a real endpoint, so the pass spends no token and needs no model
+configured. ``fake_tph`` must be built before ``panel``, because the panel's
+``/tph/`` proxy reads ``TPH_URL`` when it registers its routes.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent.parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+if str(REPO / "tests") not in sys.path:
+    sys.path.insert(0, str(REPO / "tests"))
+
+from agentctl import config, planner_tools  # noqa: E402
+from agentctl.agent.model import ModelClient  # noqa: E402
+from agentctl.endpoints import Endpoint, Provider  # noqa: E402
+from agentctl.testing.fake_model import FakeModel  # noqa: E402
+from agentctl.tph import server as tph_server  # noqa: E402
+from planner_panel import events as live_events  # noqa: E402
+from planner_panel import server  # noqa: E402
+from planner_panel.routes import endpoints as endpoint_routes  # noqa: E402
+from planner_panel.routes import profiles as profile_routes  # noqa: E402
+from _support import requires_browser, start_server  # noqa: E402,F401
+# ``SLUG``, the seeded project's own slug, and the tracked-connection seam a
+# fake TPH is built with: one definition of each, in the file that already owns
+# them.
+import test_journey  # noqa: E402
+from test_journey import TrackedConnections  # noqa: E402
+
+TOKEN = "c190-tph-token"  # noqa: S105 - a throwaway test credential
+PASSWORD = "c190-panel-pass"
+PROFILE = {"role": "planner", "tools": ["planner"], "max_steps": 10, "deadline_s": 20}
+PROMPT_PATH = REPO / "prompts" / "planner.md"
+
+#: The text a Planner's Markdown answer carries, and the tag inside it that
+#: must reach the page as text and never as markup.
+HEADING = "Plan"
+SCRIPT_TAG = "<script>alert(1)</script>"
+#: The inline marks one paragraph of the answer carries: strong, emphasis and
+#: inline code, each drawn as its own element and never as its marker characters.
+STRONG_TEXT = "two steps"
+EMPHASIS_TEXT = "in order"
+INLINE_CODE = "create_task"
+ASSISTANT_MARKDOWN = (
+    f"# {HEADING}\n\n"
+    f"Here is a plan of **{STRONG_TEXT}**, *{EMPHASIS_TEXT}*, filed with"
+    f" `{INLINE_CODE}`:\n\n"
+    "- read the outline\n"
+    "- write the tests\n\n"
+    "```text\n"
+    f"{SCRIPT_TAG}\n"
+    "```\n"
+)
+FINAL_REPLY = "Thanks \u2014 filing it now."
+QUESTION_TEXT = "Which project should this Task belong to?"
+OPTION_RECOMMENDED = "Use this project"
+OPTION_OTHER = "Ask me later"
+#: The URL a `web_read` card shows — a documentation page, never a
+#: Target Project's own and never one this deployment can reach.
+RESEARCH_URL = "https://docs.python.org/3/library/http.server.html"
+UNTRUSTED_HEADER = planner_tools.UNTRUSTED_HEADER
+
+
+def _endpoint(base_url: str) -> Endpoint:
+    provider = Provider(name="fake", api="openai-chat", base_url=base_url,
+                        api_key_env="", thinking_format="none", levels=None,
+                        temperature="never", tool_choice=True, passback="none")
+    return Endpoint(profile="planner", provider=provider, base_url=None,
+                    model="fake-model", api_key_env="", temperature=None,
+                    reasoning=None, context_window=None, version="v1")
+
+
+class ScriptedPlanner:
+    """A :class:`FakeModel` responder answering one fixed script, call by
+    call: a tool call then Markdown text, then a question then plain text —
+    exactly what a person sees in each test below, never guessed at."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, request: dict) -> dict:
+        self.calls += 1
+        if self.calls == 1:
+            return {"content": None,
+                    "tool_calls": [{"name": "list_projects", "arguments": {}}]}
+        if self.calls == 2:
+            return {"content": ASSISTANT_MARKDOWN, "tool_calls": []}
+        if self.calls == 3:
+            return {"content": None, "tool_calls": [{
+                "name": "ask_user_question",
+                "arguments": {"questions": [{
+                    "id": "q1", "question": QUESTION_TEXT,
+                    "options": [{"label": OPTION_RECOMMENDED, "description": "the seeded one"},
+                               {"label": OPTION_OTHER}],
+                }]},
+            }]}
+        return {"content": FINAL_REPLY, "tool_calls": []}
+
+
+def _wait_for_tph_turns(timeout: float = 5.0) -> None:
+    """Block until every ``agentctl.tph.server`` turn thread this process
+    started has finished, so a fixture never closes the database out from
+    under one still writing to it (``_spawn_turn``'s worker is a bare daemon
+    thread, outside the HTTP server's own lifecycle). A short grace sleep
+    follows for the stream's own per-connection thread, which notices a gone
+    peer only on its next poll — see the same helper in test_journey.py."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        stragglers = [t for t in threading.enumerate()
+                     if t.name.startswith("tph-turn-") and t.is_alive()]
+        if not stragglers:
+            break
+        for straggler in stragglers:
+            straggler.join(timeout=0.2)
+    time.sleep(0.5)
+
+
+@dataclass(frozen=True)
+class PanelUnderTest:
+    base_url: str
+    httpd: object
+    password: str
+    root: Path
+    debug: Path
+
+
+@pytest.fixture()
+def fake_tph(monkeypatch):
+    """A real TPH, scripted. Built — and ``TPH_URL`` set — before ``panel``
+    registers its proxy route."""
+    connections = TrackedConnections()
+    model = FakeModel(ScriptedPlanner())
+    model_base_url = model.start()
+    httpd = tph_server.build(
+        token=TOKEN, client=ModelClient(None), conn_factory=connections,
+        endpoint_for=lambda: _endpoint(model_base_url),
+        profile=PROFILE, prompt_path=PROMPT_PATH, bind="127.0.0.1", port=0)
+    thread = start_server(httpd)
+    monkeypatch.setenv("TPH_URL", f"http://127.0.0.1:{httpd.server_address[1]}")
+    monkeypatch.setenv("TPH_PANEL_TOKEN", TOKEN)
+    try:
+        yield httpd
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+        model.stop()
+        connections.close_all()
+
+
+@pytest.fixture()
+def panel(fresh_db, monkeypatch, tmp_path, fake_tph):
+    """The real panel over a throwaway database, with the scripted TPH behind
+    its ``/tph/`` proxy — this file's own ``panel``, built the way
+    ``tests/browser/conftest.py``'s is, so ``seeded`` works unchanged."""
+    monkeypatch.setattr(config, "db_dsn", lambda role: fresh_db)
+    monkeypatch.setenv("PANEL_PASSWORD", PASSWORD)
+    root = tmp_path / "tree"
+    import shutil
+    for name in ("profiles", "prompts", "config"):
+        shutil.copytree(REPO / name, root / name)
+    monkeypatch.setattr(profile_routes, "ROOT", str(root))
+    monkeypatch.setattr(endpoint_routes, "ROOT", str(root))
+    monkeypatch.setenv("AGENTCTL_DEBUG_ROOT", str(root / "debug"))
+    monkeypatch.setattr(live_events, "LISTEN_TICK_SECONDS", 0.02)
+    httpd = server.build(password=PASSWORD, port=0)
+    thread = start_server(httpd)
+    under = PanelUnderTest(f"http://127.0.0.1:{httpd.server_address[1]}",
+                           httpd, PASSWORD, root, root / "debug")
+    try:
+        yield under
+    finally:
+        live_events.shutdown()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+        _wait_for_tph_turns()
+
+
+# --- the clicks ----------------------------------------------------------------
+
+
+def _open_new_session(page, expect, project_slug: str):
+    page.get_by_role("button", name="New session", exact=True).click()
+    dialog = page.get_by_role("dialog", name="New planning session", exact=True)
+    expect(dialog).to_be_visible()
+    # Scoped to the dialog: the shell's own top bar carries a project picker
+    # with the same accessible name, and a bare get_by_label would be ambiguous.
+    dialog.get_by_label("Project", exact=True).select_option(project_slug)
+    dialog.get_by_label("Title (optional)").fill("a test session")
+    dialog.get_by_role("button", name="Start session", exact=True).click()
+    expect(page.get_by_label("Message the Planner")).to_be_visible(timeout=15_000)
+
+
+def _send(page, text: str):
+    page.get_by_label("Message the Planner").fill(text)
+    page.get_by_role("button", name="Send", exact=True).click()
+
+
+@requires_browser
+def test_sessions_list_and_new_session_opens_an_empty_conversation(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded):
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+
+    with walked("planning-sessions"):
+        expect(page.get_by_text("No sessions yet")).to_be_visible()
+        _open_new_session(page, expect, test_journey.SLUG)
+        expect(page.get_by_text("No session open")).to_have_count(0)
+        # The session, in the list — by its role: the conversation head draws
+        # the same title, so a bare ``get_by_text`` resolves to two elements and
+        # Playwright's strict mode refuses it (the list item is the button).
+        expect(page.get_by_role("button", name="a test session")).to_be_visible()
+        assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_sending_a_message_streams_markdown_and_a_tool_call_as_text(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded):
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+
+    with walked("planning-message"):
+        _send(page, "Please plan the next Task.")
+        expect(page.get_by_text("Please plan the next Task.")).to_be_visible()
+
+        # The tool call: a collapsed card named by the tool.
+        expect(page.get_by_text("list_projects")).to_be_visible(timeout=15_000)
+        expect(page.get_by_text("Arguments")).to_be_hidden()
+        page.get_by_text("list_projects").click()
+        expect(page.get_by_text("Arguments")).to_be_visible()
+        expect(page.get_by_text("Result")).to_be_visible()
+        expect(page.get_by_text("Running\u2026")).to_have_count(0, timeout=15_000)
+
+        # The streamed answer, as Markdown elements — and the tag inside it as
+        # text, never as a live <script> the browser would otherwise execute.
+        # ``exact=True``: the page title is "Planning", which a substring match
+        # for "Plan" also finds, and waiting for the *markdown* heading is the
+        # point — it is the answer's own element.
+        expect(page.get_by_role("heading", name=HEADING, exact=True)
+               ).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("list").get_by_text("read the outline", exact=True)
+               ).to_be_visible()
+        expect(page.locator("code", has_text=SCRIPT_TAG)).to_be_visible()
+        # Inline marks are elements too, and their marker characters are gone.
+        answer = page.locator(".planning-md-paragraph", has_text="Here is a plan")
+        expect(answer.locator("strong")).to_have_text(STRONG_TEXT)
+        expect(answer.locator("em")).to_have_text(EMPHASIS_TEXT)
+        expect(answer.locator("code")).to_have_text(INLINE_CODE)
+        expect(answer).not_to_contain_text("**")
+        expect(answer).not_to_contain_text("`")
+        assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_a_question_renders_buttons_and_answering_disables_them(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded):
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    _send(page, "Please plan the next Task.")
+    # ``exact=True`` — and it is load-bearing, not tidiness: the page title is
+    # "Planning", which a substring match for "Plan" satisfies *before* the
+    # answer exists, so a loose locator lets the test send its next message
+    # while the first turn is still running, and TPH answers it 409.
+    expect(page.get_by_role("heading", name=HEADING, exact=True)
+           ).to_be_visible(timeout=15_000)
+
+    with walked("planning-question"):
+        _send(page, "Go ahead.")
+        expect(page.get_by_text(QUESTION_TEXT)).to_be_visible(timeout=15_000)
+        recommended = page.get_by_role("button", name=OPTION_RECOMMENDED, exact=True)
+        other = page.get_by_role("button", name=OPTION_OTHER, exact=True)
+        expect(recommended).to_be_visible()
+        expect(other).to_be_visible()
+
+        # A click only chooses: an answer is changeable until Submit, which is
+        # the card's own button and is disabled until every question has one.
+        submit = page.get_by_role("button", name="Submit answers", exact=True)
+        recommended.click()
+        expect(recommended).to_have_attribute("aria-pressed", "true")
+        expect(recommended).to_be_enabled()
+        expect(other).to_be_enabled()
+        expect(submit).to_be_enabled()
+        # Nothing is posted by the click alone: the Planner has not answered.
+        expect(page.get_by_text(FINAL_REPLY)).to_have_count(0)
+
+        submit.click()
+        expect(recommended).to_be_disabled()
+        expect(other).to_be_disabled()
+        expect(submit).to_be_disabled()
+        expect(page.get_by_text(f"Answered: {QUESTION_TEXT}: {OPTION_RECOMMENDED}")
+               ).to_be_visible()
+        expect(page.get_by_text(FINAL_REPLY)).to_be_visible(timeout=15_000)
+        assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_archive_hides_a_session_and_a_reload_returns_to_the_same_one(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded):
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    _send(page, "Please plan the next Task.")
+    expect(page.get_by_role("heading", name=HEADING, exact=True)
+           ).to_be_visible(timeout=15_000)
+
+    with walked("planning-reload"):
+        address = page.evaluate("location.hash")
+        assert address.startswith("#/planning/"), address
+        page.reload()
+        expect(page.get_by_role("heading", name="Planning", exact=True)
+               ).to_be_visible(timeout=15_000)
+        expect(page.get_by_text("Please plan the next Task.")).to_be_visible(timeout=15_000)
+        assert page.evaluate("location.hash") == address
+
+    with walked("planning-archive"):
+        page.get_by_role("button", name="Archive", exact=True).click()
+        expect(page.get_by_text("Session archived", exact=False)).to_be_visible()
+        expect(page.get_by_text("a test session")).to_have_count(0)
+        assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_a_web_read_card_shows_its_url_as_a_link_that_opens_a_new_tab(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded):
+    """A research tool card is read by a person, so the query and the
+    URL it asked and the URL it read are text — and a URL is a link that opens
+    in a new tab with ``rel="noopener"``, so the page it opens can never reach
+    back through ``window.opener`` into the panel."""
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    # The scripted Planner answers plain text after the question, so the
+    # `web_read` call the script would have to hold is never made: this file's
+    # TPH offers no tools (`test_journey.TPH_PROFILE`), and the real call is
+    # `tests/test_tph_research.py`'s. What is left to prove here is the card
+    # itself, so it is built by the view's own function — the same one the
+    # transcript calls for a `tool_call` event — from the argument, the result
+    # and the event shape the other tests in this file already see.
+    page.evaluate(
+        """([name, args, result]) => {
+            const card = window.TS.planningCard(name, args, result);
+            document.getElementById('content').appendChild(card);
+        }""",
+        ["web_read", {"url": RESEARCH_URL},
+         f"external web text\n{UNTRUSTED_HEADER}\n\nThe page's text, as the reader"
+         " answered it."])
+
+    with walked("planning-research"):
+        # A card is collapsed (the transcript's own tests open one first), so
+        # it is opened here the way a person opens it.
+        page.locator("summary", has_text="web_read").click()
+        link = page.get_by_role("link", name=RESEARCH_URL)
+        expect(link).to_be_visible()
+        assert link.get_attribute("href") == RESEARCH_URL
+        assert link.get_attribute("target") == "_blank"
+        rel = (link.get_attribute("rel") or "").split()
+        assert "noopener" in rel, rel
+        assert "noreferrer" in rel, rel
+        # The result, once the card is opened, is labelled external web text.
+        # The view renders text, never markup: the result is one <pre> whose
+        # text is the label the model would read.
+        result = page.locator("pre.planning-tool-result")
+        expect(result).to_contain_text("external web text")
+        assert page.page_errors == [], "the planning view threw"

@@ -1,0 +1,251 @@
+"""agentctl/tph/loop.py — TPH's loop: one Planner turn.
+
+The Planner's loop is this repository's code now. It reuses
+what the Worker loop already has — :class:`agentctl.agent.model.ModelClient`,
+the per-request ``endpoint_for``,
+``agentctl.agent.history.render`` across an endpoint switch — and
+adds what a planning session needs: tool dispatch through
+``agentctl/tph/tools.py``, long tool results pruned
+(``agentctl/tph/prune.py``, a DeepSeek Harness idea rewritten here), and a
+question that ends the turn and waits for the human.
+
+**One turn**: read the session's transcript (``agentctl/tph/sessions.py``), ask
+the model, run every tool call the reply makes and append
+its result, and repeat — until the model answers in plain text
+(``"answered"``), asks a question (``"question"``), or a budget ends it
+(``"max_steps"``, ``"deadline"``). A model failure the Worker loop would
+spend a budget on ends a Planner turn the same honest way, as ``"error"``,
+with the reply's own words recorded as one more event; an unreachable
+endpoint (:class:`agentctl.agent.model.InfraError`) is not a Planner turn's
+fact to swallow and propagates to :mod:`agentctl.tph.server` exactly as it
+propagates to the builder from a Worker's loop.
+
+**Every step is a session event** with its tokens and model id, so a human
+rereading a session later sees exactly what TPH saw and sent
+(the session store is Target Project source). ``ask_user_question`` is never
+dispatched: the session store's own docstring already says why — "DeepSeek Harness's
+``ask_user_question`` is an ordinary tool call to the loop" — so this loop
+only ever has to recognise its name, append it as a ``question`` event
+instead of a ``tool_call`` one, and stop; :func:`agentctl.tph.sessions.
+transcript` folds the two identically; the human's answer, appended as an
+``answer`` event, is what the next call to :func:`run_turn` resumes from.
+
+A tool name this turn's ``tools`` did not offer is refused as an ordinary
+tool result and never dispatched — the same discipline
+``agentctl/agent/loop.py`` applies to a Worker, applied here to
+the Planner (TPH gains facts, never capabilities beyond what
+a profile actually offered).
+
+**A long session stays inside its window**: a request already over
+the endpoint's own threshold is preceded by one ``agentctl.tph.compact``
+reduction, and an endpoint that refuses a request for context is answered once —
+compact, then retry that same request — before a second refusal ends the turn as
+``"error"`` with a notice. Compaction only ever appends; no event is updated.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+from .. import debuglog, planner_tools
+from ..agent.history import estimate_tokens, render
+from ..agent.model import EndpointRefused, ModelError
+from . import compact as tph_compact
+from . import prune
+from . import sessions
+from . import tools as tph_tools
+
+COMPONENT = "tph.loop"
+
+#: DeepSeek Harness's own tool name, rewritten here (``agentctl/tph/tools.py``
+#: builds its schema; this loop is the only thing that ever acts on its name).
+ASK_USER_QUESTION = tph_tools.ASK_USER_QUESTION
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    steps: int
+    tokens_in: int
+    tokens_out: int
+    stop_reason: str  # answered | question | max_steps | deadline | error
+
+
+def _served_model(endpoint, client) -> str:
+    """The model id that serves one request — the same rule
+    ``agentctl/agent/loop.py``'s own ``_served_model`` applies to a Worker."""
+    if endpoint is not None:
+        return endpoint.model
+    settings = getattr(client, "settings", None)
+    return getattr(settings, "model_id", "") or ""
+
+
+def _offered(tool_schemas) -> set[str]:
+    """The names this turn actually offered."""
+    return {schema["function"]["name"] for schema in tool_schemas}
+
+
+def _notice(conn, session, text: str) -> None:
+    sessions.append(conn, session, "notice", {"content": text})
+
+
+def _rendered(conn, session, prompt, endpoint):
+    """The request as the session's events render for ``endpoint``.
+
+    Read once per step, and again after a compaction, so the request always
+    folds the events the session really holds at that moment.
+    """
+    events = sessions.events(conn, session)
+    messages = [{"role": "system", "content": prompt}] + sessions.transcript(events)
+    return render(messages, endpoint)
+
+
+def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
+            deadline_s) -> TurnResult:
+    """One Planner turn over ``session``'s own events.
+
+    ``profile`` is ``profiles/planner.yaml``'s own validated dict
+    (``role``, ``tools``, ``max_steps``, ``deadline_s``) — only
+    ``max_steps`` is read here, because ``tools`` (the OpenAI-shaped schema
+    list this turn offers — built by ``agentctl.tph.tools.definitions``) and
+    ``deadline_s`` are the caller's own explicit arguments, exactly as the
+    contract names them. ``prompt`` is the system message
+    ``agentctl.tph.prompt.system_message`` rendered.
+
+    The caller appends the triggering ``user`` (or ``answer``) event before
+    calling this function; ``run_turn`` reads the transcript as it finds it
+    and keeps appending to the same session until it stops.
+    """
+    offered = _offered(tools)
+    max_steps = int(profile["max_steps"])
+    deadline = time.monotonic() + float(deadline_s)
+    ctx = planner_tools.ToolContext(planner_tools.ACTOR, session=str(session),
+                                    profile="planner")
+
+    tokens_in_total = 0
+    tokens_out_total = 0
+    steps = 0
+    # One recovery from a context refusal per turn — the first refusal
+    # compacts and retries, a second ends the turn.
+    recovered_from_overflow = False
+
+    while steps < max_steps:
+        if time.monotonic() >= deadline:
+            _notice(conn, session, "the deadline ended this turn")
+            debuglog.emit(COMPONENT, "turn.deadline", session=str(session),
+                          steps=steps)
+            return TurnResult(steps, tokens_in_total, tokens_out_total, "deadline")
+        steps += 1
+
+        # Resolved before *every* request, so a save
+        # from the panel reaches this turn's next step with no restart.
+        endpoint = endpoint_for() if endpoint_for is not None else None
+        model = _served_model(endpoint, client)
+
+        rendered = _rendered(conn, session, prompt, endpoint)
+        window = getattr(endpoint, "context_window", None)
+        if window is not None:
+            # Over the endpoint's own threshold, the oldest span is
+            # summarised *before* the request — one extra request that keeps the
+            # turn inside the window instead of refusing it.
+            estimated = estimate_tokens(rendered, tools)
+            if tph_compact.should_compact(estimated, window,
+                                          tph_compact.OUTPUT_TOKENS):
+                tph_compact.compact(conn, session, client, endpoint)
+                rendered = _rendered(conn, session, prompt, endpoint)
+                estimated = estimate_tokens(rendered, tools)
+            if estimated > window:
+                sessions.append(conn, session, "error", {
+                    "content": f"the history is about {estimated} tokens and"
+                               f" the context window is {window}"})
+                debuglog.emit(COMPONENT, "turn.context_exceeded",
+                              session=str(session), estimated=estimated,
+                              context_window=window)
+                return TurnResult(steps, tokens_in_total, tokens_out_total,
+                                 "error")
+
+        debuglog.emit(COMPONENT, "turn.request", session=str(session),
+                      step=steps, model=model)
+        try:
+            reply = client.chat(rendered, tools, endpoint=endpoint)
+        except (ModelError, EndpointRefused) as error:
+            # Only the endpoint's own *context* refusal is recovered
+            # from; any other model failure is the turn's own error and ends it.
+            context_refusal = (isinstance(error, EndpointRefused)
+                               and error.reason == "context")
+            if not (context_refusal and not recovered_from_overflow):
+                sessions.append(conn, session, "error", {"content": str(error)})
+                debuglog.emit(COMPONENT, "turn.model_error", session=str(session),
+                              step=steps, error=str(error))
+                return TurnResult(steps, tokens_in_total, tokens_out_total,
+                                 "error")
+
+            # The endpoint's own context refusal — compact once, retry
+            # the request once, and end the turn honestly if it refuses again.
+            recovered_from_overflow = True
+            _notice(conn, session, "the endpoint refused this request for"
+                                   " context; TPH compacted the oldest span and"
+                                   " retried once")
+            debuglog.emit(COMPONENT, "turn.context_refused",
+                          session=str(session), step=steps)
+            tph_compact.compact(conn, session, client, endpoint)
+            rendered = _rendered(conn, session, prompt, endpoint)
+            try:
+                reply = client.chat(rendered, tools, endpoint=endpoint)
+            except (ModelError, EndpointRefused) as again:
+                _notice(conn, session, "the retried request failed again;"
+                                       " this turn ends")
+                sessions.append(conn, session, "error", {"content": str(again)})
+                debuglog.emit(COMPONENT, "turn.model_error", session=str(session),
+                              step=steps, error=str(again))
+                return TurnResult(steps, tokens_in_total, tokens_out_total,
+                                 "error")
+
+        tokens_in_total += reply.tokens_in
+        tokens_out_total += reply.tokens_out
+        sessions.append(conn, session, "assistant", {"content": reply.content},
+                        tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
+                        model_id=model or None)
+        debuglog.emit(COMPONENT, "turn.response", session=str(session),
+                      step=steps, model=model, tool_calls=len(reply.tool_calls))
+
+        if not reply.tool_calls:
+            return TurnResult(steps, tokens_in_total, tokens_out_total, "answered")
+
+        for index, call in enumerate(reply.tool_calls):
+            name = str(call.get("name", ""))
+            arguments = call.get("arguments") or {}
+            # TPH's own canonical id — never a provider's own, which can
+            # run to hundreds of characters or outlive the provider that sent it.
+            call_id = f"call_{steps}_{index}"
+
+            if name == ASK_USER_QUESTION:
+                sessions.append(conn, session, "question",
+                                {"id": call_id, "name": name,
+                                 "arguments": arguments})
+                debuglog.emit(COMPONENT, "turn.question", session=str(session),
+                              step=steps)
+                return TurnResult(steps, tokens_in_total, tokens_out_total,
+                                 "question")
+
+            if name not in offered:
+                result_text = f"refused: tool {name!r} was not offered this turn"
+                debuglog.emit(COMPONENT, "tool.refused", session=str(session),
+                              step=steps, tool=name)
+            else:
+                raw = tph_tools.execute(name, arguments, conn=conn, ctx=ctx)
+                # The whole result reaches the sink; the session event (and so
+                # the next request) gets the capped text (a
+                # DeepSeek Harness idea rewritten in agentctl/tph/prune.py).
+                debuglog.emit_blob(COMPONENT, "tool.result", "result", raw,
+                                   session=str(session))
+                result_text = prune.cap_result(raw)
+
+            sessions.append(conn, session, "tool_call",
+                            {"id": call_id, "name": name, "arguments": arguments})
+            sessions.append(conn, session, "tool_result",
+                            {"id": call_id, "content": result_text})
+
+    _notice(conn, session, f"{max_steps} steps ended this turn")
+    debuglog.emit(COMPONENT, "turn.max_steps", session=str(session), steps=steps)
+    return TurnResult(steps, tokens_in_total, tokens_out_total, "max_steps")

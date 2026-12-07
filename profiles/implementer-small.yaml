@@ -1,0 +1,9 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+# Agent Profile — the implementer (no model, no harness; the
+# builder resolves the endpoint from the deployment).
+name: implementer-small
+stage: implementation
+system_prompt: prompts/implementer.md
+allowed_tools: [read_file, write_file, list_dir, run]
+max_turns: 40
+timeout: 900

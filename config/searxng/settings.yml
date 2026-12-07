@@ -1,0 +1,53 @@
+# config/searxng/settings.yml — the search engine.
+#
+# SearXNG merges this file over its image's own settings; only what differs is
+# written here. `docker/searxng/Dockerfile` copies it to /etc/searxng/settings.yml
+# in the engine's image. The `research` reader is the only client:
+# GET /search?q=…&format=json.
+
+# `keep_only` is what makes the list short: naming an engine under `engines`
+# below merges settings into that default entry and leaves the other 113
+# active — a search answered with `google cse` when the nine were only listed
+# — so the rest are dropped here first.
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - brave
+      - wikipedia
+      - github
+      - stackoverflow
+      - pypi
+      - npm
+      - mdn
+      - docker hub
+
+server:
+  # The name of the variable the image reads, never the value: the secret
+  # lives in `.env` alone and is passed in as SEARXNG_SECRET.
+  secret_key: "SEARXNG_SECRET"
+  # The limiter rate-limits by client address against a Valkey store, and the
+  # only client here is the `research` reader on an internal network.
+  limiter: false
+
+search:
+  # JSON is the format the reader asks for, and SearXNG answers 403 to it
+  # unless it is enabled here. HTML is kept for a human debugging the engine.
+  formats: [html, json]
+  # Search quality is the engine's own detail.
+  safe_search: 0
+
+# The same nine engines, by the names their default entries carry, with the
+# two the image disables turned back on.
+engines:
+  - name: duckduckgo
+  - name: brave
+  - name: wikipedia
+    disabled: false
+  - name: github
+  - name: stackoverflow
+  - name: pypi
+  - name: npm
+    disabled: false
+  - name: mdn
+  - name: docker hub

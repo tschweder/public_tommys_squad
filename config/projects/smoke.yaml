@@ -1,0 +1,79 @@
+# The release's own smoke project.
+
+# The smoke Task is a real Task: it is filed by `release apply`, released by
+# the human, claimed by a builder, run through the same ordered Stages and the
+# same mechanical gates as any other Task, and ended at `reviewing` with one
+# pull request nobody merges. `docker compose up -d` starting every container
+# cannot tell "started" from "broken", so the release is `deployed` only once
+# this project's Task reaches
+# `reviewing`.
+#
+# This project is the release's own, and a smoke runs on every release, so this
+# file changes only when the smoke's plumbing does — the smoke's *content* is
+# `config/release/smoke-task.yaml`, never this file.
+#
+# **`repo_origin: bootstrap` — the permanent repository, deliberately.** Two
+# arrangements were possible and this is the one chosen:
+#
+# - `bootstrap` (here): `bootstrap.run` creates the organisation `tomsquad-smoke`
+#   and the repository `release-smoke` on every `docker compose up`, adds the bot
+#   as a writer, opens the projection labels and the branch protection that lets
+#   only the human push to and merge `main`. So the smoke Task has
+#   somewhere to push from the first release after the next `up`, with nothing
+#   for an operator to remember. It is **not** a throwaway: the repository is
+#   never deleted, every smoke run merges a branch into it the human may merge,
+#   and its history accumulates one unmerged pull request per release. That
+#   permanence is the price of it needing no setup, and it is the right price: an
+#   arrangement where nobody creates the repository would make the first smoke of
+#   every fresh deployment fail, and a smoke that fails because of its own
+#   scaffolding teaches nothing about the release.
+# - `imported`: `bootstrap` would leave the repository alone until an operator
+#   step created it — but `scripts/import_case.py` migrates a *public-source
+#   case's* upstream copy, which is not what a smoke is, and nobody else here
+#   creates a repository. That arrangement would need a hand-run command before
+#   every release, and none exists.
+#
+# The pair is its own: no other file in `config/projects/` uses `tomsquad-smoke`
+# or the name `release-smoke`, and `(owner, repo)` is unique in the queue (0001).
+#
+# **Not `release-smoke` as the slug.** `agentctl.release.SMOKE_PROJECT` is the
+# *queue's* project slug; the directory `config/release/` is
+# the committed intent's home, so the two are allowed to differ and this file is
+# the one the slug is read from. They are kept equal on purpose — a reader who
+# sees `release-smoke` in a release's output and `smoke` on the board would have
+# to know why — so this file's `slug` is the constant's value and this file's
+# name (`smoke.yaml`) is its own.
+slug: release-smoke
+owner: tomsquad-smoke
+repo: release-smoke
+default_branch: main
+# One smoke at a time: the smoke is read, not raced. A second
+# release while one smoke is running is refused by name, and concurrency 1 is
+# what makes that a property of the project's own loop rather than of a release's
+# code.
+concurrency_limit: 1
+worker_image: null
+protected_paths: []
+repo_origin: bootstrap
+
+# No maintained documentation: the smoke Task is one change with one test, and
+# a smoke whose wiki moves on every release is a smoke with a second subject.
+docs:
+  enabled: false
+  directory: docs
+
+# No architecture model: the smoke Task's tree is the smoke's own.
+architecture:
+  enabled: false
+  path: docs/architecture/workspace.dsl
+
+# The smoke project's own Acceptance convention: what
+# the project's tests are and how they run. `config/release/smoke-task.yaml`
+# names its own command (`acceptance`), so the convention is a statement about
+# this project rather than something the intent has to fill; a `selector` of
+# `tests` filled into it runs the Task's one test file. It writes its JUnit
+# report to `$TOMSQUAD_JUNIT`, which is the verdict's only source.
+acceptance:
+  runner: pytest
+  test_dir: tests
+  command: "python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT {selector}"

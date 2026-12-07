@@ -1,0 +1,252 @@
+"""tests/test_briefing.py — the Worker briefing.
+
+The Task Briefing is the only thing a Worker receives. It is rendered from the
+queue's own facts — the Task's row, the plan, the Worker's profile and paths,
+the frozen test set and the project's protected paths — and the binding rules
+come first, in Worker terms.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agentctl import briefing, profiles  # noqa: E402
+from agentctl.agent import tools  # noqa: E402
+
+REPO = Path(__file__).resolve().parent.parent
+
+PLAN = {
+    "acceptance": "python3 -m pytest -q --junitxml=$TOMSQUAD_JUNIT tests",
+    "stages": [
+        {"id": 1, "ordinal": 1, "type": "test", "workers": [
+            {"id": 11, "ordinal": 1, "profile": "testwriter",
+             "paths": ["tests/test_add.py"]}]},
+        {"id": 2, "ordinal": 2, "type": "implementation", "workers": [
+            {"id": 12, "ordinal": 1, "profile": "implementer", "paths": ["add.py"]}]},
+        {"id": 3, "ordinal": 3, "type": "report", "workers": [
+            {"id": 13, "ordinal": 1, "profile": "reporter", "paths": []}]},
+    ],
+}
+TASK = {"id": 7, "title": "Add the thing",
+        "body": "Implement add() so the tests pass.\n"}
+STAGE_LINES = {
+    "test": "Your tests must fail now: the implementation does not exist yet.",
+    "implementation": "Make the tests pass without changing them.",
+    "report": "Read .tomsquad/facts.md, write one line about this Task to "
+              ".tomsquad/note.md, change no file.",
+}
+
+
+def _briefing(index=0, **kwargs):
+    stage = PLAN["stages"][index]
+    return briefing.worker_briefing(TASK, PLAN, stage, stage["workers"][0], **kwargs)
+
+
+def test_every_binding_rule_appears():
+    text = _briefing()
+    for rule in briefing.BINDING_RULES:
+        assert rule in text
+
+
+def test_the_header_names_the_task_and_the_position():
+    assert "# Task 7 — Add the thing" in _briefing()
+    assert "Stage 2 of 3: implementation — Worker 1 of 1" in _briefing(1)
+
+
+def test_the_paths_land_in_the_right_sections():
+    text = _briefing(0)
+    may_change = text.partition("## You may change")[2].partition("## You may not change")[0]
+    may_not = text.partition("## You may not change")[2]
+    assert "- tests/test_add.py" in may_change
+    assert "- add.py" in may_not  # the other Stage's path
+    assert "- add.py" not in may_change
+
+
+def test_frozen_and_protected_paths_are_refused_by_name():
+    text = _briefing(0, frozen={"tests/test_add.py": "abc"}, protected=["pytest.ini"])
+    may_not = text.partition("## You may not change")[2]
+    assert "- tests/test_add.py" in may_not
+    assert "- pytest.ini" in may_not
+
+
+def test_the_acceptance_is_verbatim():
+    text = _briefing()
+    assert PLAN["acceptance"] in text
+    assert "$TOMSQUAD_JUNIT" in text
+    assert "only the Scheduler's own run counts" in text
+
+
+def test_the_stage_line_matches_the_stage_type():
+    for index, stage_type in enumerate(("test", "implementation", "report")):
+        assert STAGE_LINES[stage_type] in _briefing(index)
+
+
+def test_the_goal_is_the_task_body():
+    assert "Implement add() so the tests pass." in _briefing()
+
+
+def test_previous_attempt_appears_only_with_a_failure():
+    assert "## Previous attempt" not in _briefing()
+    text = _briefing(1, failure="gate frozen: tests/test_add.py changed")
+    assert "## Previous attempt" in text
+    assert "gate frozen: tests/test_add.py changed" in text
+
+
+def test_the_briefing_carries_no_credential(monkeypatch):
+    monkeypatch.setenv("WORKER_API_KEY", "sk-supersecret-key")
+    monkeypatch.setenv("WORKER_BASE_URL", "http://model.example:9")
+    text = _briefing()
+    assert "sk-supersecret-key" not in text
+    assert "model.example" not in text
+
+
+def test_it_is_static_text():
+    assert _briefing() == _briefing()
+
+
+def test_an_unknown_stage_type_is_refused():
+    plan = {"acceptance": "true", "stages": [
+        {"id": 1, "ordinal": 1, "type": "interpretive-dance",
+         "workers": [{"id": 1, "ordinal": 1, "profile": "p", "paths": []}]}]}
+    with pytest.raises(briefing.BriefingError):
+        briefing.worker_briefing(TASK, plan, plan["stages"][0],
+                                 plan["stages"][0]["workers"][0])
+
+
+# --- The briefing names the instructions it was rendered under -----------
+
+
+def _profile(name="testwriter", **overrides):
+    """One repository profile, validated and resolved the way the loader does."""
+    return {**profiles.load_profile(REPO / "profiles" / f"{name}.yaml"),
+            **overrides}
+
+
+def test_a_briefing_without_a_profile_is_byte_for_byte_the_one_without_the_section():
+    """The values are added for a profile, and for no other caller."""
+    without = _briefing()
+    assert "## Instructions this attempt runs under" not in without
+    with_profile = _briefing(profile=_profile())
+    assert with_profile != without
+    # Removing the section gives the briefing back, exactly.
+    section = briefing._instructions_line(_profile())
+    assert with_profile.replace(section, "") == without
+
+
+def test_the_briefing_names_the_three_hashes():
+    profile = _profile()
+    text = _briefing(profile=profile,
+                     skills=(("prove-the-red-first", 3, "PINNED: prove the red.\n"),))
+    [line] = [line for line in text.splitlines() if "prompt_sha256=" in line]
+    named = briefing.instructions(profile)
+    for key, value in named.items():
+        assert f"{key}={value}" in line
+    # The skills are the fourth hash and they stay off this line: the row
+    # records them (attempts.skills) and the section below carries their text,
+    # so a briefing with a skill differs from one without in that section only.
+    assert "skills" not in line and "prove-the-red-first" not in line
+    assert line.count("=") == 3, line
+
+
+def test_the_values_follow_the_rules_and_precede_everything_a_model_could_add():
+    profile = _profile()
+    text = _briefing(profile=profile, failure="gate paths: add.py\n",
+                     repomap="- README.md\n")
+    pinned = text.index("prompt_sha256=")
+    assert text.index("- You are sealed") < pinned
+    assert text.index("- README.md") > pinned, "the map follows the values"
+    assert text.index("## Previous attempt") > pinned
+    for rule in briefing.BINDING_RULES:
+        assert text.index(rule) < pinned
+
+
+def test_each_hash_is_the_bytes_its_name_covers():
+    """The prompt's raw bytes, the canonical profile, the offered tool contract."""
+    profile = _profile()
+    named = briefing.instructions(profile)
+    assert named["prompt_sha256"] == hashlib.sha256(
+        (REPO / "prompts" / "testwriter.md").read_bytes()).hexdigest()
+    body = {key: value for key, value in profile.items() if key != "name"}
+    body["allowed_tools"] = sorted(body["allowed_tools"])
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"),
+                           ensure_ascii=False)
+    assert named["profile_sha256"] == hashlib.sha256(
+        canonical.encode("utf-8")).hexdigest()
+    offered = [schema for schema in tools.TOOLS
+               if schema["function"]["name"] in profile["allowed_tools"]]
+    contract = json.dumps(offered, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False)
+    assert named["tool_contract_sha256"] == hashlib.sha256(
+        contract.encode("utf-8")).hexdigest()
+
+
+def test_a_reordered_tool_list_is_the_same_profile():
+    """``allowed_tools`` is a set: its order carries no meaning (profiles.py)."""
+    normal = _profile()
+    reordered = _profile(allowed_tools=list(reversed(normal["allowed_tools"])))
+    assert (briefing.instructions(normal)["profile_sha256"]
+            == briefing.instructions(reordered)["profile_sha256"])
+
+
+# --- The briefing says which part of the previous report is a fact ------
+
+PREVIOUS_NOTE = "## The model's words — unverified, they change no verdict"
+PREVIOUS_FACTS = "## The Scheduler's facts — verified, not the Worker's word"
+
+
+def test_the_previous_report_says_which_part_is_a_fact():
+    text = _briefing(1, failure=f"{PREVIOUS_FACTS}\n\nGate: green\n\n"
+                                f"{PREVIOUS_NOTE}\n\nI could not make it pass.")
+    section = text[text.index("## Previous attempt"):]
+    assert "Scheduler's facts" in section
+    assert "verified" in section
+    assert "model's words" in section or "model-written" in section
+    assert "unverified" in section
+    assert section.index("Scheduler's facts") < section.index("model")
+
+
+def test_the_sentence_sits_where_it_carried_a_report_and_nowhere_else():
+    plain = _briefing()
+    assert "Scheduler's facts" not in plain
+    assert "unverified" not in plain
+    text = _briefing(1, failure="gate frozen: tests/test_add.py changed")
+    assert "gate frozen: tests/test_add.py changed" in text
+    # The Scheduler's own sentence directly under the heading, before the report.
+    section = text[text.index("## Previous attempt"):]
+    assert "gate frozen" in section
+    first = section.splitlines()[2]
+    assert "Scheduler" in first and "model" in first.lower()
+
+
+def test_the_gate_facts_are_presented_as_the_facts_when_a_note_contradicts_them():
+    """One test: the note contradicts the gate, the briefing keeps the gate a fact."""
+    contradictory = (f"{PREVIOUS_FACTS}\n\nGate: green\nDetail: tests 3 < red 5\n\n"
+                     f"{PREVIOUS_NOTE}\n\nThe gate was green and every test passed.")
+    text = _briefing(1, failure=contradictory)
+    section = text[text.index("## Previous attempt"):]
+    # The Scheduler's sentence comes first and calls its part the facts.
+    sentence = section.split("\n\n")[1]
+    assert "facts" in sentence and "Scheduler" in sentence
+    assert "unverified" in sentence and "model" in sentence.lower()
+    split = sentence.index("unverified")
+    fact_part = sentence[:split] + section[section.index(PREVIOUS_FACTS):
+                                           section.index(PREVIOUS_NOTE)]
+    assert "Gate: green" in fact_part
+    assert "verified" in fact_part
+    assert "every test passed" not in fact_part
+    words_part = sentence[split:] + section[section.index(PREVIOUS_NOTE):]
+    assert "unverified" in words_part
+    assert "every test passed" in words_part
+
+
+def test_the_sentence_is_static_text():
+    first = _briefing(1, failure="gate frozen: tests/test_add.py changed")
+    again = _briefing(1, failure="gate frozen: tests/test_add.py changed")
+    assert first == again
+    assert "Scheduler" in briefing.PREVIOUS_ATTEMPT_NOTE

@@ -1,0 +1,25 @@
+# Example Endpoint Settings for one Agent Profile.
+#
+# Copy this file to profiles/endpoints/<profile>.yaml and fill in your own
+# values. It is a deployment value like .env — profiles/endpoints/ is never
+# committed, except this example. Every value below is a placeholder: it names
+# no real model and no real host.
+#
+# provider        a name from config/providers.yaml, or a custom provider from
+#                 profiles/endpoints/providers.yaml
+# model           the model id this profile asks for; required, and the only
+#                 place a model is named
+# base_url        optional; overrides the provider's own address. A self-hosted
+#                 provider names none, so a profile of it must give one
+# api_key_env     optional; the variable in providers.env that holds the key —
+#                 a name ending in _API_KEY, never the key itself
+# temperature     optional, 0 to 2; sent only where the provider honours it
+# reasoning       optional; off, minimal, low, medium, high, xhigh or max
+# context_window  optional; at least 1024 tokens
+provider: openai
+model: your-model-id
+base_url: null
+api_key_env: EXAMPLE_API_KEY
+temperature: 0.2
+reasoning: null
+context_window: null

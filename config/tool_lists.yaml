@@ -1,0 +1,25 @@
+# audience: configuration — the approved tool list per Stage type.
+# Read by tests/test_tool_lists.py and scripts/check_model_surface.py;
+# read-only to every model.
+#
+# One entry per Stage type the profiles carry. Each entry names only tools that
+# EVERY shipped profile for that Stage type already carries in `allowed_tools` —
+# the intersection across the files carrying the `# audience:` marker, not a
+# panel-written custom profile. The list narrows what a Stage may use; it never
+# grants a tool a profile lacks. A human-approved project-scoped custom profile
+# may carry fewer tools than its entry: the tools a Task offers are the profile's
+# set intersected with the entry, so a custom profile narrows the intersection
+# and never widens it.
+#
+#   test            testwriter, testwriter-small, testwriter-security
+#   implementation  implementer-small
+#   docs            docwriter
+#   report          reviewer, reporter, reporter-small
+#
+# `reviewer` carries no `write_file`, so the report intersection excludes it.
+
+stage_types:
+  test: [read_file, write_file, list_dir, run]
+  implementation: [read_file, write_file, list_dir, run]
+  docs: [read_file, write_file, list_dir]
+  report: [read_file, list_dir, run]

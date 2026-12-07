@@ -1,0 +1,268 @@
+# tommy's squad
+
+![tommy's squad — a cross draped with a red stole, wired into circuit traces, beside the wordmark](planner_panel/public/logo.svg)
+
+tommy's squad is a self-hosted system that has language models write code for you under fixed rules. You describe what you want in a chat with a planning model; it files the work as small **Tasks**; you release the ones you want; and for each released Task the system writes tests, then an implementation, in sealed containers, checks both mechanically, and opens **one pull request** in its own Forgejo instance. Nothing is merged unless you merge it.
+
+It runs as one Docker Compose project. No model runs inside it: every model call goes to an OpenAI-compatible endpoint you supply.
+
+## What happens to a Task
+
+The project's own terms are capitalised here and defined at first use; [`CONTEXT.md`](CONTEXT.md) is the full glossary.
+
+1. **You plan.** In the panel's Planning view you talk to the **Planner**, a model session that can read a project's outline and the board. What it can write is limited to things that wait for you: *parked* Tasks and the links between them, and proposals (for a skill, a Worker, a project setting). A Task is the smallest unit of work that ends in one pull request. It carries the paths it may change and, for a code Task, an **Acceptance Command** — one command that runs the tests and writes a JUnit report.
+2. **You release.** A parked Task does nothing. Releasing it is an action only a human can take (in the panel or with the `cli` service); the Planner's database role cannot do it.
+3. **The Scheduler claims it.** The **Scheduler** is the deterministic program in the `builder` service that claims released Tasks from the PostgreSQL queue and carries each through its **Stages**. It uses no model to decide anything.
+4. **Stage 1, test.** A **Worker** — one model-driven attempt at one piece of work, running with its tool calls confined to a **Sandbox** container — writes the tests. The Scheduler then runs the Acceptance Command itself, in a fresh Sandbox on a clean copy of the commit. This gate passes only if the tests *fail*: tests that pass before the implementation exists prove nothing. The test files are then frozen by content hash.
+5. **Stage 2, implementation.** A different Worker writes the code. The gate passes only if the Acceptance Command now succeeds, the frozen test files are unchanged, and the diff stays inside the paths the Task allows.
+6. **Stage 3, report.** A Worker called the Reporter reads the diff and the results and writes one note for the pull request. The rest of the pull request body is assembled by the Scheduler from its own records.
+7. **Pull request.** The Scheduler pushes the Task's branch and opens the pull request. This is the **Review Gate**: the point where the result waits for a human. A Task that used up its attempts without reaching green ends in a *draft* pull request that carries a Failure Report.
+8. **You merge.** When you merge the pull request, the builder notices and marks the Task done.
+
+```
+plan in the panel ─▶ parked ─▶ you release ─▶ claimed by the builder
+  ─▶ Stage 1 test (gate: tests must fail)  ─▶ Stage 2 implementation (gate: tests must pass)
+  ─▶ Stage 3 report ─▶ pull request ─▶ you merge ─▶ done
+```
+
+A failed attempt is retried from the same starting commit a bounded number of times; its changes are kept as evidence and never carried forward.
+
+## The four rules that are never traded away
+
+1. **Tests are written before the implementation, by a different Worker.** A model that writes both can make the tests fit the code. Freezing the test files after the first gate keeps the implementation Worker from editing them.
+2. **Workers are sealed.** A Worker's tool calls run in a Sandbox with no network, no host mounts, no `.git` and no credentials. Its only output is the files it leaves behind, which the Scheduler treats as untrusted data. A model that is misled by the code it reads has nothing to leak and nowhere to send it.
+3. **Every Task ends in exactly one pull request.** Success and failure travel the same road, so there is one place to look for what happened and no outcome that exists only in a log.
+4. **No agent merges; only the human does.** Forgejo's branch protection admits the human's account alone, and the bot account the builder uses is refused. Every change that lands was read by a person.
+
+## The moving parts
+
+These are the services in [`docker-compose.yml`](docker-compose.yml). `docker compose up -d` starts the first group.
+
+| Service | What it is |
+|---|---|
+| `forgejo` | The forge: hosts each project's repository, branches and pull requests. Published on `127.0.0.1:3000` by default. It also receives issues the builder writes from queue state so you can browse a board there; nothing reads them back. |
+| `forgejo-admin` | Runs once per start and creates your Forgejo admin account from `.env` if it does not exist. |
+| `postgres` | The queue, which is the board: Task state, claims and leases, attempts, gate verdicts, frozen test hashes, metrics, events and the Planner's sessions. Not published to the host. |
+| `bootstrap` | Runs once per start: database migrations, one database role per service, the bot account and its token, each project's repository with branch protection, and the project files copied into the queue. It never creates a Task. |
+| `builder` | Runs the Scheduler (one loop per project) and the Workers' model loops, and creates the Sandboxes — which is why it mounts the Docker socket. It uses the bot account, which cannot merge. |
+| `panel` | The web interface, on `127.0.0.1:8090` by default: the board and your release, requeue and cancel actions, builder start/pause/stop, the Planning chat, metrics, events and the debug view, profile and endpoint settings, per-project settings, skill review, stale documentation. One password, from `.env`. |
+| `tph` | "Tommy's planner harness": the service that runs the Planner's sessions. No published port and no login of its own; the panel's proxy is its only caller. |
+| `board-mcp` | The board for an outside MCP client, over HTTP with one token: it can read the board and exchange messages with the Planner, and cannot create, release or change a Task. Published on `127.0.0.1:8091` by default. See [`docs/RUNBOOK-external-client.md`](docs/RUNBOOK-external-client.md). |
+| `structurizr` | Parses a project's optional architecture model (Structurizr DSL). Internal network only, no volume, no credentials. |
+| `research` | The Planner's only way to the web: it answers a search and a page-read request under fixed rules. |
+| `searxng` | The search engine `research` queries. |
+
+These run only when you ask for them (Compose profile `tools`):
+
+| Service | What it is |
+|---|---|
+| `cli` | The command line for the human: `status`, `history`, `release`, `requeue`, `cancel`, `merge`. |
+| `release` | Deploys the stack itself on recorded image digests: `release plan`, `apply`, `status`, `rollback`. |
+| `check` | Runs the test suite and the checkers. |
+| `browser`, `app-deps` | A headless Chromium image for the panel's browser tests, and the cached image layer it is built on. |
+
+Each Worker attempt also gets its own short-lived Sandbox container, built from `docker/worker/Dockerfile.base` or a project's overlay image.
+
+## What you need
+
+- **Docker with a recent Compose v2.** Everything runs in containers. The builder, `check` and `release` services mount the host's Docker socket.
+- **An OpenAI-compatible chat endpoint** that supports tool calls — a hosted provider or a local server. The Workers and the Planner can use the same endpoint or different ones.
+- **Outbound network access** on first start to pull and build the images, and for `searxng`.
+
+`.env.example` lists every setting. The ones without a default that you must fill:
+
+| Setting | For |
+|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD` | the database owner |
+| `BUILDER_DB_PASSWORD`, `PANEL_DB_PASSWORD`, `PLANNER_DB_PASSWORD`, `CLIENT_DB_PASSWORD` | one database role per service |
+| `FORGEJO_ADMIN_USER`, `FORGEJO_ADMIN_PASSWORD`, `FORGEJO_ADMIN_EMAIL` | your own Forgejo account, the only one that can merge |
+| `WORKER_BASE_URL`, `WORKER_MODEL_ID` | the Workers' default endpoint and model, for example `https://your-model-endpoint/v1`; `WORKER_API_KEY` is optional |
+| `PANEL_PASSWORD` | the panel's sign-in |
+| `TPH_PANEL_TOKEN` | the shared secret between the panel and `tph` |
+| `BOARD_MCP_TOKEN` | the token of the outside client's board; required even if you never use it |
+| `SEARXNG_SECRET` | the search engine's signing secret |
+
+An empty value or a placeholder such as `change-me` counts as unset, and a service whose required value is unset refuses to start and names the variable.
+
+`providers.env.example` is for provider API keys (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` and others). It is optional: you need it only when you give a profile its own endpoint that names one of those variables.
+
+## Quick start
+
+The compose file expects a **deployment folder beside the checkout**, named `tommys_squad.deploy` whatever the checkout itself is called. It holds what must never be committed: your `.env`, your project files and your endpoint settings.
+
+```bash
+# from the root of your clone
+mkdir -p ../tommys_squad.deploy/projects ../tommys_squad.deploy/endpoints
+cp .env.example ../tommys_squad.deploy/.env
+ln -s ../tommys_squad.deploy/.env .env        # Compose reads ./.env; check and release read the file beside the checkout
+$EDITOR ../tommys_squad.deploy/.env           # fill every empty value
+
+docker compose up -d
+# panel:   http://127.0.0.1:8090   (PANEL_PASSWORD)
+# forgejo: http://127.0.0.1:3000   (FORGEJO_ADMIN_USER / FORGEJO_ADMIN_PASSWORD)
+```
+
+The first start builds the images. `bootstrap` then copies the two project files the repository ships — `smoke` and `proof`, small sandbox projects — into `../tommys_squad.deploy/projects/` and creates their repositories in Forgejo. Forgejo's own data goes to `./forgejo-data`, which is git-ignored.
+
+Then:
+
+1. **Give the Planner a model.** The shipped compose file passes `WORKER_*` to the builder but does not pass `PLANNER_*` from `.env` to `tph`. Either open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`), or put `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` into a `providers.env` file in the checkout, which `tph` and `builder` load when it exists.
+2. **Pick a project** in the panel's project selector (`proof` to try it out), or create your own with *New project*, which writes `<slug>.yaml` into the deployment folder. `config/projects/_example.yaml` documents every key.
+3. **Plan** in the Planning view, then **release** a parked Task on the Board.
+4. **Read the pull request** in Forgejo and merge it yourself.
+
+To stop: `docker compose stop`. `docker compose down -v` deletes the queue and every named volume.
+
+### What is not verified, and what is rough
+
+- This quick start is written from `docker-compose.yml` and the code. It has not been run on a clean machine from this public tree.
+- The system was developed on Linux. Nothing here has been tested on macOS or Windows hosts.
+- Model quality decides the outcome. A small model will produce many failed Tasks; a failed Task is a normal, visible result (a draft pull request with a Failure Report), not a fault of the installation.
+- A Stage is declared as a list of Workers, but running several Workers of one Stage in parallel is not built; Tasks run in parallel across a project up to its `concurrency_limit`.
+- The stack terminates no TLS. The defaults publish every port on loopback only; putting it on a network is your decision and your reverse proxy.
+- The illustrated manual in [`manual/`](manual/README.md) was captured from an earlier version and differs from the current panel in places it lists itself.
+
+## Tuning a project
+
+Each project is one YAML file in the deployment folder, which the services see as `config/projects/<slug>.yaml`. The panel's **Project settings** view reads and saves it: the retry budgets, the Acceptance Command's timeout, a token ceiling, the size of a Sandbox, the default Worker of each Stage, and — for every Worker the project can run — its turn limit, its timeout, its model and guidance added to its briefing. A project can also add gates of its own: commands the Scheduler runs after a Stage in a fresh sealed Sandbox, such as a linter or a type check.
+
+Three things hold whatever a project sets. The built-in gates — allowed paths, frozen files, tests fail, tests pass and the report gate — are not settings and cannot be switched off. An agent cannot change a setting: the Planner can propose one, and it takes effect only when you approve it. And a saved change applies to the next Task the project claims, never to one that is already running.
+
+Which model a Worker uses is set per **Agent Profile** (the files in `profiles/`: role, prompt, tools, limits) in the panel's Endpoints view; a profile without its own endpoint uses `WORKER_BASE_URL` and `WORKER_MODEL_ID`.
+
+## Releasing the stack
+
+`docker compose up -d` is enough to run it. For a deployment you want to be able to roll back, the `release` service records what it deploys:
+
+```bash
+docker compose run --rm release release plan     # computes the manifest, runs the pre-flight, writes nothing
+docker compose run --rm release release apply    # records the manifest, starts the stack on exactly those images, files a smoke Task
+docker compose run --rm release release status
+docker compose run --rm release release rollback
+```
+
+`agentctl release <task-id>` (through the `cli` service: `docker compose run --rm cli release 42`) is a different command that releases a *Task*.
+
+## Data and backups
+
+This section is the backup and restore procedure. The store names are the ones
+`docker-compose.yml` uses.
+
+State is kept in twelve stores, and they are one set rather than twelve
+independent copies: a Task's history is its rows in the Queue, and the sink's
+`blobs/` are the full transcripts and command output those rows point at, so the
+queue and the sink are copied together and put back together. The Queue, the sink,
+the checkouts and Forgejo's own data are classified as **containing Target Project
+source** — transcripts, diffs and command output — so they are backed up and
+access-restricted exactly like the Target Projects themselves.
+
+### The inventory
+
+| Store | Where it lives | What it contains | How it is backed up |
+|---|---|---|---|
+| `tomsquad-pgdata` | the `pgdata` named volume, mounted at `/var/lib/postgresql/data` by `postgres` | the Queue: Tasks, Stages, Attempts, gate verdicts, claims, leases, frozen test hashes, metrics, the `events` rows every component reports to, `planner_sessions` and `planner_events` — the Planner's own sessions, append-only — and the cluster's roles, where the services' logins live | a file-level copy of the stopped data directory (step 2), not a `pg_dump`: the roles are part of the cluster rather than of the database, and a `pg_dump` of one database does not carry them |
+| `tomsquad-builder-data` | the `builder-data` named volume, written by `builder` and read-only to `panel` | `/var/lib/tomsquad/checkouts` — the Scheduler's checkouts, one per Task — and `/var/lib/tomsquad/debug`, the sink: one directory per Task execution, with its event files and its `blobs/` | `tar` through the `builder` service (step 3). The checkouts can be rebuilt from Forgejo; the sink cannot |
+| `tomsquad-secrets` | the `secrets` named volume, written by `bootstrap` and read-only to `builder` | `forgejo-bot-token`, mode 600 — the bot's Forgejo token, the credential the builder and the projector read | `tar` through the `bootstrap` service (step 4). It belongs with `forgejo-data`: `bootstrap` reuses the token only while that forge still accepts it |
+| `tomsquad-skills` | the `tomsquad-skills` named volume, written by `panel` alone and read-only to `tph` | the approved Planner skills, as the rendered files TPH reads | `tar` through the `panel` service (step 5) — or leave it out: the panel rebuilds the volume from the Queue, so the `tomsquad-pgdata` copy is enough |
+| `./forgejo-data` | the host directory bind-mounted at `/data` by `forgejo` and `forgejo-admin` | the forge's own state: `forgejo.db` and its write-ahead log, `git/` with every repository, and the accounts, the bot's among them | `tar` through the `forgejo` service (step 6). Stopping the forge first matters: the database is SQLite with a write-ahead log, so a copy taken while it writes can be torn |
+| `./profiles` | the host `profiles/` directory, read-only to `builder` and `tph` and read-write to `panel` | the committed Agent Profiles, one `<slug>.yaml` per Target Project, and the example Endpoint Settings file; a deployment's own Endpoint Settings are mounted over `profiles/endpoints/` from the `endpoints` row below | nothing to do — the profiles are committed and come back with the checkout |
+| `./prompts` | the host `prompts/` directory, read-only to `builder` and `tph` and read-write to `panel` | the committed Worker prompts, plus the human-approved custom prompts the panel writes and the `builder` and `tph` read; the custom ones are not in Git and nothing rebuilds them | copy the directory (step 7). The committed prompts come back with the checkout; the custom ones do not |
+| `../tommys_squad.deploy/endpoints` | the deployment folder beside the checkout, mounted at `/srv/profiles/endpoints` — read-write to `panel`, read-only to `builder` and `tph` | each Agent Profile's Endpoint Settings and the provider catalog: deployment values, named in the profiles and never committed. The repository's own `profiles/endpoints/` holds the example and nothing else | copy the directory (step 7). It is not in Git and nothing rebuilds it |
+| `providers.env` | the repository root, the optional Compose `env_file` of `builder` and `tph` | the provider API keys the Endpoint Settings resolve by name; never committed | copy the host file (step 7). A deployment that keeps no provider keys has none |
+| `./config` | the host `config/` directory, read-write to `panel` and read-only to every other service | the provider catalog, prices, the example case and the searxng settings, and under `config/projects/` the template and the two rigs the repository ships (`proof`, `smoke`). No deployment's project is here: the deployment's `projects` folder (next row) is mounted over `config/projects/` | nothing to do — it is committed and comes back with the checkout |
+| `../tommys_squad.deploy/projects` | the deployment folder beside the checkout, mounted at `/srv/config/projects` — read-write to `panel` and `bootstrap`, read-only to `builder`, `tph` and `cli` | the project files — which projects exist, each with its consent and its settings. New project writes `<slug>.yaml` here and Delete removes it; `bootstrap` copies a shipped rig in once, when the deployment does not have it. A project is also in the queue's `projects` table once `bootstrap` has run, but the file is the source of truth and nothing rebuilds it | copy the directory (step 7). It is not in Git and nothing rebuilds it |
+| `.env` | the repository root, read by Compose | every deployment value and secret: the database passwords, the Forgejo admin's credentials, the Worker and Planner endpoints and keys, the panel password; never committed | copy the host file (step 7). It has to come from the same backup as `tomsquad-pgdata`: the owner's password lives in the cluster, and Compose authenticates with this file |
+
+**Taking a backup.** Stop every service first, so the stores are still and agree
+with each other, and write the copies to a directory outside the repository.
+`--user root` is what lets `tar` read every file in a volume and keep each file's
+owner in the archive.
+
+1. `docker compose stop`
+2. the queue: `docker compose run --rm --no-deps --user root postgres sh -c 'tar czf - -C /var/lib/postgresql/data .' > backups/tomsquad-pgdata.tgz`
+3. the sink and the checkouts: `docker compose run --rm --no-deps --user root builder sh -c 'tar czf - -C /var/lib/tomsquad .' > backups/tomsquad-builder-data.tgz`
+4. the bot token: `docker compose run --rm --no-deps --user root bootstrap sh -c 'tar czf - -C /run/tomsquad/secrets .' > backups/tomsquad-secrets.tgz`
+5. the approved skills: `docker compose run --rm --no-deps --user root panel sh -c 'tar czf - -C /srv/skills/planner .' > backups/tomsquad-skills.tgz`
+6. the forge: `docker compose run --rm --no-deps --user root forgejo sh -c 'tar czf - -C /data .' > backups/forgejo-data.tgz`
+7. the host stores: `tar czf backups/host-state.tgz .env providers.env prompts -C ../tommys_squad.deploy projects endpoints` — drop `providers.env` if this deployment keeps no provider keys; the project files are small, the deployment's `projects/` is what a project leaves nowhere else, its `endpoints/` is every profile's Endpoint Settings, and `prompts/` holds the human-approved custom prompts the panel wrote
+8. `docker compose up -d`
+
+### Restoring
+
+Put the same stores back, in this order. The order is not cosmetic: the bot
+token only works against the forge that issued it, the sink's blobs are what the
+queue's `events` rows point at, and `bootstrap` runs on the first `up`.
+
+1. `docker compose down` — never `down -v`, which deletes the named volumes — and put the host files back into the clone: `.env` and `providers.env`. `./profiles` and `./config` are committed and come back with the checkout.
+2. the deployment's own folders, beside the clone: `tar xzf backups/host-state.tgz -C ../tommys_squad.deploy projects endpoints` puts back `../tommys_squad.deploy/projects` — the project files, each with its consent and its settings — and `../tommys_squad.deploy/endpoints`, every profile's Endpoint Settings. Neither is in Git and nothing rebuilds them.
+3. the custom prompts: `tar xzf backups/host-state.tgz prompts` puts `prompts/` back from the same host backup — the committed Worker prompts come back with the checkout, and this restores the human-approved custom prompts the panel wrote, which are not in Git and nothing rebuilds.
+4. `tomsquad-pgdata`: `docker compose run --rm --no-deps --user root postgres sh -c 'tar xzf - -C /var/lib/postgresql/data' < backups/tomsquad-pgdata.tgz`. The whole cluster comes back — the roles and `schema_migrations` with it — so `bootstrap` finds the migrations applied and no grant missing.
+5. `tomsquad-builder-data`: `docker compose run --rm --no-deps --user root builder sh -c 'tar xzf - -C /var/lib/tomsquad' < backups/tomsquad-builder-data.tgz`.
+6. `tomsquad-secrets`: `docker compose run --rm --no-deps --user root bootstrap sh -c 'tar xzf - -C /run/tomsquad/secrets' < backups/tomsquad-secrets.tgz`.
+7. `./forgejo-data`: `docker compose run --rm --no-deps --user root forgejo sh -c 'tar xzf - -C /data' < backups/forgejo-data.tgz` — the repositories and the accounts, and with them the bot the token in step 6 belongs to.
+8. `tomsquad-skills`: `docker compose run --rm --no-deps --user root panel sh -c 'tar xzf - -C /srv/skills/planner' < backups/tomsquad-skills.tgz` — or skip it and let the panel rebuild the volume from the Queue.
+9. `docker compose up -d`: `bootstrap` runs, finds the migrations applied and the roles present, sets their passwords from `.env` again, keeps the restored bot token, and `builder`, `panel` and `tph` start after it.
+10. Check the projects: the selector lists every project in the deployment's `projects/`, because `bootstrap` in step 9 copied each file into the Queue's `projects` table.
+11. Check the restore: the board lists the Tasks with their Stages, the sink's `debug/` holds the directory of the last execution whose `events` rows are back, and the Planner's sessions are in the Queue (`planner_sessions`) with the `tomsquad-pgdata` copy.
+12. Take a new backup: the stores are live again, and the next recovery would otherwise get whatever is left.
+
+## Running the tests
+
+The tests run inside the application image through the `check` service, so they need the deployment folder and `.env` from the quick start, and they start `postgres` if it is not running. Each test worker gets its own throwaway database.
+
+```bash
+docker compose run --rm check                                          # the default scope
+docker compose run --rm check "python3 scripts/run_checks.py --full"   # every test, then every checker
+```
+
+The default scope runs every test that needs no Docker socket, then the Docker-tier tests of the files your uncommitted change can reach (`scripts/affected.py` works that out), then every `scripts/check_*.py`. `--full` runs all tests. Use `--full` before you open a pull request.
+
+Three suites are never part of either and run only when asked:
+
+| Switch | What it runs | Cost |
+|---|---|---|
+| `run_checks.py --browser` | the panel's tests in a headless Chromium (`tests/browser`, the `browser` service) against the running stack | minutes, and a Chromium download when the image is built |
+| `TOMSQUAD_WORKFLOW=1` with `run_checks.py --workflow` | one real Task end to end against the running stack and a real model (`tests/workflow`) | money; see [`docs/RUNNING-the-workflow-test.md`](docs/RUNNING-the-workflow-test.md) |
+| `TOMSQUAD_PUBLIC=1` with `run_checks.py --public` | a Task on an imported open-source repository, graded by that repository's own held-back test | money |
+
+A single checker can be run on its own, for example `docker compose run --rm check "python3 scripts/check_module_index.py"`.
+
+## Where the documents are
+
+| Document | What it is |
+|---|---|
+| [`CONTEXT.md`](CONTEXT.md) | The glossary: every term this project uses in a fixed sense |
+| [`docs/MODULES.md`](docs/MODULES.md) | One line per Python module and one per panel route; a checker keeps it in step with the tree |
+| [`docs/RUNNING-the-workflow-test.md`](docs/RUNNING-the-workflow-test.md) | How to run the live end-to-end suite, what it needs and what it leaves behind |
+| [`docs/RUNBOOK-external-client.md`](docs/RUNBOOK-external-client.md) | Publishing the board to an outside MCP client: what it exposes and how to set and rotate its token |
+| [`manual/`](manual/README.md) | An illustrated operator's manual with screenshots, captured from an earlier version |
+| [`planner_panel/README.md`](planner_panel/README.md) | The panel: what it serves and how its frontend is laid out |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to set up, test and send a change |
+| [`AGENTS.md`](AGENTS.md) | The same working rules, addressed to a coding agent working in this repository |
+| [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Credits for ideas taken from other projects |
+
+## Repository layout
+
+```
+agentctl/              the builder: Scheduler, queue, Sandbox, Worker loop, gates, Forgejo client, CLI
+agentctl/tph/          the Planner's harness: sessions, the loop, the HTTP service
+agentctl/research/     the Planner's web reader
+agentctl/migrations/   the database schema, as numbered SQL files
+planner_panel/         the panel: server, routes, the proxy to tph, and the frontend under public/
+profiles/              Agent Profiles: role, prompt, tools, limits
+prompts/               the system prompts the profiles name
+templates/             the Task Briefing and the report forms
+config/                the project template and the two shipped projects, prices, the provider catalog
+docker/                the application, Worker, browser and search-engine images
+scripts/               the test runner, the checkers and operational scripts
+tests/                 the test suite
+docs/, manual/         the documents above
+```
+
+## Licence
+
+Copyright (C) 2026 Thomas Schweder
+
+tommy's squad is licensed under the GNU Affero General Public License, version 3 (AGPL-3.0); the full text is in [`LICENSE`](LICENSE). If you run a modified version as a network service, the licence requires you to offer its users the modified source.
+
+No third-party source code is included. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) credits the projects whose ideas were re-implemented here.

@@ -1,0 +1,605 @@
+/* app.js — the shell: session, navigation, the project selector, the builder pill,
+ * polling, and the human's Task actions (postAction).
+ *
+ * Views live in view-<name>.js and register themselves with TS.app.registerView().
+ * A view is an object {name, title, subtitle, group, icon, order, init, show, hide,
+ * project}; the shell calls init once, show on every visit, hide on leaving and
+ * project when the selected project changes while the view is showing.
+ */
+(function () {
+  'use strict';
+
+  const TS = window.TS;
+  const { h, icon, clear, replace, append, fmt } = TS.ui;
+
+  const GROUPS = [
+    ['work', 'Work'],
+    ['review', 'Review'],
+    ['insight', 'Insight'],
+    ['settings', 'Settings'],
+  ];
+
+  const store = {
+    get(key) {
+      try { return localStorage.getItem('tomsquad.' + key); } catch (_) { return null; }
+    },
+    set(key, value) {
+      try {
+        if (value === null || value === undefined) localStorage.removeItem('tomsquad.' + key);
+        else localStorage.setItem('tomsquad.' + key, String(value));
+      } catch (_) { /* private mode: the panel still works, it just forgets */ }
+    },
+  };
+
+  const state = {
+    signedIn: store.get('signedIn') === '1',
+    sessionEpoch: 0,
+    project: store.get('project'),
+    projects: [],
+    projectsError: null,
+    builder: null,
+    theme: store.get('theme') || 'system',
+  };
+
+  const views = new Map();
+  let current = null;
+  let els = null;
+  let stopBuilderPoll = null;
+
+  /* ------------------------------------------------------------------ polling */
+
+  /** Call fn every ms while the page is visible; returns stop(). */
+  function every(ms, fn, { immediate = false } = {}) {
+    let timer = null;
+    let stopped = false;
+    const tick = async () => {
+      if (stopped) return;
+      if (!document.hidden) {
+        try { await fn(); } catch (_) { /* the view shows its own error */ }
+      }
+      if (!stopped) timer = setTimeout(tick, ms);
+    };
+    timer = setTimeout(tick, immediate ? 0 : ms);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }
+
+  /* ------------------------------------------------------------------ theme */
+
+  function applyTheme(theme) {
+    state.theme = theme;
+    store.set('theme', theme === 'system' ? null : theme);
+    if (theme === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', theme);
+    if (els && els.themeSeg) els.themeSeg.setValue(theme);
+  }
+
+  /* ------------------------------------------------------------------ shell */
+
+  function buildShell() {
+    const root = document.getElementById('app');
+    const content = document.getElementById('content');
+
+    const nav = h('nav', { class: 'nav', 'aria-label': 'Views' });
+    const sidebar = h('aside', { class: 'sidebar', id: 'sidebar' },
+      h('a', { class: 'brand', href: '#/board', title: "tommy's squad" },
+        TS.ui.brandLockup()),
+      nav);
+
+    const themeSeg = TS.ui.segmented([
+      { value: 'system', icon: 'monitor', title: 'Follow the system setting' },
+      { value: 'light', icon: 'sun', title: 'Light' },
+      { value: 'dark', icon: 'moon', title: 'Dark' },
+    ], state.theme, applyTheme, { small: true, label: 'Theme' });
+
+    const logoutBtn = TS.ui.button('Sign out', { kind: 'ghost', icon: 'logout', onClick: logout, title: 'End this session' });
+    append(sidebar, [h('div', { class: 'sidebar-foot' },
+      h('div', { class: 'theme-switch' }, h('span', { class: 'theme-switch-label', text: 'Theme' }), themeSeg),
+      logoutBtn)]);
+
+    const title = h('h1', { class: 'page-title' });
+    const sub = h('p', { class: 'page-sub' });
+    const projectSelect = h('select', { class: 'select', id: 'project', 'aria-label': 'Project' });
+    projectSelect.addEventListener('change', () => selectProject(projectSelect.value));
+    const pill = h('a', { class: 'builder-pill', href: '#/builder', title: 'The builder for the selected project' },
+      h('span', { class: 'dot' }), h('span', { class: 'pill-text', text: 'Builder' }));
+    const menuBtn = h('button', {
+      class: 'icon-btn menu-btn', type: 'button', 'aria-label': 'Open the navigation',
+      on: { click: () => root.classList.toggle('nav-open') },
+    }, icon('menu', 'icon-l'));
+
+    // A project is a file (config/projects/<slug>.yaml), so the two
+    // controls beside the selector write that file and nothing else. Each one
+    // exists only while it can act: New is absent when the project list could
+    // not be read (a create would then race a slug the list did not show), and
+    // Delete is absent when there is no project selected.
+    const newProjectBtn = TS.ui.button('New project', {
+      kind: 'ghost', small: true, icon: 'plus', cls: 'project-action',
+      title: 'Create a project — writes config/projects/<slug>.yaml',
+      onClick: () => createProject(newProjectBtn),
+    });
+    const deleteProjectBtn = TS.ui.button('Delete project', {
+      kind: 'ghost', small: true, icon: 'ban', cls: 'project-action project-action-danger',
+      title: 'Archive the selected project — removes its file, keeps its history',
+      onClick: () => deleteProject(deleteProjectBtn),
+    });
+
+    const topbar = h('header', { class: 'topbar' },
+      menuBtn,
+      h('div', { class: 'page-head' }, title, sub),
+      h('div', { class: 'topbar-tools' },
+        h('label', { class: 'project-select' }, icon('folder'), projectSelect),
+        newProjectBtn,
+        deleteProjectBtn,
+        pill));
+
+    const main = h('div', { class: 'main' }, topbar);
+    content.parentNode.removeChild(content);
+    main.appendChild(content);
+    append(root, [sidebar, main]);
+
+    // Close the mobile navigation when the backdrop is clicked.
+    root.addEventListener('click', (e) => {
+      if (root.classList.contains('nav-open') && !e.target.closest('.sidebar') && !e.target.closest('.menu-btn')) {
+        root.classList.remove('nav-open');
+      }
+    });
+
+    els = { root, content, nav, title, sub, projectSelect, pill, themeSeg,
+      newProjectBtn, deleteProjectBtn };
+    renderProjectActions();
+    renderNav();
+  }
+
+  function renderNav() {
+    clear(els.nav);
+    for (const [group, label] of GROUPS) {
+      const items = [...views.values()].filter((v) => v.group === group).sort((a, b) => a.order - b.order);
+      if (!items.length) continue;
+      const g = h('div', { class: 'nav-group' }, h('div', { class: 'nav-group-label', text: label }));
+      for (const v of items) {
+        v.navItem = h('a', {
+          class: 'nav-item', href: `#/${v.name}`, dataset: { view: v.name },
+          on: { click: () => els.root.classList.remove('nav-open') },
+        }, icon(v.icon), h('span', { text: v.title }), v.navCount = h('span', { class: 'nav-count' }));
+        g.appendChild(v.navItem);
+      }
+      els.nav.appendChild(g);
+    }
+  }
+
+  function setHeader(title, subtitle) {
+    els.title.textContent = title || '';
+    els.sub.textContent = subtitle || '';
+    document.title = title ? `${title} · tommy's squad` : "tommy's squad";
+  }
+
+  function setCount(name, n, attn) {
+    const v = views.get(name);
+    if (!v || !v.navCount) return;
+    v.navCount.textContent = n ? String(n) : '';
+    v.navCount.classList.toggle('attn', !!attn);
+  }
+
+  /* ------------------------------------------------------------------ projects */
+
+  async function loadProjects() {
+    try {
+      const data = await TS.api.projects();
+      state.projects = (data && data.projects) || [];
+      state.projectsError = null;
+    } catch (err) {
+      state.projects = [];
+      state.projectsError = err;
+    }
+    const sel = els.projectSelect;
+    clear(sel);
+    if (state.projectsError) {
+      sel.appendChild(h('option', { value: '', text: state.projectsError.noRoute ? `Projects are not available in this build` : 'Projects unavailable' }));
+      sel.disabled = true;
+      state.project = null;
+      renderProjectActions();
+      return;
+    }
+    if (!state.projects.length) {
+      sel.appendChild(h('option', { value: '', text: 'No projects yet' }));
+      sel.disabled = true;
+      state.project = null;
+      renderProjectActions();
+      return;
+    }
+    sel.disabled = false;
+    for (const p of state.projects) {
+      sel.appendChild(h('option', { value: p.slug, text: p.slug }));
+    }
+    if (!state.projects.some((p) => p.slug === state.project)) state.project = state.projects[0].slug;
+    sel.value = state.project;
+    store.set('project', state.project);
+    renderProjectActions();
+    // A view can be on screen before this resolves: the shell shows the
+    // navigation above, so a person who clicks one the instant it appears opens
+    // a view with no project yet, and that view drew the honest "No project"
+    // and would keep drawing it. selectProject tells the current view when the
+    // human picks a project from the dropdown; this is the same event arriving
+    // on its own. Without it, an empty state drawn in the meantime is permanent.
+    if (current && current.project) current.project(state.project);
+  }
+
+  function selectProject(slug) {
+    if (!slug || slug === state.project) return;
+    state.project = slug;
+    store.set('project', slug);
+    els.projectSelect.value = slug;
+    renderProjectActions();
+    renderPill();
+    if (current && current.project) current.project(slug);
+  }
+
+  /** New and Delete are present exactly when they can act. */
+  function renderProjectActions() {
+    if (!els || !els.newProjectBtn) return;
+    els.newProjectBtn.hidden = !!state.projectsError;
+    els.deleteProjectBtn.hidden = !state.project;
+  }
+
+  /**
+   * The New project form: the four keys a person knows, and the sentence that
+   * says what still has to happen. The file is written by the panel; the queue
+   * learns of it from `bootstrap`, which the panel cannot run.
+   */
+  async function createProject(btn) {
+    const values = await TS.ui.dialog({
+      title: 'New project',
+      icon: 'plus',
+      tone: 'accent',
+      body: h('p', { class: 'muted', text: 'It is written as config/projects/<slug>.yaml beside the other projects; everything else in the file (concurrency, protected paths, docs, architecture, acceptance) comes from the template.' }),
+      fields: [
+        { name: 'slug', label: 'Slug', required: true, placeholder: 'my-app', mono: true,
+          hint: 'Lower-case letters, digits and hyphens. It names the file, so it cannot be changed later from here.' },
+        { name: 'owner', label: 'Forgejo owner', required: true, placeholder: 'tomsquad-public', mono: true,
+          hint: 'The organisation or user that will hold the repository.' },
+        { name: 'repo', label: 'Repository', required: true, placeholder: 'my-app', mono: true },
+        { name: 'default_branch', label: 'Default branch', value: 'main', mono: true },
+      ],
+      confirm: { label: 'Create' },
+      cancel: 'Cancel',
+    });
+    if (!values) return;
+    let data;
+    try {
+      data = await TS.ui.busy(btn, () => TS.api.createProject(values));
+    } catch (err) {
+      TS.ui.toast('error', `No project written: ${err.message}`);
+      return;
+    }
+    TS.ui.toast('success', `Project “${data.project.slug}” created.`, { detail: data.next_step });
+    await loadProjects();
+    selectProject(data.project.slug);
+  }
+
+  /**
+   * Delete archives: the project's file goes, its Tasks, history and Forgejo
+   * repository stay, and the confirmation says so before anything is removed.
+   */
+  async function deleteProject(btn) {
+    const slug = state.project;
+    if (!slug) return;
+    const ok = await TS.ui.confirm({
+      title: `Delete project “${slug}”?`,
+      icon: 'ban',
+      tone: 'danger',
+      body: 'This removes config/projects/' + slug + '.yaml. The project’s Tasks, their history and its Forgejo repository are kept, and its builder loop must be stopped first (the Builder view).',
+      confirm: { label: 'Delete project', tone: 'danger' },
+      cancel: 'Keep it',
+    });
+    if (!ok) return;
+    let data;
+    try {
+      data = await TS.ui.busy(btn, () => TS.api.deleteProject(slug));
+    } catch (err) {
+      TS.ui.toast('error', `Nothing deleted: ${err.message}`);
+      return;
+    }
+    TS.ui.toast('success', `Project “${data.slug}” deleted.`, { detail: data.next_step });
+    state.project = null;
+    store.set('project', null);
+    await loadProjects();
+    if (current && current.project) current.project(state.project);
+  }
+
+  /** For views that need a project: the slug, or null with an explanation rendered. */
+  function requireProject(host) {
+    if (state.project) return state.project;
+    const err = state.projectsError;
+    replace(host, err && err.noRoute
+      ? TS.ui.missing('The project list')
+      : TS.ui.empty({
+        icon: 'folder',
+        title: 'No project',
+        text: 'Projects come from config/projects/*.yaml and are synchronised by bootstrap.',
+      }));
+    return null;
+  }
+
+  /* ------------------------------------------------------------------ builder pill */
+
+  async function refreshBuilder() {
+    try {
+      state.builder = await TS.api.builder();
+      state.builderError = null;
+    } catch (err) {
+      state.builder = null;
+      state.builderError = err;
+    }
+    renderPill();
+    TS.bus.dispatchEvent(new CustomEvent('builder', { detail: state.builder }));
+  }
+
+  function builderFor(slug) {
+    const list = (state.builder && state.builder.projects) || [];
+    return list.find((p) => p.slug === slug) || null;
+  }
+
+  function renderPill() {
+    const pill = els.pill;
+    const text = pill.querySelector('.pill-text');
+    pill.className = 'builder-pill';
+    const err = state.builderError;
+    pill.setAttribute('aria-label', 'Builder');
+    if (err) {
+      text.textContent = 'Builder';
+      pill.title = err.noRoute ? `Builder control is not available in this build` : `Builder status unavailable: ${err.message}`;
+      return;
+    }
+    const b = builderFor(state.project);
+    if (!b) {
+      text.textContent = 'Builder';
+      pill.title = 'No builder status for this project yet';
+      return;
+    }
+    const shown = b.down ? 'down' : (b.state || b.desired || 'unknown');
+    pill.setAttribute('aria-label', `Builder for ${state.project}: ${shown}`);
+    pill.classList.add(`is-${shown}`);
+    const label = { running: 'Running', paused: 'Paused', stopped: 'Stopped', down: 'Builder down' }[shown] || shown;
+    text.textContent = shown === 'down' ? label : `Builder ${label.toLowerCase()}`;
+    pill.title = b.down
+      ? `No heartbeat for ${fmt.duration(b.heartbeat_age_s)} — open Builder`
+      : `Heartbeat ${fmt.duration(b.heartbeat_age_s)} ago · ${fmt.plural(b.queue_depth || 0, 'Task')} queued`;
+    const downCount = ((state.builder && state.builder.projects) || []).filter((p) => p.down).length;
+    setCount('builder', downCount, downCount > 0);
+  }
+
+  /* ------------------------------------------------------------------ routing */
+
+  function parseHash() {
+    return location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  }
+
+  function route() {
+    if (!state.signedIn) return;
+    const parts = parseHash();
+    const name = parts[0];
+    if (!views.has(name)) {
+      location.replace('#/board');
+      return;
+    }
+    activate(name, parts.slice(1));
+  }
+
+  function activate(name, rest) {
+    const def = views.get(name);
+    if (current !== def) {
+      if (current) {
+        try { current.hide && current.hide(); } catch (e) { console.error(e); }
+        current.section.hidden = true;
+        current.navItem && current.navItem.removeAttribute('aria-current');
+      }
+      current = def;
+      if (!def.section) {
+        def.section = els.content.querySelector(`section[data-view="${name}"]`)
+          || els.content.appendChild(h('section', { class: `view view-${name}`, dataset: { view: name } }));
+      }
+      if (!def.ready) {
+        def.ready = true;
+        def.init && def.init(def.section);
+      }
+      def.section.hidden = false;
+      def.navItem && def.navItem.setAttribute('aria-current', 'page');
+      setHeader(def.title, def.subtitle);
+      window.scrollTo(0, 0);
+      def.show && def.show(rest);
+    } else if (def.route) {
+      def.route(rest);
+    }
+  }
+
+  function registerView(def) {
+    def.order = def.order || 0;
+    views.set(def.name, def);
+    if (els) renderNav();
+  }
+
+  /* ------------------------------------------------------------------ session */
+
+  function renderLogin(message) {
+    const host = document.getElementById('login');
+    const input = h('input', {
+      class: 'input', type: 'password', name: 'password', id: 'login-password',
+      autocomplete: 'current-password', required: true,
+    });
+    const error = h('p', { class: 'form-error', role: 'alert', hidden: !message }, icon('alert', 'icon-s'), message || '');
+    const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, 'Sign in', icon('arrow-right'));
+    const form = h('form', { class: 'login-form' },
+      h('div', { class: 'field' },
+        h('label', { class: 'field-label', for: 'login-password', text: 'Panel password' }),
+        input),
+      error,
+      submit);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!input.value) {
+        replace(error, icon('alert', 'icon-s'), 'Enter the panel password.');
+        error.hidden = false;
+        input.focus();
+        return;
+      }
+      await TS.ui.busy(submit, async () => {
+        try {
+          await TS.api.login(input.value);
+          input.value = '';
+          signedIn();
+        } catch (err) {
+          const text = err.noRoute
+            ? `Signing in is not available in this build.`
+            : err.status === 401 ? 'That password is not right.' : err.message;
+          replace(error, icon('alert', 'icon-s'), text);
+          error.hidden = false;
+          input.select();
+        }
+      });
+    });
+    replace(host, h('div', { class: 'login-card' },
+      h('div', { class: 'login-brand' }, TS.ui.brandLockup()),
+      h('div', {},
+        h('h1', { class: 'login-title', text: 'Sign in' }),
+        h('p', { class: 'login-sub', text: 'The control plane for your squad of local models.' })),
+      form,
+      h('p', { class: 'login-foot' }, icon('lock', 'icon-s'),
+        h('span', { text: 'One password from .env. You get a session cookie for 12 hours; no token ever travels in a URL.' }))));
+    setTimeout(() => input.focus(), 30);
+  }
+
+  function showLogin(message) {
+    state.signedIn = false;
+    store.set('signedIn', null);
+    if (current) {
+      try { current.hide && current.hide(); } catch (_) { /* ignore */ }
+    }
+    current = null;
+    if (stopBuilderPoll) stopBuilderPoll();
+    stopBuilderPoll = null;
+    if (TS.taskView) TS.taskView.close();
+    document.getElementById('app').hidden = true;
+    document.getElementById('login').hidden = false;
+    document.title = "Sign in · tommy's squad";
+    renderLogin(message);
+  }
+
+  async function signedIn() {
+    state.signedIn = true;
+    state.sessionEpoch += 1;
+    store.set('signedIn', '1');
+    document.getElementById('login').hidden = true;
+    clear(document.getElementById('login'));
+    document.getElementById('app').hidden = false;
+    for (const v of views.values()) {
+      if (v.section) v.section.hidden = true;
+      v.navItem && v.navItem.removeAttribute('aria-current');
+    }
+    await loadProjects();
+    refreshBuilder();
+    stopBuilderPoll = every(5000, refreshBuilder);
+    if (!location.hash || location.hash === '#' || location.hash === '#/') location.replace('#/board');
+    route();
+  }
+
+  async function logout() {
+    try { await TS.api.logout(); } catch (_) { /* signing out locally is enough */ }
+    showLogin();
+  }
+
+  /* ------------------------------------------------------------------ Task actions */
+
+  /**
+   * postAction(id, action) — the contract: POST /api/tasks/<id>/<action> with the
+   * session and X-Requested-With, returning the JSON ({"ok": true} or
+   * {"ok": false, "error": "Task <id> is <state>"}).
+   */
+  async function postAction(id, action) {
+    try {
+      return await TS.api.taskAction(id, action);
+    } catch (err) {
+      if (err.data && typeof err.data === 'object' && 'ok' in err.data) return err.data;
+      if (err.noRoute) return { ok: false, error: `The ${action} action is not available in this build.` };
+      return { ok: false, error: err.message };
+    }
+  }
+
+  const ACTION_TEXT = {
+    release: { verb: 'Release', done: 'released — it is queued now' },
+    requeue: { verb: 'Requeue', done: 'requeued from the default branch' },
+    cancel: { verb: 'Cancel', done: 'cancelled' },
+  };
+
+  /** The UI around postAction: confirm a cancel, call, toast, tell the views. */
+  async function taskAction(task, action) {
+    if (action === 'cancel') {
+      const ok = await TS.ui.confirm({
+        title: `Cancel Task #${task.id}?`,
+        icon: 'ban',
+        tone: 'danger',
+        body: h('div', { class: 'stack-s' },
+          h('p', {}, h('b', { text: task.title })),
+          h('p', { text: 'The Task stops here and stays on the board as cancelled. A Task that is building cannot be cancelled; pause the builder first.' })),
+        confirm: { label: 'Cancel Task', tone: 'danger-solid' },
+        cancel: 'Keep it',
+      });
+      if (!ok) return null;
+    }
+    const result = await postAction(task.id, action);
+    if (result && result.ok) {
+      TS.ui.toast('success', `Task #${task.id} ${ACTION_TEXT[action].done}.`);
+    } else {
+      TS.ui.toast('error', (result && result.error) || `${ACTION_TEXT[action].verb} failed.`);
+    }
+    TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { id: task.id, action, result } }));
+    return result;
+  }
+
+  /* ------------------------------------------------------------------ boot */
+
+  function boot() {
+    TS.ui.installIcons();
+    applyTheme(state.theme);
+    buildShell();
+    TS.bus.addEventListener('unauthorized', () => {
+      if (state.signedIn) showLogin('Your session ended. Sign in again.');
+    });
+    // Task links anywhere open the Task view over the current view.
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest && e.target.closest('a.task-link');
+      if (!a || !TS.taskView || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+      TS.taskView.open(Number(a.dataset.task));
+    });
+    window.addEventListener('hashchange', route);
+    // Ask the server whether this browser still holds a session (/api/whoami).
+    TS.api.whoami().then(() => signedIn(), (err) => {
+      if (err.status === 401) {
+        if (document.getElementById('login').hidden) showLogin();
+      } else if (state.signedIn) {
+        signedIn(); // no answer to trust: keep the last sign-in; a 401 later shows the login
+      } else {
+        showLogin();
+      }
+    });
+  }
+
+  TS.app = {
+    state, store, every, registerView, setHeader, setCount,
+    requireProject, builderFor, refreshBuilder, taskAction, postAction,
+    project: () => state.project,
+    projects: () => state.projects,
+    // A view whose address names its own project asks the shell's own
+    // selector to follow it, so a pasted link, a reload and the dropdown cannot
+    // disagree about which project is on screen.
+    selectProject: (slug) => selectProject(slug),
+    go: (hash) => { location.hash = hash; },
+  };
+  window.postAction = postAction;
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else setTimeout(boot, 0);
+})();

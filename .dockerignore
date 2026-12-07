@@ -1,0 +1,10 @@
+.git
+.env
+forgejo-data/
+llama-swap/
+.agentctl/
+**/__pycache__
+*.log
+*.pid
+config/forgejo-token
+config/planner-token

@@ -1,0 +1,2031 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>tommy's squad — the operator's manual</title>
+<link rel="icon" href="logo-mark.svg">
+<style>
+/* ------------------------------------------------------------------ tokens */
+:root {
+  --bg:            #f7f7f9;
+  --surface:       #ffffff;
+  --surface-2:     #f1f1f5;
+  --ink:           #16161d;
+  --ink-2:         #4a4a58;
+  --ink-3:         #6e6e82;
+  --line:          #e2e2ea;
+  --line-strong:   #cfcfdb;
+  --brand:         #4f46e5;
+  --brand-soft:    #eef0ff;
+  --ok:            #16794c;
+  --ok-soft:       #e7f5ee;
+  --warn:          #8a5a00;
+  --warn-soft:     #fdf3e2;
+  --bad:           #b3261e;
+  --bad-soft:      #fdecea;
+  --info:          #1d4ed8;
+  --info-soft:     #eaf0fe;
+  --code-bg:       #14141c;
+  --code-ink:      #e6e6f0;
+  --radius:        10px;
+  --radius-lg:     14px;
+  --shadow:        0 1px 2px rgba(20,20,30,.06), 0 8px 24px -12px rgba(20,20,30,.18);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sidebar: 300px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:          #0f0f14;
+    --surface:     #171720;
+    --surface-2:   #1e1e29;
+    --ink:         #ececf4;
+    --ink-2:       #b6b6c6;
+    --ink-3:       #9797ab;
+    --line:        #2a2a37;
+    --line-strong: #3a3a4b;
+    --brand:       #8b87ff;
+    --brand-soft:  #1e1c38;
+    --ok:          #57d399;
+    --ok-soft:     #12291f;
+    --warn:        #e8b866;
+    --warn-soft:   #2b2314;
+    --bad:         #ff8b82;
+    --bad-soft:    #2e1817;
+    --info:        #8fb4ff;
+    --info-soft:   #141d33;
+    --code-bg:     #0b0b10;
+    --shadow:      0 1px 2px rgba(0,0,0,.5), 0 10px 30px -16px rgba(0,0,0,.8);
+  }
+}
+
+/* ------------------------------------------------------------------ base */
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+img { max-width: 100%; height: auto; }
+a { color: var(--brand); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+h1, h2, h3, h4 { line-height: 1.25; letter-spacing: -0.01em; margin: 0 0 .6em; }
+h1 { font-size: 2.1rem; }
+h2 { font-size: 1.6rem; margin-top: 2.4em; }
+h3 { font-size: 1.18rem; margin-top: 1.9em; }
+h4 { font-size: 1rem; margin-top: 1.5em; color: var(--ink-2); text-transform: uppercase; letter-spacing: .08em; font-size: .78rem; }
+p  { margin: 0 0 1em; }
+ul, ol { margin: 0 0 1em; padding-left: 1.35em; }
+li { margin: .3em 0; }
+li > ul, li > ol { margin: .3em 0; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 2.5em 0; }
+code, kbd, samp { font-family: var(--mono); font-size: .875em; }
+:not(pre) > code {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: .1em .35em;
+  white-space: nowrap;
+}
+kbd {
+  background: var(--surface-2); border: 1px solid var(--line-strong);
+  border-bottom-width: 2px; border-radius: 5px; padding: .1em .4em; font-size: .8em;
+}
+
+/* ------------------------------------------------------------------ layout */
+.wrap { display: flex; align-items: flex-start; max-width: 1600px; margin: 0 auto; }
+
+.sidebar {
+  position: sticky; top: 0; flex: 0 0 var(--sidebar); width: var(--sidebar);
+  height: 100vh; overflow-y: auto; padding: 26px 18px 60px 26px;
+  border-right: 1px solid var(--line); background: var(--surface);
+}
+.sidebar .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.sidebar .brand img { width: 132px; height: auto; }
+.mobile-bar img { height: auto; }
+.sidebar .kicker { color: var(--ink-3); font-size: .74rem; text-transform: uppercase; letter-spacing: .12em; margin: 0 0 22px; }
+.sidebar nav ol { list-style: none; padding: 0; margin: 0; counter-reset: toc; }
+.sidebar nav > ol > li { counter-increment: toc; margin: 0; }
+.sidebar nav a {
+  display: block; padding: 4px 10px 4px 8px; border-radius: 7px;
+  color: var(--ink-2); text-decoration: none; font-size: .875rem; line-height: 1.4;
+  border-left: 2px solid transparent;
+}
+.sidebar nav > ol > li > a { font-weight: 600; color: var(--ink); margin-top: 10px; }
+.sidebar nav > ol > li > a::before { content: counter(toc) ". "; color: var(--ink-3); font-weight: 700; }
+.sidebar nav ol ol { counter-reset: sub; padding-left: 12px; }
+.sidebar nav ol ol li { counter-increment: sub; }
+.sidebar nav ol ol a::before { content: counter(toc) "." counter(sub) " "; color: var(--ink-3); }
+.sidebar nav a:hover { background: var(--surface-2); }
+.sidebar nav a.active { background: var(--brand-soft); border-left-color: var(--brand); color: var(--brand); }
+.sidebar .toc-foot { margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--line); font-size: .78rem; color: var(--ink-3); }
+
+.main { flex: 1 1 auto; min-width: 0; padding: 0 clamp(20px, 4vw, 64px) 120px; }
+.content { max-width: 960px; margin: 0 auto; }
+
+/* ------------------------------------------------------------------ hero */
+.hero {
+  margin: 0 0 10px; padding: 54px 0 34px; border-bottom: 1px solid var(--line);
+}
+.hero .eyebrow { color: var(--brand); font-weight: 700; letter-spacing: .14em; text-transform: uppercase; font-size: .72rem; margin-bottom: 14px; }
+.hero h1 { font-size: clamp(2rem, 4vw, 3rem); margin-bottom: .3em; }
+.hero .lede { font-size: 1.15rem; color: var(--ink-2); max-width: 62ch; }
+.hero .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; font-weight: 600;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; color: var(--ink-2);
+}
+
+/* ------------------------------------------------------------------ pieces */
+.callout {
+  border: 1px solid var(--line); border-left: 4px solid var(--ink-3);
+  background: var(--surface); border-radius: var(--radius); padding: 14px 18px; margin: 1.4em 0;
+}
+.callout > :last-child { margin-bottom: 0; }
+.callout .label { font-weight: 700; font-size: .76rem; text-transform: uppercase; letter-spacing: .1em; display: block; margin-bottom: 6px; }
+.callout.note    { border-left-color: var(--info); background: var(--info-soft); }
+.callout.note .label { color: var(--info); }
+.callout.tip     { border-left-color: var(--ok); background: var(--ok-soft); }
+.callout.tip .label { color: var(--ok); }
+.callout.warn    { border-left-color: var(--warn); background: var(--warn-soft); }
+.callout.warn .label { color: var(--warn); }
+.callout.danger  { border-left-color: var(--bad); background: var(--bad-soft); }
+.callout.danger .label { color: var(--bad); }
+
+figure {
+  margin: 1.9em 0; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius-lg); padding: 12px; box-shadow: var(--shadow);
+}
+figure img { display: block; width: 100%; border-radius: 7px; border: 1px solid var(--line); }
+figure figcaption { font-size: .84rem; color: var(--ink-2); margin-top: 10px; padding: 0 4px; }
+figure figcaption b { color: var(--ink); }
+
+pre {
+  background: var(--code-bg); color: var(--code-ink);
+  border-radius: var(--radius); padding: 15px 18px; overflow-x: auto;
+  font-size: .84rem; line-height: 1.6; margin: 1.2em 0;
+  border: 1px solid rgba(255,255,255,.06);
+}
+pre code { background: none; border: 0; padding: 0; white-space: pre; color: inherit; }
+pre .c { color: #8f8fa8; }   /* comment */
+pre .p { color: #7ee0a8; }   /* prompt   */
+pre .k { color: #ffd479; }   /* key      */
+
+table { width: 100%; border-collapse: collapse; margin: 1.4em 0; font-size: .88rem; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: .74rem; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); border-bottom: 1px solid var(--line-strong); }
+tbody tr:hover { background: var(--surface-2); }
+td code, th code { white-space: nowrap; }
+
+.pill { display: inline-block; font-size: .72rem; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
+.pill.parked    { background: var(--surface-2); color: var(--ink-2); border-color: var(--line-strong); }
+.pill.queued    { background: var(--info-soft); color: var(--info); }
+.pill.claimed   { background: var(--info-soft); color: var(--info); }
+.pill.building  { background: var(--brand-soft); color: var(--brand); }
+.pill.reviewing { background: var(--warn-soft); color: var(--warn); }
+.pill.done      { background: var(--ok-soft); color: var(--ok); }
+.pill.failed    { background: var(--bad-soft); color: var(--bad); }
+.pill.cancelled { background: var(--surface-2); color: var(--ink-2); }
+
+.flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 1.4em 0; font-size: .82rem; }
+.flow .step { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; font-weight: 600; }
+.flow .step.you { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+.flow .arrow { color: var(--ink-3); font-weight: 700; }
+
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin: 1.4em 0; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+.card h4 { margin-top: 0; color: var(--ink); text-transform: none; letter-spacing: 0; font-size: .95rem; }
+.card p:last-child { margin-bottom: 0; }
+.card .role { font-size: .74rem; text-transform: uppercase; letter-spacing: .1em; color: var(--ink-3); font-weight: 700; }
+
+.steps { counter-reset: step; list-style: none; padding: 0; }
+.steps > li {
+  counter-increment: step; position: relative; padding: 0 0 4px 52px; margin: 0 0 26px;
+}
+.steps > li::before {
+  content: counter(step); position: absolute; left: 0; top: 2px;
+  width: 32px; height: 32px; border-radius: 50%; background: var(--brand); color: #fff;
+  display: grid; place-items: center; font-weight: 700; font-size: .92rem;
+}
+.steps > li > h3 { margin-top: 0; }
+
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; margin: 1em 0; font-size: .89rem; }
+.kv dt { font-weight: 600; color: var(--ink-2); }
+.kv dd { margin: 0; }
+
+.anchor { scroll-margin-top: 24px; }
+.figlist { columns: 2; column-gap: 28px; font-size: .85rem; }
+@media (max-width: 1080px) { .figlist { columns: 1; } }
+
+.mobile-bar { display: none; }
+
+/* ------------------------------------------------------------------ responsive */
+@media (max-width: 1000px) {
+  .wrap { display: block; }
+  .sidebar {
+    position: static; width: auto; height: auto; border-right: 0;
+    border-bottom: 1px solid var(--line); padding: 16px 20px;
+  }
+  .sidebar nav { display: none; }
+  .sidebar.open nav { display: block; }
+  /* the mobile bar already carries the logo; the repeated brand, kicker and
+     colophon footer would just stack up in the collapsed header */
+  .sidebar .brand, .sidebar .kicker, .sidebar .toc-foot { display: none; }
+  .sidebar.open .toc-foot { display: block; }
+  .mobile-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 10px;
+  }
+  .mobile-bar button {
+    font: inherit; font-size: .85rem; font-weight: 600; padding: 6px 14px;
+    border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); cursor: pointer;
+  }
+  .main { padding: 0 20px 80px; }
+}
+
+/* ------------------------------------------------------------------ print */
+@media print {
+  :root { --bg: #fff; --surface: #fff; --ink: #000; --ink-2: #333; --ink-3: #666; --line: #ccc; }
+  .sidebar { display: none; }
+  .main { padding: 0; }
+  .content { max-width: none; }
+  figure { break-inside: avoid; box-shadow: none; }
+  pre { background: #f4f4f6; color: #111; border-color: #ddd; }
+  pre .c { color: #666; }
+  pre .p { color: #060; }
+  pre .k { color: #a60; }
+  h2 { break-before: page; }
+  a { color: #000; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ============================================================ sidebar -->
+<aside class="sidebar" id="sidebar">
+  <div class="mobile-bar">
+    <img src="logo.svg" alt="tommy's squad" style="width:120px">
+    <button type="button" onclick="document.getElementById('sidebar').classList.toggle('open')">Contents</button>
+  </div>
+  <div class="brand"><img src="logo.svg" alt="tommy's squad"></div>
+  <p class="kicker">Operator's manual</p>
+  <nav id="toc">
+    <ol>
+      <li><a href="#about">About this manual</a></li>
+      <li><a href="#what">What tommy's squad is</a>
+        <ol>
+          <li><a href="#promises">The four promises</a></li>
+          <li><a href="#anatomy">Anatomy of the stack</a></li>
+          <li><a href="#vocab">The words you need</a></li>
+          <li><a href="#lifecycle">How a Task flows</a></li>
+        </ol>
+      </li>
+      <li><a href="#install">Bringing it up</a>
+        <ol>
+          <li><a href="#requirements">What you need</a></li>
+          <li><a href="#env">Fill in <code>.env</code></a></li>
+          <li><a href="#up">One command</a></li>
+          <li><a href="#signin">Your first sign-in</a></li>
+          <li><a href="#project">Adding a Target Project</a></li>
+          <li><a href="#inference">Models, profiles, endpoints</a></li>
+          <li><a href="#checkgate">The check gate</a></li>
+        </ol>
+      </li>
+      <li><a href="#tour">The panel, view by view</a>
+        <ol>
+          <li><a href="#board">Board</a></li>
+          <li><a href="#taskview">The Task view</a></li>
+          <li><a href="#builder">Builder</a></li>
+          <li><a href="#planning">Planning</a></li>
+          <li><a href="#skills">Skills, Proposals, Stocktake</a></li>
+          <li><a href="#docs">Docs</a></li>
+          <li><a href="#replay">Replay</a></li>
+          <li><a href="#metrics">Metrics</a></li>
+          <li><a href="#observability">Events, Debug, Lessons</a></li>
+          <li><a href="#settings">Profiles, Endpoints, MCP</a></li>
+        </ol>
+      </li>
+      <li><a href="#worked">Worked example, end to end</a>
+        <ol>
+          <li><a href="#wx-idea">The idea</a></li>
+          <li><a href="#wx-plan">It becomes a parked Task</a></li>
+          <li><a href="#wx-release">You release it</a></li>
+          <li><a href="#wx-test">Stage 1 — the tests, red</a></li>
+          <li><a href="#wx-impl">Stage 2 — the implementation, green</a></li>
+          <li><a href="#wx-report">Stage 3 — the report</a></li>
+          <li><a href="#wx-pr">The Pull Request</a></li>
+          <li><a href="#wx-merge">You merge</a></li>
+          <li><a href="#wx-numbers">The receipts</a></li>
+          <li><a href="#wx-failure">The same story when it fails</a></li>
+        </ol>
+      </li>
+      <li><a href="#day2">Day-two operations</a>
+        <ol>
+          <li><a href="#needsyou">What needs you</a></li>
+          <li><a href="#actions">Release, requeue, cancel</a></li>
+          <li><a href="#builderops">Pausing the builder</a></li>
+          <li><a href="#debugred">Reading a red Task</a></li>
+          <li><a href="#skilllife">The skill lifecycle</a></li>
+          <li><a href="#backup">Backup and restore</a></li>
+        </ol>
+      </li>
+      <li><a href="#cli">Command reference</a></li>
+      <li><a href="#trouble">Troubleshooting</a></li>
+      <li><a href="#figures">Index of figures</a></li>
+    </ol>
+  </nav>
+  <div class="toc-foot">
+    Panel screenshots retaken in December 2026 over a demo data set.<br>
+    Every screenshot is a real screen, not a mock-up.
+  </div>
+</aside>
+
+<!-- ============================================================ main -->
+<main class="main"><div class="content">
+
+<header class="hero">
+  <p class="eyebrow">Operator's manual</p>
+  <h1>tommy's&nbsp;squad</h1>
+  <p class="lede">
+    A self-hosted system that turns things you want built into <b>Tasks</b>, has sealed
+    <b>Workers</b> build them through gated <b>Stages</b>, and hands you one <b>Pull Request</b>
+    per Task. Nothing reaches <code>main</code> without you merging it.
+  </p>
+  <div class="meta">
+    <span class="chip">Panel · <code>http://127.0.0.1:8090</code></span>
+    <span class="chip">Forgejo · <code>http://127.0.0.1:3000</code></span>
+    <span class="chip">24 screenshots</span>
+    <span class="chip">One worked example, start to merge</span>
+  </div>
+</header>
+
+<!-- ============================================================ 1 -->
+<h2 id="about" class="anchor">1 · About this manual</h2>
+
+<p>
+  This is a <b>guide for the human operating tommy's squad</b>: what each part is for, what you
+  do with it, and what the system does on its own. Every screen below was captured from a running
+  panel or a running forge, not drawn from a design file.
+</p>
+
+<div class="callout note">
+  <span class="label">Where the pictures come from</span>
+  <p>
+    <b>The panel screenshots (Figures 1–22)</b> were taken in December 2026 from the code in this
+    repository, running over a throwaway database filled with <b>demo data</b>: three invented
+    projects (<code>demo-shop</code>, <code>notes-api</code>, <code>todo-cli</code>), invented Tasks,
+    a placeholder endpoint (<code>https://model.example/v1</code>) and placeholder model names
+    (<code>example-model-small</code>, <code>example-model-large</code>). The Planner in Figure 9
+    was a scripted stand-in, not a model. The screens are the real panel; the rows in them are
+    examples, not a record of work done.
+  </p>
+  <p>
+    <b>The two forge screenshots (Figures 23–24) and the worked example in
+    <a href="#worked">§5</a></b> are a real run from September 2026, on an earlier version of the
+    software. Its numbers were read back from that stack's queue.
+  </p>
+  <p>
+    The panel also has views that are not pictured: Project settings, Worker proposals, Messages
+    and Release, and a <em>New project</em> action. Where this manual and the repository's
+    <a href="../README.md">README</a> disagree, <b>the README and the code are right</b>.
+  </p>
+  <p>
+    The vocabulary is defined in <a href="../CONTEXT.md">CONTEXT.md</a>, and this manual uses those
+    words exactly.
+  </p>
+</div>
+
+<p>Two conventions used throughout:</p>
+<ul>
+  <li><b>“You”</b> always means the human. Some actions exist only for you — the system is built
+      so that no agent can perform them.</li>
+  <li><b>“The stack”</b> means the Compose services described in
+      <a href="#anatomy">§2.2</a>.</li>
+</ul>
+
+<!-- ============================================================ 2 -->
+<h2 id="what" class="anchor">2 · What tommy's squad is</h2>
+
+<p>
+  You describe work you want done. A planning session turns it into one or more <b>Tasks</b> —
+  each the smallest unit that ends in exactly one pull request. The Tasks land on a board in a
+  state called <span class="pill parked">parked</span>, where they sit and do nothing at all.
+  You <b>release</b> the ones you want. The builder then claims each released Task, runs it
+  through ordered <b>Stages</b> — tests first, then the implementation, then a report — judges
+  every Stage at a mechanical gate, commits the result, and opens a pull request.
+</p>
+
+<p>
+  The pull request is the point of the whole thing. It is where a Task stops and a human looks.
+</p>
+
+<div class="flow">
+  <span class="step you">you plan</span><span class="arrow">→</span>
+  <span class="step">parked</span><span class="arrow">→</span>
+  <span class="step you">you release</span><span class="arrow">→</span>
+  <span class="step">claimed</span><span class="arrow">→</span>
+  <span class="step">test</span><span class="arrow">→</span>
+  <span class="step">implementation</span><span class="arrow">→</span>
+  <span class="step">report</span><span class="arrow">→</span>
+  <span class="step">pull request</span><span class="arrow">→</span>
+  <span class="step you">you merge</span><span class="arrow">→</span>
+  <span class="step done">done</span>
+</div>
+
+<h3 id="promises" class="anchor">2.1 · The four promises</h3>
+
+<p>
+  Four things about this system are never traded away, not even to make a Task succeed. This
+  manual names them so you know they exist and what they cost you.
+</p>
+
+<div class="cols">
+  <div class="card">
+    <span class="role">Promise one</span>
+    <h4>Tests come first, from a different Worker</h4>
+    <p>
+      A Task's tests are written before its implementation, by a different Worker position. Once
+      the test gate passes, the test files are <b>frozen by content hash</b> and every later gate
+      and the merge guard compare against them.
+    </p>
+    <p><b>What it costs you:</b> a Task whose tests are wrong cannot quietly “fix” them later. It
+      goes back to the board as a failure.</p>
+  </div>
+  <div class="card">
+    <span class="role">Promise two</span>
+    <h4>A Worker is sealed</h4>
+    <p>
+      Every Worker's tool calls run in a fresh Sandbox: <b>no network, no host mounts, no
+      <code>.git</code>, no credentials</b>. It is created for one attempt and destroyed afterwards.
+      Its only output is the files left in the workspace.
+    </p>
+    <p><b>What it costs you:</b> a Worker cannot install a dependency, fetch a URL, or push
+      anything. Everything it needs must already be in the image and the briefing.</p>
+  </div>
+  <div class="card">
+    <span class="role">Promise three</span>
+    <h4>One Task, exactly one Pull Request</h4>
+    <p>
+      Success opens a pull request. Failure opens a <b>draft</b> pull request carrying a Failure
+      Report. There is no second channel for an outcome — bad news travels the same road as good
+      news.
+    </p>
+    <p><b>What it costs you:</b> a failed Task still leaves a branch and a draft pull request to
+      clean up, rather than vanishing into a log.</p>
+  </div>
+  <div class="card">
+    <span class="role">Promise four</span>
+    <h4><code>main</code> is user-merge only</h4>
+    <p>
+      No agent merges, into any branch, by any route. Forgejo's branch protection admits only your
+      account, and the bot account — which pushes branches and opens pull requests — is refused.
+    </p>
+    <p><b>What it costs you:</b> you are in the loop for every change that lands. That is the
+      design, not an oversight.</p>
+  </div>
+</div>
+
+<h3 id="anatomy" class="anchor">2.2 · Anatomy of the stack</h3>
+
+<p>
+One Compose project, one <code>docker compose up</code>. No model runs inside
+  this stack, so it needs no GPU: inference is an external, OpenAI-compatible endpoint.
+</p>
+
+<table>
+  <thead><tr><th>Service</th><th>What it is, and what it is not</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><b>forgejo</b><br><span class="pill">127.0.0.1:3000</span></td>
+      <td>
+        The forge. Hosts the Target Projects, their branches and pull requests. It also receives a
+        <b>write-only projection</b> of queue state as issues: you may browse those, but
+        <b>nothing reads them to decide anything</b> — the database is the board. Only your account
+        may merge.
+      </td>
+    </tr>
+    <tr>
+      <td><b>postgres</b></td>
+      <td>
+        The <b>Queue</b>, and the board. Task state and lifecycle, claims and leases, attempts,
+        gate verdicts, frozen test hashes, metrics, run history, and the <code>events</code> rows
+        every component reports to. Not published to the host.
+      </td>
+    </tr>
+    <tr>
+      <td><b>builder</b><br><code>agentctl</code></td>
+      <td>
+        The Scheduler: one supervised loop per project, plus the Workers' agent loops, the reaper,
+        the projector and the pull-request reconciler. It uses the bot account, which cannot merge.
+        It holds the Docker socket, because it creates the Sandboxes.
+      </td>
+    </tr>
+    <tr>
+      <td><b>panel</b><br><span class="pill">127.0.0.1:8090</span></td>
+      <td>
+        Your control plane. It runs no execution pipeline, calls no model, and never talks to
+        Forgejo: it reads and writes the Queue with its own database role. Everything you do
+        to a Task, you do here (or through the CLI, which is the same thing with a different face).
+      </td>
+    </tr>
+    <tr>
+      <td><b>tph</b></td>
+      <td>
+        The Planner's harness (“tommy's planner harness”): the service that runs the Planner's
+        sessions. It publishes no port and has no login of its own; the panel reaches it through
+        its own proxy. The Planner can create parked Tasks and file proposals, and nothing else.
+      </td>
+    </tr>
+    <tr>
+      <td><b>board-mcp</b><br><span class="pill">127.0.0.1:8091</span></td>
+      <td>
+        The board for an outside MCP client, behind one token: reads, and a message exchange with
+        the Planner. It cannot create, release or change a Task.
+      </td>
+    </tr>
+    <tr>
+      <td><b>research</b>, <b>searxng</b></td>
+      <td>
+        The Planner's only way to the web: a reader that answers a search and a page-read request
+        under fixed rules, and the search engine it queries.
+      </td>
+    </tr>
+    <tr>
+      <td><b>structurizr</b></td>
+      <td>
+        The only parser of a Target Project's Architecture Model. Sealed like a Sandbox: no
+        published port, no volume, no credential, read-only root, and an internal network it shares
+        only with <code>builder</code> and <code>tph</code> — so it has no route out.
+      </td>
+    </tr>
+    <tr>
+      <td><b>bootstrap</b><br><span class="pill cancelled">runs, then exits</span></td>
+      <td>
+        One idempotent bring-up on every <code>up</code>: migrations, the per-service database
+        roles, the bot account and its scoped token, each project's organisation and repository
+        with branch protection, the projection labels, and the project files copied into the queue.
+        It never creates a Task.
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout note">
+  <span class="label">More, only when you ask</span>
+  <p>
+    A <code>cli</code> service (your command line), a <code>release</code> service (deploying the
+    stack on recorded images) and a <code>check</code> service (the test suite) sit
+    in the <code>tools</code> profile, so <code>up</code> never starts them. A
+    <code>browser</code> service exists for the browser tests. None of them publishes a port.
+    A small <code>forgejo-admin</code> service runs once per start and creates your Forgejo account.
+  </p>
+</div>
+
+<pre><code><span class="c"># the whole system</span>
+<span class="p">$</span> docker compose up -d
+
+<span class="c"># what is waiting on you (uses the cli service)</span>
+<span class="p">$</span> docker compose run --rm cli status
+
+<span class="c"># the test suite and the checkers</span>
+<span class="p">$</span> docker compose run --rm check</code></pre>
+
+<h3 id="vocab" class="anchor">2.3 · The words you need</h3>
+
+<p>
+  These terms are load-bearing. They are the vocabulary in <a href="../CONTEXT.md">CONTEXT.md</a>,
+  which also lists the words to avoid — using them loosely is how a conversation about this system
+  goes wrong.
+</p>
+
+<table>
+  <thead><tr><th>Term</th><th>Means exactly</th></tr></thead>
+  <tbody>
+    <tr><td><b>Task</b></td><td>The smallest unit of work that ends in exactly one Pull Request.</td></tr>
+    <tr><td><b>Stage</b></td><td>A segment of a Task with a fixed role. A code Task has <code>test</code>, <code>implementation</code> and <code>report</code>; a Docs Task has <code>docs</code> and <code>report</code>. Stages run in list order, each starting only after the previous Stage's gate passed.</td></tr>
+    <tr><td><b>Worker</b></td><td>One attempt at one Worker position of a Stage: an agent loop plus the Sandbox its tools run in. Handles one piece of work and carries no state between attempts.</td></tr>
+    <tr><td><b>Agent Profile</b></td><td>A named configuration of role, system prompt, permitted tools and limits for one Stage type. A file, never a process. <code>testwriter</code>, <code>implementer-small</code>, <code>reporter</code> are profiles.</td></tr>
+    <tr><td><b>Attempt</b></td><td>One try of one Worker position. Bounded in number, and <b>every attempt starts from the same commit</b>.</td></tr>
+    <tr><td><b>Task Execution</b></td><td>One claim of a Task, identified by the Task and its claim epoch (<code>e1</code>, <code>e2</code>…). This is what correlates events.</td></tr>
+    <tr><td><b>Review Gate</b></td><td>The point where a Task waits for a human: its Pull Request. Only you merge.</td></tr>
+    <tr><td><b>Acceptance Command</b></td><td>A code Task's one machine-runnable command, which writes a JUnit report. It must fail after the tests are written and pass after the implementation. It lives in the queue; the Worker sees it and cannot change it.</td></tr>
+    <tr><td><b>Frozen Test Set</b></td><td>The test files a passing test gate recorded, by content hash. Immutable for the rest of the Task.</td></tr>
+    <tr><td><b>Protected Paths</b></td><td>Runner-configuration files an implementation Worker may not change.</td></tr>
+    <tr><td><b>Task Briefing</b></td><td>The self-contained package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else.</td></tr>
+    <tr><td><b>Finding</b></td><td>An advisory note from a fixed rule over an implementation diff — an added test skip, a swallowed exception, a removed assertion. Listed in the pull request body. <b>It changes no verdict.</b></td></tr>
+    <tr><td><b>Skill</b></td><td>One Markdown file of guidance for Workers or the Planner, approved by you and kept as immutable versions. It grants nothing: no tool, path, network access or credential.</td></tr>
+    <tr><td><b>Documentation Unit</b></td><td>A Markdown file in an opted-in Target Project's docs directory, covering the source paths its front matter names, carrying a Stamp.</td></tr>
+    <tr><td><b>Stamp</b></td><td>The sha256 over the paths and contents a Documentation Unit covers, written only by the Scheduler. A unit is <b>stale</b> when its recomputed Stamp differs.</td></tr>
+    <tr><td><b>Projection</b></td><td>The issues the builder writes into Forgejo from queue state, so you can browse a board. Write-only.</td></tr>
+    <tr><td><b>Blocking Relation</b></td><td>A directed dependency between two Tasks: the blocked one is not workable until the blocker is <code>done</code>.</td></tr>
+    <tr><td><b>Replay</b></td><td>A run of a finished code Task's Stages under a candidate configuration, through the real gates, writing no branch and touching no live Task. It measures a change before you keep it.</td></tr>
+  </tbody>
+</table>
+
+<h3 id="lifecycle" class="anchor">2.4 · How a Task flows</h3>
+
+<p>
+  A Task is always in exactly one state. The board shows them as columns, and the database
+  enforces the transitions — nothing infers a state from a Forgejo label.
+</p>
+
+<table>
+  <thead><tr><th>State</th><th>What it means</th><th>How it leaves</th></tr></thead>
+  <tbody>
+    <tr><td><span class="pill parked">parked</span></td><td>Written by the Planner, sitting still. <b>Nothing happens.</b></td><td>You release it.</td></tr>
+    <tr><td><span class="pill queued">queued</span></td><td>Released and workable; no builder has claimed it yet.</td><td>The builder claims it.</td></tr>
+    <tr><td><span class="pill claimed">claimed</span></td><td>A builder holds it under a lease, with a claim epoch.</td><td>The builder starts building.</td></tr>
+    <tr><td><span class="pill building">building</span></td><td>Stages are running. Workers work; the Scheduler gates each Stage.</td><td>Green → reviewing. Red and out of budget → failed.</td></tr>
+    <tr><td><span class="pill reviewing">reviewing</span></td><td>The pull request is open and <b>waits for you</b>.</td><td>You merge → done. Or you cancel it.</td></tr>
+    <tr><td><span class="pill done">done</span></td><td>Merged. The builder marked it done from the pull request's own state.</td><td>Terminal.</td></tr>
+    <tr><td><span class="pill failed">failed</span></td><td>It did not reach green. A <b>draft</b> pull request carries the Failure Report.</td><td>You requeue it, or cancel it.</td></tr>
+    <tr><td><span class="pill cancelled">cancelled</span></td><td>You stopped it.</td><td>Terminal.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout tip">
+  <span class="label">Where the truth is</span>
+  <p>
+    Task state is read from and written to PostgreSQL, never inferred from Forgejo labels. The one
+    Forgejo read that decides anything is a pull request's own state — merged, closed, or open for
+    a branch. That is how a Task becomes <span class="pill done">done</span>.
+  </p>
+</div>
+
+<!-- ============================================================ 3 -->
+<h2 id="install" class="anchor">3 · Bringing it up</h2>
+
+<h3 id="requirements" class="anchor">3.1 · What you need</h3>
+
+<ul>
+  <li><b>Docker</b> with Compose v2. Everything runs in containers; nothing else is installed on the host.</li>
+  <li><b>An OpenAI-compatible inference endpoint</b> — one for the Workers, one for the Planner
+      (they may be the same). The endpoint is external by design, so no GPU is needed here.</li>
+  <li><b>Memory</b> for the services plus whatever your Sandboxes need. <code>structurizr</code>,
+      <code>research</code> and <code>searxng</code> are each capped at 1 GB.</li>
+</ul>
+
+<h3 id="env" class="anchor">3.2 · Fill in <code>.env</code></h3>
+
+<p>
+  Copy the example and fill in every empty value. An empty or placeholder value counts as
+  <b>unset</b>: a service whose required value is unset refuses to start and names the variable,
+  which is the failure mode you want.
+</p>
+
+<p>
+  The Compose file expects a <b>deployment folder beside the checkout</b>, named
+  <code>tommys_squad.deploy</code>. It holds what is never committed: <code>.env</code>, your
+  project files and your endpoint settings.
+</p>
+
+<pre><code><span class="p">$</span> mkdir -p ../tommys_squad.deploy/projects ../tommys_squad.deploy/endpoints
+<span class="p">$</span> cp .env.example ../tommys_squad.deploy/.env
+<span class="p">$</span> ln -s ../tommys_squad.deploy/.env .env
+<span class="p">$</span> <span class="c"># then edit ../tommys_squad.deploy/.env — every empty value must be filled</span></code></pre>
+
+<table>
+  <thead><tr><th>Group</th><th>Variables</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Database</td>
+      <td><code>POSTGRES_USER</code>, <code>POSTGRES_PASSWORD</code>, <code>POSTGRES_DB</code>,
+          <code>BUILDER_DB_PASSWORD</code>, <code>PANEL_DB_PASSWORD</code>, <code>PLANNER_DB_PASSWORD</code>,
+          <code>CLIENT_DB_PASSWORD</code></td>
+      <td>One owner plus one role per service. <code>bootstrap</code> creates the roles on every <code>up</code>.</td>
+    </tr>
+    <tr>
+      <td>Forge</td>
+      <td><code>FORGEJO_ROOT_URL</code>, <code>FORGEJO_DOMAIN</code>, <code>FORGEJO_PUBLISH</code>,
+          <code>FORGEJO_ADMIN_USER</code>, <code>FORGEJO_ADMIN_PASSWORD</code>, <code>FORGEJO_ADMIN_EMAIL</code>,
+          <code>FORGEJO_BOT_USER</code></td>
+      <td>
+        The admin is <b>your</b> account and the only one that can merge. Keep
+        <code>FORGEJO_ROOT_URL</code> equal to the URL you actually browse to.
+      </td>
+    </tr>
+    <tr>
+      <td>Workers' model</td>
+      <td><code>WORKER_BASE_URL</code>, <code>WORKER_MODEL_ID</code>, <code>WORKER_API_KEY</code></td>
+      <td>Read by the builder only.</td>
+    </tr>
+    <tr>
+      <td>Planner's model</td>
+      <td><code>PLANNER_BASE_URL</code>, <code>PLANNER_MODEL_ID</code>, <code>PLANNER_API_KEY</code></td>
+      <td>The Planner's deployment default. The shipped Compose file does not pass these three from
+          <code>.env</code> to <code>tph</code>: set the Planner's endpoint in the panel's Endpoints view,
+          or put them into <code>providers.env</code>, which <code>tph</code> loads.</td>
+    </tr>
+    <tr>
+      <td>Panel</td>
+      <td><code>PANEL_PUBLISH</code>, <code>PANEL_PORT</code>, <code>PANEL_PASSWORD</code></td>
+      <td>The panel is published on the host's loopback unless <code>PANEL_PUBLISH</code> says otherwise.</td>
+    </tr>
+    <tr>
+      <td>Planner harness</td>
+      <td><code>TPH_PANEL_TOKEN</code></td>
+      <td>The one secret the panel's proxy and <code>tph</code> share.</td>
+    </tr>
+    <tr>
+      <td>Outside client</td>
+      <td><code>BOARD_MCP_PUBLISH</code>, <code>BOARD_MCP_PORT</code>, <code>BOARD_MCP_TOKEN</code></td>
+      <td>The <code>board-mcp</code> service. The token is required even if you never use it.</td>
+    </tr>
+    <tr>
+      <td>Search</td>
+      <td><code>SEARXNG_SECRET</code>, <code>POSTGRES_HOST</code></td>
+      <td>The search engine's signing secret, and an optional database address for the
+          <code>research</code> reader's events.</td>
+    </tr>
+    <tr>
+      <td>Engine</td>
+      <td><code>RETRY_MAX_ATTEMPTS</code>, <code>LEASE_SECONDS</code>, <code>MAX_RECLAIMS</code></td>
+      <td>Attempt budgets and lease length. Defaults are fine to start.</td>
+    </tr>
+    <tr>
+      <td>Replay</td>
+      <td><code>REPLAY_MIN_SAMPLES</code>, <code>REPLAY_MIN_MEAN_DELTA</code>, <code>REPLAY_MIN_WIN_RATE</code></td>
+      <td>The thresholds a candidate must meet before <b>you</b> promote it.</td>
+    </tr>
+    <tr>
+      <td>Debugging</td>
+      <td><code>AGENTCTL_DEBUG</code></td>
+      <td>
+        <code>0</code> by default. Events are always recorded; full payloads — transcripts, diffs,
+        command output — go to blobs only while this is on. Blobs contain Target Project source and
+        are kept 14 days / 5 GiB by default.
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout danger">
+  <span class="label">Never commit <code>.env</code></span>
+  <p>
+    It holds every deployment secret. Provider keys belong in <code>providers.env</code>, which is
+    also never committed. Per-profile endpoint settings live in the deployment folder's
+    <code>endpoints/</code>, which the services see as <code>profiles/endpoints/</code>.
+  </p>
+</div>
+
+<h3 id="up" class="anchor">3.3 · One command</h3>
+
+<pre><code><span class="p">$</span> docker compose up -d
+
+<span class="c"># panel:   http://127.0.0.1:8090</span>
+<span class="c"># forgejo: http://127.0.0.1:3000</span></code></pre>
+
+<p><code>bootstrap</code> runs first and does one idempotent pass:</p>
+<ol>
+  <li>applies the database migrations and creates the per-service roles;</li>
+  <li>creates or reuses the bot account and writes its scoped token to a secrets volume;</li>
+  <li>creates each configured project's organisation and repository, adds the bot as a writer,
+      and installs branch protection that lets <b>only you</b> merge;</li>
+  <li>copies the two project files the repository ships (<code>smoke</code> and <code>proof</code>)
+      into the deployment folder if they are not there, and every project file into the queue's
+      <code>projects</code> table.</li>
+</ol>
+<p>Then <code>builder</code>, <code>panel</code>, <code>tph</code> and <code>board-mcp</code> start behind it.</p>
+
+<h3 id="signin" class="anchor">3.4 · Your first sign-in</h3>
+
+<p>
+  Open <code>http://127.0.0.1:8090</code>. The panel asks for one password — the one in
+  <code>PANEL_PASSWORD</code> — and exchanges it for an <code>HttpOnly</code>,
+  <code>SameSite=Strict</code> session cookie. State-changing requests also carry a custom header,
+  and no credential ever travels in a URL.
+</p>
+
+<figure>
+  <img src="shots/01-sign-in.png" alt="The panel's sign-in page: a single Panel password field and a Sign in button.">
+  <figcaption>
+    <b>Figure 1 — Sign-in.</b> One password from <code>.env</code>. You get a session cookie for
+    12 hours; no token ever travels in a URL.
+  </figcaption>
+</figure>
+
+<h3 id="project" class="anchor">3.5 · Adding a Target Project</h3>
+
+<p>
+  A Target Project is a repository the squad works on. It lives in its own organisation on the
+  forge and knows nothing about the manager. A project is <b>one file</b> in the deployment
+  folder, <code>../tommys_squad.deploy/projects/&lt;slug&gt;.yaml</code>, which the services see as
+  <code>config/projects/&lt;slug&gt;.yaml</code>. The panel's <em>New project</em> action writes it for
+  you; you can also write it by hand:
+</p>
+
+<pre><code><span class="c"># ../tommys_squad.deploy/projects/notes-api.yaml</span>
+<span class="k">slug</span>: notes-api
+<span class="k">owner</span>: demo
+<span class="k">repo</span>: notes-api
+<span class="k">default_branch</span>: main
+<span class="k">concurrency_limit</span>: 1
+<span class="k">worker_image</span>: null
+<span class="k">protected_paths</span>: []
+
+<span class="c"># optional: maintained documentation (off unless you opt in)</span>
+<span class="k">docs</span>:
+  <span class="k">enabled</span>: false
+  <span class="k">directory</span>: docs
+
+<span class="c"># optional: one C4 model in Structurizr DSL, written only by the human</span>
+<span class="k">architecture</span>:
+  <span class="k">enabled</span>: false
+  <span class="k">path</span>: docs/architecture/workspace.dsl</code></pre>
+
+<p>Copy <code>config/projects/_example.yaml</code> to get the commented version. Files whose name
+starts with <code>_</code> are templates and are skipped.</p>
+
+<dl class="kv">
+  <dt><code>concurrency_limit</code></dt><dd>How many Tasks of this project may build at once. Start at 1.</dd>
+  <dt><code>worker_image</code></dt><dd>An overlay image for this project, or <code>null</code> for the base.</dd>
+  <dt><code>protected_paths</code></dt><dd>Extra runner-configuration files no implementation Worker may touch, on top of the defaults.</dd>
+  <dt><code>docs</code></dt><dd>Opt in to maintained documentation. Every code Task then writes a changelog fragment and flags the units its changes made stale — <b>in that Task's own pull request</b>.</dd>
+  <dt><code>architecture</code></dt><dd>Opt in to a C4 model. The file is a Protected Path: you write it, the system only reads it, and each claim records a snapshot as evidence.</dd>
+  <dt><code>repo_origin</code></dt><dd><code>bootstrap</code> (default) means the bootstrap creates the repository. <code>imported</code> means an operator step creates it instead, and the bootstrap leaves it alone until it exists.</dd>
+</dl>
+
+<p>After writing a file by hand, bring the stack up again — <code>bootstrap</code> is idempotent,
+and this is how the project reaches the queue:</p>
+
+<pre><code><span class="p">$</span> docker compose up -d
+<span class="p">$</span> docker compose run --rm cli status --project notes-api</code></pre>
+
+<h3 id="inference" class="anchor">3.6 · Models, profiles, endpoints</h3>
+
+<p>Three layers, and it is worth keeping them apart:</p>
+
+<div class="cols">
+  <div class="card">
+    <span class="role">The file</span>
+    <h4>Agent Profile</h4>
+    <p>
+      <code>profiles/&lt;slug&gt;.yaml</code>. Role, Stage type, the system prompt file under
+      <code>prompts/</code>, the allowed tools and the limits (turns, seconds). A profile
+      <b>names no model</b>.
+    </p>
+  </div>
+  <div class="card">
+    <span class="role">The catalog</span>
+    <h4>Provider</h4>
+    <p>
+      A described model service: wire protocol, public address, key variable, reasoning spelling,
+      parameter rules. From the committed catalog or added by you. A provider <b>names no model</b>.
+    </p>
+  </div>
+  <div class="card">
+    <span class="role">The setting</span>
+    <h4>Endpoint Settings</h4>
+    <p>
+      The provider, the model, and optional base URL, key variable, temperature and reasoning level
+      <b>one profile or the Planner uses</b>. Kept in the deployment folder's
+      <code>endpoints/</code>, never committed, resolved before every model request.
+    </p>
+  </div>
+</div>
+
+<p>
+  Without Endpoint Settings, the deployment's own <code>WORKER_*</code> values serve a Worker
+  profile (and <code>PLANNER_*</code> the Planner, where <code>tph</code> is given them). That is why the out-of-the-box panel shows every profile as
+  <code>deployment / deployment</code> — see <a href="#settings">§4.10</a>.
+</p>
+
+<h3 id="checkgate" class="anchor">3.7 · The check gate</h3>
+
+<p>
+  The system's own build is verified by a service, not by a claim. By default it runs the
+  <b>change scope</b>: every test outside the Docker tier, the Docker-tier tests of every file the
+  change can reach, and every <code>scripts/check_*.py</code>.
+</p>
+
+<pre><code><span class="c"># the default scope</span>
+<span class="p">$</span> docker compose run --rm check
+
+<span class="c"># every test — run this before merging</span>
+<span class="p">$</span> docker compose run --rm check "python3 scripts/run_checks.py --full"</code></pre>
+
+<!-- ============================================================ 4 -->
+<h2 id="tour" class="anchor">4 · The panel, view by view</h2>
+
+<p>
+  The sidebar is grouped into four bands, and the grouping tells you who a view is for:
+  <b>Work</b> is where Tasks live, <b>Review</b> is what wants your judgement, <b>Insight</b> is
+  what the system knows about itself, and <b>Settings</b> is configuration. Every view runs against
+  the same project, chosen in the dropdown at the top right — so the first thing to check when a
+  screen looks empty is that dropdown.
+</p>
+
+<h3 id="board" class="anchor">4.1 · Board</h3>
+
+<p>
+  The board is the queue rendered as columns. It is the view you will live in. The header tells you
+  two things at a glance: <b>what needs you</b>, and <b>whether the builder is running</b>.
+</p>
+
+<figure>
+  <img src="shots/02-board-parked.png" alt="The Board for the notes-api demo project. Parked shows one Task with Release, Edit and Cancel buttons; Failed shows one Task with its reason, a PR link, Requeue and Cancel; the other columns are collapsed; the header reads 'Needs you: 1 parked · 1 failed'.">
+  <figcaption>
+    <b>Figure 2 — A Task waiting for you.</b> The <code>notes-api</code> board, with its empty
+    columns collapsed. <b>Parked</b> holds a Task the Planner wrote: you can <b>Release</b> it,
+    <b>Edit</b> it or <b>Cancel</b> it, and nothing happens until you do. The header counts what
+    needs you: <b>1 parked, 1 failed</b>.
+  </figcaption>
+</figure>
+
+<p>The columns, in order:</p>
+
+<table>
+  <thead><tr><th>Column</th><th>What you do with it</th></tr></thead>
+  <tbody>
+    <tr><td><span class="pill parked">Parked</span></td><td>Nothing happens by itself. Read the Task, then <b>Release</b> it or leave it.</td></tr>
+    <tr><td><span class="pill queued">Queued</span></td><td>Released and workable. The builder will claim it shortly; you may still <b>Cancel</b>.</td></tr>
+    <tr><td><span class="pill claimed">Claimed</span></td><td>A builder holds it under a lease. You may <b>Cancel</b>.</td></tr>
+    <tr><td><span class="pill building">Building</span></td><td>Stages are running. Open the Task to watch attempts arrive live.</td></tr>
+    <tr><td><span class="pill reviewing">Reviewing</span></td><td><b>The pull request waits for you.</b> Open it, review it, merge it — or cancel the Task.</td></tr>
+    <tr><td><span class="pill failed">Failed</span></td><td>Something went wrong. Read the reason, then <b>Requeue</b> (try again from the same commit) or <b>Cancel</b>.</td></tr>
+    <tr><td><span class="pill done">Done</span></td><td>Merged. Each card carries its <code>PR #n</code> link.</td></tr>
+    <tr><td><span class="pill cancelled">Cancelled</span></td><td>Stopped by you. Kept for the record.</td></tr>
+  </tbody>
+</table>
+
+<figure>
+  <img src="shots/03-board-reviewing.png" alt="The todo-cli demo board with a single Task in the Reviewing column, showing 'report · worker 1 · attempt 1 · passed', a PR #2 link and a Cancel button.">
+  <figcaption>
+    <b>Figure 3 — A Task in Reviewing.</b> The <code>todo-cli</code> board. Stage 3 (the report)
+    passed, so the pull request is open. The only thing that moves this Task forward now is
+    <b>you merging</b> it.
+  </figcaption>
+</figure>
+
+<figure>
+  <img src="shots/04-board-failed-done.png" alt="The demo-shop board with the empty columns collapsed: Parked 0, Queued 0, Claimed 0, Building 0, Reviewing 0, Failed 1 and Done 4 with four finished Tasks each linking its pull request.">
+  <figcaption>
+    <b>Figure 4 — Failure and history side by side.</b> The <code>demo-shop</code> board with the empty
+    columns collapsed (the chevron in a column header collapses it to a vertical strip). On the left,
+    the failed Task <b>#16</b> shows its last attempt, its gate reason twice — once as the attempt
+    line, once as the failure banner — and its draft <code>PR #5</code>. On the right, four
+    <span class="pill done">Done</span> Tasks, each with the pull request that delivered it.
+  </figcaption>
+</figure>
+
+<div class="callout tip">
+  <span class="label">Reading the board fast</span>
+  <ul>
+    <li>The <b>filter box</b> matches a Task's title or its <code>#id</code>.</li>
+    <li>The <b>“Needs you”</b> line in the header is the only summary you must not ignore.</li>
+    <li>The <b>builder pill</b> turns red when a project's loop has stopped heartbeating. Click it to jump to <a href="#builder">Builder</a>.</li>
+    <li>Every card's stage line reads <code>stage · worker n · attempt n · outcome</code> — that is the last thing that happened, not a summary.</li>
+  </ul>
+</div>
+
+<h3 id="taskview" class="anchor">4.2 · The Task view</h3>
+
+<p>
+  Click any Task's title and a drawer opens over the board. It is the same object at three depths:
+  what the Task <b>is</b>, what it was <b>told to do</b>, and what actually <b>happened</b>.
+</p>
+
+<figure>
+  <img src="shots/05-task-plan.png" alt="The Task drawer for demo Task 16: a red Failed banner, the DESCRIPTION, a SKILLS line, the Acceptance Command, and a PLAN listing Stage 1 Test (testwriter, tests/test_discounts.py), Stage 2 Implementation (implementer-small, shop/discounts.py) and Stage 3 Report (reporter, no paths).">
+  <figcaption>
+    <b>Figure 5 — The plan.</b> Task <b>#16</b> of <code>demo-shop</code>. The banner carries the
+    failure verbatim. Below it: the description the Planner wrote, the <b>Acceptance Command</b>
+    that judges every attempt, and the three <b>Stages</b> in order — each naming its Worker
+    position, its <b>Agent Profile</b> and the paths it may change.
+  </figcaption>
+</figure>
+
+<div class="callout note">
+  <span class="label">What the Stage list is really telling you</span>
+  <p>
+    <code>testwriter</code> writes the tests and may change only <code>tests/test_discounts.py</code>.
+    <code>implementer-small</code> makes them pass and may change only <code>shop/discounts.py</code> —
+    <b>not the test file</b>, which is frozen by then. <code>reporter</code> may change no tracked
+    file at all; it writes the pull request description. Those narrow scopes are the Task's shape,
+    and they are decided by the Planner at planning time.
+  </p>
+</div>
+
+<p>Scroll the drawer and the executions appear:</p>
+
+<figure>
+  <img src="shots/06-task-executions-red.png" alt="The lower part of the Task 16 drawer: Execution e1 with transitions Claimed → Building → Failed, and three attempts each showing 'infrastructure error', test · worker 1 · attempt n, token counts, the model name and a collapsible Failure Report.">
+  <figcaption>
+    <b>Figure 6 — A failed execution, in full.</b> Execution <code>e1</code>, three attempts. The
+    transition strip reads <span class="pill claimed">Claimed</span> →
+    <span class="pill building">Building</span> → <span class="pill failed">Failed</span>. Each
+    attempt line carries the outcome, the position, the token counts, the model and the duration —
+    and a <b>Failure Report</b> you can open. Note all three attempts failed with the same reason:
+    that is a <em>config</em> failure, not a model failure, and retrying it was never going to help.
+  </figcaption>
+</figure>
+
+<figure>
+  <img src="shots/07-task-executions-green.png" alt="The drawer of demo Task 13: transitions Claimed → Building → Reviewing → Done, and five attempts — test fail then pass, implementation fail then pass, report pass — with token counts, durations and the model that served each attempt.">
+  <figcaption>
+    <b>Figure 7 — A Task that got there in the end.</b> Task <b>#13</b> of <code>demo-shop</code>:
+    five attempts across three Stages, three transitions, and a model change on the way. Stage 1's
+    first attempt failed on a stray <code>__pycache__</code> file and its second passed — the line
+    <code>red run: 15 of 15 tests failing</code> is that pass, because the test gate wants a red
+    run; Stage 2
+    failed on a stray <code>__pycache__</code> file too and passed on the second try with
+    <code>all 15 tests passing</code>; Stage 3 passed first time. A red attempt is normal. It is
+    <b>evidence</b>, and the next attempt starts from the same commit with the Failure Report as
+    context.
+  </figcaption>
+</figure>
+
+<p>
+  Buttons at the foot of the drawer act on the Task: <b>Requeue</b>, <b>Cancel</b>, <b>Debug</b> (the execution's events) and
+  <b>Suggest a skill</b> — which files a Skill Suggestion seeded from this Task or one of its
+  attempts. Each also appears inline next to a single attempt, so a suggestion can point at exactly
+  the failure that prompted it.
+</p>
+
+<h3 id="builder" class="anchor">4.3 · Builder</h3>
+
+<figure>
+  <img src="shots/08-builder.png" alt="The Builder view: one card per project, each with a Running/Paused/Stopped segmented control, a heartbeat age, the queued Task count, in-flight count and the builder instance id.">
+  <figcaption>
+    <b>Figure 8 — Builder control, per project.</b> One card per project with a
+    <b>Running · Paused · Stopped</b> control, a heartbeat, the queue depth and what is in flight.
+    The panel writes the <em>desired</em> state into PostgreSQL; the builder reads it before every
+    claim and every Worker.
+  </figcaption>
+</figure>
+
+<div class="callout warn">
+  <span class="label">Pause is a boundary, not a kill</span>
+  <p>
+    Stopping a project <b>never kills a running Worker</b>. A pause takes effect at the next Worker
+    boundary. If you need a Task to stop <em>now</em>, that is what <b>Cancel</b> on the Task is for.
+  </p>
+</div>
+
+<h3 id="planning" class="anchor">4.4 · Planning</h3>
+
+<figure>
+  <img src="shots/09-planning.png" alt="The Planning view: a session list with one session, 'Stock reservation'; the conversation, with the human's request, a collapsed create_task tool call and the Planner's answer; and on the right the Task the session filed, #20, parked, with its test and implementation paths, its Acceptance Command and Release, Edit and Cancel buttons.">
+  <figcaption>
+    <b>Figure 9 — The Planning view.</b> The panel's own chat over the <code>tph</code> service: the
+    session list on the left, the conversation in the middle with each tool call as a card you can
+    open, and on the right the Tasks this session <b>filed</b> — parked, with the same Release,
+    Edit and Cancel you have on the Board. Nothing starts a planning session but you. (The answers
+    in this picture come from a scripted stand-in for the model.)
+  </figcaption>
+</figure>
+
+<p>
+  The Planner's whole vocabulary for the queue is a small set of MCP tools — you can see them
+  listed in <a href="#settings">§4.10 · MCP</a>. The tools that write create or change <em>parked</em> Tasks, link them, and file proposals — <code>create_task</code>, <code>link_blocking</code> and <code>propose_skill</code> among them — and the
+  Planner connects with a database role that bounds what they can do <b>whatever they say</b>.
+</p>
+
+<div class="callout tip">
+  <span class="label">How to plan well</span>
+  <p>
+    Ask for <b>one deliverable per Task</b>. A Task is the smallest unit that ends in exactly one
+    pull request, so “add a README and also refactor the CLI” is two Tasks. Give the Planner a
+    phrase that must appear verbatim when the deliverable is textual. Then <b>read the Tasks it
+    parked</b> on the Board before releasing any of them: the Planner cannot release, and that
+    pause is the point.
+  </p>
+</div>
+
+<h3 id="skills" class="anchor">4.5 · Skills, Proposals, Stocktake</h3>
+
+<p>Skills are short guidance that changes how Workers behave. Nothing about them is automatic.</p>
+
+<figure>
+  <img src="shots/10-skills.png" alt="The Skills view with tabs Suggestions 2, Proposals 1, Approved 1 and Suppressed 0, an explanation of how a suggestion is raised, and two open suggestions, each a repeated gate failure with its signature, its evidence ('3 attempts across 2 Tasks') and the actions Copy request for the Planner, Open Planning and Dismiss.">
+  <figcaption>
+    <b>Figure 10 — Skills: two open suggestions.</b> The rule of the view, in its own words: a suggestion appears when
+    a failure repeats (three attempts across two Tasks in thirty days), or when you raise one from a
+    Task, or when the Planner records one with a proposal. <b>Nothing drafts on its own</b> — you ask
+    the Planner to draft it.
+  </figcaption>
+</figure>
+
+<figure>
+  <img src="shots/11-skills-approved.png" alt="The Approved tab listing one skill, implement-against-frozen-tests, for Workers, scope demo-shop, stage implementation, v1, Active, approved 17 hours ago.">
+  <figcaption>
+    <b>Figure 11 — An approved skill.</b> <code>implement-against-frozen-tests</code>: Worker
+    guidance for implementation Stages, scoped to the <code>demo-shop</code> project, version 1, Active.
+    Worker skills are injected into matching briefings below the binding rules, up to the cap per
+    project and Stage that the notice in the picture states.
+  </figcaption>
+</figure>
+
+<p>Four tabs, four different things:</p>
+<dl class="kv">
+  <dt><b>Suggestions</b></dt><dd>Evidence that a pattern repeats — a scope and no text. Dismissible, and reopenable.</dd>
+  <dt><b>Proposals</b></dt><dd>The <em>text</em> of a new skill or a new version, waiting for your decision. Approve, reject with a reason, or edit.</dd>
+  <dt><b>Approved</b></dt><dd>The live versions. Retire one with a reason. A skill grants nothing — no tool, no path, no network access.</dd>
+  <dt><b>Suppressed</b></dt><dd>Failure signatures you have decided are noise.</dd>
+</dl>
+
+<figure>
+  <img src="shots/13-stocktake.png" alt="The Stocktake view showing one skill with its measured health ('never carried — no attempt has carried this version, so there is nothing to compare') and overlaps, plus a verdict form with Keep, Revise, Retire and Merge, a Note box and a Record the verdict button.">
+  <figcaption>
+    <b>Figure 12 — Stocktake.</b> A review of the skills you already have, with measured health and
+    overlaps. A verdict is <b>evidence, recorded</b>; acting on it — approving a new version,
+    retiring a skill — stays the ordinary human flow on the Skills tab.
+  </figcaption>
+</figure>
+
+<figure>
+  <img src="shots/14-proposals.png" alt="The Proposals view: a form with 'Who it is for' (For Workers / For the Planner), a Skill name, Stage checkboxes (test, implementation, report, docs), a skill document text area and a File the proposal button.">
+  <figcaption>
+    <b>Figure 13 — Filing a proposal by hand.</b> Your own route into the same lifecycle, without
+    asking the Planner. Note the warning at the top: <b>a plugin, a script or a skill that could
+    load itself is refused by design.</b> A proposal lives in the queue and nowhere the Planner's harness reads, and
+    what you write here reaches a Worker only as text in its briefing.
+  </figcaption>
+</figure>
+
+<h3 id="docs" class="anchor">4.6 · Docs</h3>
+
+<figure>
+  <img src="shots/12-docs.png" alt="The Docs view for the demo-shop project: Units 4, Stale 1, Directory docs, a table of four documentation units — one stale, with the Task that made it stale, and three fresh — and below it the Reader and the Architecture section.">
+  <figcaption>
+    <b>Figure 14 — Maintained documentation.</b> The <code>demo-shop</code> project has opted in
+    (<code>docs.enabled: true</code>), so it has units and a staleness count. One unit is stale,
+    and the table names the Task that made it so; tick stale units to create a docs Task that
+    refreshes them. The <b>Reader</b> below shows a unit's text as the Scheduler recorded it. A stale flag is written on the Task's own branch — it reaches the default branch when
+    you merge that pull request.
+  </figcaption>
+</figure>
+
+<div class="callout note">
+  <span class="label">Opt-in, deliberately</span>
+  <p>
+    A project that leaves the <code>docs</code> section out gets <b>nothing written into its
+    repository</b>. In that case the Docs view says so and shows you the snippet to add. The same applies to the Architecture section at the
+    foot of the view: you write the model, the system only reads it and records a snapshot.
+  </p>
+</div>
+
+<h3 id="replay" class="anchor">4.7 · Replay</h3>
+
+<figure>
+  <img src="shots/15-replay.png" alt="The Replay view: the active baseline and when it was promoted, Thresholds 'at least 2 paired case(s), a mean delta of 0, a win rate of 0.5', two candidates — one in force, one measured with a Promote button — two cases with their verdicts under each candidate, and four recent runs.">
+  <figcaption>
+    <b>Figure 15 — Replay.</b> A finished code Task can be kept as a <b>Replay Case</b>: its base
+    SHA, its frozen tests and its Acceptance Command. Replaying it under a
+    <b>Candidate Configuration</b> measures a change through the <em>real gates</em> before you keep
+    it. It writes no branch and touches no live Task, and it runs only when you ask. Here two cases
+    were replayed under the baseline and under one candidate; <b>Promote</b> is yours alone.
+  </figcaption>
+</figure>
+
+<h3 id="metrics" class="anchor">4.8 · Metrics</h3>
+
+<figure>
+  <img src="shots/16-metrics.png" alt="The Metrics view for demo-shop: a Measures card of stat cells, a summary line ('5 Tasks: 4 green, 1 failed, 0 cancelled; median 2.0 min; 3.8 attempts per Task; 134116 tokens'), a Cost card saying no price is configured, and the Planner card: a table of figures — sessions, Tasks filed, tool refusals, tokens — each with the rows it is read from.">
+  <figcaption>
+    <b>Figure 16 — Metrics.</b> Every number here comes from the queue's own rows —
+    <b>never from logs</b>. <b>Measures</b> counts what the fixed rules found, each with its
+    denominator; <b>Summary</b> and <b>Cost</b> are one line each; <b>The Planner</b> lists what
+    the planning sessions did and names the rows each figure is read from. Below the fold is a
+    table with one row per Task: runs, attempts, wall time, tokens, models and the
+    <b>RED → GREEN</b> counts — how many tests were failing before the implementation Stage and how
+    many after. Switch between this project and all projects, and between the last 50 and last 500
+    Tasks.
+  </figcaption>
+</figure>
+
+<div class="callout note">
+  <span class="label">Cost is honest about not knowing</span>
+  <p>
+    Cost is estimated from tokens × <code>config/prices.yaml</code>. With no price configured the
+    column says <em>“no price configured”</em> rather than inventing a number, as it does in
+    Figure 16. The Planner's own tokens are recorded with its sessions.
+  </p>
+</div>
+
+<h3 id="observability" class="anchor">4.9 · Events, Debug, Lessons</h3>
+
+<figure>
+  <img src="shots/18-events.png" alt="The Events view: a live stream of timestamped rows, each with a component (scheduler, queue, agent, sandbox, gates, forge, projector), an event kind and a task/epoch/attempt correlation, with project, task, epoch, component and kind filters and Follow, Pause and Clear controls.">
+  <figcaption>
+    <b>Figure 17 — Events.</b> The live stream every component reports to. Filter by project or by
+    component, by Task, by epoch or by kind, and follow it live. Each row is correlated by Task, execution epoch and attempt.
+  </figcaption>
+</figure>
+
+<p>
+  Events are the first place to look when something surprised you. They are always recorded, at low
+  cost. The lower half of the example above is a <em>config</em> refusal repeating three times, then
+  the transition to <code>failed</code>, the draft pull request and the projection that followed it —
+  the whole arc of a failed Task in about fifteen rows.
+</p>
+
+<figure>
+  <img src="shots/19-debug.png" alt="The Debug view: a Health board listing the board-mcp, builder, panel and tph services as ready; a table of Task executions with columns TASK, STATE, EVENTS, COMPONENTS, LAST EVENT and BLOBS; and, beside it, the events of the selected execution, Task 13 e1, in order.">
+  <figcaption>
+    <b>Figure 18 — Debug.</b> On top, the <b>Health board</b>: which of the stack's own services
+    hold a live claim. Below it, one row per Task execution: how many events, which components, when the
+    last one landed, and whether blobs were written. Click one and its events arrive in order, with
+    blobs beside them — and a running execution can be followed live.
+  </figcaption>
+</figure>
+
+<div class="callout warn">
+  <span class="label">Blobs are Target Project source</span>
+  <p>
+    Full payloads — transcripts, diffs, command output — are written to blobs <b>only while
+    <code>AGENTCTL_DEBUG</code> is on</b>. They are kept 14 days / 5 GiB by default and they contain
+    Target Project source, so back them up and restrict them exactly like the target repositories
+    themselves.
+  </p>
+</div>
+
+<figure>
+  <img src="shots/20-lessons.png" alt="The Lessons view: three lessons across one pass, counted per pass, per case and per signature, with the note that a lesson is computed from the Queue's own facts by fixed rules at no token cost, and a table giving each lesson's case, Task, Stage, gate, reason, signature and evidence.">
+  <figcaption>
+    <b>Figure 19 — Lessons.</b> How the software failed, computed from the Queue's own facts at
+    <b>no token cost</b>, with a stable signature. It decides nothing: it becomes work only when you act on it, for example by approving a skill
+    proposal. Lessons are recorded when Tasks on open-source test cases fail (the public-source
+    pass); a stack that has never run it shows none. The three here are demo rows.
+  </figcaption>
+</figure>
+
+<h3 id="settings" class="anchor">4.10 · Profiles, Endpoints, MCP</h3>
+
+<figure>
+  <img src="shots/22-profiles.png" alt="The Profiles view: a list of eight profiles and a New profile button on the left, and on the right the docwriter profile with its Stage, system prompt, a read-only prompt file and its allowed tools; the form continues below the fold.">
+  <figcaption>
+    <b>Figure 20 — The Agent Profile editor.</b> The left rail is every profile on disk; the right
+    pane edits one and writes <code>profiles/&lt;slug&gt;.yaml</code>. The prompt file is shown
+    <b>read-only</b> — you edit <code>prompts/&lt;name&gt;.md</code> in the repository. Below the fold
+    are the turn and time limits and a footnote: a profile names <b>no model</b>, and <b>there is
+    no delete</b> — a profile is retired, not removed.
+  </figcaption>
+</figure>
+
+<figure>
+  <img src="shots/23-endpoints.png" alt="The Endpoints view: the Planner and every profile listed with its Stage; four of them use their own endpoint, the placeholder provider example-llm with example-model-small or example-model-large, marked 'off host', and the rest the deployment default. On the right the Planner's settings: what serves now, the Deployment default / Own endpoint switch, provider, model, base URL, API key variable, temperature, reasoning effort, context window and locality, and a Probe and save button.">
+  <figcaption>
+    <b>Figure 21 — Endpoints.</b> Where each profile's inference actually comes from. Here the
+    Planner and three profiles use an <b>Own endpoint</b> — a placeholder provider at
+    <code>https://model.example/v1</code> — and the others fall back to the deployment default from
+    <code>.env</code>. An own endpoint is a settings file under <code>profiles/endpoints/</code>;
+    <b>Probe and save</b> tests it before it is written, and a change to the Planner's takes effect
+    at the Planner's next model request. An endpoint also declares its <b>locality</b>: whether a
+    project's source leaves this host.
+  </figcaption>
+</figure>
+
+<figure>
+  <img src="shots/21-mcp.png" alt="The MCP view: two servers, Board and Structurizr, with their transport, command, connection role and tool lists; below, the start of the seal of the Structurizr service. The page continues below the fold.">
+  <figcaption>
+    <b>Figure 22 — MCP.</b> The two servers the Planner can call, described from the Queue's own
+    records — the panel <b>never asks the sealed service anything</b>. The Board server's tool list
+    is the Planner's whole vocabulary for the queue, and the line under it names the nine tools
+    that <b>write</b>; none of them releases, approves or merges.
+    The Structurizr relay's seal is spelled out below the fold: internal network, no published port, no volume, no
+    credentials, read-only root.
+  </figcaption>
+</figure>
+
+<!-- ============================================================ 5 -->
+<h2 id="worked" class="anchor">5 · Worked example, end to end</h2>
+
+<p>
+  This section follows one real Task from a sentence to a merged commit. The Task is
+  <b>#73</b> of the <code>proof</code> project, run in September 2026, and every number, hash and
+  timestamp below was read back out of that stack's queue. The two forge screenshots in this
+  section are from that run. The panel screenshots in <a href="#tour">§4</a> show demo data
+  instead, so where this section points at one of them it points at a screen <em>of the same
+  kind</em>, not at this Task.
+</p>
+
+<div class="callout note">
+  <span class="label">The whole Task, in one table</span>
+  <table style="margin:.4em 0 0">
+    <tbody>
+      <tr><th style="width:34%">Task</th><td><code>#73</code> · <code>proof</code> · kind <code>code</code> · created by <code>planner</code></td></tr>
+      <tr><th>Title</th><td>Implement <code>slugify(text)</code> in <code>slug.py</code></td></tr>
+      <tr><th>Acceptance Command</th><td><code>python3 -m pytest -q --junitxml=$TOMSQUAD_JUNIT tests</code></td></tr>
+      <tr><th>Branch</th><td><code>task/73</code> — one branch for every Stage of the Task</td></tr>
+      <tr><th>Starting commit</th><td><code>6eb07049…</code> — the same for every attempt</td></tr>
+      <tr><th>Pull request</th><td><code>#2</code> · <a href="http://127.0.0.1:3000/tomsquad-proof/proof-sandbox/pulls/2">tomsquad-proof/proof-sandbox</a></td></tr>
+      <tr><th>Outcome</th><td><span class="pill done">done</span> — merged, in 16 minutes 34 seconds of wall clock</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<ol class="steps">
+
+<li id="wx-idea" class="anchor">
+  <h3>The idea</h3>
+  <p>
+    You are in the <a href="#planning">Planning</a> tab, talking to the Planner. You want a slug
+    function. You say what it must do and — because the deliverable is a behaviour — you name the
+    test file that will hold it.
+  </p>
+  <blockquote style="margin:1em 0;padding:0 0 0 16px;border-left:3px solid var(--line-strong);color:var(--ink-2)">
+    “Add a <code>slugify</code> function to this project. It should lower-case the text, keep
+    letters and digits, and join the words with single hyphens. Put its tests in
+    <code>tests/test_slug.py</code>.”
+  </blockquote>
+  <p>
+    The Planner answers by <b>filing a parked Task</b> — not by writing code, and not by queuing
+    work. That is the whole of its authority over the queue.
+  </p>
+</li>
+
+<li id="wx-plan" class="anchor">
+  <h3>It becomes a parked Task</h3>
+  <p>
+    Behind the conversation, one board tool ran: <code>create_task</code>. What it wrote is the kind of
+    plan you saw in Figure 5. Stripped of presentation, the row in the queue is:
+  </p>
+  <pre><code><span class="c">-- the tasks row the Planner wrote</span>
+title:      Implement slugify(text) in slug.py
+state:      parked          <span class="c">-- nothing happens here</span>
+kind:       code
+created_by: planner
+body:       Implement slugify(text) in slug.py: lower-case the text, keep
+            letters and digits, join the words with single hyphens.
+            Tested in tests/test_slug.py.
+acceptance: python3 -m pytest -q --junitxml=$TOMSQUAD_JUNIT tests
+
+<span class="c">-- and its three Stages, in order, with the paths each may change</span>
+1  test            testwriter         tests/test_slug.py
+2  implementation  implementer-small  slug.py
+3  report          reporter           (no tracked file)</code></pre>
+
+  <div class="callout tip">
+    <span class="label">Three decisions worth noticing</span>
+    <ul>
+      <li>The <b>Acceptance Command is stored in the queue</b>, not in the Task text. The Worker sees
+          it and cannot change it, and the Scheduler runs it in a fresh Sandbox of its own.</li>
+      <li>The paths are <b>narrow on purpose</b>. The implementation Worker may change
+          <code>slug.py</code> and nothing else — in particular not the test file.</li>
+      <li>The Task is <b>parked</b>. It will sit here indefinitely. Nothing is scheduled.</li>
+    </ul>
+  </div>
+</li>
+
+<li id="wx-release" class="anchor">
+  <h3>You release it</h3>
+  <p>
+    On the Board, the Task shows up under <span class="pill parked">Parked</span> with a single
+    <b>Release</b> button — like the parked Task in Figure 2. The Planner could not have pressed it. Release is the
+    human action that moves a Task into the Queue, where it becomes workable.
+  </p>
+  <p>Two roads to the same function:</p>
+  <pre><code><span class="c"># in the panel</span>
+Board → Parked → the Task → Release
+
+<span class="c"># or from your command line</span>
+<span class="p">$</span> docker compose run --rm cli release 73
+released</code></pre>
+  <p>
+    The Task is now <span class="pill queued">queued</span>. Within seconds a builder loop for
+    <code>proof</code> takes it with the single atomic claim statement, and the state becomes
+    <span class="pill claimed">claimed</span> with a claim epoch of <code>1</code> and a lease.
+  </p>
+</li>
+
+<li id="wx-test" class="anchor">
+  <h3>Stage 1 — the tests, which must fail</h3>
+  <p>
+    A Sandbox is created for one attempt: no network, no host mounts, no <code>.git</code>, no
+    credentials. Into it goes the Task Briefing and the tracked files of the starting commit. The
+    <code>testwriter</code> profile works, and stops. Its files are copied back out.
+  </p>
+  <p>
+    Then the Scheduler — which has never asked the model anything — copies those files into
+    <b>its own checkout</b> (a place no Worker can see), and runs the Acceptance Command itself, in
+    a <b>fresh Sandbox on a clean export of the commit</b>.
+  </p>
+  <div class="callout danger">
+    <span class="label">The test gate is inverted</span>
+    <p>
+      This Stage is green <b>only if the command fails</b>. Tests that pass before the
+      implementation exists prove nothing, so a red run is the pass condition — and the run must be
+      red for the <em>right</em> reason: a test failure, not a missing file or a syntax error.
+    </p>
+  </div>
+  <p>The first attempt was red, which is what was wanted. The gate then <b>froze the test file</b>:</p>
+  <pre><code>frozen file recorded at the passing test gate
+
+  tests/test_slug.py
+  sha256 d1f9be0d8b81184071872a8a79bdb6d3024b5e36d86dac5a4c2465eb2e898921</code></pre>
+  <p>
+    That hash is now immutable for the rest of the Task. Every later gate and the merge guard
+    compare against it. If the implementation Worker so much as touches that file, the Task fails.
+  </p>
+</li>
+
+<li id="wx-impl" class="anchor">
+  <h3>Stage 2 — the implementation, which must pass</h3>
+  <p>
+    A <b>new</b> Sandbox, the same starting commit, a different profile — <code>implementer-small</code>
+    — and a briefing that adds the frozen file to “you may not change”. The Worker's first attempt
+    failed, and the Failure Report says why:
+  </p>
+  <pre><code>attempt 3  implementation/1 #1   fail
+  reason: paths: __pycache__/slug.cpython-312.pyc</code></pre>
+  <p>
+    A stray byte-compiled file counted as a change outside the Task's stated paths. This is exactly
+    the kind of friction the path gate exists to create: it is noisy, and it is also why no Worker
+    can quietly widen its own scope. The second attempt came back clean:
+  </p>
+  <pre><code>attempt 4  implementation/1 #2   pass
+  all 15 tests passing</code></pre>
+  <p>
+    Attempt 2 started from the <b>same commit</b> as attempt 1 — not from attempt 1's leftovers —
+    with the Failure Report as context. A failed attempt's changes are evidence, never carried
+    forward.
+  </p>
+</li>
+
+<li id="wx-report" class="anchor">
+  <h3>Stage 3 — the report</h3>
+  <p>
+    The <code>reporter</code> profile reads the diff, the logs and the Acceptance Command output,
+    and writes the pull request description. It may change <b>no tracked file</b>. The Success
+    Report itself is assembled by the Scheduler from facts it holds; the model contributes exactly
+    one free-text line — the note.
+  </p>
+  <p>That note, verbatim from the merged pull request:</p>
+  <blockquote style="margin:1em 0;padding:0 0 0 16px;border-left:3px solid var(--line-strong);color:var(--ink-2)">
+    “Task 73 slugify(text) is complete: tests-first (15 tests) then implementation, both stages
+    passing 15/0 after their first attempts were rejected only for stray <code>pycache</code> files,
+    so the code is sound — the only friction was build-artifact noise, not the logic.”
+  </blockquote>
+</li>
+
+<li id="wx-pr" class="anchor">
+  <h3>The Pull Request</h3>
+  <p>
+    The Scheduler commits the branch <code>task/73</code>, pushes it as the bot, and opens
+    <b>exactly one</b> pull request. The Task moves to <span class="pill reviewing">reviewing</span>.
+  </p>
+  <figure>
+    <img src="shots/24-pr-open.png" alt="A Forgejo pull request page for Task 73. The body is the Success Report: the acceptance command, a Stage table with worker, profile, attempts, tests, tokens and duration, the frozen file hash, empty findings and review sections, and the reporter's note. The sidebar shows 'No reviewers' and the merge box says 'This pull request can be merged automatically' and 'You are not authorized to merge this pull request.'">
+    <figcaption>
+      <b>Figure 23 — The pull request is the deliverable.</b> This capture is deliberately taken
+      <b>signed out</b>. Read the two lines in the merge box: <em>“This pull request can be merged
+      automatically”</em> and <em>“You are not authorized to merge this pull request.”</em>
+      The second line is the fourth promise, working.
+    </figcaption>
+  </figure>
+  <p>Everything a reviewer needs is in the body, and all of it is machine-written:</p>
+  <ul>
+    <li>the <b>Acceptance Command</b>, so you know what “green” meant;</li>
+    <li>a <b>Stage table</b> — attempts, tests passed and failed, tokens in and out, duration;</li>
+    <li>the <b>frozen file hash</b>, so you can verify the tests did not move;</li>
+    <li><b>Findings</b> — advisory notes from fixed rules over the diff; they change no verdict;</li>
+    <li><b>Independent review</b> — optional, untrusted model text; it never gates the Task;</li>
+    <li>the <b>Reporter's note</b> — the one line a model wrote.</li>
+  </ul>
+</li>
+
+<li id="wx-merge" class="anchor">
+  <h3>You merge</h3>
+  <p>
+    Sign in as your own account and the merge control appears. Because this instance has no signing
+    key, the commit is unsigned — Forgejo says so plainly rather than hiding it.
+  </p>
+  <figure>
+    <img src="shots/25-merge-control.png" alt="The merge box on the pull request, signed in: 'This pull request can be merged automatically', 'This instance has no key to sign this commit with', and an orange 'Create merge commit' button.">
+    <figcaption>
+      <b>Figure 24 — The merge control, for your account only.</b> The bot that wrote every commit
+      on this branch cannot press this button. Branch protection refuses it.
+    </figcaption>
+  </figure>
+  <p>You can also merge from your own command line, with your own Forgejo token passed per run:</p>
+  <pre><code><span class="p">$</span> docker compose run --rm -e FORGEJO_USER_TOKEN=&lt;your token&gt; cli merge proof 2
+merged #2</code></pre>
+  <div class="callout warn">
+    <span class="label">Your token is not a deployment value</span>
+    <p>
+      It is not in <code>.env</code>, not in a file and not in the stack's secrets volume. It is
+      passed per run, and the guard reads the queue's own frozen record before it will merge — so the
+      CLI is a second layer behind Forgejo's branch protection, not a way around it.
+    </p>
+  </div>
+  <p>
+    The reconciler then reads the pull request's own state — the one Forgejo read that decides
+    anything — and moves the Task to <span class="pill done">done</span>.
+  </p>
+  <p>
+    On the forge the pull request now reads <em>merged</em>: the report is frozen into the
+    repository's history, with the two commits of the branch
+    (<code>Task 73: test 1 tests</code>, <code>Task 73: implementation 1</code>) under it. The
+    branch can be deleted.
+  </p>
+</li>
+
+<li id="wx-numbers" class="anchor">
+  <h3>The receipts</h3>
+  <p>The same Task, read back from the queue afterwards:</p>
+  <pre><code><span class="p">$</span> docker compose run --rm cli history --task 73
+
+Task 73: 1 execution
+  e1: 5 attempt(s), 3 transition(s)
+      - 2026-09-24T19:12:42 .. 2026-09-24T19:29:16
+    attempt 1 test/1 #1: fail - paths: tests/__pycache__/test_slug.cpython-312-pytest-9.1.1.pyc
+    attempt 2 test/1 #2: pass
+    attempt 3 implementation/1 #1: fail - paths: __pycache__/slug.cpython-312.pyc
+    attempt 4 implementation/1 #2: pass
+    attempt 5 report/1 #1: pass
+    transition 19:12:42: claimed  -> building
+    transition 19:15:51: building -> reviewing
+    transition 19:29:16: reviewing -> done</code></pre>
+
+  <table>
+    <thead>
+      <tr><th>Stage</th><th>Profile</th><th>Attempts</th><th>Outcome</th><th>Tokens in</th><th>Tokens out</th><th>Model time</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>1 test</td><td><code>testwriter</code></td><td>2</td><td>fail → <b>pass</b></td><td>18 218</td><td>1 909</td><td>1 min 46 s</td></tr>
+      <tr><td>2 implementation</td><td><code>implementer-small</code></td><td>2</td><td>fail → <b>pass</b></td><td>11 420</td><td>910</td><td>50 s</td></tr>
+      <tr><td>3 report</td><td><code>reporter</code></td><td>1</td><td><b>pass</b></td><td>8 319</td><td>611</td><td>23 s</td></tr>
+      <tr><td colspan="3"><b>What the pull request reports</b></td><td>the accepted attempt of each Stage</td><td><b>37 957</b></td><td><b>3 430</b></td><td><b>1 min 59 s</b></td></tr>
+      <tr><td colspan="3"><b>What the whole Task actually spent</b></td><td>all 5 attempts, the 4 rejected ones included</td><td><b>52 604</b></td><td><b>5 001</b></td><td><b>3 min 0 s</b></td></tr>
+    </tbody>
+  </table>
+
+  <p>
+    Note what the numbers say: the model time across every attempt is three minutes; the wall clock
+    is sixteen and a half. The difference is Sandbox creation, the Scheduler's own checkout, its own
+    gate runs, the push and the projection — all of it deterministic work that costs no tokens.
+  </p>
+
+  <div class="callout tip">
+    <span class="label">What this example is meant to show</span>
+    <ul>
+      <li>Two of five attempts failed, and the Task still finished. Red attempts are the normal
+          shape of a green Task, not a malfunction.</li>
+      <li>Both failures were the <b>gate</b>, not the model — and both were about a file outside the
+          Task's declared paths.</li>
+      <li>The tests were frozen before the implementation existed, and their hash travelled into the
+          pull request.</li>
+      <li>Nothing reached <code>main</code> until a human pressed a button that no agent can press.</li>
+    </ul>
+  </div>
+</li>
+
+<li id="wx-failure" class="anchor">
+  <h3>The same story when it fails</h3>
+  <p>
+    Now the other ending, and it is the more instructive one. Task <b>#109</b> of
+    <code>proof</code> was a second, independent attempt at a README with a fixed greeting — planned
+    deliberately with different Worker profiles after an earlier sibling Task hit the same wall.
+    It failed identically, in three attempts, in six seconds.
+  </p>
+  <pre><code>attempt 1  test/1 #1   infra_error
+  config: {"error":{"message":"Not Found","code":404}} for profile testwriter
+attempt 2  test/1 #2   infra_error   (same)
+attempt 3  test/1 #3   infra_error   (same)
+          → scheduler.refused  gate=config</code></pre>
+  <p>The Task's card on the board shows the reason twice — once as the attempt line, once as a
+    banner — because a failure you cannot read is a failure you will retry blindly. The demo Task
+    in Figure 4 failed in exactly this way, so its card reads the same:</p>
+  <figure>
+    <img src="shots/04-board-failed-done.png" alt="The demo-shop board again: the Failed column holds demo Task 16 with 'test · worker 1 · attempt 3 · infrastructure error' and the 404 config reason, a PR #5 link, a Requeue and a Cancel button.">
+    <figcaption>
+      <b>Figure 4, revisited — the same kind of failure, on the demo board.</b> The stage line says
+      <code>infrastructure error</code>, not <code>fail</code>: this was never the model's fault.
+    </figcaption>
+  </figure>
+
+  <div class="callout note">
+    <span class="label">Read the gate name before you requeue</span>
+    <p>
+      A <code>gate=config</code> verdict means the system could not even begin: a profile did not
+      load, an endpoint refused, a variable was missing. The model was never asked anything — the
+      token counts of such an execution are <b>zero</b>, as they are in Figure 6. Requeueing a config failure changes nothing; it
+      reproduces exactly. Fix the configuration first, then requeue.
+    </p>
+    <p>
+      Compare a <code>gate=frozen</code> or <code>gate=tests</code> or <code>gate=paths</code>
+      verdict, which are the model's work being judged — those <em>are</em> worth another attempt,
+      and the Failure Report tells the next Worker what went wrong.
+    </p>
+  </div>
+
+  <p>
+    And the failure still ends where every Task ends: a pull request. Task #109's is
+    <code>PR #12</code>, a <b>draft</b>, carrying the Failure Report on the branch. There is no
+    second channel for bad news.
+  </p>
+
+  <table>
+    <thead><tr><th></th><th>Task #73 — green</th><th>Task #109 — failed</th></tr></thead>
+    <tbody>
+      <tr><th>Gate that decided it</th><td><code>frozen</code>, <code>tests</code>, <code>paths</code> — all passed</td><td><code>config</code> — refused</td></tr>
+      <tr><th>Why</th><td>The model's work</td><td>The profile could not be loaded; the model was never asked</td></tr>
+      <tr><th>Attempts</th><td>5 across 3 Stages</td><td>3, all in Stage 1</td></tr>
+      <tr><th>Tokens</th><td>52 604 in / 5 001 out across all attempts</td><td>0 — nothing was ever sent</td></tr>
+      <tr><th>Pull request</th><td>#2, merged</td><td>#12, <b>draft</b></td></tr>
+      <tr><th>What you do</th><td>Merge it</td><td>Fix the endpoint or profile, <b>then</b> requeue — or cancel</td></tr>
+    </tbody>
+  </table>
+</li>
+
+</ol>
+
+<!-- ============================================================ 6 -->
+<h2 id="day2" class="anchor">6 · Day-two operations</h2>
+
+<h3 id="needsyou" class="anchor">6.1 · What needs you</h3>
+
+<p>
+  The system has one channel for telling you that something wants a decision, and it is a read, not
+  a notification: <code>agentctl status</code> prints what is waiting on you, from the queue and
+  nothing else.
+</p>
+
+<pre><code><span class="p">$</span> docker compose run --rm cli status
+
+what needs you
+
+Reviewing — 1 pull request(s) awaiting review:
+  Task 19 — Add a --due flag to todo add
+        pull request #2  http://127.0.0.1:3000/demo/todo-cli/pulls/2
+
+Failed — 2 Task(s) needing a human:
+  Task 16 — Apply a percentage discount code at checkout
+        failed: config: {"error":{"message":"Not Found","code":404}} for profile testwriter
+        last attempt gate: config
+  Task 17 — Paginate GET /notes
+        failed: tests: 2 of 9 tests failing
+        last attempt gate: tests
+
+Blocked: nothing.</code></pre>
+
+<p>
+  <code>--project &lt;slug&gt;</code> narrows it to one project. Add it to a cron job or your shell
+  prompt if you like — it is a cheap read. The exit status is non-zero when anything needs you, so a
+  single shell test is enough.
+</p>
+
+<h3 id="actions" class="anchor">6.2 · Release, requeue, cancel</h3>
+
+<p>
+  Three actions belong to the human and to nothing else. They are the only writes an agent could
+  never perform, and the database grants the SQL behind them to a role reserved for your services.
+</p>
+
+<table>
+  <thead><tr><th>Action</th><th>Valid from</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><b>Release</b></td>
+      <td><span class="pill parked">parked</span></td>
+      <td>Moves a Task into the Queue, where it becomes workable. <b>A Task in the wrong state is reported, never forced.</b></td>
+    </tr>
+    <tr>
+      <td><b>Requeue</b></td>
+      <td><span class="pill failed">failed</span>, <span class="pill cancelled">cancelled</span></td>
+      <td>Makes it workable again. Every attempt starts from the <b>same starting commit</b>; nothing from the failed attempts is carried forward except the Failure Report as context.</td>
+    </tr>
+    <tr>
+      <td><b>Cancel</b></td>
+      <td>anything not terminal</td>
+      <td>Stops the Task. It is the only way to stop a Task that is <em>currently building</em> — pausing the builder waits for a boundary.</td>
+    </tr>
+  </tbody>
+</table>
+
+<pre><code><span class="p">$</span> docker compose run --rm cli release 73
+<span class="p">$</span> docker compose run --rm cli requeue 109
+<span class="p">$</span> docker compose run --rm cli cancel 133</code></pre>
+
+<h3 id="builderops" class="anchor">6.3 · Pausing the builder</h3>
+
+<p>
+  Per project, from the panel's <a href="#builder">Builder</a> view or the queue. The desired state is
+  a row the builder reads <b>before every claim and every Worker</b>.
+</p>
+
+<dl class="kv">
+  <dt><b>Stop</b></dt><dd>Claims nothing new for this project. Running Workers finish their attempt.</dd>
+  <dt><b>Pause</b></dt><dd>The same, expressed as a temporary condition — the natural choice while you fix an endpoint.</dd>
+  <dt><b>Running</b></dt><dd>Normal. The pill in the header turns red if the heartbeat goes stale.</dd>
+</dl>
+
+<div class="callout warn">
+  <span class="label">Nothing here kills a Worker</span>
+  <p>
+    If a Worker is mid-attempt, it will run to its own end. Do not expect a pause to free the
+    container instantly; if you need that, cancel the Task.
+  </p>
+</div>
+
+<h3 id="debugred" class="anchor">6.4 · Reading a red Task</h3>
+
+<p>A fixed order, cheapest first. It takes about a minute and it usually stops at step 2.</p>
+
+<ol>
+  <li>
+    <b>Read the task card's stage line.</b> It says <code>stage · worker n · attempt n · outcome</code>.
+    The word after the attempt number is the whole diagnosis:
+    <ul>
+      <li><code>infrastructure error</code> — the system could not begin. Configuration.</li>
+      <li><code>failed</code> — the model's work was judged and rejected.</li>
+      <li><code>passed</code> on a Stage whose Task still failed — a <em>later</em> Stage is the problem.</li>
+    </ul>
+  </li>
+  <li>
+    <b>Read the gate name.</b> Open the Task drawer and look at the attempt line and the Failure
+    Report. The gate is the thing that decided:
+    <table>
+      <thead><tr><th>Gate</th><th>Means</th><th>Worth retrying?</th></tr></thead>
+      <tbody>
+        <tr><td><code>config</code></td><td>A profile or endpoint could not be loaded. The model was never asked.</td><td><b>No.</b> Fix the configuration first.</td></tr>
+        <tr><td><code>frozen</code></td><td>A frozen test file changed. The tests cannot move after the test gate.</td><td>Yes — the next Worker is told not to touch it.</td></tr>
+        <tr><td><code>paths</code></td><td>The diff touched something outside the Task's declared paths.</td><td>Yes — often a build artefact, as in Figure 7.</td></tr>
+        <tr><td><code>tests</code></td><td>The Acceptance Command disagreed with the gate's expectation.</td><td>Yes — with the Failure Report as context.</td></tr>
+        <tr><td><code>budget</code></td><td>Attempts or time ran out.</td><td>Yes, if the cause was noise; otherwise re-plan.</td></tr>
+      </tbody>
+    </table>
+  </li>
+  <li>
+    <b>Open the Failure Report</b> on the attempt. It carries the gate, the exit code, the test
+    counts, the last 50 lines of output and the changed files — committed to the branch, so it also
+    travels with the draft pull request.
+  </li>
+  <li>
+    <b>Go to Events</b> filtered to the Task, or <b>Debug</b> for its execution. This is where you
+    see the <em>order</em>: what was claimed, what the gate decided and why, what the projector did.
+  </li>
+  <li>
+    <b>Only then decide.</b> Requeue if the cause was noise the next attempt can avoid; cancel if the
+    Task itself is wrong; fix configuration and requeue if it was a config gate; and if you do not
+    understand it, file a Skill Suggestion from the attempt so the evidence is not lost.
+  </li>
+</ol>
+
+<div class="callout tip">
+  <span class="label">The worked diagnosis</span>
+  <p>
+    Everything in that list is exercised in <a href="#wx-failure">§5.10</a> on Task #109: an
+    <code>infrastructure error</code>, a <code>gate=config</code>, a <code>404</code> naming the
+    profile that would not load, and <b>zero tokens</b> proving the model was never reached.
+    The right move there was to fix the endpoint — a requeue would have reproduced the failure
+    exactly.
+  </p>
+</div>
+
+<h3 id="skilllife" class="anchor">6.5 · The skill lifecycle</h3>
+
+<p>Five stages, and only two of them are automatic — the first and the last.</p>
+
+<div class="flow">
+  <span class="step">evidence</span><span class="arrow">→</span>
+  <span class="step you">you ask the Planner to draft</span><span class="arrow">→</span>
+  <span class="step">proposal</span><span class="arrow">→</span>
+  <span class="step you">you approve</span><span class="arrow">→</span>
+  <span class="step done">skill, versioned</span>
+</div>
+
+<ol>
+  <li><b>A suggestion appears.</b> The builder raises one when a failure repeats — three attempts
+      across two Tasks in thirty days. You can raise one from any Task or attempt, and the Planner
+      records its own with a proposal. A suggestion carries <em>no text</em>, only evidence.</li>
+  <li><b>You ask the Planner to draft it.</b> Nothing drafts on its own. This is the step that turns
+      evidence into a document.</li>
+  <li><b>A proposal waits.</b> You approve it, reject it with a reason, or edit it. A proposal is
+      never loadable — it lives in the queue and nowhere a model harness reads.</li>
+  <li><b>An approved skill is versioned and immutable.</b> Worker skills are injected into matching
+      briefings below the binding rules, capped at 6 KiB per project and Stage. Planner skills are
+      written to a volume <code>tph</code> mounts read-only.</li>
+  <li><b>Health accrues, and you review it.</b> <a href="#skills">Stocktake</a> shows the gate pass
+      rate of attempts that carried the skill against those that did not. Acting on a verdict stays
+      the ordinary human flow on the Skills tab.</li>
+</ol>
+
+<div class="callout danger">
+  <span class="label">A skill grants nothing</span>
+  <p>
+    No tool, no path, no network access, no credential. It is text in a briefing — never a plugin,
+    never a script, never something that loads itself. A proposal that could load itself is refused
+    by design.
+  </p>
+</div>
+
+<h3 id="backup" class="anchor">6.5.1 · Backup and restore</h3>
+
+<p>
+  State lives in several stores that belong together: the queue's database volume, the builder's
+  volume with the checkouts and the debug blobs, the bot's token, the approved skills, Forgejo's data
+  directory, and the deployment folder with <code>.env</code>, the project files and the endpoint
+  settings. Copy them together or not at all, with every service stopped.
+</p>
+<p>
+  The procedure is kept in one place so that it cannot drift: the
+  <a href="../README.md#data-and-backups">Data and backups</a> section of the README lists every
+  store, the backup commands, and the ordered restore steps. A test in the repository fails when the
+  Compose file gains a store that section does not name.
+</p>
+
+<!-- ============================================================ 7 -->
+<h2 id="cli" class="anchor">7 · Command reference</h2>
+
+<p>
+  The <code>cli</code> service is yours: it runs in the <code>tools</code> profile, so
+  <code>docker compose up</code> never starts it, and it has no port, no secrets volume and no Docker
+  socket. Each command runs when you run it.
+</p>
+
+<pre><code>docker compose run --rm cli &lt;command&gt;</code></pre>
+
+<table>
+  <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>status [--project &lt;slug&gt;]</code></td><td>What is waiting on you — reviewing, failed, blocked. Read from the queue and nothing else.</td></tr>
+    <tr><td><code>history [--project &lt;slug&gt;] [--task &lt;id&gt;]</code></td><td>The run history from the <code>events</code> table. Without <code>--task</code>: executions, newest first. With one: that Task's executions, oldest first, with attempts and transitions.</td></tr>
+    <tr><td><code>release &lt;task-id&gt;</code></td><td>Move a parked Task into the Queue. Human-only.</td></tr>
+    <tr><td><code>requeue &lt;task-id&gt;</code></td><td>Make a failed or cancelled Task workable again. Human-only.</td></tr>
+    <tr><td><code>cancel &lt;task-id&gt;</code></td><td>Stop a Task. Human-only.</td></tr>
+    <tr><td><code>merge &lt;project&gt; &lt;number&gt;</code></td><td>Merge a Task's pull request as you, with your own token. Human-only.</td></tr>
+    <tr><td><code>run</code></td><td>The builder service's own entry point. You will not run this by hand.</td></tr>
+  </tbody>
+</table>
+
+<p>
+  <code>merge</code> needs your Forgejo token, passed per run. Without the environment variable it
+  prompts — and an empty answer is a <b>refusal</b>, not an anonymous merge attempt.
+</p>
+
+<pre><code><span class="p">$</span> docker compose run --rm -e FORGEJO_USER_TOKEN=&lt;token&gt; cli merge proof 2</code></pre>
+
+<p>Other commands you will reach for:</p>
+
+<table>
+  <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>docker compose up -d</code></td><td>Bring the stack up. <code>bootstrap</code> reconciles every time, so this is also how a new project file takes effect.</td></tr>
+    <tr><td><code>docker compose run --rm check</code></td><td>The tests your change can reach, and every checker.</td></tr>
+    <tr><td><code>docker compose run --rm check "python3 scripts/run_checks.py --full"</code></td><td>Every test and every checker. Run this before merging.</td></tr>
+    <tr><td><code>docker compose run --rm release release plan</code></td><td>What a release of the stack would deploy; writes nothing. <code>release apply</code>, <code>status</code> and <code>rollback</code> are its siblings.</td></tr>
+    <tr><td><code>docker compose logs -f tph</code></td><td>The Planner harness's own output, when the Planning view reports an error.</td></tr>
+    <tr><td><code>docker compose logs -f builder</code></td><td>The Scheduler's own output, when a heartbeat looks wrong.</td></tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ 8 -->
+<h2 id="trouble" class="anchor">8 · Troubleshooting</h2>
+
+<table>
+  <thead><tr><th>Symptom</th><th>Likely cause, and what to do</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>A Task fails instantly with <code>Not Found (404)</code> and <b>zero tokens</b></td>
+      <td>
+        A <code>gate=config</code> failure: the Agent Profile or its Endpoint Settings could not be
+        loaded, so the model was never asked. Open <a href="#settings">Endpoints</a>, confirm the
+        profile resolves to a provider and model that exist, then requeue. <b>Requeueing without
+        fixing it reproduces it exactly.</b>
+      </td>
+    </tr>
+    <tr>
+      <td>A project's builder pill is red</td>
+      <td>The project's loop is not heartbeating. Check <a href="#builder">Builder</a> for its
+          desired state, then <code>docker compose logs builder</code>. A stopped desired state shows
+          as stopped, not red.</td>
+    </tr>
+    <tr>
+      <td>A Task sits in <span class="pill queued">queued</span> forever</td>
+      <td>The project is paused or stopped, or its <code>concurrency_limit</code> is saturated by
+          other Tasks. Check the Builder view and the in-flight count.</td>
+    </tr>
+    <tr>
+      <td>Nothing appears on the board at all</td>
+      <td>Check the project dropdown at the top right — the panel is always scoped to one project.
+          Then check the filter box: it matches title or <code>#id</code> and hides everything else.</td>
+    </tr>
+    <tr>
+      <td>The Planning view answers with a configuration error</td>
+      <td>The Planner has no usable endpoint. Save one for the Planner in
+          <a href="#settings">Endpoints</a>, or give <code>tph</code> the three
+          <code>PLANNER_*</code> values through <code>providers.env</code>.</td>
+    </tr>
+    <tr>
+      <td>A Worker keeps failing on a build artefact</td>
+      <td>A <code>gate=paths</code> failure — a <code>__pycache__</code> or similar file counted as a
+          change. Common and harmless; the next attempt usually clears it. If it repeats, the fix is
+          a <code>.gitignore</code> in the Target Project, not a retry.</td>
+    </tr>
+    <tr>
+      <td>A Task fails with <code>gate=frozen</code></td>
+      <td>The implementation Worker changed a frozen test file. This is the freeze doing its job.
+          Requeue: the next Worker's briefing tells it the file is not its to change. Do not unfreeze
+          the tests — that is the second promise.</td>
+    </tr>
+    <tr>
+      <td>The merge button is missing on a pull request</td>
+      <td>You are not signed in as the admin account, or you are signed in as the bot. Only your own
+          account may merge — a different account genuinely cannot, by design.</td>
+    </tr>
+    <tr>
+      <td><code>docker compose run --rm check</code> fails on something you did not touch</td>
+      <td>
+        By design, the gate is never narrowed by hand: no <code>-k</code>, no single file, no marker
+        of your own. A red gate is a fact about the tree, not about your change.
+      </td>
+    </tr>
+    <tr>
+      <td>A failed Task's draft pull request is still open after you fixed things</td>
+      <td>Requeue the Task; the reconciler owns the branch and the pull request. It opens exactly one
+          pull request per Task, and it will resolve the draft when the Task reaches green.</td>
+    </tr>
+    <tr>
+      <td>Cost shows <em>“no price configured”</em></td>
+      <td>Nothing is wrong. Add entries to <code>config/prices.yaml</code> to get an estimate.</td>
+    </tr>
+    <tr>
+      <td>Disk keeps filling</td>
+      <td>The sink keeps blobs for 14 days / 5 GiB by default, and the checkouts live in the
+          <code>builder-data</code> volume. Checkouts can be rebuilt from the forge; the sink cannot,
+          so back it up before pruning.</td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ 9 -->
+<h2 id="figures" class="anchor">9 · Index of figures</h2>
+
+<p>
+  Figures 1–22 are screenshots of the panel in this repository, taken in December 2026 over demo
+  data. Figures 23–24 are screenshots of the forge from the real run of September 2026 that
+  <a href="#worked">§5</a> follows.
+</p>
+
+<div class="figlist">
+  <ol>
+    <li><a href="#signin">Sign-in</a></li>
+    <li><a href="#board">Board — a parked Task, waiting for you</a></li>
+    <li><a href="#board">Board — a Task in Reviewing</a></li>
+    <li><a href="#board">Board — failure and history side by side</a></li>
+    <li><a href="#taskview">Task view — the plan and its three Stages</a></li>
+    <li><a href="#taskview">Task view — a failed execution, three attempts</a></li>
+    <li><a href="#taskview">Task view — a Task that got there in the end</a></li>
+    <li><a href="#builder">Builder — control per project</a></li>
+    <li><a href="#planning">Planning — a session, its conversation and the Task it filed</a></li>
+    <li><a href="#skills">Skills — how a suggestion arises</a></li>
+    <li><a href="#skills">Skills — one approved skill</a></li>
+    <li><a href="#skills">Stocktake — verdicts on existing skills</a></li>
+    <li><a href="#skills">Proposals — filing one by hand</a></li>
+    <li><a href="#docs">Docs — a project that opted in</a></li>
+    <li><a href="#replay">Replay — measuring a change before keeping it</a></li>
+    <li><a href="#metrics">Metrics — receipts per Task</a></li>
+    <li><a href="#observability">Events — the live stream</a></li>
+    <li><a href="#observability">Debug — one row per execution</a></li>
+    <li><a href="#observability">Lessons — computed, and deciding nothing</a></li>
+    <li><a href="#settings">Profiles — the Agent Profile editor</a></li>
+    <li><a href="#settings">Endpoints — where inference comes from</a></li>
+    <li><a href="#settings">MCP — the Planner's tools and the seal</a></li>
+    <li><a href="#wx-pr">Forgejo — the pull request, signed out</a></li>
+    <li><a href="#wx-merge">Forgejo — the merge control</a></li>
+  </ol>
+</div>
+
+<hr>
+
+<h3 id="colophon" class="anchor">Colophon</h3>
+
+<p>
+  The worked example and the two forge screenshots come from a running stack in September 2026. The
+  panel screenshots were retaken in December 2026 from this repository's code, over a throwaway
+  database of demo data. No screen is a mock-up; the demo rows are invented and say so, and the
+  worked example's numbers are not.
+</p>
+
+<dl class="kv">
+  <dt>Figures</dt><dd>24. Panel (1–22): a 1440 × 1040 viewport, light theme. Forge (23–24): captured in September 2026.</dd>
+  <dt>Worked example</dt><dd>Task <code>#73</code> of <code>proof</code>, plus Task <code>#109</code> for the failure path.</dd>
+  <dt>Numbers</dt><dd>In §5, read back from the queue's <code>tasks</code>, <code>task_stages</code>, <code>task_workers</code>, <code>attempts</code> and <code>frozen_files</code> rows, and from <code>agentctl history</code>.</dd>
+  <dt>Vocabulary</dt><dd><a href="../CONTEXT.md">CONTEXT.md</a>, used exactly.</dd>
+  <dt>Currency</dt><dd>See <a href="#about">§1</a>. The README and the code win.</dd>
+</dl>
+
+<div class="callout note">
+  <span class="label">Regenerating a figure</span>
+  <p>
+    Every figure is a plain PNG in <code>manual/shots/</code>. To redo one, open the panel, reach the
+    same state, and capture the viewport again — the screenshots are not annotated or retouched, so a
+    replacement drops straight in. Ports are the only thing to check: the panel is served on
+    <code>PANEL_PORT</code> (8090 by default) and the forge on 3000.
+  </p>
+</div>
+
+</div></main>
+</div>
+</body>
+</html>

@@ -1,0 +1,21 @@
+-- 0012_model_usage.sql — the tokens each model spent on one attempt.
+--
+-- An attempt's requests can be served by more than one model: the
+-- resolver is asked before every request, so a save from the panel reaches a
+-- running attempt, and the attempt's row already carries one ``model_id`` —
+-- the model resolved when the attempt started — beside one pair of token
+-- totals. Cost multiplied those totals by that one model's price,
+-- which is wrong the moment a second model serves a turn.
+--
+-- This column records the tokens per model, ``{model id: [tokens_in,
+-- tokens_out]}``, summed over the requests that model served. ``model_id``
+-- keeps the meaning it had and ``tokens_in``/``tokens_out`` stay the totals.
+--
+-- Rows written before this migration keep the meaning they had: the default is
+-- the empty object, and cost reads an attempt with no usage as the one model
+-- its ``model_id`` names — priced exactly as it was before this migration.
+--
+-- No grant changes: the builder already holds UPDATE on ``attempts``
+-- (0002_guard_and_roles.sql).
+
+ALTER TABLE attempts ADD COLUMN model_usage jsonb NOT NULL DEFAULT '{}';

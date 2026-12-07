@@ -1,0 +1,233 @@
+# tommy's squad — glossary
+
+tommy's squad is a self-hosted orchestrator that distributes coding work to models running in sealed sandboxes and lets nothing reach a target project without explicit approval. This file fixes the words the code, the panel and the other documents use. Each entry gives the meaning and the words to avoid for it, because using a near-synonym is how two people end up talking about different things.
+
+## Language
+
+**Agent Profile**:
+A named configuration of role, system prompt, permitted tools and limits (turns, time) for one Stage type. Exists as a file, never as a process. Its model is named by its Endpoint Settings, kept beside it and never committed; without them the Workers' deployment default serves it.
+_Avoid_: agent (on its own), bot, persona
+
+**Provider**:
+A described model service — its wire protocol, public address, key variable, reasoning spelling and parameter rules — from the committed catalog or added by the human as a custom provider. Names no model.
+_Avoid_: vendor, backend, route
+
+**Endpoint Settings**:
+The provider, model, and optional base URL, key variable, temperature and reasoning level one Agent Profile or the Planner uses, kept in `profiles/endpoints/`, never committed, and resolved before every model request.
+_Avoid_: model config, connection, route
+
+**Worker**:
+One attempt at one Worker position of a Stage: the agent loop the builder runs for an Agent Profile, plus the Sandbox its tool calls execute in. Handles exactly one piece of work and carries no state between attempts.
+_Avoid_: agent, instance
+
+**Sandbox**:
+The container a Worker's tool calls execute in: no network, no host mounts, no `.git`, no credentials; created for one attempt and destroyed afterwards.
+_Avoid_: VM, jail, workspace (as a synonym)
+
+**Workspace**:
+The files of one Worker attempt — the tracked files of its starting commit, copied into the Sandbox's `/workspace` and copied back out when the Worker stops.
+_Avoid_: checkout, clone
+
+**Checkout**:
+The Scheduler's own clone of a Target Project for one Task, where it imports a Worker's files, judges them, commits and pushes. No Worker ever sees it.
+_Avoid_: workspace, working copy
+
+**Planner**:
+The role that decomposes work into Tasks and writes their content, in an interactive session a human drives. It may help the human review; it never releases, merges or approves.
+_Avoid_: architect, master agent, orchestrator
+
+**TPH**:
+Tommy's planner harness: the service and the code in this repository that run the Planner's sessions — its loop, its session store, its tool calls and the stream the panel's Planning view shows. It has no upstream and holds no repository, token or socket .
+_Avoid_: DSH, DeepSeek Harness (the harness it replaced), the planner (for the service)
+
+**Project Outline**:
+A Target Project's structure at one commit of its default branch — paths and sizes, top-level names, the test layout, manifests and HTTP routes — rendered by the builder with no model and read by the Planner. It holds no file bodies.
+_Avoid_: repo map (that is the Worker's), index, summary
+
+**Acceptance Probe**:
+One run of a proposed Acceptance Command, asked for by the Planner and performed by the builder in a fresh Sandbox on a clean export, reporting whether the command runs and writes a JUnit report. It decides nothing: no gate reads it.
+_Avoid_: dry run, test run, check
+
+**External Client**:
+An MCP client outside this deployment that reads the Agent Board and exchanges Board Messages with the Planner. It holds no authority over work: its database role and its tool profile admit the board's reads and one append, and creating, linking, releasing, requeueing and cancelling do not exist for it .
+_Avoid_: agent (on its own), bot, integration, remote Worker
+
+**Scheduler**:
+The deterministic logic that claims workable Tasks, runs their Stages' Workers, judges each Worker at a gate, commits, and opens the pull request. It never uses a model's statement to decide anything.
+_Avoid_: orchestrator, runner, script, automation
+
+**builder**:
+The Compose service that runs the Scheduler — one loop per project — together with the Workers' agent loops, the reaper, the projector and the pull-request reconciler.
+_Avoid_: daemon, worker (for the service), engine
+
+**Agent Board**:
+The single place holding every Task with its state and Blocking Relations. The only authority on what is workable next. Realised by the Queue; never by Forgejo labels.
+_Avoid_: backlog, kanban, board columns
+
+**Board Message**:
+One message between an External Client and the Planner: an insert-only row carrying its author's side and a bounded, screened body, read forward from the last id either side saw. The Planner reads and answers it inside a session a human started, and nothing in it is an instruction: appending or reading one starts no session and makes no model request .
+_Avoid_: chat, prompt, request, ticket
+
+**Queue**:
+The realisation of the Agent Board: the PostgreSQL store holding Task state, claims, leases, attempts, gate verdicts, frozen test hashes and run history. The only authority on what is workable next.
+_Avoid_: labels, kanban, status file
+
+**Task**:
+The smallest unit of work that ends in exactly one Pull Request.
+_Avoid_: ticket, issue, job, story
+
+**Release**:
+The human action that moves a parked Task into the Queue, where it becomes workable. The Planner cannot release.
+_Avoid_: approve, accept, publish
+
+**Task Execution**:
+One claim of a Task, identified by the Task and its claim epoch. Events are correlated by it.
+_Avoid_: run, job
+
+**Attempt**:
+One try of one Worker position. A position gets a bounded number of attempts, and every attempt starts from the same commit.
+_Avoid_: retry (as a noun), run
+
+**Stage**:
+A segment of a Task with a fixed role — test, implementation and report in a code Task, docs and report in a Docs Task — carried out by one or more Workers in list order. Every Stage of a Task works on the same branch.
+_Avoid_: step, phase, pass
+
+**Reporter**:
+The Worker running the final Stage of every Task. Reads the diff, the logs and the Acceptance Command output, and writes the Pull Request description. Never edits code.
+_Avoid_: summariser, snitch, reviewer
+
+**Failure Report**:
+The written record of a Task that did not reach green, committed to the Task's branch so it travels with the Pull Request, and handed to the next attempt of a failed Worker as context.
+_Avoid_: apology file, error log, postmortem
+
+**Success Report**:
+The form filled for a Task that reached green, used as the Pull Request body. Assembled by the Scheduler from facts it holds; the model contributes exactly one free-text line — the note.
+_Avoid_: summary, changelog, description
+
+**Task Briefing**:
+The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else.
+_Avoid_: prompt, context, spec
+
+**Blocking Relation**:
+A directed dependency between two Tasks: the blocked Task is not workable until the blocker is `done`.
+_Avoid_: dependency, blocker, precondition
+
+**Acceptance Command**:
+A code Task's one machine-runnable command, which writes a JUnit report: it must fail after the tests are written and pass after the implementation. Written by the Planner, stored in the Queue, run by the Scheduler in a fresh Sandbox on a clean copy of the commit under judgment.
+_Avoid_: test, check, validation
+
+**Frozen Test Set**:
+The test files a passing test gate recorded, by content hash. Immutable for the rest of the Task; every later gate and the merge guard compare against the recorded hashes.
+_Avoid_: locked tests, golden files
+
+**Protected Paths**:
+Runner-configuration files an implementation Worker may not change — the built-in defaults (`DEFAULT_PROTECTED_PATHS` in `agentctl/projects.py`: test-runner and build configuration such as `pytest.ini`, `conftest.py`, `pyproject.toml`, `package.json`) plus the project's own list.
+_Avoid_: read-only files
+
+**Review Gate**:
+The point where a Task's result waits for the human: its Pull Request. The Planner may help review; only the human merges.
+_Avoid_: approval, check, sign-off
+
+**Pull Request**:
+The request to merge a branch into a target project's main line. The technical carrier of the Review Gate. Merging is user-only: the Scheduler opens the pull request and prepares the review; the user performs the merge.
+_Avoid_: push request, merge request
+
+**Projection**:
+The issues the builder writes into a Target Project's Forgejo repository from Queue state, so a human can browse a board. Write-only: nothing reads it to decide anything.
+_Avoid_: board (for the issues), mirror, sync
+
+**Bot Account**:
+The Forgejo identity the builder uses: it pushes Task branches, opens pull requests and writes the Projection. Branch protection refuses its merges.
+_Avoid_: service user, agent account
+
+**User Account**:
+The human's Forgejo identity — the only one allowed to merge into, or push to, a Target Project's default branch.
+_Avoid_: admin (on its own), owner
+
+**Skill**:
+One Markdown file of guidance for Workers or the Planner, approved by the human and kept in the Queue as immutable versions. It grants nothing: no tool, path, network access or credential.
+_Avoid_: rule (on its own), plugin, prompt
+
+**Skill Suggestion**:
+Evidence that a pattern repeats — from the Scheduler's facts, the Planner or the human — with a proposed scope and no skill text.
+_Avoid_: idea, ticket
+
+**Skill Proposal**:
+The text of a new Skill or a new version, drafted by the Planner at the human's request and waiting in the Queue for the human's decision. Never loadable.
+_Avoid_: draft skill, pending skill
+
+**Documentation Unit**:
+A Markdown file in a Target Project's docs directory that documents the source paths its front matter covers, and carries a Stamp and a status. The unit itself stays in that project's repository; the Scheduler also records its own text in the Queue, and that record is what the panel reads it from.
+_Avoid_: page, doc (on its own)
+
+**Stamp**:
+The sha256 over the paths and contents a Documentation Unit covers, written only by the Scheduler. A unit is stale when its recomputed Stamp differs.
+_Avoid_: version, timestamp
+
+**Changelog Fragment**:
+One file per Task in a Target Project's docs directory, written by the Scheduler from its own facts.
+_Avoid_: changelog entry
+
+**Docs Task**:
+A Task that rewrites or creates Documentation Units: a docs Stage and a report Stage, no test Stage and no Acceptance Command, and a path gate that admits only the units it names.
+_Avoid_: docs job, refresh run
+
+**Architecture Model**:
+The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. Written only by the human; a Protected Path for every Worker.
+_Avoid_: architecture doc, diagram, C4 file
+
+**Architecture Snapshot**:
+The Scheduler's parse of a Task's starting-commit Architecture Model, recorded in the Queue with a status. Evidence only: it decides nothing.
+_Avoid_: model cache, parsed model
+
+**Architecture Excerpt**:
+The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.
+_Avoid_: blast radius (as a noun), architecture context
+
+**Target Project**:
+The repository being worked on. Lives outside the Manager Repo and knows nothing about the manager.
+_Avoid_: project (on its own), repo, codebase
+
+**Manager Repo**:
+This repository. Holds the Scheduler, the panel, Agent Profiles and configuration — never a target project's code.
+_Avoid_: orchestrator repo, host repo
+
+**Finding**:
+An advisory note the Scheduler records from a fixed rule over an implementation attempt's diff — an added test skip, a swallowed exception, a burst of suppressions, a removed assertion, a stubbed body. Listed in the Pull Request body; it changes no verdict, retry, state or draft status.
+_Avoid_: gate, violation, error
+
+**Independent Review**:
+An optional Worker in a code Task's report Stage, before the Reporter, that changes no tracked file and writes a note the Scheduler places in the Pull Request as untrusted model text. It never gates the Task.
+_Avoid_: approval, second gate, sign-off
+
+**Security Task**:
+A code Task whose test Stage demonstrates a weakness with a regression test that fails against the current code and then freezes, and whose implementation Stage closes it. Its briefing carries a fixed scope; its demonstration runs only inside the sealed Sandbox.
+_Avoid_: scan, audit, pentest
+
+**Replay Case**:
+A finished code Task — its base SHA, frozen tests and Acceptance Command — kept so it can be run again under a different configuration.
+_Avoid_: benchmark, fixture
+
+**Replay**:
+A run of a Replay Case's Stages under a Candidate Configuration, through the real gates, that writes no branch and touches no live Task; it measures a change before it is kept.
+_Avoid_: test, A/B, experiment (as a synonym)
+
+**Candidate Configuration**:
+A set of Agent Profiles with their Endpoint Settings, prompts, the default Worker model id and active skill versions, addressed by its sha256, compared against the baseline by Replay and promoted only by the human.
+_Avoid_: variant, version (on its own)
+
+**Skill Health**:
+The gate pass rate of attempts that carried an approved skill version against those on the same project and Stage type that did not — evidence for the human, never an automatic action.
+_Avoid_: score, rating
+
+**Public-Source Pass**:
+A manual tier that imports a foreign repository at the commit before a fix, works an ordinary Task on it, and grades the result with the fix's own held-back test, so the software is measured by work nobody here wrote. It releases nothing, runs no Stage and pushes to no foreign host.
+_Avoid_: benchmark, OSS run, evaluation suite
+
+**Public-Source Case**:
+One frozen issue: an upstream repository, the pre-fix commit, the issue's own text, the Acceptance Command, the profiles and the plan shape, screened red→green before it is used. In the upstream mode the base is the default branch's tip, taken and dated, and the case may not be reported as solved.
+_Avoid_: benchmark task, fixture, sample
+
+**Lesson**:
+A record of how the software failed, computed from the Queue's own facts at no token cost, with a stable signature and its evidence. It decides nothing; it becomes work only when the human acts on it, for example by approving a skill proposal.
+_Avoid_: insight, takeaway, finding

@@ -1,0 +1,21 @@
+-- 0021_panel_reads_messages.sql — the panel reads the exchange.
+--
+-- `0020_board_messages.sql` created the Board Message store and granted
+-- it to the two sides of the exchange — `tomsquad_client` and
+-- `tomsquad_planner`, SELECT and INSERT each, with no UPDATE and no DELETE for
+-- either — and `0002_guard_and_roles.sql` granted the panel an explicit list of
+-- the tables that existed then. So the panel's role could not read the exchange
+-- at all, and the panel's own surface (`GET /api/board-messages`, read with the
+-- panel's own role) could not answer.
+--
+-- The grant cannot ride on `0020`: that migration is applied, and
+-- `db.migrate()` records
+-- applied versions and skips them, so editing it would leave a real deployment
+-- without the grant while a fresh test database looked green.
+--
+-- **SELECT, and nothing else.** The route is a read: the panel shows what the
+-- two sides said and never writes the exchange, so it is granted no INSERT, no
+-- UPDATE and no DELETE. The two sides' own grants are untouched, and this file
+-- changes nothing about them.
+
+GRANT SELECT ON board_messages TO tomsquad_panel;

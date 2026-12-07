@@ -1,0 +1,3 @@
+# the Planner never needs these, and the fixture proves the second ignore file
+internal/
+secrets.txt

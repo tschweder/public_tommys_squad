@@ -1,0 +1,10 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+# Agent Profile — the test writer (the -small sibling is
+# testwriter-small.yaml). Names must stay distinct: the Task selects a
+# profile by `name`, and two files sharing a name shadow.
+name: testwriter
+stage: test
+system_prompt: prompts/testwriter.md
+allowed_tools: [read_file, write_file, list_dir, run]
+max_turns: 40
+timeout: 900

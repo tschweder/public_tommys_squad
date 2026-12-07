@@ -1,0 +1,323 @@
+"""tests/test_settings.py — the settings catalog and a project's values.
+
+One catalog declares every setting a project may carry —
+its key, its kind, its bounds and its default — and a project file's
+``settings:`` block holds only the values that project changed. These cases
+prove the three things the rest of the phase stands on:
+
+- **the catalog is closed**: a key it does not declare, a value outside its
+  bounds and a malformed block are refused with every problem named, by the
+  loader ``bootstrap`` and the panel already read every project file with;
+- **resolution has one order**: the catalog's default, then the deployment's
+  value, then the project's own — and the answer says which of the three it is;
+- **nothing sacred is a setting**: no key of the catalog can switch off the
+  path gate, the frozen-file gate, red, green or the report gate, widen a
+  Sandbox's seal, or merge.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from agentctl import projects, settings  # noqa: E402
+
+BASE = "slug: demo\nowner: acme\nrepo: demo\ndefault_branch: main\nconcurrency_limit: 1\n"
+
+
+def _file(tmp_path: Path, extra: str = "") -> Path:
+    path = tmp_path / "demo.yaml"
+    path.write_text(BASE + extra, encoding="utf-8")
+    return path
+
+
+# --- the catalog ---------------------------------------------------------------
+
+
+def test_every_setting_declares_a_key_a_kind_a_default_and_help():
+    keys = [entry.key for entry in settings.CATALOG]
+    assert len(keys) == len(set(keys)), "a key is declared once"
+    for entry in settings.CATALOG:
+        assert entry.kind in settings.KINDS, entry.key
+        assert entry.help and entry.help[0].isupper() and entry.help.endswith("."), entry.key
+        assert entry.group in settings.GROUPS, entry.key
+        # A default is itself a valid value of its own setting.
+        if entry.default is not None:
+            assert settings.check(entry.key, entry.default) == entry.default, entry.key
+
+
+def test_the_catalog_carries_the_settings_the_engine_reads():
+    declared = {entry.key for entry in settings.CATALOG}
+    assert {"retries.model", "retries.infrastructure",
+            "limits.acceptance_timeout", "limits.task_tokens",
+            "sandbox.cpus", "sandbox.memory", "sandbox.pids", "sandbox.tmp_size",
+            "stages.test.profile", "stages.implementation.profile",
+            "stages.report.profile", "stages.review",
+            "roles.*.max_turns", "roles.*.timeout", "roles.*.model",
+            "roles.*.instructions",
+            "gates.parse", "gates.green.max_new_skips", "gates.checks",
+            "messages.enabled"} <= declared
+
+
+def test_no_setting_can_name_a_sacred_gate_or_the_seal():
+    """The sacred gates and the seal are not in the catalog at all."""
+    for entry in settings.CATALOG:
+        parts = entry.key.split(".")
+        if parts[0] == "gates":
+            assert not {"paths", "frozen", "red", "report"} & set(parts), entry.key
+        for word in ("network", "merge", "release", "seal", "privileged", "tools",
+                     "mount", "capabilities"):
+            assert word not in parts, entry.key
+    # `gates.green.*` tightens green and can never loosen it: its one key adds a
+    # condition, and the verdict's own conditions are not settings.
+    assert [e.key for e in settings.CATALOG if e.key.startswith("gates.green")] == [
+        "gates.green.max_new_skips"]
+    assert set(settings.SACRED_GATES) == {"paths", "frozen", "red", "green", "report"}
+
+
+# --- one value -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key, value, stored", [
+    ("retries.model", 4, 4),
+    ("limits.acceptance_timeout", 1800, 1800),
+    ("limits.task_tokens", None, None),
+    ("limits.task_tokens", 250000, 250000),
+    ("sandbox.cpus", 4, "4"),
+    ("sandbox.cpus", "0.5", "0.5"),
+    ("sandbox.memory", "4g", "4g"),
+    ("sandbox.memory", "768M", "768m"),
+    ("stages.test.profile", "testwriter", "testwriter"),
+    ("stages.review", True, True),
+    ("roles.implementer.max_turns", 80, 80),
+    ("roles.api-expert.model", "vendor/some-model", "vendor/some-model"),
+    ("roles.testwriter.instructions", "Use pnpm, never npm.", "Use pnpm, never npm."),
+    ("gates.parse", False, False),
+    ("gates.green.max_new_skips", 0, 0),
+])
+def test_a_valid_value_is_accepted_and_normalised(key, value, stored):
+    assert settings.check(key, value) == stored
+
+
+@pytest.mark.parametrize("key, value, word", [
+    ("retries.model", 0, "between"),
+    ("retries.model", 99, "between"),
+    ("retries.model", "three", "whole number"),
+    ("retries.model", True, "whole number"),
+    ("limits.acceptance_timeout", 5, "between"),
+    ("sandbox.cpus", "lots", "number of CPUs"),
+    ("sandbox.cpus", 0, "between"),
+    ("sandbox.memory", "2 gigabytes", "size"),
+    ("sandbox.memory", "8m", "between"),
+    ("stages.test.profile", "Not A Name", "profile name"),
+    ("stages.review", "yes", "true or false"),
+    ("roles.implementer.max_turns", 100000, "between"),
+    ("roles.implementer.instructions", "x" * 5000, "at most"),
+    ("roles.Bad Name.max_turns", 10, "profile name"),
+    ("roles.implementer.tools", ["run"], "unknown setting"),
+    ("gates.red", False, "unknown setting"),
+    ("gates.paths", False, "unknown setting"),
+    ("sandbox.network", "bridge", "unknown setting"),
+    ("nonsense", 1, "unknown setting"),
+])
+def test_an_invalid_value_is_refused_by_name(key, value, word):
+    with pytest.raises(settings.SettingsError) as refused:
+        settings.check(key, value)
+    assert key in str(refused.value)
+    assert word in str(refused.value)
+
+
+def test_a_projects_own_gate_is_a_named_command_with_a_stage_and_a_timeout():
+    checks = settings.check("gates.checks", [
+        {"name": "lint", "stage": "implementation", "command": "ruff check ."},
+        {"name": "types", "stage": "implementation", "command": "mypy src", "timeout": 300},
+    ])
+    assert checks == [
+        {"name": "lint", "stage": "implementation", "command": "ruff check .",
+         "timeout": settings.CHECK_TIMEOUT_DEFAULT},
+        {"name": "types", "stage": "implementation", "command": "mypy src", "timeout": 300},
+    ]
+
+
+@pytest.mark.parametrize("checks, word", [
+    ("ruff check .", "list"),
+    ([{"name": "lint", "command": "ruff check ."}], "stage"),
+    ([{"name": "lint", "stage": "report", "command": "true"}], "stage"),
+    ([{"name": "green", "stage": "implementation", "command": "true"}], "the engine's own"),
+    ([{"name": "red", "stage": "test", "command": "true"}], "the engine's own"),
+    ([{"name": "Lint!", "stage": "test", "command": "true"}], "name"),
+    ([{"name": "lint", "stage": "test", "command": ""}], "command"),
+    ([{"name": "lint", "stage": "test", "command": "a\nb"}], "one line"),
+    ([{"name": "lint", "stage": "test", "command": "true", "timeout": 1}], "between"),
+    ([{"name": "lint", "stage": "test", "command": "true", "skip": True}], "unknown key"),
+    ([{"name": "a", "stage": "test", "command": "true"},
+      {"name": "a", "stage": "test", "command": "false"}], "twice"),
+    ([{"name": f"c{i}", "stage": "test", "command": "true"} for i in range(9)], "at most"),
+])
+def test_a_malformed_project_gate_is_refused(checks, word):
+    with pytest.raises(settings.SettingsError) as refused:
+        settings.check("gates.checks", checks)
+    assert word in str(refused.value)
+
+
+# --- the block in a project file ----------------------------------------------
+
+
+def test_a_project_file_without_a_block_resolves_to_the_catalogs_defaults(tmp_path):
+    project = projects.load_project(_file(tmp_path))
+    assert project["settings"] == {}
+    resolved = settings.resolve(project["settings"])
+    for entry in settings.CATALOG:
+        if "*" in entry.key:
+            continue
+        assert resolved.get(entry.key) == entry.default, entry.key
+        assert resolved.source(entry.key) == settings.SOURCE_DEFAULT
+    assert resolved.overrides() == {}
+
+
+def test_the_loader_reads_a_nested_block_and_keeps_only_what_was_set(tmp_path):
+    project = projects.load_project(_file(tmp_path, """
+settings:
+  retries:
+    model: 4
+  sandbox:
+    memory: 4g
+  roles:
+    implementer:
+      max_turns: 90
+      instructions: Use pnpm, never npm.
+  gates:
+    checks:
+      - name: lint
+        stage: implementation
+        command: ruff check .
+"""))
+    assert project["settings"] == {
+        "retries.model": 4,
+        "sandbox.memory": "4g",
+        "roles.implementer.max_turns": 90,
+        "roles.implementer.instructions": "Use pnpm, never npm.",
+        "gates.checks": [{"name": "lint", "stage": "implementation",
+                          "command": "ruff check .",
+                          "timeout": settings.CHECK_TIMEOUT_DEFAULT}],
+    }
+    assert "settings" in projects.PROJECT_KEYS
+
+
+def test_the_loader_names_every_problem_of_a_bad_block_at_once(tmp_path):
+    with pytest.raises(projects.ProjectFileError) as refused:
+        projects.load_project(_file(tmp_path, """
+settings:
+  retries:
+    model: 0
+  sandbox:
+    network: bridge
+  gates:
+    red: false
+"""))
+    text = str(refused.value)
+    assert "retries.model" in text and "sandbox.network" in text and "gates.red" in text
+
+
+def test_a_block_that_is_not_a_mapping_is_refused(tmp_path):
+    with pytest.raises(projects.ProjectFileError) as refused:
+        projects.load_project(_file(tmp_path, "settings: fast\n"))
+    assert "settings" in str(refused.value)
+
+
+# --- resolution ----------------------------------------------------------------
+
+
+def test_the_order_is_default_then_deployment_then_project():
+    deployment = {"retries.model": 5, "retries.infrastructure": 2}
+    resolved = settings.resolve({"retries.model": 3}, deployment=deployment)
+    assert (resolved.get("retries.model"), resolved.source("retries.model")) == (
+        3, settings.SOURCE_PROJECT)
+    assert (resolved.get("retries.infrastructure"),
+            resolved.source("retries.infrastructure")) == (2, settings.SOURCE_DEPLOYMENT)
+    assert (resolved.get("limits.acceptance_timeout"),
+            resolved.source("limits.acceptance_timeout")) == (600, settings.SOURCE_DEFAULT)
+    assert resolved.overrides() == {"retries.model": 3}
+
+
+def test_a_deployment_value_outside_the_catalog_is_refused():
+    with pytest.raises(settings.SettingsError):
+        settings.resolve({}, deployment={"retries.model": 0})
+    with pytest.raises(settings.SettingsError):
+        settings.resolve({}, deployment={"nonsense": 1})
+
+
+def test_a_role_is_its_profile_with_the_projects_overrides_on_top():
+    profile = {"name": "implementer", "max_turns": 40, "timeout": 3600,
+               "allowed_tools": ["read_file"], "system_prompt": "prompts/implementer.md"}
+    resolved = settings.resolve({"roles.implementer.max_turns": 90,
+                                 "roles.implementer.instructions": "Use pnpm."})
+    effective = resolved.profile(profile)
+    assert effective["max_turns"] == 90
+    assert effective["timeout"] == 3600
+    assert effective["allowed_tools"] == ["read_file"], "a role setting adds no tool"
+    assert profile["max_turns"] == 40, "the profile it was given is not changed"
+    assert resolved.role("implementer") == {"max_turns": 90, "instructions": "Use pnpm."}
+    assert resolved.role("testwriter") == {}
+    assert resolved.profile({"name": "testwriter", "max_turns": 30, "timeout": 600}) == {
+        "name": "testwriter", "max_turns": 30, "timeout": 600}
+
+
+def test_the_sandbox_limits_and_the_checks_of_a_stage_are_read_in_one_place():
+    resolved = settings.resolve({
+        "sandbox.cpus": "4", "sandbox.memory": "4g",
+        "gates.checks": [
+            {"name": "lint", "stage": "implementation", "command": "ruff check .",
+             "timeout": 120},
+            {"name": "collect", "stage": "test", "command": "pytest --collect-only",
+             "timeout": 120}]})
+    assert resolved.sandbox() == {"cpus": "4", "memory": "4g", "pids": 512,
+                                  "tmp_size": "512m"}
+    assert [check["name"] for check in resolved.checks("implementation")] == ["lint"]
+    assert [check["name"] for check in resolved.checks("test")] == ["collect"]
+    assert resolved.checks("report") == []
+
+
+# --- changing one value, the way the panel and an approval do -------------------
+
+
+def test_setting_a_value_returns_a_new_block_and_none_removes_the_override():
+    block = {"retries.model": 3}
+    changed = settings.with_value(block, "sandbox.memory", "4G")
+    assert changed == {"retries.model": 3, "sandbox.memory": "4g"}
+    assert block == {"retries.model": 3}
+    assert settings.with_value(changed, "retries.model", None) == {"sandbox.memory": "4g"}
+    with pytest.raises(settings.SettingsError):
+        settings.with_value(block, "retries.model", 0)
+
+
+def test_a_block_round_trips_through_its_nested_form():
+    block = {"retries.model": 3, "roles.api-expert.max_turns": 50,
+             "gates.green.max_new_skips": 0, "stages.test.profile": "testwriter"}
+    nested = settings.nested(block)
+    assert nested == {"retries": {"model": 3},
+                      "roles": {"api-expert": {"max_turns": 50}},
+                      "gates": {"green": {"max_new_skips": 0}},
+                      "stages": {"test": {"profile": "testwriter"}}}
+    assert settings.validate(nested) == block
+
+
+def test_the_description_lists_every_setting_with_its_value_and_its_source():
+    resolved = settings.resolve({"retries.model": 3, "roles.implementer.max_turns": 90},
+                                deployment={"retries.infrastructure": 2})
+    rows = {row["key"]: row for row in resolved.describe(roles=("implementer", "testwriter"))}
+    assert rows["retries.model"]["value"] == 3
+    assert rows["retries.model"]["source"] == settings.SOURCE_PROJECT
+    assert rows["retries.model"]["default"] == 2
+    assert rows["retries.infrastructure"]["source"] == settings.SOURCE_DEPLOYMENT
+    assert rows["roles.implementer.max_turns"]["value"] == 90
+    assert rows["roles.testwriter.max_turns"]["value"] is None
+    assert rows["roles.testwriter.max_turns"]["source"] == settings.SOURCE_PROFILE
+    for row in rows.values():
+        assert set(row) == {"key", "group", "kind", "help", "value", "default",
+                            "source", "low", "high", "nullable", "proposable"}

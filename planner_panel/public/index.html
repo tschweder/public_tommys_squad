@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>tommy's squad</title>
+<link rel="icon" href="/public/logo-mark.svg">
+<link rel="stylesheet" href="/public/style.css">
+</head>
+<body>
+<!--
+  The panel's shell. app.js builds the navigation and the top bar around
+  #content; every view renders itself from view-<name>.js, the Planning tab included:
+  it is the panel's own chat over TPH.
+-->
+<div id="app" class="app" hidden>
+  <div id="content" class="content">
+    <section class="view view-planning" data-view="planning" hidden></section>
+  </div>
+</div>
+<div id="login" class="login" hidden></div>
+<div id="toasts" class="toasts"></div>
+<dialog id="dialog" class="dialog"></dialog>
+
+<script src="/public/ui.js"></script>
+<script src="/public/api.js"></script>
+<script src="/public/app.js"></script>
+<script src="/public/view-board.js"></script>
+<script src="/public/view-planning.js"></script>
+<script src="/public/view-builder.js"></script>
+<script src="/public/view-skills.js"></script>
+<script src="/public/view-stocktake.js"></script>
+<script src="/public/view-proposals.js"></script>
+<script src="/public/view-replay.js"></script>
+<script src="/public/view-docs.js"></script>
+<script src="/public/view-metrics.js"></script>
+<script src="/public/view-lessons.js"></script>
+<script src="/public/view-mcp.js"></script>
+<script src="/public/view-messages.js"></script>
+<script src="/public/view-events.js"></script>
+<script src="/public/view-debug.js"></script>
+<script src="/public/view-profiles.js"></script>
+<script src="/public/view-endpoints.js"></script>
+<script src="/public/view-project-settings.js"></script>
+<script src="/public/view-release.js"></script>
+<script src="/public/view-workers.js"></script>
+</body>
+</html>

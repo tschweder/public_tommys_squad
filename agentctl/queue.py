@@ -1,0 +1,607 @@
+"""agentctl/queue.py — the queue store.
+
+Every function takes the connection first and commits before it returns.
+``claim`` takes the project's claim lock, then chooses and claims the workable
+Task in a single UPDATE under FOR UPDATE SKIP LOCKED, and every later write by
+the claimant is fenced with the claimant name and the claim epoch. The
+builder role owns the guarded transitions; the reaper turns expired
+leases back into work and poison pills into failures.
+
+``claim`` also **pins** the Task's skills.
+The claiming UPDATE resolves each name of the Task's list — or, when it names
+none, every active skill its project and Stage types give it — to the current
+approved version and the sha256 recorded at its approval, and writes
+``[{name, version, sha256}]`` onto ``tasks.skill_pins`` in that same statement:
+a read-then-write claim is forbidden, and a second statement could pin a Task
+the claimant no longer holds. ``parse_skill_pins`` reads the shape the attempt
+and a replay both load from.
+"""
+
+import json
+import re
+from dataclasses import dataclass
+
+from psycopg.types.json import Jsonb
+
+from . import briefing, debuglog
+
+COMPONENT = "queue"
+
+# The per-project claim lock's key prefix. Two claims that run at once
+# each read the limit's count from a snapshot that predates the other's commit,
+# so both pass the guard and the project runs over its limit; ordering one
+# project's claimants through pg_advisory_xact_lock makes the count the truth.
+# Different projects hash to different keys, so they never block each other.
+CLAIM_LOCK_KEY = "tomsquad.claim"
+
+# The builder rows of the lifecycle table, mirrored as the fences
+# transition() writes under. An unlisted target is a programming error.
+BUILDER_TRANSITIONS = {
+    "queued": {"claimed"},
+    "claimed": {"building", "queued", "failed"},
+    "building": {"reviewing", "failed", "queued"},
+    "reviewing": {"done", "cancelled"},
+}
+
+_TRANSITION_TARGETS = set().union(*BUILDER_TRANSITIONS.values())
+
+# ``settle``'s own targets (the reconciler rows): the two states a
+# reviewed pull request can reach, and nothing else.
+REVIEW_TARGETS = {"done", "cancelled"}
+
+_ATTEMPT_FACTS = (
+    "head_sha", "exit_code", "tests_total", "tests_failed", "tests_errors",
+    "tests_skipped", "tokens_in", "tokens_out", "turns", "model_id",
+    "failure_report", "evidence", "skills",
+    # A jsonb column. It is written through ``finish_attempt``'s own
+    # ``model_usage`` argument, which is why it is listed here as a fact the
+    # store owns rather than one a caller may pass as a raw value.
+    "model_usage",
+)
+
+
+# --- the claim's skill pins --------------------------------
+
+#: One pin's keys, in the order the claim writes them: the name, the version it
+#: resolved to at the claim, and the sha256 the approval recorded for that
+#: version. A pin names no Stage type — the version's own skill declares them —
+#: and no scope: a name is the project's own skill when there is one.
+SKILL_PIN_KEYS = ("name", "version", "sha256")
+
+_PIN_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def parse_skill_pins(raw) -> tuple:
+    """The claim's pinned skills as ``(name, version, sha256)`` triples.
+
+    ``raw`` is ``tasks.skill_pins`` as the claim wrote it — the list
+    ``[{name, version, sha256}]``, in name order — or a JSON text of it. A Task
+    with no pin (``[]``, or ``None`` from a row that predates the column) reads
+    as the empty tuple, which loads no skill at all: a pin is the whole set an
+    attempt may carry.
+
+    Anything else is one :class:`ValueError` naming the entry and what is wrong
+    with it. A pin is a record, so an entry the store cannot read is a defect in
+    the record and never something to skip quietly: silently dropping it would
+    run an attempt with instructions the human did not see, which is the failure
+    the pin exists to prevent.
+    """
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raise ValueError(f"skill pins must be a list of pins, got {raw!r}") from None
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(
+            f"skill pins must be a list of {{'name', 'version', 'sha256'}},"
+            f" got {raw!r}")
+
+    pins: list[tuple] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"a skill pin must be {{'name', 'version', 'sha256'}},"
+                f" got {entry!r}")
+        name = entry.get("name")
+        version = entry.get("version")
+        sha256 = entry.get("sha256")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"a skill pin names a non-empty skill, got {entry!r}")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError(
+                f"a skill pin's version is an approved version (1 or more),"
+                f" got {entry!r}")
+        if not isinstance(sha256, str) or not _PIN_SHA256.match(sha256):
+            raise ValueError(
+                f"a skill pin's sha256 is 64 lower-case hex characters,"
+                f" got {entry!r}")
+        pins.append((name, version, sha256))
+    return tuple(pins)
+
+
+def claim_skill_pins(conn, task_id):
+    """The pins the claim recorded on one Task's build state.
+
+    ``tasks.skill_pins`` as the claiming statement wrote it — ``None`` when the
+    queue holds no such Task — for the Scheduler to load the attempt's set from.
+    The *row* is the claim's build state and this is its single reader: an
+    attempt reads the record, never today's library, so what it runs cannot move
+    between the claim and the attempt. Reading it here, rather
+    than trusting the copy the claimant took at the claim, is what lets a record
+    the queue cannot honour — a restored backup, a hand-run psql — be refused by
+    ``carry._load_skills`` instead of silently replaced.
+    """
+    row = conn.execute("SELECT skill_pins FROM tasks WHERE id = %s",
+                       (task_id,)).fetchone()
+    conn.commit()
+    return None if row is None else row[0]
+
+
+@dataclass(frozen=True)
+class Claim:
+    task: dict
+    epoch: int
+
+
+def _rows(cur) -> list[dict]:
+    names = [column.name for column in cur.description]
+    return [dict(zip(names, row)) for row in cur.fetchall()]
+
+
+def _row(cur) -> dict | None:
+    names = [column.name for column in cur.description]
+    row = cur.fetchone()
+    return None if row is None else dict(zip(names, row))
+
+
+def _task_project(conn, task_id):
+    row = conn.execute("SELECT project_id FROM tasks WHERE id = %s", (task_id,)).fetchone()
+    return None if row is None else row[0]
+
+
+def claim(conn, project_id, claimant, lease_seconds, limit):
+    """Claim the next workable Task of the project in one statement.
+
+    The project's claimants are ordered first, by an advisory lock that this
+    function's own commit releases: the claim below is still the one statement
+    that takes the work, and the count it reads is now taken after every
+    claimant before it has committed.
+
+    The workable set is the `workable_tasks` view, but the row is locked through
+    `tasks` itself (`FOR UPDATE OF w`, joined to the view for its predicate):
+    PostgreSQL checks a locking clause against the relation it locks, and the
+    builder role holds SELECT only on that view — the per-service grants —
+    so locking the view is a permission error in the deployed stack, which no
+    owner-connected test can see.
+
+    The same statement pins the Task's skills. ``skill_pins`` is assigned
+    ``tomsquad_pin_task_skills``'s answer over the row being taken — the Task's
+    own names, or its project's and Stage types' set when it names none — so the
+    pin is resolved against the moment the Task was claimed and never by a
+    statement that could run against a Task this claimant no longer holds.
+    The Task's Stage types are read in the same statement, so a pin and
+    the frame that took the Task are one fact.
+    """
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                 (f"{CLAIM_LOCK_KEY}:{project_id}",))
+    cur = conn.execute(
+        """
+        UPDATE tasks t
+        SET state = 'claimed', claimed_by = %s,
+            claim_epoch = t.claim_epoch + 1, claimed_at = now(),
+            lease_expires_at = now() + make_interval(secs => %s),
+            skill_pins = tomsquad_pin_task_skills(
+                t.project_id, t.skills,
+                ARRAY(SELECT s.type FROM task_stages s WHERE s.task_id = t.id))
+        WHERE t.id = (
+            SELECT w.id FROM tasks w
+            JOIN workable_tasks v ON v.id = w.id
+            WHERE w.project_id = %s
+              AND (SELECT count(*) FROM tasks f
+                   WHERE f.project_id = %s AND f.state IN ('claimed', 'building')) < %s
+            ORDER BY w.priority DESC, w.id
+            FOR UPDATE OF w SKIP LOCKED
+            LIMIT 1
+        )
+        RETURNING t.*
+        """,
+        (claimant, lease_seconds, project_id, project_id, limit),
+    )
+    row = _row(cur)
+    conn.commit()
+    if row is None:
+        return None
+    pins = parse_skill_pins(row.get("skill_pins"))
+    debuglog.emit(COMPONENT, "claim.won", project=project_id, task=row["id"],
+                  epoch=row["claim_epoch"], claimant=claimant)
+    # What this execution is pinned to, recorded where a reader looking
+    # for "why did this attempt carry that instruction?" finds it. The sha256
+    # values live on the row; the event names the versions.
+    debuglog.emit(COMPONENT, "claim.skills_pinned", project=project_id,
+                  task=row["id"], epoch=row["claim_epoch"],
+                  skills=[{"skill": name, "version": version}
+                          for name, version, _sha256 in pins])
+    return Claim(task=row, epoch=row["claim_epoch"])
+
+
+def heartbeat(conn, task_id, claimant, epoch, lease_seconds) -> bool:
+    """Extend the lease; a stale claimant or epoch changes nothing."""
+    cur = conn.execute(
+        """
+        UPDATE tasks SET lease_expires_at = now() + make_interval(secs => %s)
+        WHERE id = %s AND claimed_by = %s AND claim_epoch = %s
+          AND state IN ('claimed', 'building')
+        """,
+        (lease_seconds, task_id, claimant, epoch),
+    )
+    changed = cur.rowcount == 1
+    conn.commit()
+    if not changed:
+        debuglog.emit(COMPONENT, "lease.lost", task=task_id, epoch=epoch,
+                      claimant=claimant, op="heartbeat")
+    return changed
+
+
+def transition(conn, task_id, to_state, *, claimant, epoch, reason=None) -> bool:
+    """One fenced builder transition; to 'failed' stores the reason."""
+    if to_state not in _TRANSITION_TARGETS:
+        raise ValueError(f"no builder transition to {to_state!r}")
+    from_states = sorted(
+        from_state for from_state, targets in BUILDER_TRANSITIONS.items()
+        if to_state in targets
+    )
+    failure_reason = reason if to_state == "failed" else None
+    cur = conn.execute(
+        """
+        WITH prev AS (
+            SELECT id, state FROM tasks
+            WHERE id = %s AND claimed_by = %s AND claim_epoch = %s
+              AND state = ANY(%s)
+        )
+        UPDATE tasks t SET state = %s, failure_reason = %s
+        FROM prev
+        WHERE t.id = prev.id
+        RETURNING prev.state AS from_state, t.id, t.project_id, t.claim_epoch
+        """,
+        (task_id, claimant, epoch, from_states, to_state, failure_reason),
+    )
+    row = _row(cur)
+    conn.commit()
+    if row is None:
+        debuglog.emit(COMPONENT, "lease.lost", task=task_id, epoch=epoch,
+                      claimant=claimant, op="transition", attempted_to=to_state)
+        return False
+    debuglog.emit(COMPONENT, "task.transition", project=row["project_id"],
+                  task=row["id"], epoch=row["claim_epoch"],
+                  **{"from": row["from_state"], "to": to_state, "reason": reason})
+    return True
+
+
+def settle(conn, task_id, to_state, *, reason=None) -> bool:
+    """End a Task whose pull request has been decided.
+
+    The reconciler's write: ``reviewing`` → ``done`` or ``cancelled`` only. It
+    is **not fenced** — the claim is over once a pull request is open, so there
+    is no claimant and no epoch to compare against — and the Task's state is the
+    fence instead: the statement matches only a Task in ``reviewing``, so any
+    other state is refused without a write. ``reason`` is stored as
+    ``failure_reason`` for ``cancelled``, and ignored for ``done``.
+    """
+    if to_state not in REVIEW_TARGETS:
+        raise ValueError(f"no settle transition to {to_state!r}")
+    failure_reason = reason if to_state == "cancelled" else None
+    cur = conn.execute(
+        """
+        WITH prev AS (
+            SELECT id, state FROM tasks WHERE id = %s AND state = 'reviewing'
+        )
+        UPDATE tasks t SET state = %s, failure_reason = %s
+        FROM prev
+        WHERE t.id = prev.id
+        RETURNING prev.state AS from_state, t.id, t.project_id, t.claim_epoch
+        """,
+        (task_id, to_state, failure_reason),
+    )
+    row = _row(cur)
+    conn.commit()
+    if row is None:
+        debuglog.emit(COMPONENT, "task.settle_missed", task=task_id,
+                      attempted_to=to_state)
+        return False
+    debuglog.emit(COMPONENT, "task.transition", project=row["project_id"],
+                  task=row["id"], epoch=row["claim_epoch"],
+                  **{"from": row["from_state"], "to": to_state, "reason": reason})
+    return True
+
+
+def reap_expired(conn, max_reclaims) -> list[tuple[int, str]]:
+    """Requeue expired leases; fail the Tasks that outlive max_reclaims."""
+    cur = conn.execute(
+        """
+        WITH victims AS (
+            SELECT id, reclaims FROM tasks
+            WHERE state IN ('claimed', 'building')
+              AND lease_expires_at IS NOT NULL AND lease_expires_at < now()
+            ORDER BY id
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE tasks t
+        SET reclaims = v.reclaims + 1,
+            state = CASE WHEN v.reclaims + 1 > %s THEN 'failed' ELSE 'queued' END,
+            failure_reason = CASE WHEN v.reclaims + 1 > %s
+                             THEN 'reclaimed ' || (v.reclaims + 1) || ' times: lease expired'
+                             ELSE NULL END,
+            claimed_by = NULL,
+            lease_expires_at = NULL
+        FROM victims v
+        WHERE t.id = v.id
+        RETURNING t.id, t.state, t.reclaims, t.project_id, t.claim_epoch
+        """,
+        (max_reclaims, max_reclaims),
+    )
+    reaped = _rows(cur)
+    conn.commit()
+    for row in reaped:
+        debuglog.emit(COMPONENT, "task.reaped", project=row["project_id"],
+                      task=row["id"], epoch=row["claim_epoch"],
+                      state=row["state"], reclaims=row["reclaims"])
+    return [(row["id"], row["state"]) for row in reaped]
+
+
+def task(conn, task_id) -> dict | None:
+    cur = conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,))
+    row = _row(cur)
+    conn.commit()
+    return row
+
+
+def plan(conn, task_id) -> dict:
+    acceptance = conn.execute(
+        "SELECT acceptance FROM tasks WHERE id = %s", (task_id,)
+    ).fetchone()
+    if acceptance is None:
+        raise ValueError(f"task {task_id} does not exist")
+    stages = _rows(conn.execute(
+        "SELECT id, ordinal, type FROM task_stages WHERE task_id = %s ORDER BY ordinal",
+        (task_id,),
+    ))
+    plan_stages = []
+    for stage in stages:
+        workers = _rows(conn.execute(
+            "SELECT id, ordinal, profile, paths FROM task_workers"
+            " WHERE stage_id = %s ORDER BY ordinal",
+            (stage["id"],),
+        ))
+        plan_stages.append({
+            "id": stage["id"], "ordinal": stage["ordinal"],
+            "type": stage["type"], "workers": workers,
+        })
+    conn.commit()
+    return {"acceptance": acceptance[0], "stages": plan_stages}
+
+
+def set_branch(conn, task_id, claimant, epoch, branch, base_sha) -> bool:
+    cur = conn.execute(
+        "UPDATE tasks SET branch = %s, base_sha = %s"
+        " WHERE id = %s AND claimed_by = %s AND claim_epoch = %s",
+        (branch, base_sha, task_id, claimant, epoch),
+    )
+    changed = cur.rowcount == 1
+    conn.commit()
+    if not changed:
+        debuglog.emit(COMPONENT, "lease.lost", task=task_id, epoch=epoch,
+                      claimant=claimant, op="set_branch")
+    return changed
+
+
+def set_pr(conn, task_id, claimant, epoch, pr_number, pr_url, head_sha) -> bool:
+    cur = conn.execute(
+        "UPDATE tasks SET pr_number = %s, pr_url = %s, head_sha = %s"
+        " WHERE id = %s AND claimed_by = %s AND claim_epoch = %s",
+        (pr_number, pr_url, head_sha, task_id, claimant, epoch),
+    )
+    changed = cur.rowcount == 1
+    conn.commit()
+    if not changed:
+        debuglog.emit(COMPONENT, "lease.lost", task=task_id, epoch=epoch,
+                      claimant=claimant, op="set_pr")
+    return changed
+
+
+def start_attempt(conn, *, task_id, epoch, stage_id, worker_id, attempt_no,
+                  base_sha, model_id, profile=None) -> int:
+    """Record a new attempt; ``profile`` pins the instructions it runs under.
+
+    Given the Agent Profile this attempt runs with, its row also carries
+    the sha256 of the prompt's bytes, of the profile's canonical fields and of
+    the tool definitions the loop offers. They are resolved here
+    by the one function that defines them (``briefing.instructions``), so the
+    row and the briefing name the same values. The approved skills are not
+    pinned here — ``finish_attempt`` records them on ``skills``.
+    The hashes are data: they change no verdict, no claim and no retry.
+    """
+    project_id = _task_project(conn, task_id)
+    pins = briefing.instructions(profile) if profile else {}
+    cur = conn.execute(
+        "INSERT INTO attempts (task_id, epoch, stage_id, worker_id, attempt_no,"
+        " base_sha, model_id, prompt_sha256, profile_sha256, tool_contract_sha256)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (task_id, epoch, stage_id, worker_id, attempt_no, base_sha, model_id,
+         pins.get("prompt_sha256"), pins.get("profile_sha256"),
+         pins.get("tool_contract_sha256")),
+    )
+    attempt_id = cur.fetchone()[0]
+    conn.commit()
+    debuglog.emit(COMPONENT, "attempt.started", project=project_id, task=task_id,
+                  epoch=epoch, attempt=attempt_id, stage_id=stage_id,
+                  worker_id=worker_id, attempt_no=attempt_no,
+                  instructions=bool(pins), **pins)
+    return attempt_id
+
+
+def finish_attempt(conn, attempt_id, *, outcome, reason=None, model_usage=None,
+                   **facts) -> bool:
+    if outcome not in ("pass", "fail", "infra_error"):
+        raise ValueError(f"outcome must be pass, fail or infra_error, not {outcome!r}")
+    unknown = set(facts) - set(_ATTEMPT_FACTS)
+    if unknown:
+        raise ValueError(f"unknown attempt facts: {', '.join(sorted(unknown))}")
+    if "evidence" in facts:
+        # `evidence` is a jsonb column: the store owns that, so its callers pass
+        # a plain dict and never the driver's adapter.
+        facts["evidence"] = Jsonb(facts["evidence"])
+    if "skills" in facts:
+        # `skills` is the attempts table's other jsonb column: the same
+        # rule, on the same grounds — a list of {"skill", "version"}.
+        facts["skills"] = Jsonb(facts["skills"])
+    if model_usage is not None:
+        # The tokens each model spent on this attempt, ``{model id:
+        # [tokens_in, tokens_out]}``. Given, it is written; not given, the
+        # column keeps the empty object the migration's default supplies, which
+        # is what every row written without it carries.
+        facts["model_usage"] = Jsonb(model_usage)
+    assignments = ", ".join(f"{name} = %s" for name in facts)
+    values = list(facts.values())
+    # The statement's placeholders are outcome, reason, each fact, then the id —
+    # so the id goes last, after the fact values.
+    cur = conn.execute(
+        "UPDATE attempts SET outcome = %s, reason = %s, finished_at = now(),"
+        " duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int"
+        + (f", {assignments}" if facts else "")
+        + " WHERE id = %s RETURNING task_id, epoch",
+        (outcome, reason, *values, attempt_id),
+    )
+    row = _row(cur)
+    conn.commit()
+    if row is None:
+        return False
+    project_id = _task_project(conn, row["task_id"])
+    debuglog.emit(COMPONENT, "attempt.finished", project=project_id, task=row["task_id"],
+                  epoch=row["epoch"], attempt=attempt_id, outcome=outcome, reason=reason)
+    return True
+
+
+def attempts_for(conn, task_id, epoch, worker_id) -> list[dict]:
+    cur = conn.execute(
+        "SELECT * FROM attempts WHERE task_id = %s AND epoch = %s AND worker_id = %s"
+        " ORDER BY attempt_no",
+        (task_id, epoch, worker_id),
+    )
+    rows = _rows(cur)
+    conn.commit()
+    return rows
+
+
+def freeze(conn, task_id, epoch, attempt_id, files) -> None:
+    """Record the test files' hashes for one execution."""
+    # executemany on a cursor: psycopg3's execute() takes one parameter set for
+    # the statement's placeholders, so a list of rows needs executemany.
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO frozen_files (task_id, epoch, path, sha256, attempt_id)"
+            " VALUES (%s, %s, %s, %s, %s)",
+            [(task_id, epoch, path, sha256, attempt_id)
+             for path, sha256 in sorted(files.items())],
+        )
+    conn.commit()
+    debuglog.emit(COMPONENT, "frozen.recorded", task=task_id, epoch=epoch,
+                  attempt=attempt_id, paths=sorted(files))
+
+
+def frozen(conn, task_id, epoch) -> dict[str, str]:
+    cur = conn.execute(
+        "SELECT path, sha256 FROM frozen_files WHERE task_id = %s AND epoch = %s",
+        (task_id, epoch),
+    )
+    files = dict(cur.fetchall())
+    conn.commit()
+    return files
+
+
+def red_tests(conn, task_id, epoch) -> int:
+    cur = conn.execute(
+        "SELECT a.tests_total FROM attempts a JOIN task_stages s ON s.id = a.stage_id"
+        " WHERE a.task_id = %s AND a.epoch = %s AND s.type = 'test'"
+        " AND a.outcome = 'pass' AND a.tests_total IS NOT NULL"
+        " ORDER BY a.id DESC LIMIT 1",
+        (task_id, epoch),
+    )
+    row = cur.fetchone()
+    conn.commit()
+    return 0 if row is None else row[0]
+
+
+def red_skipped(conn, task_id, epoch) -> int:
+    """How many tests the red run skipped — the baseline green's skip bound reads."""
+    cur = conn.execute(
+        "SELECT a.tests_skipped FROM attempts a JOIN task_stages s ON s.id = a.stage_id"
+        " WHERE a.task_id = %s AND a.epoch = %s AND s.type = 'test'"
+        " AND a.outcome = 'pass' AND a.tests_total IS NOT NULL"
+        " ORDER BY a.id DESC LIMIT 1",
+        (task_id, epoch),
+    )
+    row = cur.fetchone()
+    conn.commit()
+    return 0 if row is None or row[0] is None else row[0]
+
+
+def in_flight(conn, project_id) -> int:
+    cur = conn.execute(
+        "SELECT count(*) FROM tasks WHERE project_id = %s AND state IN ('claimed', 'building')",
+        (project_id,),
+    )
+    count = cur.fetchone()[0]
+    conn.commit()
+    return count
+
+
+def workable(conn, project_id) -> list[dict]:
+    cur = conn.execute(
+        "SELECT * FROM workable_tasks WHERE project_id = %s ORDER BY priority DESC, id",
+        (project_id,),
+    )
+    rows = _rows(cur)
+    conn.commit()
+    return rows
+
+
+def _human(conn, task_id, actor, function: str, kind: str, read_back=None) -> bool:
+    project_id = _task_project(conn, task_id)
+    result = conn.execute(f"SELECT tomsquad_{function}(%s, %s)", (task_id, actor)).fetchone()[0]
+    conn.commit()
+    # A granted release names the basis row it just caused. The read is
+    # not a write — `tomsquad_release` stays the only writer — and a refused
+    # release carries neither field, because it caused no row.
+    fields = read_back(conn, task_id) if (result and read_back is not None) else {}
+    debuglog.emit(COMPONENT, kind, project=project_id, task=task_id,
+                  actor=actor, result=result, **fields)
+    return result
+
+
+def _release_basis(conn, task_id) -> dict:
+    """The basis row the release function wrote, for the `human.release` event.
+
+    A read of the row the function's own statement inserted:
+    the surface, time and plan were recorded by the function, not here.
+    """
+    row = conn.execute(
+        "SELECT task_id, plan_sha256 FROM task_releases WHERE task_id = %s",
+        (task_id,),
+    ).fetchone()
+    conn.commit()
+    return {"release_id": row[0], "plan_sha256": row[1]} if row else {}
+
+
+def release(conn, task_id, actor) -> bool:
+    return _human(conn, task_id, actor, "release", "human.release",
+                  read_back=_release_basis)
+
+
+def requeue(conn, task_id, actor) -> bool:
+    return _human(conn, task_id, actor, "requeue", "human.requeue")
+
+
+def cancel(conn, task_id, actor) -> bool:
+    return _human(conn, task_id, actor, "cancel", "human.cancel")

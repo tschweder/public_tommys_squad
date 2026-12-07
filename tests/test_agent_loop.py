@@ -1,0 +1,913 @@
+"""tests/test_agent_loop.py — the agent loop in the builder.
+
+The loop runs in the builder: it calls the model endpoint with
+the builder's own credential and puts every tool call in the Sandbox. The
+endpoint, the key and the transcript never reach the Sandbox. A scripted
+FakeModel serves OpenAI-compatible replies; a fake Sandbox records every
+exec; the Docker test proves the same Worker against a real Sandbox.
+
+The loop bounds what it keeps: a tool result is capped and old
+tool results are aged into one-line stubs, a repeated call or a repeated `run`
+failure ends the attempt as `stalled`, and the builder's watchdog destroys an
+attempt's Sandbox past its deadline and on lease loss.
+"""
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agentctl import builder, config, debuglog, sandbox  # noqa: E402
+from agentctl.agent import model as model_mod  # noqa: E402
+from agentctl.agent.model import InfraError, ModelError, ModelClient  # noqa: E402
+from agentctl.agent.tools import execute  # noqa: E402
+from agentctl.carry import Deps  # noqa: E402
+from agentctl.testing.fake_model import FakeModel  # noqa: E402
+from agentctl.sandbox import ExecResult  # noqa: E402
+from _support import requires_docker  # noqa: E402,F401
+
+REPO = Path(__file__).resolve().parent.parent
+ALL_TOOLS = ["read_file", "write_file", "list_dir", "run"]
+BRIEFING = "Fix the bug in src/x.py"
+
+# What the run tool puts in front of every command, so a Worker can run the
+# Acceptance Command exactly as its briefing shows it.
+TOMSQUAD_PREFIX = ("mkdir -p /tmp/tomsquad"
+                   " && export TOMSQUAD_JUNIT=/tmp/tomsquad/junit.xml && ")
+
+# The guarded write_file command: the same `cat >` as before, behind a
+# shell test for the path's existence. The path is quoted twice by the tool.
+GUARDED_WRITE = re.compile(r"if \[ -e (\S+) \]; then echo \S+; exit \d+; else cat > \1; fi")
+
+
+class FakeSandbox:
+    """Records every exec call and emulates the tools' commands in memory."""
+
+    def __init__(self):
+        self.calls = []  # (command, timeout, stdin)
+        self.files = {}
+
+    def exec(self, command, *, timeout, stdin=None):
+        self.calls.append((command, timeout, stdin))
+        if command.startswith(TOMSQUAD_PREFIX):  # the run tool's prefix
+            command = command[len(TOMSQUAD_PREFIX):]
+        guarded = GUARDED_WRITE.search(command)
+        if guarded is not None:  # A blind overwrite writes nothing
+            path = guarded.group(1)
+            if path in self.files:
+                return ExecResult(3, "tomsquad:refused", False, False)
+            self.files[path] = stdin or b""
+            return ExecResult(0, "ok", False, False)
+        if "&& cat > " in command and command.startswith("mkdir -p "):
+            path = command.split("&& cat > ", 1)[1].strip()
+            self.files[path] = stdin or b""
+            return ExecResult(0, "ok", False, False)
+        if command.startswith("cat > "):
+            path = command[len("cat > "):].strip()
+            self.files[path] = stdin or b""
+            return ExecResult(0, "ok", False, False)
+        if command.startswith("boom"):  # the same failure, whatever the command
+            return ExecResult(2, "the same failure", False, False)
+        if command.startswith("cat "):
+            path = command[len("cat "):].strip()
+            data = self.files.get(path)
+            if data is None:
+                return ExecResult(1, f"cat: {path}: No such file", False, False)
+            return ExecResult(0, data.decode("utf-8", "replace"), False, False)
+        if command.startswith("mkdir -p "):
+            return ExecResult(0, "", False, False)
+        if command.startswith("ls"):
+            return ExecResult(0, "src", False, False)
+        return ExecResult(0, command, False, False)
+
+    def copy_out(self, dest, **kwargs):
+        dest = Path(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+        for path, data in self.files.items():
+            target = dest / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+
+
+def _reply(content="", tool_calls=None, usage=None):
+    """A responder body in FakeModel's simplified shape."""
+    return {
+        "content": content,
+        "tool_calls": tool_calls or [],
+        "usage": usage or {"prompt_tokens": 10, "completion_tokens": 5},
+    }
+
+
+def _profile(tmp_path, *, max_turns=4, allowed_tools=None):
+    prompt = tmp_path / "sys.md"
+    prompt.write_text("YOU ARE A WORKER", encoding="utf-8")
+    return {
+        "name": "test-profile",
+        "stage": "test",
+        "system_prompt": str(prompt),
+        "allowed_tools": allowed_tools if allowed_tools is not None else ALL_TOOLS,
+        "max_turns": max_turns,
+        "timeout": 60,
+    }
+
+
+def _settings(base_url, api_key=None):
+    from agentctl.config import ModelSettings
+
+    return ModelSettings(base_url=base_url, model_id="fake-model", api_key=api_key)
+
+
+def _run(tmp_path, responder, *, deadline_s=30, sandbox=None, api_key=None,
+         profile=None):
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        from agentctl.agent.loop import run_worker
+
+        return run_worker(
+            sandbox=sandbox or FakeSandbox(),
+            briefing=BRIEFING,
+            profile=profile or _profile(tmp_path),
+            client=ModelClient(_settings(base_url, api_key=None if api_key is None
+                                         else "sk-supersecret-key"), timeout=10),
+            correlation={"project": 1, "task": 7, "epoch": 2},
+            deadline_s=deadline_s,
+        ), base_url
+    finally:
+        fake.stop()
+
+
+def _wait_until(predicate, timeout=5.0, step=0.01):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return False
+
+
+# --- the loop against the scripted model --------------------------------------
+
+
+def test_write_then_done(tmp_path):
+    state = {"n": 0}
+
+    def responder(request):
+        state["n"] = state.get("n", 0) + 1
+        if state["n"] == 1:
+            return _reply(tool_calls=[{"name": "write_file",
+                                       "arguments": {"path": "src/x.py",
+                                                     "content": "print(1)\n"}}])
+        return _reply(content="wrote the file")
+
+    box = FakeSandbox()
+    result, _ = _run(tmp_path, responder, sandbox=box)
+    assert result.stop_reason == "done" and result.finished is True
+    assert result.turns == 2
+    assert box.files.get("src/x.py") == b"print(1)\n"
+    assert any("src/x.py" in command for command, _t, _s in box.calls)
+    assert state["n"] == 2  # one tool round, then the final answer
+
+
+def test_absolute_and_dotdot_paths_are_refused(tmp_path):
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[
+                {"name": "read_file", "arguments": {"path": "/etc/passwd"}},
+                {"name": "read_file", "arguments": {"path": "../x.py"}},
+            ])
+        return _reply(content="done trying")
+
+    box = FakeSandbox()
+    result, _ = _run(tmp_path, responder, sandbox=box)
+    assert result.stop_reason == "done"
+    assert box.calls == []  # the Sandbox was never touched
+
+
+def test_unknown_tool_is_an_error_string(tmp_path):
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "deploy", "arguments": {}}])
+        return _reply(content="ok")
+
+    box = FakeSandbox()
+    result, _ = _run(tmp_path, responder, sandbox=box)
+    assert result.stop_reason == "done"
+    assert box.calls == []
+
+
+# --- the profile's tools are a capability, not an advertisement -------
+
+# The one-line refusal an unoffered call gets, whatever the name: a known tool
+# outside the profile's list is refused exactly like a name no tool answers to.
+FORBIDDEN_RUN = "refused: tool 'run' was not offered by this profile"
+
+
+def test_a_forbidden_run_is_refused_without_touching_the_sandbox(tmp_path,
+                                                                monkeypatch):
+    """The profile offers only read_file; a returned `run` never executes."""
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((component, kind, fields)))
+    seen = []
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _reply(tool_calls=[{"name": "run",
+                                       "arguments": {"command": "rm -rf /"}}])
+        return _reply(content="understood")
+
+    box = FakeSandbox()
+    result, _ = _run(tmp_path, responder, sandbox=box,
+                     profile=_profile(tmp_path, allowed_tools=["read_file"]))
+    assert result.stop_reason == "done"          # the attempt proceeds
+    assert box.calls == []                       # no Sandbox method ran
+    tool_message = seen[1]["messages"][-1]
+    assert tool_message["role"] == "tool"
+    assert tool_message["content"] == FORBIDDEN_RUN
+    assert ("agent", "tool.refused", {"turn": 1, "tool": "run",
+                                      "project": 1, "task": 7, "epoch": 2}) \
+        in emitted
+
+
+@pytest.mark.parametrize("name,arguments", [
+    ("write_file", {"path": "src/x.py", "content": "x"}),
+    ("list_dir", {"path": "."}),
+])
+def test_forbidden_write_file_and_list_dir_are_refused(tmp_path, name, arguments):
+    seen = []
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _reply(tool_calls=[{"name": name, "arguments": arguments}])
+        return _reply(content="fine")
+
+    box = FakeSandbox()
+    result, _ = _run(tmp_path, responder, sandbox=box,
+                     profile=_profile(tmp_path, allowed_tools=["read_file"]))
+    assert result.stop_reason == "done"
+    assert box.calls == []
+    assert seen[1]["messages"][-1]["content"] == \
+        f"refused: tool {name!r} was not offered by this profile"
+
+
+def test_an_allowed_call_still_executes_exactly_once(tmp_path):
+    seen = []
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _reply(tool_calls=[{"name": "read_file",
+                                       "arguments": {"path": "small.txt"}}])
+        return _reply(content="read it")
+
+    box = FakeSandbox()
+    box.files["small.txt"] = b"hello"
+    result, _ = _run(tmp_path, responder, sandbox=box,
+                     profile=_profile(tmp_path, allowed_tools=["read_file"]))
+    assert result.stop_reason == "done"
+    assert len(box.calls) == 1                   # executed once, not twice
+    assert seen[1]["messages"][-1]["content"] == "hello"
+
+
+def test_an_unknown_tool_is_refused_the_same_way(tmp_path, monkeypatch):
+    """A name no tool answers to is the same refusal, never a KeyError."""
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((component, kind, fields)))
+    seen = []
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _reply(tool_calls=[{"name": "deploy", "arguments": {}}])
+        return _reply(content="ok")
+
+    box = FakeSandbox()
+    result, _ = _run(tmp_path, responder, sandbox=box,
+                     profile=_profile(tmp_path, allowed_tools=ALL_TOOLS))
+    assert result.stop_reason == "done"
+    assert box.calls == []
+    assert seen[1]["messages"][-1]["content"] == \
+        "refused: tool 'deploy' was not offered by this profile"
+    assert any(kind == "tool.refused" for _c, kind, _f in emitted)
+
+
+def test_the_refusal_goes_through_the_same_tool_result_cap(tmp_path, monkeypatch):
+    """The profile gate adds no second policy: the refusal is appended like any result."""
+    from agentctl.agent import loop as loop_mod
+
+    capped = []
+    original = loop_mod._cap_result
+    monkeypatch.setattr(loop_mod, "_cap_result",
+                        lambda result: capped.append(result) or original(result))
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "run",
+                                       "arguments": {"command": "rm -rf /"}}])
+        return _reply(content="ok")
+
+    _run(tmp_path, responder, sandbox=FakeSandbox(),
+         profile=_profile(tmp_path, allowed_tools=["read_file"]))
+    assert FORBIDDEN_RUN in capped
+
+
+def test_max_turns_stops(tmp_path):
+    """The turn limit is reached by calls that do not repeat — a Worker
+    that makes the same call three times is stopped as stalled instead."""
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        return _reply(tool_calls=[{"name": "run",
+                                   "arguments": {"command": f"echo {responder.n}"}}])
+
+    result, _ = _run(tmp_path, responder)
+    assert result.stop_reason == "max_turns" and result.finished is False
+    assert result.turns == 4  # the profile's max_turns
+
+
+def test_deadline_stops(tmp_path):
+    def responder(request):
+        return _reply(tool_calls=[{"name": "run",
+                                   "arguments": {"command": "echo hi"}}])
+
+    result, _ = _run(tmp_path, responder, deadline_s=0)
+    assert result.stop_reason == "deadline" and result.finished is False
+    assert result.turns == 0
+
+
+def test_tokens_are_summed(tmp_path):
+    def responder(request):
+        state = responder.n = getattr(responder, "n", 0) + 1
+        if state == 1:
+            return _reply(tool_calls=[{"name": "run",
+                                       "arguments": {"command": "echo hi"}}],
+                          usage={"prompt_tokens": 7, "completion_tokens": 3})
+        return _reply(content="final",
+                      usage={"prompt_tokens": 7, "completion_tokens": 3})
+
+    result, _ = _run(tmp_path, responder)
+    assert result.tokens_in == 14 and result.tokens_out == 6
+
+
+# --- the model client ----------------------------------------------------------
+
+
+def test_5xx_three_times_raises_infra_error(monkeypatch):
+    monkeypatch.setattr(model_mod.time, "sleep", lambda _s: None)
+    fake = FakeModel(lambda request: 500)
+    base_url = fake.start()
+    try:
+        client = ModelClient(_settings(base_url), timeout=5)
+        with pytest.raises(InfraError):
+            client.chat([{"role": "user", "content": "hi"}], tools=[])
+        assert fake.requests == 4  # the first attempt plus three retries
+    finally:
+        fake.stop()
+
+
+def test_4xx_raises_model_error():
+    fake = FakeModel(lambda request: 400)
+    base_url = fake.start()
+    try:
+        with pytest.raises(ModelError):
+            ModelClient(_settings(base_url)).chat(
+                [{"role": "user", "content": "hi"}], tools=[])
+    finally:
+        fake.stop()
+
+
+def test_reply_is_parsed_from_the_openai_shape():
+    seen = {}
+
+    def responder(request):
+        seen.update(request)
+        return _reply(content="hello", tool_calls=[
+            {"name": "run", "arguments": {"command": "echo hi"}},
+        ], usage={"prompt_tokens": 3, "completion_tokens": 4})
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        reply = ModelClient(_settings(base_url)).chat(
+            [{"role": "user", "content": "hi"}],
+            [{"type": "function", "function": {"name": "run"}}],
+        )
+    finally:
+        fake.stop()
+    assert reply.content == "hello"
+    assert reply.tool_calls[0]["name"] == "run"
+    assert reply.tool_calls[0]["arguments"] == {"command": "echo hi"}
+    assert reply.tokens_in == 3 and reply.tokens_out == 4
+    assert reply.finish_reason == "tool_calls"
+    assert seen["tools"] and seen["tool_choice"] == "auto"
+    assert seen["model"] == "fake-model"
+
+
+def test_models_endpoint_serves():
+    fake = FakeModel(lambda request: _reply())
+    base_url = fake.start()
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(f"{base_url}/models", timeout=5) as response:
+            body = json.load(response)
+        assert body["object"] == "list"
+    finally:
+        fake.stop()
+
+
+# --- instrumentation -------------------------------------------------------------
+
+
+def test_events_are_emitted(tmp_path, monkeypatch):
+    emitted, blobs = [], []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((component, kind, fields)))
+    monkeypatch.setattr(
+        debuglog, "emit_blob",
+        lambda component, kind, name, content, **fields: blobs.append((component, kind, name)))
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "write_file",
+                                       "arguments": {"path": "src/x.py",
+                                                     "content": "x"}}])
+        return _reply(content="done")
+
+    _run(tmp_path, responder)
+    kinds = [kind for _c, kind, _f in emitted]
+    for kind in ("model.request", "model.response", "tool.call", "tool.result"):
+        assert kind in kinds
+    for _c, _kind, fields in emitted:
+        assert fields.get("task") == 7 and fields.get("epoch") == 2
+    blob_kinds = [kind for _c, kind, _n in blobs]
+    for kind in ("model.request", "model.response", "tool.call", "tool.result"):
+        assert kind in blob_kinds
+
+
+# --- the seal ----------------------------------------------------------------------
+
+
+def test_endpoint_key_and_transcript_never_reach_the_sandbox(tmp_path):
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "run",
+                                       "arguments": {"command": "echo hi"}}])
+        return _reply(content="done")
+
+    box = FakeSandbox()
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        from agentctl.agent.loop import run_worker
+
+        run_worker(sandbox=box,
+                   briefing="SECRET-BRIEFING-CONTENT",
+                   profile=_profile(tmp_path),
+                   client=ModelClient(_settings(base_url, api_key="sk-supersecret-key"),
+                                      timeout=30),
+                   correlation={"project": 1, "task": 7, "epoch": 2},
+                   deadline_s=30)
+    finally:
+        fake.stop()
+    for command, _timeout, stdin in box.calls:
+        assert "sk-supersecret-key" not in command
+        assert base_url not in command
+        assert "YOU ARE A WORKER" not in command  # the system prompt
+        assert "SECRET-BRIEFING" not in command
+        if stdin:
+            assert "sk-supersecret-key" not in stdin
+            assert base_url not in stdin
+            assert "YOU ARE A WORKER" not in stdin
+            assert "SECRET-BRIEFING" not in stdin
+
+
+# --- the tools ---------------------------------------------------------------------
+
+
+def test_run_returns_exit_and_tail():
+    out = execute(FakeSandbox(), "run", {"command": "echo hello"})
+    assert out.startswith("exit 0")
+    assert "hello" in out
+
+
+def test_run_exports_the_junit_path_the_scheduler_uses():
+    """The Worker's run writes its report where the gate reads it."""
+    box = FakeSandbox()
+    execute(box, "run", {"command": "python3 -m pytest"})
+    command = box.calls[0][0]
+    assert command.startswith(TOMSQUAD_PREFIX)
+    assert "TOMSQUAD_JUNIT=/tmp/tomsquad/junit.xml" in command
+
+
+def test_execute_returns_error_strings_never_raises():
+    box = FakeSandbox()
+    assert execute(box, "nope", {}).startswith("error")
+    assert execute(box, "read_file", {}).startswith("error")
+    assert execute(box, "read_file", {"path": "/abs"}).startswith("error")
+    assert execute(box, "read_file", {"path": "a/../b"}).startswith("error")
+    assert execute(box, "write_file", {"path": "x"}).startswith("error")
+
+
+def test_read_and_write_file_roundtrip():
+    box = FakeSandbox()
+    assert execute(box, "write_file",
+                   {"path": "src/deep/x.txt", "content": "data"}) == "ok"
+    assert execute(box, "read_file", {"path": "src/deep/x.txt"}) == "data"
+
+
+# --- the cap ----------------------------------------------------
+
+
+def test_a_long_tool_result_keeps_its_head_and_its_tail(tmp_path, monkeypatch):
+    """Over 12,000 characters: the first 8,000, the last 2,000, and the count."""
+    blobs = []
+    monkeypatch.setattr(
+        debuglog, "emit_blob",
+        lambda component, kind, name, content, **fields: blobs.append(
+            (component, kind, name, content)))
+
+    seen = []
+    big = "x" * 20_000
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _reply(tool_calls=[{"name": "read_file",
+                                       "arguments": {"path": "big.txt"}}])
+        return _reply(content="read it")
+
+    box = FakeSandbox()
+    box.files["big.txt"] = big.encode()
+    result, _ = _run(tmp_path, responder, sandbox=box)
+    assert result.stop_reason == "done"
+
+    tool_message = seen[1]["messages"][3]
+    assert tool_message["role"] == "tool"
+    marker = "[... 10000 chars elided; full text in the debug sink ...]"
+    assert tool_message["content"] == big[:8000] + "\n" + marker + "\n" + big[-2000:]
+    # the untruncated result still reaches the debug sink as a blob
+    assert any(kind == "tool.result" and content == big
+               for _component, kind, _name, content in blobs)
+
+
+def test_a_short_tool_result_is_kept_whole(tmp_path):
+    seen = []
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _reply(tool_calls=[{"name": "read_file",
+                                       "arguments": {"path": "small.txt"}}])
+        return _reply(content="read it")
+
+    box = FakeSandbox()
+    box.files["small.txt"] = b"hello"
+    _run(tmp_path, responder, sandbox=box)
+    assert seen[1]["messages"][3]["content"] == "hello"
+
+
+# --- the ageing -------------------------------------------------
+
+
+def _ageing_run(tmp_path, turns=8, max_turns=12):
+    """Drive `turns` distinct tool calls and return every request the model saw."""
+    seen = []
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) <= turns:
+            return _reply(tool_calls=[{"name": "run",
+                                       "arguments": {"command": f"echo {len(seen)}"}}])
+        return _reply(content="done")
+
+    result, _ = _run(tmp_path, responder,
+                     profile=_profile(tmp_path, max_turns=max_turns))
+    return result, seen
+
+
+def test_old_tool_results_are_stubbed_from_the_ninth_turn(tmp_path):
+    result, seen = _ageing_run(tmp_path)
+    assert result.stop_reason == "done"
+
+    # the eighth turn's request is before the ageing starts: nothing is stubbed
+    before = seen[7]["messages"]
+    assert before[3]["content"] == "exit 0\necho 1"
+
+    # the ninth turn's request keeps the last six turns and stubs the rest
+    messages = seen[8]["messages"]
+    assert messages[3]["content"] == '[tool run {"command":"echo 1"}: 13 bytes, elided]'
+    assert messages[5]["content"] == '[tool run {"command":"echo 2"}: 13 bytes, elided]'
+    for turn in range(3, 9):
+        assert messages[2 * turn + 1]["content"] == f"exit 0\necho {turn}"
+
+
+def test_the_ageing_never_touches_the_system_message_the_briefing_or_the_model(
+        tmp_path):
+    _result, seen = _ageing_run(tmp_path)
+    messages = seen[8]["messages"]
+
+    assert messages[0] == {"role": "system", "content": "YOU ARE A WORKER"}
+    assert messages[1] == {"role": "user", "content": BRIEFING}
+    # the ageing ran — the first turn's result is a stub — and it wrote only
+    # the tool messages: the system message, the briefing and every assistant
+    # message above are byte for byte what the loop sent.
+    assert messages[3]["content"].endswith("bytes, elided]")
+    for turn in range(1, 9):
+        assistant = messages[2 * turn]
+        assert assistant["role"] == "assistant"
+        assert assistant["tool_calls"][0]["function"]["name"] == "run"
+        assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == \
+            {"command": f"echo {turn}"}
+
+
+# --- the stall --------------------------------------------------
+
+
+def test_three_identical_tool_calls_stop_as_stalled(tmp_path, monkeypatch):
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((component, kind, fields)))
+
+    def responder(request):
+        return _reply(tool_calls=[{"name": "read_file",
+                                   "arguments": {"path": "a.txt"}}])
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
+    assert result.stop_reason == "stalled" and result.finished is False
+    assert result.turns == 3
+
+    stalled = [fields for _c, kind, fields in emitted if kind == "agent.stalled"]
+    assert stalled and "read_file" in stalled[0]["signature"]
+
+
+def test_three_identical_run_failures_stop_as_stalled(tmp_path):
+    """Different commands, the same exit code and the same last 500 characters."""
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        return _reply(tool_calls=[{"name": "run",
+                                   "arguments": {"command": f"boom {responder.n}"}}])
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
+    assert result.stop_reason == "stalled" and result.finished is False
+    assert result.turns == 3
+
+
+def test_two_identical_calls_are_not_a_stall(tmp_path):
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n <= 2:
+            return _reply(tool_calls=[{"name": "read_file",
+                                       "arguments": {"path": "a.txt"}}])
+        return _reply(content="gave up")
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
+    assert result.stop_reason == "done" and result.turns == 3
+
+
+# --- the stall is narrowed to an unchanged workspace ---
+
+
+def test_a_worker_iterating_write_then_run_is_never_stalled(tmp_path):
+    """The review's own sequence.
+
+    write, run, write, run, write, run is a Worker working: every run follows a
+    write that changed the workspace. Counting the runs over the whole attempt
+    stopped this on the third run and ended the Task in a draft pull request.
+    """
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        step = responder.n
+        if step == 7:
+            return _reply(content="the suite passes")
+        if step % 2 == 1:
+            return _reply(tool_calls=[{"name": "write_file",
+                                       "arguments": {"path": f"src/x{step}.py",
+                                                     "content": f"# edit {step}\n"}}])
+        return _reply(tool_calls=[{"name": "run",
+                                   "arguments": {"command": "pytest -q"}}])
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
+    assert result.stop_reason == "done"
+    assert result.turns == 7
+
+
+def test_a_repeated_run_result_with_a_write_between_is_not_stalled(tmp_path):
+    """A write clears the run signature too, because the next run may differ.
+
+    Three different commands whose exit code and tail repeat — the case the run
+    counter exists for — with a write between each pair. The writes are what make
+    the repetition harmless, and counting it regardless stalled a Worker that was
+    fixing the failure it kept seeing.
+    """
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        step = responder.n
+        if step == 6:
+            return _reply(content="fixed")
+        if step % 2 == 0:
+            return _reply(tool_calls=[{"name": "write_file",
+                                       "arguments": {"path": f"src/fix{step}.py",
+                                                     "content": f"# try {step}\n"}}])
+        return _reply(tool_calls=[{"name": "run",
+                                   "arguments": {"command": f"boom {step}"}}])
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
+    assert result.stop_reason == "done" and result.turns == 6
+
+
+def test_three_consecutive_identical_writes_still_stall(tmp_path):
+    """The rule is narrowed, not deleted.
+
+    A write is what clears every count, and a write that changes nothing is still
+    a stall: the guarded write refuses the second and the third identical call, so
+    the workspace never changes and three identical consecutive calls end the
+    attempt. Without this, "reset on a write" would be a way to loop forever.
+    """
+    def responder(request):
+        return _reply(tool_calls=[{"name": "write_file",
+                                   "arguments": {"path": "src/x.py",
+                                                 "content": "# the same\n"}}])
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
+    assert result.stop_reason == "stalled" and result.finished is False
+    assert result.turns == 3
+
+
+def test_the_models_own_words_never_stall_the_loop(tmp_path):
+    """The decision uses the calls the loop executed, not the text."""
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        return _reply(content="I am stuck and I cannot continue.",
+                      tool_calls=[{"name": "run",
+                                   "arguments": {"command": f"echo {responder.n}"}}])
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=5))
+    assert result.stop_reason == "max_turns"
+
+
+# --- the watchdog -----------------------------------------------
+
+
+def _sweeps(monkeypatch):
+    """Record every label filter `sandbox.sweep` is called with."""
+    swept = []
+    monkeypatch.setattr(
+        sandbox, "sweep",
+        lambda labels, keep=frozenset(): swept.append(labels) or 1)
+    return swept
+
+
+def test_the_watchdog_destroys_an_attempt_past_its_deadline(monkeypatch):
+    swept = _sweeps(monkeypatch)
+    now = [0.0]
+    watchdog = builder.SandboxWatchdog(clock=lambda: now[0], database="testdb")
+    watchdog.arm(task=7, epoch=2, timeout=30)
+
+    now[0] = 89.0                                   # 30 + 60 has not passed
+    assert watchdog.run_once() == 0 and swept == []
+    now[0] = 90.0
+    assert watchdog.run_once() == 1
+    assert swept == [{"tomsquad.role": "worker", "tomsquad.task": "7",
+                      "tomsquad.epoch": "2", "tomsquad.db": "testdb"}]
+    # the Sandbox is destroyed once, never twice
+    assert watchdog.run_once() == 0 and len(swept) == 1
+
+
+def test_the_watchdog_thread_destroys_it_while_the_loop_waits(monkeypatch):
+    swept = _sweeps(monkeypatch)
+    watchdog = builder.SandboxWatchdog(interval=0.01, margin=0.0)
+    watchdog.arm(task=7, epoch=2, timeout=0)
+    stop = threading.Event()
+    thread = threading.Thread(target=watchdog.run, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        assert _wait_until(lambda: bool(swept))
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_a_disarmed_attempt_is_never_destroyed(monkeypatch):
+    swept = _sweeps(monkeypatch)
+    now = [0.0]
+    watchdog = builder.SandboxWatchdog(clock=lambda: now[0])
+    watchdog.arm(task=7, epoch=2, timeout=30)
+    watchdog.disarm(task=7, epoch=2)
+    now[0] = 10_000.0
+    assert watchdog.run_once() == 0 and swept == []
+
+
+def test_a_project_loop_that_lost_the_lease_destroys_the_execution(tmp_path,
+                                                                   monkeypatch):
+    swept = _sweeps(monkeypatch)
+    monkeypatch.setattr(builder, "carry",
+                        lambda conn, claim, project, deps: "abandoned")
+    loop = builder.ProjectLoop(_project(), _deps(tmp_path),
+                               connect=lambda: _FakeConnection())
+    loop._run_carry(_claim())
+    assert swept == [{"tomsquad.task": "7", "tomsquad.epoch": "2",
+                      "tomsquad.db": "testdb"}]
+
+
+def test_a_carried_task_destroys_nothing(tmp_path, monkeypatch):
+    swept = _sweeps(monkeypatch)
+    monkeypatch.setattr(builder, "carry",
+                        lambda conn, claim, project, deps: "reviewing")
+    loop = builder.ProjectLoop(_project(), _deps(tmp_path),
+                               connect=lambda: _FakeConnection())
+    loop._run_carry(_claim())
+    assert swept == []
+
+
+class _FakeConnection:
+    """The one thing the destruction needs from a connection: its database."""
+
+    class info:
+        dbname = "testdb"
+
+    def close(self):
+        pass
+
+
+class _Claim:
+    task = {"id": 7, "claimed_by": "test-builder"}
+    epoch = 2
+
+
+def _claim():
+    return _Claim()
+
+
+def _project():
+    return builder.Project(id=1, slug="demo", owner="tommy", repo="demo-repo",
+                           default_branch="main", concurrency_limit=1,
+                           worker_image=None, protected_paths=())
+
+
+def _deps(tmp_path):
+    return Deps(engine=config.EngineSettings(), forge=None, model=None,
+                model_id="fake-model", git_user="tomsquad-bot",
+                git_token="not-a-real-token", forge_url="http://forgejo:3000",
+                root=tmp_path, paused=lambda project_id: False,
+                clock=time.monotonic)
+
+
+# --- against a real Sandbox ----------------------------------------------------------
+
+
+@requires_docker
+def test_docker_worker_leaves_src_x_py(tmp_path):
+    from agentctl.sandbox import Sandbox, ensure_base_image, BASE_IMAGE
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "write_file",
+                                       "arguments": {"path": "src/x.py",
+                                                     "content": "print(41)\n"}}])
+        return _reply(content="wrote it")
+
+    ensure_base_image()
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    box = Sandbox.create(BASE_IMAGE, name=f"sbx-agent-{uuid.uuid4().hex[:10]}",
+                         labels={"tomsquad.role": "worker"})
+    try:
+        from agentctl.agent.loop import run_worker
+
+        result = run_worker(sandbox=box,
+                            briefing="write src/x.py",
+                            profile=_profile(tmp_path),
+                            client=ModelClient(_settings(base_url), timeout=30),
+                            correlation={"project": 1, "task": 7, "epoch": 2},
+                            deadline_s=120)
+        assert result.stop_reason == "done"
+        dest = tmp_path / "out"
+        box.copy_out(dest)
+        assert (dest / "src" / "x.py").read_text() == "print(41)\n"
+    finally:
+        box.destroy()
+        fake.stop()

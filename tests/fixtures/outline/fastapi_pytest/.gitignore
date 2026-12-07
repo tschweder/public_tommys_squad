@@ -1,0 +1,6 @@
+# the fastapi fixture's own ignore file: cache, build output and scratch
+__pycache__/
+*.pyc
+build/
+*.tmp
+!keep.tmp

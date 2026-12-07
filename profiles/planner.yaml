@@ -1,0 +1,17 @@
+# audience: runtime Planner profile — data TPH's loop reads; not instructions to TPH or a human.
+# The Planner's own profile: TPH is not a Worker
+# position and runs no Stage, so this names none of a Worker's six fields
+# (profiles/testwriter.yaml and its siblings) — no `stage`, no
+# `system_prompt`, no `allowed_tools`, no `model`, no `harness`.
+# `tools` names the groups agentctl/tph/tools.py turns into one schema list:
+# the whole board, the sealed Structurizr service's own tools, the two research
+# tools that reach the sealed `research` reader and nothing else,
+# and the one question tool TPH answers itself.
+# The `planner` group is the whole board, so it is what carries `code_graph`:
+# the read-only tool over a project's latest
+# Code-Graph Snapshot. `tools` holds groups, never single tools, so the tool is
+# named here and reaches TPH through its group.
+role: planner
+tools: [planner, structurizr, research, ask_user_question]
+max_steps: 40
+deadline_s: 600

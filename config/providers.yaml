@@ -1,0 +1,160 @@
+# The provider catalog: the predefined model services an
+# Agent Profile's Endpoint Settings may name. It is committed and read-only, it
+# names no model id, and each base_url is that provider's *public* address —
+# never a deployment's own. The human adds custom providers of the
+# same shape from the panel; those are written to
+# profiles/endpoints/providers.yaml, which is never committed.
+#
+# The keys, exactly:
+#   api              the wire protocol — always "openai-chat", because the
+#                    builder speaks OpenAI Chat Completions only
+#   base_url         the public https address, or null for a self-hosted server
+#                    whose address a profile's Endpoint Settings must give
+#   api_key_env      the variable in providers.env that holds the key: a name
+#                    ending in _API_KEY, never a key
+#   thinking_format  how a reasoning level is spelled on the wire
+#   levels           which levels this provider accepts, and each one's wire
+#                    value; a level mapped to null — or absent — is one this
+#                    provider does not accept, and null means it accepts none.
+#                    The level "off" is quoted below: bare, YAML reads it as a
+#                    boolean.
+#   temperature      "always", "never", or "when_reasoning_off"
+#   tool_choice      whether the provider honours tool_choice
+#   passback         what a tool loop must send back from an earlier turn
+#
+# Where a value is unverified, the entry takes the value that sends less — no level, or no
+# passback — and says so beside it.
+
+openai:
+  api: openai-chat
+  base_url: https://api.openai.com/v1
+  api_key_env: OPENAI_API_KEY
+  thinking_format: openai
+  # The SDK's reasoning_effort has no "off" value, so "off" is mapped to null
+  # and refused. Per-model support is UNVERIFIED, so this is the provider's own
+  # accepted set and nothing narrower.
+  levels:
+    "off": null
+    minimal: minimal
+    low: low
+    medium: medium
+    high: high
+    xhigh: xhigh
+    max: max
+  # A non-1 temperature on a reasoning model is a likely 400 (UNVERIFIED from a
+  # first-party source), so the temperature is sent only with reasoning off.
+  temperature: when_reasoning_off
+  tool_choice: true
+  # UNVERIFIED: nothing in the note says OpenAI Chat Completions needs an
+  # earlier turn's reasoning back, so nothing is sent back.
+  passback: none
+
+deepseek:
+  api: openai-chat
+  base_url: https://api.deepseek.com
+  api_key_env: DEEPSEEK_API_KEY
+  thinking_format: deepseek
+  # Verified mapping: minimal and low -> low; medium, high and xhigh -> high;
+  # max -> max. Thinking is on by default and "off" is realised as
+  # thinking.type "disabled", which the deepseek thinking format writes, so the
+  # reasoning_effort is never sent for it — "none" is the spelling this catalog
+  # records for that case.
+  levels:
+    "off": none
+    minimal: low
+    low: low
+    medium: high
+    high: high
+    xhigh: high
+    max: max
+  # Verified: thinking mode accepts a temperature and ignores it without
+  # erroring, so it is sent only with reasoning off.
+  temperature: when_reasoning_off
+  tool_choice: true
+  # Verified and required: with the tools parameter, reasoning_content must be
+  # passed back in every later request or the API answers 400.
+  passback: reasoning_content
+
+openrouter:
+  api: openai-chat
+  base_url: https://openrouter.ai/api/v1
+  api_key_env: OPENROUTER_API_KEY
+  thinking_format: openrouter
+  # Verified: reasoning.effort takes max, xhigh, high, medium, low, minimal and
+  # none; "off" is spelled "none".
+  levels:
+    "off": none
+    minimal: minimal
+    low: low
+    medium: medium
+    high: high
+    xhigh: xhigh
+    max: max
+  # Whether the provider behind a route refuses a temperature while reasoning
+  # is UNVERIFIED, so the temperature is sent only with reasoning off.
+  temperature: when_reasoning_off
+  tool_choice: true
+  # Verified: the response carries message.reasoning, and a tool loop must send
+  # the consecutive reasoning blocks back unchanged.
+  passback: reasoning
+
+vllm:
+  api: openai-chat
+  # Self-hosted: each profile's Endpoint Settings give the address.
+  base_url: null
+  # A keyless local server still needs a non-empty placeholder variable;
+  # the value is the deployment's, in providers.env.
+  api_key_env: VLLM_API_KEY
+  # Verified: reasoning_effort is a real field, and setting it also drives
+  # enable_thinking.
+  thinking_format: openai
+  # Verified: reasoning_effort takes none..max, and "none" disables thinking.
+  levels:
+    "off": none
+    minimal: minimal
+    low: low
+    medium: medium
+    high: high
+    xhigh: xhigh
+    max: max
+  temperature: always
+  tool_choice: true
+  # UNVERIFIED: whether a tool loop must send an earlier turn's reasoning back,
+  # so nothing is sent back.
+  passback: none
+
+llama-cpp:
+  api: openai-chat
+  base_url: null
+  api_key_env: LLAMA_CPP_API_KEY
+  # The server does take reasoning_effort, but which strings a given chat
+  # template accepts is UNVERIFIED, so this entry offers no level at all and a
+  # profile sends no reasoning field.
+  thinking_format: openai
+  levels: null
+  temperature: always
+  # UNVERIFIED: whether the server honours tool_choice, so it is not sent.
+  tool_choice: false
+  passback: none
+
+ollama:
+  api: openai-chat
+  base_url: null
+  api_key_env: OLLAMA_API_KEY
+  # Verified: the OpenAI-compatible endpoint takes reasoning_effort.
+  thinking_format: openai
+  # Verified: an unrecognised effort errors, and the accepted set is minimal,
+  # low, medium, high, xhigh, ultra, max and none — so "off" is spelled "none".
+  # "ultra" is not one of our levels and is not offered.
+  levels:
+    "off": none
+    minimal: minimal
+    low: low
+    medium: medium
+    high: high
+    xhigh: xhigh
+    max: max
+  temperature: always
+  # Verified: Ollama's OpenAI-compatible API does not support tool_choice.
+  tool_choice: false
+  passback: none

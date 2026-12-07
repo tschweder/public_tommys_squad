@@ -1,0 +1,194 @@
+"""agentctl/outline_refresh.py — the builder keeps the outline current.
+
+An outline is only useful if it describes the default branch **as it is**, and
+the Planner holds no repository. The builder already keeps the
+checkouts and the bot's Git identity, so it is the builder that notices a new
+default-branch head and renders one Project Outline
+(:mod:`agentctl.outline`) into ``project_outlines`` for it — from its own clean
+export of that commit, never from a Task's checkout, never with a Task's epoch,
+and never on a path that delays a claim.
+
+Three steps, and only the first one runs on every pass:
+
+1. **Is there a new head?** :func:`head_of` reads the default branch's head from
+   Forgejo — one cheap API call — and the loop compares it with the latest
+   stored outline's commit. A head already recorded renders nothing, and neither
+   does a head already attempted and refused: **one attempt per head per
+   process**, never a clone per pass. The bound is not cosmetic — the export
+   clones the whole repository before it can refuse anything, so a repository it
+   always refuses would otherwise be cloned again on every pass of a loop that
+   runs for as long as the builder does.
+2. **A clean export.** :func:`export` clones the default branch into a temporary
+   directory of its own under the builder's checkout root and exports the
+   recorded commit's blobs, so the outline is rendered from the repository
+   itself. The clone refuses a symlink or a submodule, exactly as every other
+   export does (:class:`agentctl.workspace.Checkout`).
+3. **One insert-only row.** The rendered JSON and the text form's own size go
+   into ``project_outlines`` as the builder's own insert (migration
+   ``0024_project_outlines.sql``). Nothing is ever updated: a row belongs to the
+   commit it was taken from. The temporary tree is removed whatever happens.
+
+The Planner reads that row through ``project_outline`` in
+:mod:`agentctl.planner_tools`; it reads rows only and gains no repository and no
+Forgejo token. The refresh touches no Task, no branch
+and no pull request, and a render that fails is one ``outline.failed`` event
+carrying the error and nothing else.
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import urllib.parse
+from pathlib import Path
+
+from psycopg.types.json import Jsonb
+
+from . import config, debuglog, outline, workspace
+from .forgejo import ForgejoClient
+
+COMPONENT = "outline"
+
+#: The default-branch head each project last had an outline attempted for, by
+#: project id. A head is attempted **once per process**, and the reason is what
+#: an attempt costs: :func:`export` clones the whole repository before it can
+#: refuse anything, and the check that normally avoids that clone compares
+#: against a *stored* row — which a render that failed never writes. Unbounded,
+#: a repository whose export is always refused (a symlink or a submodule, which
+#: every export refuses) is cloned again on every pass of the builder's loop for
+#: as long as the process lives. Measured on the live deployment, that was about
+#: 1 GB a minute for one project, and it filled the host's disk. A restart
+#: forgets this, which is what keeps a transient forge failure recoverable; it
+#: is deliberately not a database row, because a row would make a permanent
+#: refusal permanent across restarts and no record asks for one.
+_attempted: dict[int, str] = {}
+
+
+def _settings() -> config.ForgejoSettings:
+    """The bot's own forge settings, resolved the way the builder's are.
+
+    ``FORGEJO_BOT_USER`` and the bot token file, exactly as
+    ``builder._build_deps`` reads them: the builder never holds the
+    admin's account, and the token is read once from the secrets volume and
+    reaches a command only as an environment entry.
+    """
+    return config.ForgejoSettings(
+        bot_user=config.optional("FORGEJO_BOT_USER", "tomsquad-bot"))
+
+
+def _bot_token(settings: config.ForgejoSettings) -> str:
+    return Path(settings.bot_token_path).read_text(encoding="utf-8").strip()
+
+
+def head_of(project) -> str | None:
+    """The default branch's head sha, read from the forge.
+
+    One API read, so the loop can tell whether a new head needs a render without
+    cloning the repository every pass. ``None`` when the forge names no commit
+    for the branch — the caller records that as a failed refresh rather than
+    guessing at a head.
+    """
+    client = ForgejoClient(_settings().internal_url, _bot_token(_settings()))
+    branch = urllib.parse.quote(str(project.default_branch), safe="")
+    answer = client.get(
+        f"/repos/{project.owner}/{project.repo}/branches/{branch}")
+    if not isinstance(answer, dict):
+        return None
+    commit = answer.get("commit")
+    sha = commit.get("id") if isinstance(commit, dict) else None
+    return str(sha) if sha else None
+
+
+def export(project, commit, work) -> Path:
+    """A clean export of ``commit`` under ``work``; returns the tree's path.
+
+    The checkout is the Scheduler's own (``workspace.Checkout``): it clones the
+    default branch with the bot's credential passed per command and exports the
+    commit's blobs. ``work`` is the refresh's own temporary directory — never a
+    Task's checkout — and the caller removes it once the outline is rendered.
+    """
+    settings = _settings()
+    clone_url = (f"{settings.internal_url.rstrip('/')}"
+                 f"/{project.owner}/{project.repo}.git")
+    checkout = workspace.Checkout.create(
+        Path(work) / "repo", clone_url=clone_url, username=settings.bot_user,
+        token=_bot_token(settings), default_branch=project.default_branch,
+        branch=f"outline/{str(commit)[:12]}",
+        correlation={"project": project.id})
+    return checkout.export_tree(Path(work) / "tree", ref=str(commit))
+
+
+def _stored_commit(conn, project_id: int) -> str | None:
+    """The commit of a project's latest stored outline, or ``None``."""
+    row = conn.execute(
+        "SELECT commit_sha FROM project_outlines WHERE project_id = %s"
+        " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+    conn.commit()
+    return row[0] if row else None
+
+
+def _failed(project, commit, error) -> None:
+    """One ``outline.failed`` and no row: the loop carries on to the next pass."""
+    debuglog.emit(COMPONENT, "outline.failed", project=project.id,
+                  slug=project.slug, commit=commit,
+                  error=f"{type(error).__name__}: {error}")
+
+
+def refresh(conn, project, checkout_root) -> int | None:
+    """Render and store the outline for a new default-branch head.
+
+    Returns the id of the row it inserted, or ``None`` when the head is already
+    recorded, the forge names none, the head was already attempted and refused,
+    or this render failed. The comparison against the latest stored commit is
+    what makes it at most one row per head, and the remembered attempt is what
+    makes it at most one **export** per head — so a pass that finds nothing new
+    clones nothing, whether the last attempt succeeded or failed.
+    """
+    try:
+        head = head_of(project)
+    except Exception as error:
+        _failed(project, None, error)
+        return None
+
+    if head is None:
+        _failed(project, None,
+                ValueError("the forge names no commit for the default branch"))
+        return None
+    if head == _stored_commit(conn, project.id):
+        return None
+
+    # Checked after the stored-row test, so a head that did succeed is still
+    # reported as already recorded rather than as already attempted. A head
+    # that failed is remembered here and not exported again until it moves.
+    if _attempted.get(project.id) == head:
+        return None
+    _attempted[project.id] = head
+
+    root = Path(checkout_root)
+    root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f"outline-{project.id}-", dir=str(root)))
+    try:
+        tree = export(project, head, work)
+        rendered = outline.render(tree, commit=head)
+        text = outline.text(rendered)
+        row = conn.execute(
+            "INSERT INTO project_outlines (project_id, commit_sha, body, bytes)"
+            " VALUES (%s, %s, %s, %s) RETURNING id",
+            (project.id, head, Jsonb(rendered),
+             len(text.encode("utf-8")))).fetchone()
+        conn.commit()
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:  # a broken connection is not a second failure to raise
+            pass
+        _failed(project, head, error)
+        return None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    debuglog.emit(COMPONENT, "outline.rendered", project=project.id,
+                  slug=project.slug, commit=head, row=row[0],
+                  files=len(rendered.get("files") or ()),
+                  bytes=len(text.encode("utf-8")))
+    return row[0]

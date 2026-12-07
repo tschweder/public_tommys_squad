@@ -1,0 +1,4 @@
+# the express fixture's own ignore file: dependencies, build output and coverage
+node_modules/
+dist/
+coverage/

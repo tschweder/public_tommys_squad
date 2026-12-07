@@ -1,0 +1,8 @@
+psycopg[binary]>=3.2,<3.3
+pyyaml>=6,<7
+# The research reader's two dependencies: trafilatura
+# extracts a page's text and httpx is the one HTTP client every request of the
+# one egress goes through. Pinned exactly, measured with
+# `pip download --no-deps` in this image, never a range.
+trafilatura==2.3.1
+httpx==0.28.1

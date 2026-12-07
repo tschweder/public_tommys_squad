@@ -1,0 +1,13 @@
+[project]
+name = "health-api"
+version = "0.1.0"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+]
+
+[project.scripts]
+serve = "app.main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,26 @@
+-- 0030_planner_metrics_read.sql — the panel reads the Planner's
+-- reads and probes.
+--
+-- The Metrics tab answers what the Workers did from the queue's own columns,
+-- and the Planner gets the same treatment: how often it reads, how often
+-- it probes, how often a tool refuses it, what it files and what that costs in
+-- tokens. The read and probe counts are rows the Planner already writes — one
+-- ``planner_reads`` row per read (0025) and one ``acceptance_probes`` row per
+-- probe (0027) — so the panel counts what is there rather than a second copy of
+-- it, and no event is emitted for either.
+--
+-- The two tables were written for a different reader: the Planner asks and the
+-- builder answers, and 0025 and 0027 granted them SELECT and INSERT (the
+-- Planner) and SELECT and a column-restricted UPDATE (the builder) and neither
+-- to the panel. The panel shows the counts, so it reads both — and it reads
+-- only: it never asks for a read, never runs a probe, never edits a request and
+-- never removes one.
+--
+-- **The grant is the lock, and it is a read.** 0002 gave the panel's role SELECT
+-- on the queue it displays; this file adds the two tables of that same class,
+-- with the same single privilege and nothing else — no INSERT, no UPDATE, no
+-- DELETE, no sequence and no default privileges, matching 0025's, 0027's and
+-- 0021's one-line grants to this role. A capability that does not exist cannot
+-- be flipped.
+
+GRANT SELECT ON planner_reads, acceptance_probes TO tomsquad_panel;

@@ -1,0 +1,9 @@
+# Optional per-model prices: the keys are the model ids a
+# deployment prices, because a price must name its model. A model nobody
+# serves changes nothing.
+models: {}
+# models:
+#   some-provider/some-model:
+#     input_per_million: 0.20
+#     output_per_million: 0.60
+#     currency: USD

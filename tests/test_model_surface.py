@@ -1,0 +1,195 @@
+"""The model-facing surface is one tested contract.
+
+Fast tier. Four things are asserted here, and each would fail on a tree that
+let the surface drift:
+
+  - the registry is complete: every role's files exist, and there is no
+    unknown token on today's tree — that case is green today and is the
+    baseline the other three are measured against;
+  - a deliberately broken token is caught, with the file, the line and the
+    name;
+  - a surface over its ceiling fails, and a surface grown past its recorded
+    size fails without that size being raised deliberately (a Worker's
+    recorded size is its prompt plus the template it is rendered into);
+  - every role that receives model text is in the ``SURFACES`` table.
+"""
+
+# debug: exempt — a pure test module
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import check_model_surface as surface  # noqa: E402
+from agentctl import planner_tools  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# The registry is complete
+
+def test_every_role_in_the_table_names_an_existing_file():
+    for role, entry in surface.SURFACES.items():
+        for rel in entry["files"]:
+            assert (ROOT / rel).is_file(), f"{role}: {rel} does not exist"
+        if entry["template"]:
+            assert (ROOT / entry["template"]).is_file(), (
+                f"{role}: {entry['template']} does not exist")
+
+
+def test_every_worker_stage_has_a_prompt_in_the_table():
+    """Each Stage type the profiles carry has a prompt the table names."""
+    import yaml
+
+    covered = {rel for entry in surface.SURFACES.values()
+               for rel in entry["files"]}
+    for path in sorted((ROOT / "profiles").glob("*.yaml")):
+        profile = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if "prompt" in profile:
+            assert profile["prompt"] in covered, (
+                f"{path.name} names the prompt {profile['prompt']}, which the"
+                f" SURFACES table does not")
+
+
+def test_today_tree_has_no_unknown_token():
+    """The registry-completeness case: every token resolves and every surface
+    sits inside its ceiling and its recorded size, right now, with no filter."""
+    found = surface.problems(ROOT)
+    assert not found, "\n".join(found)
+
+
+def test_worker_tools_and_board_tools_both_resolve():
+    assert surface.resolve_tool_name("read_file")
+    assert surface.resolve_tool_name("create_task")
+    assert not surface.resolve_tool_name("definitely_not_a_tool")
+
+
+# ---------------------------------------------------------------------------
+# A deliberately broken token is caught
+
+def test_a_broken_tool_token_is_caught_with_file_line_and_name():
+    text = "line one\nUse `read_file` then `write_fiel` to finish.\n"
+    found = surface.surface_problems(text, "prompts/broken.md")
+    assert any("prompts/broken.md:2" in p and "'write_fiel'" in p
+               for p in found), found
+    assert not any("'read_file'" in p for p in found), found
+
+
+def test_a_broken_env_name_is_caught():
+    found = surface.env_problems(
+        "t.md", "writes to $NOT_A_REAL_VARIABLE\n", frozenset({"TOMSQUAD_JUNIT"}))
+    assert found and "NOT_A_REAL_VARIABLE" in found[0], found
+
+
+def test_a_broken_resource_path_is_caught():
+    found = surface.resource_problems(
+        "t.md", "see `.tomsquad/retired.md`\n", frozenset({".tomsquad/note.md"}))
+    assert found and ".tomsquad/retired.md" in found[0], found
+
+
+def test_a_broken_enum_value_is_caught():
+    found = surface.enum_problems(
+        "t.md", "the state is one of `archived`.\n",
+        frozenset({"parked", "queued"}), frozenset({"read_file"}))
+    assert found and "'archived'" in found[0], found
+
+
+# ---------------------------------------------------------------------------
+# Over budget is caught
+
+TINY = {
+    "worker": {"files": ("p.md",), "template": None,
+               "ceiling": 100, "recorded": 80},
+    "planner": {"files": ("q.md",), "template": None,
+                "ceiling": 200, "recorded": 200},
+}
+
+
+def test_a_surface_over_its_ceiling_is_caught():
+    found = surface.check_surface({"worker": 101, "planner": 200}, TINY)
+    assert found and "exceeds the ceiling 100" in found[0], found
+
+
+def test_a_surface_under_its_ceiling_and_recorded_size_is_clean():
+    assert surface.check_surface({"worker": 80, "planner": 150}, TINY) == []
+
+
+def test_the_ratchet_catches_growth_past_the_recorded_size():
+    found = surface.check_surface({"worker": 90, "planner": 200}, TINY)
+    assert found and "recorded size 80" in found[0], found
+
+
+def test_a_recorded_size_above_its_own_ceiling_is_a_problem():
+    table = {"worker": {"files": ("p.md",), "template": None,
+                        "ceiling": 100, "recorded": 150}}
+    found = surface.check_surface({"worker": 100}, table)
+    assert found and "its own ceiling" in found[0], found
+
+
+def test_shrinking_a_prompt_never_moves_a_ceiling():
+    """A smaller surface lowers the recorded size; the ceiling is a number, never
+    something the checker measures."""
+    ceiling = surface.SURFACES["implementer"]["ceiling"]
+    one = {"implementer": surface.SURFACES["implementer"]}
+    entry = one["implementer"]
+    assert surface.check_surface(
+        {"implementer": entry["recorded"] - 100}, one) == []
+    assert surface.SURFACES["implementer"]["ceiling"] == ceiling
+
+
+# ---------------------------------------------------------------------------
+# Every measured surface sits inside its ceiling
+
+def test_each_ceiling_is_its_recorded_size_plus_the_headroom():
+    """A Worker's recorded size is its prompt + template today; its ceiling is
+    the arithmetic of the day it was recorded — prompt + template + headroom —
+    so the two differ by the headroom less any growth since."""
+    for role, entry in surface.SURFACES.items():
+        headroom = entry["ceiling"] - entry["recorded"]
+        assert 0 < headroom <= surface.HEADROOM, (role, headroom)
+
+
+def test_every_measured_surface_is_inside_its_ceiling():
+    sizes = surface.measured_sizes(ROOT)
+    found = [p for p in surface.check_surface(sizes)
+             if "grew past" not in p]
+    assert not found, "\n".join(found)
+
+
+# ---------------------------------------------------------------------------
+# The board tools are model-facing text too
+#
+# Each prompt surface is measured. The tool definitions a model reads are
+# the other half of that surface (`agentctl/planner_tools.py`):
+# `create_task`'s worked example is rendered from the
+# registry's own records, and `board_status`'s description says what its
+# provenance fields mean. The budget has the shape every surface has —
+# a measured size and a ceiling of that size plus `HEADROOM` — recorded here
+# and checked with
+# the checker's own `check_surface` so the two budgets mean one thing.
+
+#: ``planner_tools.definitions()``'s answer in bytes, as measured. Each
+#: increase was raised deliberately, which is what the ratchet asks for.
+#: Growth past it fails until this number is raised the same way.
+BOARD_TOOLS_RECORDED = 36591
+
+BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
+               "recorded": BOARD_TOOLS_RECORDED}
+
+
+def board_tools_size() -> int:
+    """The bytes of the tool definitions a model is served."""
+    return len(json.dumps(planner_tools.definitions(),
+                          sort_keys=True).encode("utf-8"))
+
+
+def test_the_board_tools_stay_inside_their_recorded_budget():
+    """The board tools ratchet like every other model-facing surface."""
+    found = surface.check_surface({"planner.tools": board_tools_size()},
+                                  {"planner.tools": BOARD_TOOLS})
+    assert not found, "\n".join(found)

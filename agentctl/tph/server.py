@@ -1,0 +1,700 @@
+"""agentctl/tph/server.py — the `tph` service's own HTTP surface.
+
+TPH runs as its own sealed Compose service: the application
+image, its own command (``python3 -m agentctl.tph``), the Planner's database
+role, no published port, no Docker socket, a read-only root, ``prompts/`` and
+``profiles/`` read-only, on the ``tomsquad`` network and the ``tomsquad-arch``
+network the Structurizr service is on. It has **no login of
+its own**: every route but ``GET /health`` requires
+``X-TPH-Token`` — one shared value, ``config.tph_panel_token()`` — compared
+without an early exit and never read from a query string; the panel's reverse
+proxy is the only caller, and it adds the header only once the browser's own
+panel session already passed (``planner_panel/proxy.py``).
+
+**The routes:**
+
+- ``GET  /health``                                — no token, ``{"ok": true}``
+- ``GET  /sessions``                               — every session, newest first
+- ``POST /sessions``             ``{project, title}`` — ``{"id": "<uuid>"}``
+- ``GET  /sessions/<id>/events?after=<seq>``        — ``{"events": [...]}``
+- ``GET  /sessions/<id>/stream``                    — server-sent events, live
+- ``POST /sessions/<id>/messages`` ``{content}``    — starts a turn, returns at once
+- ``POST /sessions/<id>/answers``  ``{id, content}`` — resumes a turn that asked
+- ``POST /sessions/<id>/archive``                   — ``{"id", "archived_at"}``
+
+A message or an answer appends its own event (``agentctl/tph/sessions.py``)
+and then runs one ``agentctl.tph.loop.run_turn`` in a
+worker thread, so the HTTP request returns **at once** and the session's own
+events are what a caller — the stream, or a poll of ``/events`` — reads next.
+Exactly one turn may run per session at a time: a second message or answer
+while one is already running is refused ``409`` before anything is appended,
+because ``run_turn`` is the only writer of a session's events while it runs
+and two at once would interleave them.
+
+The stream is read by **polling** ``agentctl.tph.sessions.events`` — there is
+no ``LISTEN``/``NOTIFY`` trigger, so there is no second channel to wait
+on — at :data:`STREAM_POLL_S`, checked against the raw
+socket each pass so a client that went away is noticed in about one poll
+interval rather than only on the next write (:func:`_peer_gone`); a safety
+ceiling, :data:`STREAM_MAX_S`, ends a stream nobody closed.
+
+Every connection the Planner's turn needs — its own session row, the model
+endpoint, the board and Structurizr tools — is opened fresh per call through
+:func:`build`'s own parameters, each of which also doubles as the seam a test
+replaces: ``conn_factory`` (a throwaway database under the Planner's own
+role), ``client``/``endpoint_for`` (a :class:`FakeModel
+<agentctl.testing.fake_model.FakeModel>`), ``profile`` (a short budget) and
+``prompt_path`` (a fixture prompt) — so nothing here is reachable only through
+a real deployment.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import select
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .. import config, db, debuglog, health, profiles
+from ..agent.model import ModelClient
+from ..endpoints import Resolver
+from . import loop as tph_loop
+from . import prompt as tph_prompt
+from . import sessions
+from . import tools as tph_tools
+
+COMPONENT = "tph.server"
+
+#: Bound inside its own container: a container's loopback is unreachable from
+#: another container, and TPH publishes no port at all, so the
+#: only thing that ever reaches this address is the panel, over the
+#: `tomsquad` network. `config.tph_url()`'s own default names this same port.
+BIND = "0.0.0.0"
+PORT = 8092
+
+#: Every body here is a short JSON document — a message, an answer, a new
+#: session's project and title — so a body past this is not a large request,
+#: it is a request framing may refuse from its `Content-Length` alone
+#: (the panel's and the board server's own ceiling).
+MAX_BODY_BYTES = 1024 * 1024
+BODY_READ_TIMEOUT = 10.0
+
+#: A pasted message longer than this is not kept in the conversation. It
+#: is stored as one ``attachment`` event and the message the model sees becomes a
+#: one-line reference the Planner reads back with ``read_attachment(id,
+#: offset)`` (``agentctl/tph/tools.py``), so a long issue or log does not crowd
+#: every later request.
+PASTE_LIMIT = 8_000
+
+#: The one request header the credential arrives in, and the
+#: deployment value `config.tph_panel_token()` reads it from.
+TOKEN_HEADER = "X-TPH-Token"
+TOKEN_ENV = "TPH_PANEL_TOKEN"
+
+#: Where the Planner's own profile, Endpoint Settings and prompt live inside
+#: this image — the repository root, the same root `agentctl/builder.py` and the
+#: panel resolve `profiles/endpoints` under, and the Compose service's read-only
+#: mounts for `prompts/` and `profiles/` (test_compose_shape.py).
+#: The endpoint root must be the repository root, not the `profiles/` mount:
+#: `endpoints._endpoints_dir` appends `profiles/endpoints` itself.
+REPO_ROOT = profiles.REPO_ROOT
+CATALOG_PATH = REPO_ROOT / "config" / "providers.yaml"
+PROMPT_PATH = "/srv/prompts/planner.md"
+
+#: The stream's own poll interval and its safety ceiling — a ``GET .../stream``
+#: never blocks on a second channel (there is no ``LISTEN``/``NOTIFY``); a client that never closes is still let go after
+#: this many seconds (`agentctl/structurizr_client.py`-adjacent precedent:
+#: `planner_panel/proxy.py`'s own `WS_TIMEOUT` is the same order of magnitude).
+STREAM_POLL_S = 0.1
+STREAM_MAX_S = 3600.0
+
+#: `_read_body`'s other failure: the caller stopped sending and the deadline
+#: passed. `None` is the peer being gone, and bytes are what arrived.
+_DEADLINE = object()
+
+
+# ---------------------------------------------------------------------------
+# Small, pure helpers
+# ---------------------------------------------------------------------------
+
+
+def _token_matches(sent: str | None, expected: str) -> bool:
+    """Whether ``sent`` is the credential, compared without an early exit."""
+    if sent is None:
+        return False
+    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _one_line(error) -> str:
+    message = " ".join(str(error).split())
+    return message or error.__class__.__name__
+
+
+def _parse_uuid(raw: str):
+    try:
+        return uuid.UUID(raw)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _parse_after(value):
+    """``after``'s own value: 0 when absent, ``None`` when it is not a whole
+    number — the caller's cue to refuse 400 rather than guess."""
+    if value is None:
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _event_json(row: dict) -> dict:
+    return {
+        "seq": row["seq"], "kind": row["kind"], "payload": row["payload"],
+        "tokens_in": row["tokens_in"], "tokens_out": row["tokens_out"],
+        "model_id": row["model_id"], "created_at": _iso(row["created_at"]),
+    }
+
+
+def _sse_frame(row: dict) -> bytes:
+    return ("data: " + json.dumps(_event_json(row), ensure_ascii=False)
+            + "\n\n").encode("utf-8")
+
+
+def _json_object(body: bytes):
+    """``(payload, problem)``: a JSON object, or the one line refusing it."""
+    try:
+        payload = json.loads(body or b"{}")
+    except ValueError:
+        return None, "invalid JSON body"
+    if not isinstance(payload, dict):
+        return None, "a JSON object is required"
+    return payload, None
+
+
+def _extract_message(payload: dict):
+    content = payload.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None, "content is required"
+    return {"content": content}, None
+
+
+def _extract_answer(payload: dict):
+    call_id = payload.get("id")
+    content = payload.get("content")
+    if not isinstance(call_id, str) or not call_id.strip():
+        return None, "id is required"
+    if not isinstance(content, str):
+        return None, "content is required"
+    return {"id": call_id, "content": content}, None
+
+
+def _message_event(content: str) -> dict:
+    """The session event one POSTed message becomes.
+
+    At or under :data:`PASTE_LIMIT` characters it is the user's own message. Over
+    it, the whole text is stored on one ``attachment`` event and the message the
+    model sees is a one-line reference naming the attachment's id and its size;
+    ``read_attachment`` in ``agentctl/tph/tools.py`` reads it back in pieces.
+    """
+    if len(content) <= PASTE_LIMIT:
+        return {"content": content}
+    attachment_id = "att_" + uuid.uuid4().hex[:12]
+    reference = (f'[attachment {attachment_id}: {len(content)} characters.'
+                 f' Read it with read_attachment(id="{attachment_id}",'
+                 f' offset=0).]')
+    return {"content": reference, "id": attachment_id, "text": content,
+            "chars": len(content)}
+
+
+def _session_exists(conn, session_id) -> bool:
+    row = conn.execute("SELECT 1 FROM planner_sessions WHERE id = %s",
+                       (str(session_id),)).fetchone()
+    conn.commit()
+    return row is not None
+
+
+def _peer_gone(sock) -> bool:
+    """Whether the client side of ``sock`` has gone away.
+
+    A non-blocking peek: readable with zero bytes is a close (graceful or
+    reset — either way, this server never reads from the connection again on
+    a GET), and any error reading the socket's own state counts as gone, so a
+    stream never spins on a socket this process cannot trust. Checked once per
+    poll, so a disconnect is noticed in about :data:`STREAM_POLL_S` rather than
+    only on the stream's own next write.
+    """
+    try:
+        ready, _writable, _exceptional = select.select([sock], [], [], 0)
+    except OSError:
+        return True
+    if not ready:
+        return False
+    try:
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
+def planner_connection():
+    """A connection with the Planner's own role."""
+    return db.connect("planner")
+
+
+# ---------------------------------------------------------------------------
+# The handler
+# ---------------------------------------------------------------------------
+
+
+def handler_class(*, conn_factory, expected_token, client, endpoint_for,
+                  profile_source, prompt_path):
+    """The one request handler, closed over this server's own dependencies.
+
+    ``profile_source`` is a zero-argument callable answering the Planner's
+    profile dict fresh for every turn — ``agentctl.profiles.
+    load_planner_profile`` in production, so a saved change needs no restart,
+    or a fixed dict a test hands in.
+    """
+
+    # One turn per session at a time (the module docstring's own reason): the
+    # flag is set synchronously inside the request that starts a turn, before
+    # its worker thread is even spawned, so a second request arriving right
+    # after the first returns still sees it — there is no window in which the
+    # flag is unset while a turn is actually starting.
+    running_lock = threading.Lock()
+    running: set[str] = set()
+
+    def start_turn(key: str) -> bool:
+        with running_lock:
+            if key in running:
+                return False
+            running.add(key)
+            return True
+
+    def finish_turn(key: str) -> None:
+        with running_lock:
+            running.discard(key)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "tomsquad-tph"
+
+        # -- dispatch ---------------------------------------------------
+
+        def do_GET(self):  # noqa: N802 — http.server's own spelling
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            if path == "/health":
+                self._write_json(200, {"ok": True})
+                return
+            if not self._authorized():
+                return
+            query = {name: values[0] for name, values in
+                     urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
+            parts = [part for part in path.split("/") if part]
+            if parts == ["sessions"]:
+                self._list_sessions()
+                return
+            if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "events":
+                self._get_events(parts[1], query)
+                return
+            if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "stream":
+                self._get_stream(parts[1], query)
+                return
+            self._refuse(404, "not found")
+
+        def do_POST(self):  # noqa: N802
+            path = urllib.parse.urlsplit(self.path).path
+            if not self._authorized():
+                return
+            length, refusal = self._framing()
+            if refusal is not None:
+                self._refuse(*refusal)
+                return
+            body = self._read_body(length)
+            if body is _DEADLINE:
+                self._refuse(408, "request body timed out")
+                return
+            if body is None:  # the peer is gone; there is nobody to answer
+                self.close_connection = True
+                return
+            if len(body) != length:
+                self._refuse(400, "incomplete request body")
+                return
+
+            parts = [part for part in path.split("/") if part]
+            if parts == ["sessions"]:
+                self._create_session(body)
+                return
+            if len(parts) == 3 and parts[0] == "sessions":
+                raw_id, action = parts[1], parts[2]
+                if action == "messages":
+                    self._begin_turn(raw_id, body, kind="user",
+                                     extract=_extract_message)
+                    return
+                if action == "answers":
+                    self._begin_turn(raw_id, body, kind="answer",
+                                     extract=_extract_answer)
+                    return
+                if action == "archive":
+                    self._post_archive(raw_id)
+                    return
+            self._refuse(404, "not found")
+
+        # -- the credential ------------------------------------------------
+
+        def _authorized(self) -> bool:
+            sent = self.headers.get(TOKEN_HEADER)
+            if _token_matches(sent, expected_token):
+                return True
+            self._refuse(401, "credential")
+            return False
+
+        # -- framing, before a byte is read --------------------
+
+        def _framing(self):
+            values = self.headers.get_all("Content-Length") or []
+            if not values:
+                return 0, None
+            if len(values) > 1:
+                return None, (400, "conflicting Content-Length")
+            raw = values[0].strip()
+            if not (raw.isascii() and raw.isdigit()):
+                return None, (400, "malformed Content-Length")
+            length = int(raw)
+            if length > MAX_BODY_BYTES:
+                return None, (413, "request body over the tph service's ceiling")
+            return length, None
+
+        def _read_body(self, length: int):
+            if length == 0:
+                return b""
+            previous = self.connection.gettimeout()
+            self.connection.settimeout(BODY_READ_TIMEOUT)
+            try:
+                return self.rfile.read(length)
+            except TimeoutError:
+                return _DEADLINE
+            except OSError:
+                return None
+            finally:
+                self.connection.settimeout(previous)
+
+        # -- routes ----------------------------------------------------------
+
+        def _list_sessions(self) -> None:
+            conn = conn_factory()
+            try:
+                rows = conn.execute(
+                    "SELECT ps.id, p.slug, ps.title, ps.created_at, ps.archived_at"
+                    " FROM planner_sessions ps"
+                    " JOIN projects p ON p.id = ps.project_id"
+                    " ORDER BY ps.created_at DESC").fetchall()
+                conn.commit()
+            finally:
+                conn.close()
+            self._write_json(200, {"sessions": [
+                {"id": str(row[0]), "project": row[1], "title": row[2],
+                 "created_at": _iso(row[3]), "archived_at": _iso(row[4])}
+                for row in rows]})
+
+        def _create_session(self, body: bytes) -> None:
+            payload, problem = _json_object(body)
+            if problem is not None:
+                self._refuse(400, problem)
+                return
+            project = payload.get("project")
+            title = payload.get("title")
+            if not isinstance(project, str) or not project.strip():
+                self._refuse(400, "project is required")
+                return
+            if not isinstance(title, str) or not title.strip():
+                self._refuse(400, "title is required")
+                return
+            conn = conn_factory()
+            try:
+                session_id = sessions.create(conn, project, title)
+            except sessions.SessionError as error:
+                self._refuse(400, str(error))
+                return
+            except Exception as error:
+                debuglog.emit(COMPONENT, "http.error", error=_one_line(error))
+                self._refuse(500, "internal error")
+                return
+            finally:
+                conn.close()
+            self._write_json(200, {"id": str(session_id)})
+
+        def _get_events(self, raw_id: str, query: dict) -> None:
+            session_id = _parse_uuid(raw_id)
+            if session_id is None:
+                self._refuse(404, "no such session")
+                return
+            after = _parse_after(query.get("after"))
+            if after is None:
+                self._refuse(400, "after must be a whole number")
+                return
+            conn = conn_factory()
+            try:
+                if not _session_exists(conn, session_id):
+                    self._refuse(404, "no such session")
+                    return
+                rows = sessions.events(conn, session_id, after)
+            finally:
+                conn.close()
+            self._write_json(200, {"events": [_event_json(row) for row in rows]})
+
+        def _post_archive(self, raw_id: str) -> None:
+            session_id = _parse_uuid(raw_id)
+            if session_id is None:
+                self._refuse(404, "no such session")
+                return
+            conn = conn_factory()
+            try:
+                row = conn.execute(
+                    "UPDATE planner_sessions SET archived_at = now()"
+                    " WHERE id = %s RETURNING archived_at",
+                    (str(session_id),)).fetchone()
+                conn.commit()
+            finally:
+                conn.close()
+            if row is None:
+                self._refuse(404, "no such session")
+                return
+            self._write_json(200, {"id": str(session_id), "archived_at": _iso(row[0])})
+
+        def _begin_turn(self, raw_id: str, body: bytes, *, kind: str, extract) -> None:
+            session_id = _parse_uuid(raw_id)
+            if session_id is None:
+                self._refuse(404, "no such session")
+                return
+            payload, problem = _json_object(body)
+            if problem is not None:
+                self._refuse(400, problem)
+                return
+            event_payload, problem = extract(payload)
+            if problem is not None:
+                self._refuse(400, problem)
+                return
+            event_kind = kind
+            if kind == "user":
+                # Over the paste limit, the event is an attachment and the
+                # model sees only its reference; an answer is never one.
+                event_payload = _message_event(event_payload["content"])
+                if "text" in event_payload:
+                    event_kind = "attachment"
+
+            key = str(session_id)
+            if not start_turn(key):
+                self._refuse(409, "a turn is already running for this session")
+                return
+
+            started = False
+            conn = conn_factory()
+            try:
+                if not _session_exists(conn, session_id):
+                    self._refuse(404, "no such session")
+                    return
+                sessions.append(conn, session_id, event_kind, event_payload)
+                started = True
+            except Exception as error:
+                debuglog.emit(COMPONENT, "http.error", error=_one_line(error))
+                self._refuse(500, "internal error")
+                return
+            finally:
+                conn.close()
+                if not started:
+                    finish_turn(key)
+
+            self._spawn_turn(session_id, key)
+            self._write_json(200, {"ok": True})
+
+        def _spawn_turn(self, session_id, key: str) -> None:
+            def worker() -> None:
+                conn = conn_factory()
+                try:
+                    profile = profile_source()
+                    tools = tph_tools.definitions(profile["tools"])
+                    prompt_text = tph_prompt.system_message(prompt_path)
+                    tph_loop.run_turn(
+                        conn=conn, session=session_id, client=client,
+                        endpoint_for=endpoint_for, profile=profile, tools=tools,
+                        prompt=prompt_text, deadline_s=profile["deadline_s"])
+                except Exception as error:
+                    debuglog.emit(COMPONENT, "turn.crashed", session=key,
+                                  error=_one_line(error))
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    finish_turn(key)
+
+            threading.Thread(target=worker, daemon=True, name=f"tph-turn-{key}").start()
+
+        def _get_stream(self, raw_id: str, query: dict) -> None:
+            session_id = _parse_uuid(raw_id)
+            if session_id is None:
+                self._refuse(404, "no such session")
+                return
+            after = _parse_after(query.get("after"))
+            if after is None:
+                self._refuse(400, "after must be a whole number")
+                return
+
+            probe = conn_factory()
+            try:
+                exists = _session_exists(probe, session_id)
+            finally:
+                probe.close()
+            if not exists:
+                self._refuse(404, "no such session")
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.close_connection = True
+            self.end_headers()
+
+            conn = conn_factory()
+            try:
+                last_seq = after
+                deadline = time.monotonic() + STREAM_MAX_S
+                while time.monotonic() < deadline:
+                    if _peer_gone(self.connection):
+                        break
+                    rows = sessions.events(conn, session_id, last_seq)
+                    if not rows:
+                        time.sleep(STREAM_POLL_S)
+                        continue
+                    for row in rows:
+                        self._write_chunk(_sse_frame(row))
+                        last_seq = row["seq"]
+                else:
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                    except OSError:
+                        pass
+            finally:
+                conn.close()
+                debuglog.emit(COMPONENT, "stream.closed", session=str(session_id))
+
+        # -- writing ----------------------------------------------------------
+
+        def _write_chunk(self, data: bytes) -> None:
+            self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+
+        def _write_json(self, status: int, obj) -> None:
+            payload = json.dumps(obj).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            if payload:
+                self.wfile.write(payload)
+
+        def _refuse(self, status: int, message: str) -> None:
+            self.close_connection = True
+            debuglog.emit(COMPONENT, "http.refused", status=status, reason=message,
+                          path=urllib.parse.urlsplit(self.path).path)
+            self._write_json(status, {"error": message})
+
+        def log_message(self, fmt, *args):
+            pass  # tph reports through the debug sink, not stderr
+
+    return Handler
+
+
+# ---------------------------------------------------------------------------
+# build() / main()
+# ---------------------------------------------------------------------------
+
+
+def build(*, token=None, conn_factory=None, client=None, endpoint_for=None,
+          profile=None, prompt_path=None, bind=None, port=None) -> ThreadingHTTPServer:
+    """TPH's HTTP server.
+
+    ``token`` is resolved here and refused when it is unset or a placeholder,
+    so a deployment with no credential does not start a
+    listener at all. Every other parameter defaults to what production uses —
+    the Planner's own database role, the shared model client, the Resolver
+    reading the Planner's Endpoint Settings, the committed Planner profile and
+    prompt — and each is a seam a test replaces with a throwaway database, a
+    FakeModel's endpoint, a short budget or a fixture prompt.
+    """
+    expected = config.tph_panel_token() if token is None else token
+    if config.is_placeholder(expected):
+        raise config.ConfigError(f"{TOKEN_ENV} is unset")
+
+    resolved_conn_factory = conn_factory or planner_connection
+    resolved_client = client or ModelClient(None)
+    if endpoint_for is None:
+        resolver = Resolver(REPO_ROOT, CATALOG_PATH)
+        resolved_endpoint_for = lambda: resolver.resolve("planner")  # noqa: E731
+    else:
+        resolved_endpoint_for = endpoint_for
+    resolved_profile_source = ((lambda: profile) if profile is not None
+                               else profiles.load_planner_profile)
+    resolved_prompt_path = prompt_path or PROMPT_PATH
+
+    address = bind or BIND
+    number = PORT if port is None else port
+    handler = handler_class(
+        conn_factory=resolved_conn_factory, expected_token=expected,
+        client=resolved_client, endpoint_for=resolved_endpoint_for,
+        profile_source=resolved_profile_source, prompt_path=resolved_prompt_path)
+    return ThreadingHTTPServer((address, number), handler)
+
+
+def main() -> int:
+    """Serve the Planner's sessions until the process is stopped."""
+    try:
+        token = config.tph_panel_token()
+    except config.ConfigError as error:
+        print(f"tph: {error}", file=sys.stderr)
+        return 2
+    try:
+        debuglog.configure_db(config.db_dsn("planner"))
+    except config.ConfigError as error:
+        print(f"tph: event sink disabled — {error}", file=sys.stderr)
+
+    # The health board's claim and its 5 s beat, on the Planner's own
+    # role. A claim or a beat that fails is reported and never stops the
+    # service.
+    heartbeat = health.Heartbeat("tph", "planner")
+    try:
+        with heartbeat.connection() as startup:
+            health.claim(startup, "tph", heartbeat.instance)
+    except Exception as error:
+        heartbeat.claim_failed(error)
+    heartbeat.start()
+
+    httpd = build(token=token)
+    print(f"tph: the Planner's harness on {BIND}:{PORT}", file=sys.stderr)
+    try:
+        httpd.serve_forever()
+    finally:
+        heartbeat.stop()
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

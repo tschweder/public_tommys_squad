@@ -1,0 +1,474 @@
+"""agentctl command-line entry — the human's own commands.
+
+`agentctl run` is the builder service's entry: it starts
+``builder.main()``. `merge <project> <number>` is the human's merge route
+(no agent merges), the second layer behind Forgejo's branch
+protection. `release`, `requeue` and `cancel <task-id>` are the human's Task
+actions: only the human performs them, and these three
+commands are the CLI's half of them. `status [--project <slug>]` is the
+pull channel: it prints what is waiting on the human, read from the
+queue and nothing else. `history [--project <slug>] [--task <id>]`
+prints the run history from the `events` table: the executions,
+newest first, or one Task's executions with their attempts and transitions.
+
+`release plan` and `release apply` are the human's *deployment* commands:
+`plan` computes the release manifest, runs its pre-flight
+and prints what would change, writing nothing; `apply` re-runs the pre-flight,
+records exactly one manifest, brings the stack up on exactly that manifest's
+images with Compose's own `up -d`, and files the smoke Task — it files it
+and does not release it, so its output names the Task a person has to
+release. `release status` prints the last release and its smoke state. They run
+in the `cli` service, the human's own, and nothing else calls them.
+
+The `cli` service is the human's: the `tools` profile, no ports, no secrets
+volume and no Docker socket. `merge` needs the human's own Forgejo token,
+which is passed per run with ``-e FORGEJO_USER_TOKEN`` — never stored in the
+stack, never read from a file, and never an argument that lands in a process
+list.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import subprocess
+import sys
+import time
+
+from . import builder, config, db, debuglog, forgejo, history, merge, queue, release, status
+
+COMPONENT = "cli"
+
+# The human's own Forgejo token, supplied when they run the tool.
+# It is not a deployment value: it is not in .env, not in a file and not in
+# the stack's secrets volume.
+USER_TOKEN_VARIABLE = "FORGEJO_USER_TOKEN"
+
+# The three human actions, and the word each reports with. Only the panel's
+# routes and this module reach these functions: the database grants the
+# SQL behind them to tomsquad_human alone.
+HUMAN_ACTIONS = {
+    "release": queue.release,
+    "requeue": queue.requeue,
+    "cancel": queue.cancel,
+}
+
+HUMAN_DONE = {"release": "released", "requeue": "requeued", "cancel": "cancelled"}
+
+# The release's own verbs, read from the release module so the parser
+# and the dispatch below cannot name different ones. A release of the stack is the
+# human's command like the three above, kept apart from them on purpose:
+# `agentctl release <task-id>` releases a *Task*, and the verbs reach a
+# parser of their own, never a Task id.
+RELEASE_VERBS = release.RELEASE_VERBS
+
+# What `release plan` and `release apply` say about themselves, by verb: the parser
+# reads this dict, so a verb's help and its meaning stay one line.
+RELEASE_VERB_HELP = {
+    "plan": {"help": "Compute the release manifest and its pre-flight; print what"
+                     " would change. Records nothing and starts nothing."},
+    "apply": {"help": "Re-run the pre-flight, record one manifest, start the stack"
+                      " on exactly its images, and file the smoke Task. A release"
+                      " is deployed only once that Task reaches reviewing, and you"
+                      " release it."},
+    "status": {"help": "The last release and its smoke state — deployed,"
+                       " progressing, degraded, timeout, skipped, or not smoked."},
+    "rollback": {"help": "Restore a recorded release — the one before the release in"
+                         " force, or --to <manifest-id> — and skip the smoke run."},
+}
+
+
+def _db_connection():
+    """A connection with the panel's role — the human's services' role.
+
+    Release, requeue and cancel are the panel's and the CLI's to run and no
+    agent's; the merge tool reads the queue the same way, because
+    reading the Task and its frozen record is what the guard is.
+    """
+    return db.connect_dsn(config.db_dsn("panel"))
+
+
+def _project_row(conn, slug: str):
+    """The queue's project row for ``slug``, or None. The cache bootstrap
+    writes from the project files; the guard needs its owner/repo."""
+    row = conn.execute(
+        "SELECT slug, owner, repo, default_branch FROM projects WHERE slug = %s",
+        (slug,),
+    ).fetchone()
+    conn.commit()
+    if row is None:
+        return None
+    return {"slug": row[0], "owner": row[1], "repo": row[2], "default_branch": row[3]}
+
+
+def _human_token() -> str:
+    """The human's own Forgejo token: the environment, or a prompt.
+
+    Never `.env`, never a file, never an argument and never the bot's token.
+    An empty answer is a refusal, not an anonymous merge attempt.
+    """
+    token = (os.environ.get(USER_TOKEN_VARIABLE) or "").strip()
+    if token:
+        return token
+    return getpass.getpass("Forgejo token: ").strip()
+
+
+def _merge(args: argparse.Namespace, connect) -> int:
+    """`agentctl merge <project> <number>` — the human's own merge route."""
+    try:
+        root_url = config.require("FORGEJO_ROOT_URL")
+    except config.ConfigError as error:
+        print(f"config error: {error}", file=sys.stderr)
+        return 2
+    token = _human_token()
+    if not token:
+        print("refused: no Forgejo token was given")
+        return 1
+
+    connection = connect() if connect is not None else _db_connection()
+    try:
+        project = _project_row(connection, args.project)
+        if project is None:
+            print(f"refused: no project {args.project!r} in the queue")
+            return 1
+        forge = forgejo.ForgejoClient(root_url, token)
+        try:
+            merge.merge(connection, forge, project, args.number, token=token)
+        except merge.MergeRefused as refused:
+            print(f"refused: {refused}")
+            return 1
+    finally:
+        connection.close()
+
+    print(f"merged #{args.number}")
+    return 0
+
+
+def _human(args: argparse.Namespace, connect, action: str) -> int:
+    """`agentctl release|requeue|cancel <task-id>` — the human's own actions.
+
+    Read over a connection with the panel's role, like the human's other
+    commands: the panel's role is the one that may act as ``tomsquad_human``.
+    A Task in the wrong state is reported, never forced.
+    """
+    connection = connect() if connect is not None else _db_connection()
+    try:
+        task = queue.task(connection, args.task)
+        if task is None:
+            print(f"Task {args.task} is unknown")
+            return 1
+        if not HUMAN_ACTIONS[action](connection, args.task, "cli"):
+            current = queue.task(connection, args.task)
+            state = "unknown" if current is None else current["state"]
+            print(f"Task {args.task} is {state}")
+            return 1
+    finally:
+        connection.close()
+    print(f"{HUMAN_DONE[action]} Task {args.task}")
+    return 0
+
+
+def _release_deps(connect):
+    """The `release` module's seam, as the CLI builds it: the panel's connection.
+
+    The injection point. `release.Deps` wants the connection factory and
+    the runner side by side, and the CLI hands in its own `connect` when it has
+    one — a test's — and its own database role otherwise (`_db_connection`).
+
+    `owns=False`: `_release` opens the one connection the command needs, closes it
+    at the end like the human's other commands, and the release module must not
+    close a connection it was lent.
+    """
+    factory = connect if connect is not None else _db_connection
+    return release.Deps(
+        connect=factory,
+        run=subprocess.run,
+        # The runner is the seam: a revision is one more command it answers.
+        revision=lambda: _revision(subprocess.run),
+        clock=time.monotonic,
+        owns=False,
+    )
+
+
+def _revision(run) -> str:
+    """The commit a release deploys, through the release module's own reading."""
+    return release.deployed_revision(run=run)
+
+
+def _release(args: argparse.Namespace, connect) -> int:
+    """`agentctl release plan|apply|status|rollback` — the human's commands.
+
+    `plan` writes nothing and says what would change. `apply` re-runs the
+    pre-flight against the facts now, refuses (exit 1, naming each disagreement)
+    a manifest that has gone stale since it was planned, records one manifest,
+    starts the stack on exactly its images and **files** the smoke Task —
+    files it and never releases it, so the output names the Task a person has to
+    release. `status` reads the last release and its smoke state from the
+    two stores and writes nothing. `rollback` restores the release before
+    the one in force — or the one `--to` names — in the pre-flight's backward mode,
+    records the restoration as a step and **skips the smoke run**, because the
+    release it restores already passed one; a target ahead of the database is
+    refused by name, with the restore procedure named as the answer. A deploy that
+    failed exits 1 with what it printed, and no verb merges, pushes or releases a
+    Task.
+    """
+    deps = _release_deps(connect)
+    if args.verb == "rollback":
+        rolled = release.rollback(deps, args.to)
+        print(rolled.text(), end="")
+        return 0 if rolled.deployed else 1
+    if args.verb == "status":
+        connection = deps.connect()
+        try:
+            print(release.status_text(connection), end="")
+        finally:
+            close = getattr(connection, "close", None)
+            if close is not None:
+                close()
+        return 0
+    # `apply --dry-run` is `plan`, so it takes the same path,
+    # before any connection is opened and long before a row could be written.
+    if args.verb == "plan" or args.dry_run:
+        planned = release.plan(deps)
+        print(planned.text(), end="")
+        return 0 if planned.allowed else 1
+    # One connection for the whole command, as the human's other commands take one.
+    connection = deps.connect()
+    try:
+        planned = release.plan(deps)
+        print(planned.text(), end="")
+        if not planned.allowed:
+            return 1
+        applied = release.apply(deps, planned.manifest)
+        print(applied.text(), end="")
+        return 0 if applied.deployed else 1
+    finally:
+        close = getattr(connection, "close", None)
+        if close is not None:
+            close()
+
+
+def _status(args: argparse.Namespace, connect) -> int:
+    """`agentctl status [--project <slug>]` — the pull channel.
+
+    Read over a connection with the panel's role, like the human's other
+    commands: the queue is the board and `status` never asks Forgejo
+    anything.
+    """
+    connection = connect() if connect is not None else _db_connection()
+    try:
+        print(status.render(status.collect(connection, args.project)), end="")
+    finally:
+        connection.close()
+    return 0
+
+
+def _stamp(value) -> str:
+    """One history timestamp for the terminal; an absent time reads '-'."""
+    return "-" if value is None else value.isoformat()
+
+
+def _print_executions(rows) -> None:
+    """The run history's executions, one line each, as ``history.executions``
+    returns them — newest first."""
+    if not rows:
+        print("no executions.")
+        return
+    for row in rows:
+        count = row["events"]
+        print(f"{row['project']} task {row['task']} e{row['epoch']}: "
+              f"{count} event{'s' if count != 1 else ''} from "
+              f"{', '.join(row['components'])} - {row['state']} - "
+              f"{_stamp(row['first_ts'])} .. {_stamp(row['last_ts'])}")
+
+
+def _print_timeline(task, rows) -> None:
+    """One Task's executions, oldest first, with their attempts and
+    transitions."""
+    if not rows:
+        print(f"Task {task} has no executions.")
+        return
+    print(f"Task {task}: {len(rows)} execution{'s' if len(rows) != 1 else ''}")
+    for execution in rows:
+        print(f"  e{execution['epoch']}: {len(execution['attempts'])} attempt(s), "
+              f"{len(execution['transitions'])} transition(s) - "
+              f"{_stamp(execution['started_at'])} .. "
+              f"{_stamp(execution['finished_at'])}")
+        for attempt in execution["attempts"]:
+            reason = f" - {attempt['reason']}" if attempt["reason"] else ""
+            print(f"    attempt {attempt['id']} {attempt['stage']}/"
+                  f"{attempt['worker']} #{attempt['attempt_no']}: "
+                  f"{attempt['outcome']}{reason}")
+        for transition in execution["transitions"]:
+            print(f"    transition {_stamp(transition['ts'])}: "
+                  f"{transition['from']} -> {transition['to']}")
+
+
+def _history(args: argparse.Namespace, connect) -> int:
+    """`agentctl history [--project <slug>] [--task <id>]` — the run history.
+
+    Read over a connection with the panel's role, like the human's other
+    commands: the events table is the run history and the panel's
+    role may read it. Without ``--task`` it prints the executions, newest
+    first; with one it prints that Task's executions, oldest first, with
+    their attempts and transitions. History is read-only: it writes nothing.
+    """
+    connection = connect() if connect is not None else _db_connection()
+    try:
+        if args.task is not None:
+            _print_timeline(args.task, history.timeline(connection, args.task))
+        else:
+            _print_executions(history.executions(connection, project=args.project))
+    finally:
+        connection.close()
+    return 0
+
+
+def _release_task_parser(sub) -> None:
+    """`agentctl release <task-id>` — the human's Task action.
+
+    One integer position and no sub-command, so a verb is never taken for a Task id.
+    A bare `release` is this parser's line, and argparse refuses it for the missing id
+    — the answer it has always given.
+    """
+    task_p = sub.add_parser(
+        "release",
+        help="Release a Task, as the human. A release of the *stack* is"
+             " `release plan` / `release apply`.")
+    task_p.add_argument("task", type=int, help="Task id.")
+    task_p.set_defaults(task_action="release")
+
+
+def _release_stack_parser(sub) -> None:
+    """`agentctl release plan|apply|status|rollback` — the stack's parser.
+
+    A second parser for the one command name `release`: this one takes only
+    the verbs, so a line that reaches it can start a release and nothing else —
+    `status` and `rollback` sit beside the two. `main` builds one of
+    the two, chosen by the line's first argument (`_release_parser`), and they share
+    no grammar at all.
+    """
+    stack_p = sub.add_parser(
+        "release",
+        help="Release the *stack*: `release plan` (writes nothing), `release"
+             " apply` (records, deploys, files the smoke Task), `release status`"
+             " (the last release and its smoke state) or `release rollback"
+             " [--to <id>]` (restores a recorded release, no smoke). A release of"
+             " a Task is `release <task-id>`.")
+    verbs = stack_p.add_subparsers(dest="verb", required=True)
+    for verb in RELEASE_VERBS:
+        verb_p = verbs.add_parser(verb, **RELEASE_VERB_HELP[verb])
+        verb_p.set_defaults(task_action=None, verb=verb, to=None)
+        if verb == "apply":
+            verb_p.add_argument(
+                "--dry-run", action="store_true",
+                help="Behave exactly as `release plan`: record nothing, start"
+                     " nothing.")
+        if verb == "rollback":
+            verb_p.add_argument(
+                "--to", type=int, default=None, metavar="MANIFEST-ID",
+                help="The recorded release to restore (default: the one before the"
+                     " release in force). An id the store does not hold is refused"
+                     " by name.")
+
+
+def _release_parser(argv: list | None) -> bool:
+    """Whether this line names a release of the stack rather than a Task's.
+
+    The word after `release` decides: a Task id is an integer and a verb is not, so
+    the two grammars never meet — a verb cannot be a Task id and a Task id cannot be
+    a verb. The decision is made on the line, before argparse reads it, so no
+    abbreviation, ``nargs="?"`` default or positional ordering can blur it.
+    ``argv is None`` means ``sys.argv[1:]``, which is what argparse would read.
+
+    A bare `release` is the Task action's, so argparse refuses it for the missing
+    Task id — the answer it has always given; a word that is neither is neither, and the Task
+    action's parser says so.
+    """
+    words = list(sys.argv[1:] if argv is None else argv)
+    if "release" not in words:
+        return False
+    after = words[words.index("release") + 1:]
+    return bool(after) and not after[0].isdigit()
+
+
+def main(argv: list | None = None, *, connect=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="agentctl",
+        description="The Scheduler — deterministic, no language model.",
+    )
+    # The one command name with two meanings — `release` — is declared once: its
+    # parser takes a Task id (the human's Task action) and, below, the stack's own
+    # `plan` / `apply` as sub-commands. One `add_parser("release")`, two jobs.
+    sub = parser.add_subparsers(dest="command", required=True)
+    run_p = sub.add_parser(
+        "run",
+        help="Run the builder service: one supervised loop per project.")
+    merge_p = sub.add_parser(
+        "merge",
+        help="Merge a Task's pull request, as the human, with the human's token.",
+    )
+    merge_p.add_argument("project", help="Project slug (config/projects/<slug>.yaml).")
+    merge_p.add_argument("number", type=int, help="Pull request number.")
+    for action in HUMAN_ACTIONS:
+        if action == "release":
+            # One command name, two meanings, and two parsers for it, so
+            # neither form can ever be read as the other:
+            #
+            #   agentctl release <task-id>          the Task action
+            #   agentctl release plan               the stack's release
+            #   agentctl release apply [--dry-run]  the stack's release
+            #
+            # The Task action's parser is unchanged: one integer position and
+            # no sub-command. The stack's takes only the verbs. `_release_parser` picks
+            # by the line's first argument — a Task id is an integer, a verb is not —
+            # so no abbreviation, `nargs="?"` default or positional ordering can turn
+            # one into the other: a release of the stack is never an accident of
+            # spelling. A bare `release` is the Task action's, and argparse refuses it
+            # for the missing id, the answer it has always given.
+            if _release_parser(argv):
+                _release_stack_parser(sub)
+            else:
+                _release_task_parser(sub)
+            continue
+        action_p = sub.add_parser(
+            action,
+            help=f"{action.capitalize()} a Task, as the human.")
+        action_p.set_defaults(task_action=action)
+        action_p.add_argument("task", type=int, help="Task id.")
+    status_p = sub.add_parser(
+        "status",
+        help="What is waiting on you — the pull channel.",
+    )
+    status_p.add_argument("--project", default=None,
+                          help="One project slug (default: every project).")
+    history_p = sub.add_parser(
+        "history",
+        help="The run history from the events table.",
+    )
+    history_p.add_argument("--project", default=None,
+                           help="One project slug (default: every project).")
+    history_p.add_argument("--task", type=int, default=None,
+                           help="One Task's executions, oldest first.")
+    args = parser.parse_args(argv)
+
+    debuglog.emit(COMPONENT, "command", name=args.command)
+
+    if args.command == "run":
+        return builder.main()
+    if args.command == "merge":
+        return _merge(args, connect)
+    if args.command == "release" and getattr(args, "verb", None) in RELEASE_VERBS:
+        return _release(args, connect)
+    if args.command in HUMAN_ACTIONS:
+        return _human(args, connect, args.command)
+    if args.command == "status":
+        return _status(args, connect)
+    if args.command == "history":
+        return _history(args, connect)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

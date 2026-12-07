@@ -1,0 +1,1172 @@
+"""stages.py — the Task plan: the shape the Planner's board tools validate.
+
+A Task's Stages and its Acceptance Command come from the Planner as JSON and are
+checked here before the Task reaches the queue: one function,
+``validate_plan``, and the helpers it reads.
+
+The plan is exactly the three Stage types — ``test``, ``implementation`` and
+``report``, in that order — each naming one or more Workers with a
+``profile`` and ``paths``. The Acceptance Command must reference
+``$TOMSQUAD_JUNIT``, because the verdict is read from a JUnit report.
+Nothing here parses a Task body: the queue holds the plan, not a fenced block.
+
+The **report** Stage may hold, before the single Reporter, one Worker
+whose profile is the independent reviewer ``reviewer``. It is still
+one of the report Stage's Workers — no fourth Stage type exists, and the report
+Stage still ends with exactly one Reporter — and it takes no paths, like every
+report Worker. Whether a plan names one is the Planner's decision; nothing here
+or anywhere else inserts a reviewer into a plan that does not.
+
+A code Task may be a **security Task**: ``validate_plan`` takes
+a ``security`` marker, and the marker does exactly one thing — it selects the
+security test-writer ``testwriter-security`` for the test Stage. It changes
+nothing structural: three Stages, one Acceptance Command, the same gates, and
+the same red test / green implementation requirement as any code Task. The
+profile is the persisted fact (``task_workers.profile``), so the briefing
+derives "this Task is security" from the plan the queue stored rather than from
+a column, and no migration is needed.
+
+The Planner may say a code Task's **intent** instead of hand-assembling
+the plan: ``plan_from_intent`` builds the three Stages from ``test_paths``,
+``impl_paths``, ``size``, ``review``, an optional ``profiles`` override and the
+Acceptance Command, and ``render_body`` renders the Task body in one fixed
+layout. ``validate_plan`` is applied to what it builds, unchanged, so the stored
+plan and every reader of it are exactly what they were.
+
+The resolver is project- and Stage-aware. A profile may serve several Stage
+types (``stages: [...]``, which a single ``stage:`` reads as) and may be scoped to one project
+(``scope: project:<slug>``); a built-in serves every project because it carries
+no scope. ``validate_plan`` and ``plan_from_intent`` take an optional
+``project=``, and — when it is given — a profile is accepted for a Stage type
+only if the file exists, declares that Stage type, and is built-in or scoped to
+exactly this project. Every refusal names the conflict, and the missing-file
+refusal keeps the wording it has always had. With no project the resolver is
+exactly what it was, so every existing caller and test is unchanged.
+
+One seam is where a profile's **state** may refuse a new plan: ``refused_names``
+returns the names the queue says may not be pinned (a rejected proposal, a
+deprecated or a retired profile) with the state that says so. A retirement is
+read through ``worker_registry.retired_names``, a deprecation
+through ``worker_registry.deprecated_names``, and a rejected proposal from the
+proposal rows themselves (a closed set). Every call site is plan-time
+(``create_task``, ``preview_task``, ``update_parked_task``) and no released Task
+is re-validated (the Task lifecycle is unchanged).
+
+A **docs Task** has no such plan: it names the documentation units it
+rewrites and nothing else, its Stages are built by the SQL function that
+creates it, and what it names is validated by ``validate_docs_units`` below.
+"""
+
+# debug: exempt — pure functions
+from __future__ import annotations
+
+from pathlib import Path, PurePosixPath
+
+import yaml
+
+from . import debuglog
+from . import skills as skill_rules
+from .profiles import is_builtin, valid_scope
+
+
+class StagesError(RuntimeError):
+    """The Task plan is one the Scheduler could not run as written.
+
+    ``problems`` is **every** problem the validator found, one line each, and the
+    message is those lines: a plan with three mistakes costs
+    the Planner one refusal, not three round trips. A refusal raised before the
+    plan could be read at all — its shape, or the Stage order the rest is read
+    from — carries the single problem that stopped the read.
+    """
+
+    def __init__(self, message, problems=None):
+        super().__init__(message)
+        self.problems: list[str] = list(problems) if problems is not None else [message]
+
+
+# The Task plan's fixed order.
+PLAN_STAGE_TYPES = ("test", "implementation", "report")
+
+# The independent reviewer's profile name. A code Task's report Stage may
+# hold this one Worker before the single Reporter, and nothing else may stand
+# there. The name is the mark, not the ordinal: the plan names the
+# profile, and the profile is `profiles/reviewer.yaml`.
+REVIEWER_PROFILE = "reviewer"
+
+# The security Task's mark. A code Task whose test Stage is written by
+# this profile is a security Task — its Worker writes a regression
+# test that fails against the current code and freezes, and the briefing adds
+# the fixed security scope. The name is the mark, not the ordinal, exactly as
+# the reviewer's is above: the profile is the one fact the queue already
+# persists (``task_workers.profile``), so a security Task needs no column and
+# no migration. ``validate_plan``'s ``security`` argument selects it.
+SECURITY_PROFILE = "testwriter-security"
+
+# A Worker may not own a path under these: the exchange directory is never
+# committed, and `sorry/` is protected branch-wide.
+RESERVED_PATH_DIRS = (".git", ".tomsquad", "sorry")
+
+# The states a profile may be in, from the queue's rows, that refuse a
+# **new** plan — and that are three different facts, never one "blocked":
+# `rejected` is a proposal the human refused and which can never be pinned;
+# `deprecated` is a reversible human act that stops new plans while the plans
+# already filed keep working; `retired` is the permanent act, reversible
+# only by un-retiring. The seam that reads them is `refused_names` below.
+REFUSAL_STATES = ("rejected", "deprecated", "retired")
+
+# The Acceptance Command must write its JUnit report where the Scheduler
+# reads it.
+JUNIT_VARIABLE = "$TOMSQUAD_JUNIT"
+JUNIT_VARIABLE_BRACED = "${TOMSQUAD_JUNIT}"
+
+
+# ---------------------------------------------------------------------------
+# The Task plan: the shape the Planner's board tools validate
+# before a Task reaches the queue, and the shape the Scheduler runs.
+
+
+def refused_names(conn=None, *, profiles_dir=None) -> dict[str, str]:
+    """The profile names a new plan may not pin, and the state that says so.
+
+    **The one seam for a profile's state**. The resolved design puts a
+    profile's state — a pending proposal, a rejected one, a deprecated or a
+    retired profile — in the queue's rows, never in the YAML, so a profile's
+    *file* is always a profile the human approved. This function
+    is the wire those rows connect to: a retirement through
+    ``worker_registry.retired_names``, a deprecation through
+    ``worker_registry.deprecated_names``, and a rejected proposal from the
+    proposal rows. With no connection, no connection is opened and the answer
+    is the empty mapping — the files' verdict, exactly as before.
+
+    The return is ``{name: state}`` with ``state`` one of
+    :data:`REFUSAL_STATES`. A caller treats any name in it as refused for a new
+    plan, with that state as the reason; the three states are told apart so the
+    refusal can say which one it is, because they are three different facts. A
+    retirement or a deprecation carries the human's own reason beside its state,
+    so the refusal says why and not only that. A name that is both — deprecated,
+    then retired — answers the stronger and permanent state, the retirement; the
+    deprecation is still in its own table's history.
+
+    **A seam that cannot answer is not a refusal**: a name could not be shown to
+    be refused, so the file's verdict stands and a plan is never refused for a
+    state nobody could read — the same rule
+    ``worker_registry`` applies to its own reads.
+    """
+    if conn is None:
+        return {}
+
+    def _say(state: str, reason) -> str:
+        text = str(reason).strip() if reason is not None else ""
+        return f"{state} — {text}" if text else state
+
+    found: dict[str, str] = {}
+
+    # The retirement first: it is the permanent act, and the state a person
+    # reading a refusal needs when a name is both.
+    try:
+        from . import worker_registry
+
+        retired = worker_registry.retired_names(conn)
+    except Exception:
+        retired = {}
+    try:
+        entries = dict(retired or {}).items()
+    except (TypeError, ValueError):
+        entries = ()
+    for name, reason in entries:
+        found.setdefault(str(name), _say("retired", reason))
+
+    # The deprecation: its own table, read through its own seam.
+    try:
+        from . import worker_registry
+
+        deprecated = worker_registry.deprecated_names(conn)
+    except Exception:
+        deprecated = {}
+    try:
+        entries = dict(deprecated or {}).items()
+    except (TypeError, ValueError):
+        entries = ()
+    for name, reason in entries:
+        found.setdefault(str(name), _say("deprecated", reason))
+
+    # The third state: a proposal the human refused. Its row keeps the
+    # reason, and a rejected name can never be pinned by a new plan.
+    try:
+        rows = conn.execute(
+            "SELECT name, reason FROM worker_proposals"
+            " WHERE state = 'rejected'").fetchall()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        rows = []
+    for name, reason in rows:
+        found.setdefault(str(name), _say("rejected", reason))
+    return found
+
+
+def _states(conn) -> dict[str, str]:
+    """``refused_names`` as a mapping, tolerating a callable, a mapping or None.
+
+    The seam is read through this one helper so a test can replace
+    ``refused_names`` with a plain mapping and nothing else has to know. A seam
+    that fails is *not* a refusal: a profile could not be shown to be refused, so
+    the filesystem's verdict stands (instrumentation and state machinery never
+    change a verdict they cannot answer).
+    """
+    try:
+        found = refused_names(conn) if callable(refused_names) else refused_names
+    except Exception:
+        return {}
+    if not found:
+        return {}
+    try:
+        return {str(name): str(state) for name, state in dict(found).items()}
+    except (TypeError, ValueError):
+        return {}
+
+
+def validate_plan(stages, acceptance, *, profiles_dir="profiles",
+                  security=False, project=None, refused=None,
+                  skills=None) -> list[dict]:
+    """Validate one Task plan; return it normalised.
+
+    ``stages`` is the Planner's JSON: exactly three Stages — ``test``,
+    ``implementation`` and ``report``, in that order — each with a
+    non-empty list of ``{"profile", "paths"}`` Workers. ``acceptance`` is
+    the Task's Acceptance Command. Raises ``StagesError``, naming the
+    problem, when the Scheduler could not run the plan as written; a plan
+    that is refused never reaches the queue.
+
+    A test or implementation Worker needs at least one path, a report
+    Worker takes none, and no path may belong to two Workers. Every path
+    is relative, has no ``..`` component and is not under ``.git/``,
+    ``.tomsquad/`` or ``sorry/``. Each profile must exist as
+    ``<profiles_dir>/<name>.yaml`` and declare the Stage it is named for.
+
+    The report Stage is the single Reporter, optionally preceded by one
+    ``reviewer`` Worker: a second Reporter, a reviewer with no
+    Reporter after it, and a Worker before the Reporter that is not the reviewer
+    are all refused.
+
+    **Every problem, one refusal**. The validator collects what it can
+    find — each Stage's shape, each Worker's profile, each path, an overlap, the
+    report Stage's rule and the Acceptance Command — and raises once, with the
+    problems in :attr:`StagesError.problems` and the same lines as its message,
+    one per line. The **one** thing checked first and alone is the plan's shape:
+    three Stages, typed ``test``, ``implementation`` and ``report`` in that
+    order. Nothing else can be read without it, so a plan that gets that wrong is
+    refused with that one problem rather than with nonsense read off Stages that
+    are not the ones it names.
+
+    ``security=True`` marks a **security Task**. Its one
+    effect is to select ``SECURITY_PROFILE`` for the test Stage: every test
+    Worker is written by the security test-writer, and the profile is what the
+    queue persists, so the briefing can read the mark back. Nothing else
+    changes — the returned plan is a normal red/green plan and every rule above
+    applies to it unchanged. The Planner's mapping is never mutated.
+
+    ``project`` is the slug of the project the Task is for, and it is
+    **optional**: ``None`` is today's behaviour, byte for byte, so every caller
+    that passes none validates exactly as it did. When it is given, a profile is
+    accepted for a Stage type if and only if the file exists, declares that
+    Stage type (``stages``, or a single ``stage``), and is built-in — no
+    ``scope`` — or scoped to exactly this project. Each refusal names the
+    conflict; the missing-file refusal keeps the wording it has always had.
+    ``refused`` is :func:`refused_names`' own answer for a caller that already
+    has one (``plan_from_intent`` does); absent, it is read here.
+    """
+    entries = _plan_entries(stages)
+
+    refused = _states(None) if refused is None else dict(refused)
+    problems: list[str] = []
+    owners: dict[str, tuple[int, int]] = {}
+    normalised: list[dict] = []
+
+    for stage_no, expected in enumerate(PLAN_STAGE_TYPES, 1):
+        entry = entries[stage_no - 1]
+        stage_problems: list[str] = []
+        raw_workers = _plan_workers(entry, stage_no, expected, stage_problems)
+        workers = [
+            _collect_plan_worker(_selected_worker(worker, expected, security),
+                                 stage_no, expected, worker_no, profiles_dir,
+                                 stage_problems, project=project, refused=refused)
+            for worker_no, worker in enumerate(raw_workers, 1)
+        ]
+        if expected == "report" and not stage_problems:
+            # The report Stage's own rule is read only when its Workers are: a
+            # Worker that failed above says nothing about who stands where, and
+            # a rule guessed from a half-read Stage is a problem nobody has.
+            _collect(stage_problems, _validate_report_workers, workers, stage_no)
+        for worker_no, worker in enumerate(workers, 1):
+            for path in worker["paths"]:
+                earlier = owners.get(path)
+                if earlier is None:
+                    owners[path] = (stage_no, worker_no)
+                    continue
+                stage_problems.append(
+                    f"stage {stage_no} ({expected}) worker {worker_no}: path"
+                    f" {path!r} belongs to stage {earlier[0]} worker"
+                    f" {earlier[1]} too — no path belongs to two Workers")
+        problems.extend(stage_problems)
+        normalised.append({"type": expected, "workers": workers})
+
+    _collect(problems, _validate_acceptance, acceptance)
+    # The names the Planner chose are part of the plan the Planner
+    # states, so a malformed one is refused with every other problem. The
+    # library itself is the queue's to judge (``planner_tools._eligible``); this
+    # is the name's shape, which needs no database.
+    _collect(problems, _validate_skill_names, skills)
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return normalised
+
+
+def _validate_skill_names(skills) -> None:
+    """The names a Task carries: a list of unique, well-formed skill names.
+
+    ``None`` — the default, and what every caller that says nothing passes —
+    validates exactly as before. A name's own rule is the approved skill's
+    (``agentctl/skills.py``): non-empty, kebab-case, at most
+    ``MAX_NAME_CHARS`` characters. The library a name must belong to is read by
+    the caller that has the queue; this function is the part that needs none.
+    """
+    if skills is None:
+        return
+    if not isinstance(skills, (list, tuple)):
+        raise StagesError(
+            "`skills` must be a list of approved Worker skill names")
+    problems: list[str] = []
+    seen: set[str] = set()
+    for name in skills:
+        if not isinstance(name, str) or not name.strip():
+            problems.append(
+                f"a skill name must be a non-empty string, got {name!r}")
+            continue
+        name = name.strip()
+        if not skill_rules._NAME.match(name):
+            problems.append(f"the skill name {name!r} is not kebab-case")
+        elif len(name) > skill_rules.MAX_NAME_CHARS:
+            problems.append(
+                f"the skill name {name!r} is over"
+                f" {skill_rules.MAX_NAME_CHARS} characters")
+        if name in seen:
+            problems.append(f"skill {name!r} is named twice")
+        seen.add(name)
+    if problems:
+        raise StagesError("; ".join(problems))
+
+
+def _collect(problems: list[str], check, *args) -> None:
+    """Run one raising check and record its refusal instead of stopping.
+
+    Every rule keeps the shape it always had — one function, stating its problem
+    once in its own words — and the collecting validator gathers what those
+    functions raise. That is what keeps a single-problem plan refused with
+    exactly the message it has always been refused with.
+    """
+    try:
+        check(*args)
+    except StagesError as error:
+        problems.append(str(error))
+
+
+def _plan_entries(stages) -> list:
+    """The plan's three Stage entries, or the one refusal that stops the read.
+
+    The shape — a list of exactly three Stages, typed ``test``,
+    ``implementation`` and ``report`` in that order — is checked first and alone:
+    every other rule reads these entries, and a rule applied to Stages
+    that are not the ones the plan names reports problems nobody has.
+    """
+    if not isinstance(stages, list):
+        raise StagesError("the Task plan's `stages` must be a list of three Stages")
+    if len(stages) != len(PLAN_STAGE_TYPES):
+        raise StagesError(
+            f"the Task plan needs exactly three Stages (test, implementation,"
+            f" report) — got {len(stages)}")
+    for stage_no, expected in enumerate(PLAN_STAGE_TYPES, 1):
+        entry = stages[stage_no - 1]
+        if not isinstance(entry, dict):
+            raise StagesError(
+                f"stage {stage_no}: expected a mapping, got {type(entry).__name__}")
+        actual = entry.get("type")
+        if actual != expected:
+            raise StagesError(
+                f"stage {stage_no}: expected type {expected!r}, got {actual!r}"
+                f" — the Stages are test, implementation and report, in that order")
+    return list(stages)
+
+
+def _plan_workers(entry: dict, stage_no: int, stage_type: str,
+                  problems: list[str]) -> list:
+    """One Stage's Worker entries, with every problem with the Stage recorded.
+
+    A Stage whose ``workers`` is missing, is not a list or is empty has nothing
+    to check further, so it contributes its one problem and no Workers.
+    """
+    prefix = f"stage {stage_no} ({stage_type})"
+    if "workers" not in entry:
+        problems.append(f"{prefix}: `workers` is missing — every Stage names at"
+                        f" least one Worker")
+        return []
+    raw_workers = entry["workers"]
+    if not isinstance(raw_workers, list):
+        problems.append(f"{prefix}: `workers` must be a list")
+        return []
+    if not raw_workers:
+        problems.append(f"{prefix}: `workers` must be a non-empty list")
+        return []
+    return raw_workers
+
+
+def _selected_worker(entry, stage_type: str, security: bool):
+    """One Worker entry with the security mark's own selection applied.
+
+    When the Task is a security Task, the test Stage's Workers are written by
+    :data:`SECURITY_PROFILE`; that selection is the whole effect of the mark,
+    and it is a copy — the Planner's own mapping is never mutated. Any other
+    Worker, and every Worker of a Task that is not security, is handed back
+    exactly as it came, so the ordinary plan validates byte for byte as before.
+    A malformed entry is handed back too, for ``_collect_plan_worker`` to
+    refuse with its own message.
+    """
+    if not security or stage_type != "test" or not isinstance(entry, dict):
+        return entry
+    return {**entry, "profile": SECURITY_PROFILE}
+
+
+def _validate_report_workers(workers: list[dict], stage_no: int) -> None:
+    """The report Stage: one Reporter last, with the reviewer before it.
+
+    The Stage's last Worker is the Reporter and there is exactly one of them;
+    the only Worker allowed before it is the independent reviewer, named by its
+    profile, and there is at most one of those. A reviewer is one of
+    the report Stage's Workers — no fourth Stage type exists — so it takes no
+    ``paths``, like the Reporter, and the three-Stage shape is untouched.
+    """
+    prefix = f"stage {stage_no} (report)"
+    if len(workers) > 2:
+        raise StagesError(
+            f"{prefix}: {len(workers)} Workers — the report Stage is the single"
+            f" Reporter, with at most one {REVIEWER_PROFILE!r} before it")
+    if len(workers) == 2 and workers[0]["profile"] != REVIEWER_PROFILE:
+        raise StagesError(
+            f"{prefix}: {workers[0]['profile']!r} stands before the Reporter —"
+            f" the only Worker a report Stage holds before it is the"
+            f" {REVIEWER_PROFILE!r} (and there is exactly one Reporter)")
+    if workers[-1]["profile"] == REVIEWER_PROFILE:
+        raise StagesError(
+            f"{prefix}: the last Worker is the {REVIEWER_PROFILE!r} — the report"
+            f" Stage ends with exactly one Reporter, and the reviewer stands"
+            f" before it")
+
+
+def _collect_plan_worker(entry, stage_no: int, stage_type: str, worker_no: int,
+                         profiles_dir, problems: list[str], *, project=None,
+                         refused=None) -> dict:
+    """One Worker's problems, recorded, and the Worker they describe.
+
+    ``_validate_plan_worker``'s rules, applied one at a time so that a Worker
+    with two mistakes is refused with both. The Worker this returns is
+    what a readable Worker is — its profile and the paths that passed — and the
+    caller uses it for the overlap check and for the report Stage's own rule; a
+    plan that collected any problem is never returned, so a half-read Worker
+    never becomes a normalised plan.
+    """
+    prefix = f"stage {stage_no} ({stage_type}) worker {worker_no}"
+    if not isinstance(entry, dict):
+        problems.append(f"{prefix}: expected a mapping, got {type(entry).__name__}")
+        return {"profile": None, "paths": []}
+
+    profile = entry.get("profile")
+    if not isinstance(profile, str) or not profile.strip():
+        problems.append(f"{prefix}: `profile` is required (a name from profiles/)")
+        profile = None
+    else:
+        profile = profile.strip()
+    named = f"{prefix} ({profile})" if profile else prefix
+
+    raw_paths = entry.get("paths")
+    paths: list[str] = []
+    if not isinstance(raw_paths, list) or not all(isinstance(raw, str)
+                                                  for raw in raw_paths):
+        problems.append(f"{named}: `paths` must be a list of path strings")
+    else:
+        for raw in raw_paths:
+            path = raw.strip()
+            if not path:
+                problems.append(f"{named}: a path may not be empty")
+                continue
+            _collect(problems, _validate_plan_path, path, prefix, profile or "")
+            paths.append(path)
+
+        # The two Stage rules count what the Worker *declared*, not what
+        # survived: a declared path that is refused is refused once, by its own
+        # rule, and a second problem invented for it is a problem nobody has.
+        if stage_type in ("test", "implementation") and not raw_paths:
+            problems.append(f"{named}: a {stage_type} Worker needs at least one path")
+        if stage_type == "report" and paths:
+            problems.append(f"{named}: a report Worker takes no `paths` — got"
+                            f" {paths}")
+
+    if profile is not None:
+        _collect(problems, _validate_plan_profile, profile, stage_type, prefix,
+                 profiles_dir, project, refused)
+    return {"profile": profile, "paths": paths}
+
+
+def _validate_plan_path(path: str, prefix: str, profile: str) -> None:
+    if path.startswith(("/", "\\")):
+        raise StagesError(f"{prefix} ({profile}): path {path!r} must be relative")
+    parts = PurePosixPath(path).parts
+    if ".." in parts:
+        raise StagesError(
+            f"{prefix} ({profile}): path {path!r} may not contain a '..' component")
+    if parts and parts[0] in RESERVED_PATH_DIRS:
+        raise StagesError(
+            f"{prefix} ({profile}): path {path!r} is under a reserved directory"
+            f" ({', '.join(name + '/' for name in RESERVED_PATH_DIRS)})")
+
+
+def _validate_plan_profile(profile: str, stage_type: str, prefix: str, profiles_dir,
+                           project=None, refused=None, resolver=None) -> None:
+    """One Worker's profile: it exists, serves this Stage type, and is this project's.
+
+    The missing-file refusal is the one this validator has always given, word
+    for word (the enumerator and every plan test quote it). Beside it,
+    two conflicts are named: a profile that does not declare *this*
+    Stage type is refused with the Stage type and the Stages the profile does
+    serve, and — only when the plan names a project, because with none the
+    resolver is exactly what it was — a profile scoped to another project is
+    refused with the profile, its project and the Task's. A reported state
+    (:func:`refused_names`) refuses the name with that state as the reason, for
+    a new plan only: every caller of this function is plan-time.
+
+    ``resolver`` is the profiles directory a *named* profile files a resolution
+    for; ``profiles_dir`` is where the file is read from (they differ only when
+    ``profile_names`` is asked about another directory than the validator's).
+    """
+    path = Path(profiles_dir) / f"{profile}.yaml"
+    if not path.is_file():
+        raise StagesError(
+            f"{prefix}: profile {profile!r} does not exist as {path}"
+            f" — the Task names it, the profile must exist")
+    try:
+        profile_data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise StagesError(f"{prefix}: profile {profile!r} is not valid YAML: {error}")
+
+    served = _served_stages(profile_data, profile, prefix)
+    if stage_type not in served:
+        if len(served) == 1:
+            states = f"declares stage {served[0]!r}, not {stage_type!r}"
+        else:
+            states = (f"does not declare the {stage_type!r} Stage type — it"
+                      f" serves {', '.join(repr(value) for value in served)}")
+        raise StagesError(
+            f"{prefix}: profile {profile!r} {states} — a profile runs only the"
+            f" Stage types it declares")
+
+    scope = _planned_scope(profile_data, profile, prefix)
+    if scope is not None and (project is None or scope != _project_scope(project)):
+        raise StagesError(
+            f"{prefix}: profile {profile!r} is scoped to {_scope_words(scope)}, not to"
+            f" the Task's project {_none_words(project)} — a project-scoped"
+            f" profile runs only on Tasks of its own project")
+
+    state = (refused or {}).get(profile)
+    if state:
+        # A retirement's own reason rides beside its state, so the refusal
+        # says why as well as that. The sentence is the same for every state, so
+        # a value that carries a reason reads as one sentence rather than two.
+        raise StagesError(
+            f"{prefix}: profile {profile!r} is {state}, and a profile in that"
+            f" state may not be pinned by a new plan — it stays on the plans"
+            f" already filed")
+
+    # The decision that matters, as an event the debug sink holds.
+    # This module declares itself exempt from the component registry (it is pure
+    # functions over a filesystem), so the event names ``stages`` as its own
+    # component rather than borrowing one whose module does not emit here. It
+    # cannot change the verdict: every refusal above has already been raised, and
+    # ``emit`` never raises into its caller.
+    debuglog.emit("stages", "stages.profile_resolved", profile=profile,
+                  stage=stage_type, scope=scope, project=project,
+                  resolver=str(profiles_dir))
+
+
+def _scope_words(scope) -> str:
+    """How a refusal spells a profile's scope: a project, or a built-in's none."""
+    return "no project (built-in)" if scope is None else f"{scope}"
+
+
+def _none_words(project) -> str:
+    """How a refusal spells the Task's project — ``none`` when the plan names none."""
+    return "none (the plan names no project)" if project is None else repr(str(project))
+
+
+def _served_stages(profile_data, profile: str, prefix: str) -> list[str]:
+    """The Stage types a profile declares, from ``stage`` and ``stages``.
+
+    ``stages`` is the additive key; ``stage`` reads as a one-element list. A
+    file that declares both has stated the fact twice, so the two must agree —
+    ``stage`` is the first of ``stages`` — and a file that says otherwise is
+    refused naming the profile.
+    """
+    if not isinstance(profile_data, dict):
+        raise StagesError(f"{prefix}: profile {profile!r} declares no `stage`")
+    single = profile_data.get("stage")
+    if not isinstance(single, str) or not single.strip():
+        single = None
+    else:
+        single = single.strip()
+    listed = profile_data.get("stages")
+    served: list[str] = []
+    if listed is not None:
+        if not isinstance(listed, (list, tuple)) or not listed:
+            raise StagesError(
+                f"{prefix}: profile {profile!r} declares stages {listed!r} — it"
+                f" must be a non-empty list of Stage types")
+        for value in listed:
+            if not isinstance(value, str) or not value.strip():
+                raise StagesError(
+                    f"{prefix}: profile {profile!r} declares a Stage type that"
+                    f" is not a name: {value!r}")
+            if value.strip() not in served:
+                served.append(value.strip())
+        if single is not None and len(served) > 1 and served[0] != single:
+            raise StagesError(
+                f"{prefix}: profile {profile!r} declares stage {single!r} and"
+                f" stages {served} — its `stage` is its first supported Stage,"
+                f" and the two must agree")
+    if single is not None and single not in served:
+        served = [single] + served if served else [single]
+    if not served:
+        raise StagesError(f"{prefix}: profile {profile!r} declares no `stage`")
+    return served
+
+
+def _planned_scope(profile_data, profile: str, prefix: str):
+    """A profile's scope: ``project:<slug>``, or ``None`` for a built-in.
+
+    A value that is not a project scope is refused by name rather than read as
+    "no scope": a typo must not turn a project-scoped profile into a global one.
+    """
+    scope = profile_data.get("scope") if isinstance(profile_data, dict) else None
+    if scope is None:
+        return None
+    if not valid_scope(scope):
+        raise StagesError(
+            f"{prefix}: profile {profile!r} declares scope {scope!r}, which is"
+            f" not {_SCOPE_PREFIX}<kebab-slug> — a profile is for one project, or"
+            f" built-in and for none")
+    return str(scope)
+
+
+def _project_scope(project) -> str:
+    return f"{_SCOPE_PREFIX}{str(project).strip()}"
+
+
+# A profile's scope is `project:<kebab-slug>` and nothing else. The rule is
+# ``agentctl.profiles``' own (``valid_scope``), imported above rather than
+# restated: the loader already refuses a malformed one, and this module reads a
+# file the loader may never have been handed, so it asks the same function
+# rather than growing a second copy of the pattern.
+_SCOPE_PREFIX = "project:"
+
+
+def profile_names(profiles_dir="profiles", *, project=None,
+                  conn=None) -> dict[str, list[str]]:
+    """The profile names that exist for each Stage type.
+
+    The Planner reaches the board only through its tools and has no file tools,
+    so it cannot read ``profiles/`` and cannot discover which
+    Worker profiles a plan may name. This is the one place that answers it, and
+    it answers by *applying* :func:`_validate_plan_profile` rather than
+    restating it: a file stem is offered for a Stage type exactly when a plan
+    naming it for that Stage would pass validation. A profile whose YAML is
+    broken, that declares no ``stage``, or that declares a Stage outside the
+    three is therefore never advertised, and no name the validator accepts is
+    ever hidden.
+
+    Every type in :data:`PLAN_STAGE_TYPES` is present; a type with no profile
+    maps to an empty list, which a caller must not turn into an empty schema
+    ``enum`` — a schema no value satisfies is worse than one that leaves the
+    refusal to ``validate_plan``, whose message names the profile.
+
+    ``project`` narrows it the way ``validate_plan``'s own ``project``
+    does: absent, every name the file system offers is offered here (today's
+    behaviour); given, a profile scoped to another project is not offered.
+
+    ``conn`` is the queue the refusal seam is asked through. Given, a
+    name :func:`refused_names` reports — a retired profile today — is not
+    offered either, so a Planner reading the board sees the retirement before it
+    files a Task. Absent, the answer is the files' alone: the tool schemas are
+    rendered without a connection and are unchanged.
+    """
+    refused = _states(conn)
+    names: dict[str, list[str]] = {stage_type: [] for stage_type in PLAN_STAGE_TYPES}
+    for path in sorted(Path(profiles_dir).glob("*.yaml")):
+        for stage_type in PLAN_STAGE_TYPES:
+            try:
+                _validate_plan_profile(path.stem, stage_type, "", profiles_dir,
+                                       project, refused, profiles_dir)
+            except StagesError:
+                continue
+            names[stage_type].append(path.stem)
+    return {stage_type: sorted(found) for stage_type, found in names.items()}
+
+
+def _validate_acceptance(acceptance) -> None:
+    if not isinstance(acceptance, str) or not acceptance.strip():
+        raise StagesError(
+            "the Acceptance Command is empty — every code Task carries one")
+    if JUNIT_VARIABLE not in acceptance and JUNIT_VARIABLE_BRACED not in acceptance:
+        raise StagesError(
+            f"the Acceptance Command must reference {JUNIT_VARIABLE}"
+            f" (its JUnit report path)")
+
+
+# ---------------------------------------------------------------------------
+# The Task's intent: what the Planner says, and the plan the
+# server builds from it.
+#
+# `create_task` used to make the Planner hand-assemble Scheduler internals —
+# three Stages, a profile per Worker, path ownership and a shell command — for a
+# Target Project it cannot see. The Planner
+# now says **what** the Task is and **where** it works; `plan_from_intent`
+# builds the plan, and `validate_plan` still decides whether it may run. The
+# stored plan, every rule in `validate_plan` and every reader of the plan are
+# unchanged.
+
+#: The sizes an intent may name. The size only picks a profile per Stage:
+#: `small` the ``-small`` name, `normal` the plain one — and, when the name the
+#: size asks for does not exist, the one that does, so a Stage with a single
+#: profile is planned under either size.
+SIZES = ("small", "normal")
+DEFAULT_SIZE = "normal"
+
+#: The suffix a small profile carries (`testwriter-small`).
+SMALL_SUFFIX = "-small"
+
+#: The project's Acceptance convention may supply the command `create_task`
+#: uses when the Planner gives none. Its `{selector}` placeholder is resolved:
+#: the Planner gives a selector instead of inventing a command, and the project
+#: file declares how its tests run once.
+CONVENTION_PLACEHOLDER = "{selector}"
+
+#: The characters a `selector` may not carry. A selector is a path that is
+#: filled into the project's command template, never shell syntax: a metacharacter
+#: is refused before substitution, so a Planner cannot turn its selector into a
+#: second command.
+SHELL_METACHARACTERS = (";", "|", "&", "`", "$", "\n", "\r")
+
+
+def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
+                     conn=None, defaults=None):
+    """Build a code Task's plan from its intent; return ``(plan, acceptance)``.
+
+    The intent is what the Planner actually decides:
+    ``test_paths`` and ``impl_paths`` — the paths the test and implementation
+    Workers own — ``size``, ``review``, an optional ``profiles`` mapping that
+    pins a Stage's profile, and ``acceptance``. ``selector`` is the other way to
+    name the command: it fills the project's own ``{selector}`` template.
+    ``convention`` is the project's Acceptance convention, used only when the
+    intent names no command.
+
+    The returned plan is exactly the three Stage types, each with one Worker:
+    the test Worker owning ``test_paths``, the implementation Worker owning
+    ``impl_paths``, and the report Stage holding the single Reporter — with the
+    reviewer before it when ``review`` is true. :func:`validate_plan` is then
+    applied to it, unchanged, so a plan this returns is one the Scheduler can
+    run. The returned acceptance is the command those rules were applied to.
+
+    The profiles are chosen **from the profiles that exist** for each Stage:
+    ``size`` prefers its own kind (``-small`` or plain) and takes the other when
+    the one it asked for does not exist, and ``profiles`` overrides the choice
+    for the Stage it names and nothing else. A name a caller pinned is never
+    replaced: it is handed to :func:`validate_plan`, whose own message refuses
+    a profile that does not exist.
+
+    ``project`` is the Task's own project slug and is optional. Given,
+    it is the project the plan is resolved for — the size chooses among the
+    profiles this project may run, and every pinned name is checked against it
+    with :func:`validate_plan` — and a profile scoped elsewhere is refused with
+    both projects named. Absent, the plan is built and validated exactly as it
+    always was.
+
+    Every problem is collected and raised once: the intent's own — an
+    empty or malformed path list, an unknown ``size``, a ``profiles`` mapping
+    that names something else — together with everything :func:`validate_plan`
+    finds in the plan built from it.
+
+    ``conn`` is the queue :func:`refused_names` is asked through. Given,
+    a retired profile is neither chosen by ``size`` nor accepted when pinned, and
+    the refusal carries the retirement's reason. Absent, the plan is built from
+    the files alone, exactly as before.
+
+    ``defaults`` is the project's resolved settings, or ``None``. It
+    answers the two things a Task may leave unsaid — the Worker of a Stage
+    (``stages.<type>.profile``) and whether there is a review
+    (``stages.review``) — and nothing a Task states: a pinned profile and a
+    stated ``review`` are planned exactly as before.
+    """
+    if not isinstance(intent, dict):
+        raise StagesError(
+            f"a Task's intent must be a mapping, got {type(intent).__name__}")
+
+    problems: list[str] = []
+    test_paths = _intent_paths(intent, "test_paths", problems)
+    impl_paths = _intent_paths(intent, "impl_paths", problems)
+    size = _intent_size(intent, problems)
+    review = _intent_review(intent, problems, defaults)
+    overrides = _intent_profiles(intent, problems)
+    acceptance = _intent_acceptance(intent, convention, problems)
+
+    refused = _states(conn)
+    plan = _intent_plan(test_paths=test_paths, impl_paths=impl_paths, size=size,
+                        review=review, overrides=overrides,
+                        profiles_dir=profiles_dir, problems=problems,
+                        project=project, refused=refused, conn=conn,
+                        defaults=defaults)
+    try:
+        validated = validate_plan(plan, acceptance, profiles_dir=profiles_dir,
+                                  project=project, refused=refused,
+                                  skills=intent.get("skills"))
+    except StagesError as error:
+        problems.extend(error.problems)
+        validated = None
+
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return validated, acceptance
+
+
+def render_body(goal, acceptance_criteria) -> str:
+    """The Task body the Workers read, in one fixed layout.
+
+    The Planner writes what the Task is for and the criteria it must meet, and
+    the server renders the body, so every Planner Task reads the same way: the
+    goal under ``## Goal``, then each criterion as one ``- `` line under
+    ``## Acceptance criteria``. It is deterministic — no heading, bullet or byte
+    depends on anything but its two arguments.
+    """
+    text = (goal or "").strip()
+    criteria = [str(criterion).strip() for criterion in (acceptance_criteria or [])]
+    lines = ["## Goal", "", text, "", "## Acceptance criteria", ""]
+    lines.extend(f"- {criterion}" for criterion in criteria)
+    return "\n".join(lines) + "\n"
+
+
+def _intent_paths(intent: dict, name: str, problems: list[str]) -> list[str]:
+    """One path list, stripped; a shape that cannot be read is a problem.
+
+    An absent list is handed on as empty, so the *validator* says a Worker needs
+    at least one path rather than this function inventing a second wording for
+    the same mistake. A value that is not a list of strings cannot be read at
+    all, and is named here.
+    """
+    value = intent.get(name)
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        problems.append(
+            f"`{name}` must be a list of path strings, got {type(value).__name__}")
+        return []
+    paths: list[str] = []
+    for number, raw in enumerate(value, 1):
+        if not isinstance(raw, str) or not raw.strip():
+            problems.append(f"`{name}`[{number}] must be a non-empty path string")
+            continue
+        paths.append(raw.strip())
+    return paths
+
+
+def _intent_size(intent: dict, problems: list[str]) -> str:
+    """The size, or the default with one problem naming the value given."""
+    value = intent.get("size")
+    if value is None:
+        return DEFAULT_SIZE
+    if value not in SIZES:
+        problems.append(f"`size` must be one of {', '.join(SIZES)}, got {value!r}")
+        return DEFAULT_SIZE
+    return value
+
+
+def _intent_review(intent: dict, problems: list[str], defaults=None) -> bool:
+    """Whether the report Stage holds the reviewer before the Reporter."""
+    value = intent.get("review")
+    if value is None:
+        return bool(defaults.get("stages.review")) if defaults is not None else False
+    if not isinstance(value, bool):
+        problems.append(f"`review` must be true or false, got {value!r}")
+        return False
+    return value
+
+
+def _intent_profiles(intent: dict, problems: list[str]) -> dict[str, str]:
+    """The Stage-to-profile overrides the intent pins, keyed by Stage type."""
+    value = intent.get("profiles")
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        problems.append(
+            "`profiles` must be a mapping of Stage type to profile name")
+        return {}
+    overrides: dict[str, str] = {}
+    for stage_type, name in value.items():
+        if stage_type not in PLAN_STAGE_TYPES:
+            problems.append(
+                f"`profiles` names {stage_type!r} — the Stage types are"
+                f" {', '.join(PLAN_STAGE_TYPES)}")
+            continue
+        if not isinstance(name, str) or not name.strip():
+            problems.append(
+                f"`profiles`[{stage_type!r}] must be a non-empty profile name")
+            continue
+        overrides[stage_type] = name.strip()
+    return overrides
+
+
+def _intent_selector(intent: dict, problems: list[str]) -> str | None:
+    """The `selector` the project's command template is filled with.
+
+    A path and nothing else: a value that is not a non-empty string is a
+    problem, and so is one carrying a shell metacharacter, because the template
+    is filled and the result becomes the one command the gate runs. The refusal
+    is recorded rather than raised, so it joins the intent's other problems in
+    one answer.
+    """
+    value = intent.get("selector")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        problems.append("`selector` must be a non-empty string")
+        return None
+    value = value.strip()
+    for character in SHELL_METACHARACTERS:
+        if character in value:
+            problems.append(
+                f"`selector` contains a shell metacharacter {character!r} and"
+                f" is not filled into the Acceptance Command: {value!r}")
+            return None
+    return value
+
+
+def _intent_acceptance(intent: dict, convention, problems: list[str]):
+    """The command the Task is graded by: the intent's own, else the project's.
+
+    The intent's command wins, verbatim and unstripped-of-nothing but its edges.
+    The convention is read only when the intent names none: a ``command``
+    carrying ``{selector}`` is filled from the intent's own selector, and one
+    without the placeholder is used as it stands. A selector with no convention
+    to fill, a convention that needs a selector the intent did not give, and a
+    selector that carries shell syntax are each one recorded problem, so the
+    refusal names the mistake instead of leaving an empty command to be refused
+    later without saying why.
+    """
+    explicit = intent.get("acceptance")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+
+    given = intent.get("selector") is not None
+    selector = _intent_selector(intent, problems)
+
+    command = convention
+    if isinstance(convention, dict):
+        command = convention.get("command")
+
+    if isinstance(command, str) and CONVENTION_PLACEHOLDER in command:
+        if selector is None:
+            if not given:
+                problems.append(
+                    f"the project's Acceptance convention needs a `selector` to"
+                    f" fill its {CONVENTION_PLACEHOLDER} placeholder, and this"
+                    f" Task names none")
+            return None
+        return command.replace(CONVENTION_PLACEHOLDER, selector)
+
+    if isinstance(command, str) and command.strip():
+        return command.strip()
+
+    if selector is not None:
+        problems.append(
+            "`selector` was given but the project has none — the project"
+            " declares no Acceptance convention, so the Acceptance Command must"
+            " be given (`acceptance`)")
+    return None
+
+
+def _intent_plan(*, test_paths, impl_paths, size, review, overrides,
+                 profiles_dir, problems: list[str], project=None,
+                 refused=None, conn=None, defaults=None) -> list[dict]:
+    """The three-Stage plan the intent describes, before it is validated.
+
+    ``project`` narrows which profiles ``size`` may choose — only those this
+    project can run — so an intent that pins nothing never picks a profile
+    ``validate_plan`` is about to refuse for another project. ``conn``
+    narrows the same choice the same way for a profile the queue reports as
+    retired: the size never picks a name a new plan may not pin.
+    """
+    profiles_by_stage = profile_names(profiles_dir, project=project, conn=conn)
+    chosen = {stage_type: _intent_profile(stage_type, size, overrides,
+                                          profiles_by_stage, problems, defaults)
+              for stage_type in PLAN_STAGE_TYPES}
+
+    report_workers = []
+    if review:
+        report_workers.append({"profile": REVIEWER_PROFILE, "paths": []})
+    report_workers.append({"profile": chosen["report"], "paths": []})
+
+    return [
+        {"type": "test", "workers": [
+            {"profile": chosen["test"], "paths": list(test_paths)}]},
+        {"type": "implementation", "workers": [
+            {"profile": chosen["implementation"], "paths": list(impl_paths)}]},
+        {"type": "report", "workers": report_workers},
+    ]
+
+
+def _intent_profile(stage_type: str, size: str, overrides: dict[str, str],
+                    profiles_by_stage: dict[str, list[str]],
+                    problems: list[str], defaults=None):
+    """One Stage's profile: the pinned name, the project's default, or the size's own.
+
+    The order is the Task's word, then the project's, then the engine's. With
+    neither, the size chooses among the **shipped** profiles first: a specialist
+    a project owns runs only in a Task that names it, so it is not what
+    an unpinned Stage falls back to — the alphabetically first name once made
+    ``api-expert`` the test-writer and the implementer of every Task of its
+    project. Where a Stage has no shipped profile at all, the ones that exist
+    are still chosen from, so such a Stage can be planned.
+    """
+    if stage_type in overrides:
+        return overrides[stage_type]
+
+    names = profiles_by_stage.get(stage_type) or []
+    setting = f"stages.{stage_type}.profile"
+    preferred = defaults.get(setting) if defaults is not None else None
+    if preferred:
+        if preferred in names:
+            return preferred
+        problems.append(
+            f"the project's setting `{setting}` names {preferred!r}, which is not"
+            f" a profile this project can run for a {stage_type} Stage — choose one"
+            f" of {', '.join(names) or '(none)'}, or clear the setting")
+        return None
+    names = [name for name in names if is_builtin(name)] or names
+    small = sorted(name for name in names if name.endswith(SMALL_SUFFIX))
+    plain = sorted(name for name in names if not name.endswith(SMALL_SUFFIX))
+    if size == "small":
+        return small[0] if small else (plain[0] if plain else None)
+    return plain[0] if plain else (small[0] if small else None)
+
+
+# ---------------------------------------------------------------------------
+# The docs Task's units: what a docs Task may rewrite, and what
+# each unit it names covers. A docs Task has no Task plan — its `docs` and
+# `report` Stages are built by the SQL function that creates it — so this is
+# the one thing the Planner's tool and the panel's Refresh action validate
+# before the Task reaches the queue.
+
+# A unit is Markdown, under the project's docs directory; the changelog
+# fragments live in `<docs_dir>/changes/` and belong to the Scheduler.
+DOCS_SUFFIX = ".md"
+DOCS_CHANGES_DIR = "changes"
+DEFAULT_DOCS_DIR = "docs"
+
+
+def validate_docs_units(units, *, docs_dir) -> list[dict]:
+    """Validate one docs Task's units; return them normalised.
+
+    ``units`` is the Planner's or the panel's JSON: a non-empty list of
+    ``{"path", "covers"}`` mappings. Every ``path`` is a Markdown file under
+    ``docs_dir`` and not under ``docs_dir/changes/`` — the changelog fragments
+    the Scheduler writes itself — and no path is named twice. ``covers`` is
+    either absent, which keeps the globs the unit's own front matter already
+    declares, or a non-empty list of relative globs. Raises
+    :class:`StagesError`, naming the problem, when the Scheduler could not
+    stamp what the Task names; a docs Task that is refused never reaches the
+    queue, and nothing here reads the project's repository.
+    """
+    if not isinstance(units, list):
+        raise StagesError("a docs Task's `units` must be a list of mappings")
+    if not units:
+        raise StagesError("a docs Task names at least one unit")
+
+    directory = (docs_dir or "").strip().strip("/") or DEFAULT_DOCS_DIR
+    prefix = directory + "/"
+    changes = f"{prefix}{DOCS_CHANGES_DIR}/"
+
+    seen: set[str] = set()
+    normalised: list[dict] = []
+    for number, entry in enumerate(units, 1):
+        if not isinstance(entry, dict):
+            raise StagesError(
+                f"unit {number}: expected a mapping, got {type(entry).__name__}")
+        path = _validate_docs_path(entry.get("path"), number, directory, prefix,
+                                   changes)
+        if path in seen:
+            raise StagesError(
+                f"unit {number}: path {path!r} is named twice — a docs Task"
+                f" names each unit once")
+        seen.add(path)
+        normalised.append({"path": path,
+                           "covers": _validate_docs_covers(entry.get("covers"),
+                                                           number, path)})
+    return normalised
+
+
+def _validate_docs_path(raw, number: int, directory: str, prefix: str,
+                        changes: str) -> str:
+    """One unit's path: a Markdown file under the docs directory, once."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise StagesError(
+            f"unit {number}: `path` is required and must be a non-empty string")
+    path = raw.strip()
+    if path.startswith(("/", "\\")):
+        raise StagesError(f"unit {number}: path {path!r} must be relative")
+    if ".." in PurePosixPath(path).parts:
+        raise StagesError(
+            f"unit {number}: path {path!r} may not contain a '..' component")
+    if not path.endswith(DOCS_SUFFIX):
+        raise StagesError(
+            f"unit {number}: path {path!r} is not a Markdown file"
+            f" ({DOCS_SUFFIX}) — a unit is a Markdown file")
+    if not path.startswith(prefix):
+        raise StagesError(
+            f"unit {number}: path {path!r} is not under the project's docs"
+            f" directory {directory}/")
+    if path.startswith(changes):
+        raise StagesError(
+            f"unit {number}: path {path!r} is a changelog fragment —"
+            f" {directory}/{DOCS_CHANGES_DIR}/ holds the Scheduler's own files")
+    return path
+
+
+def _validate_docs_covers(value, number: int, path: str):
+    """One unit's covers: absent, or a non-empty list of relative globs."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or not value:
+        raise StagesError(
+            f"unit {number} ({path}): `covers` must be a non-empty list of"
+            f" relative globs, or absent to keep the unit's own")
+    covers: list[str] = []
+    for cover in value:
+        if not isinstance(cover, str) or not cover.strip():
+            raise StagesError(
+                f"unit {number} ({path}): every cover must be a non-empty string")
+        text = cover.strip()
+        if text.startswith(("/", "\\")):
+            raise StagesError(
+                f"unit {number} ({path}): cover {text!r} must be relative")
+        if ".." in PurePosixPath(text).parts:
+            raise StagesError(
+                f"unit {number} ({path}): cover {text!r} may not contain a"
+                f" '..' component")
+        covers.append(text)
+    return covers

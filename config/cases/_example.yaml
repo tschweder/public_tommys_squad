@@ -1,0 +1,39 @@
+# config/cases/_example.yaml — the shape of a Public-Source Case.
+#
+# A template, not a case: `agentctl.cases.load_all` skips a file whose name
+# starts with "_", exactly as the projects loader skips its own `_example.yaml`.
+# It is a whole one all the same — the loader accepts it as it stands, and the
+# issue text and the overlay it names are committed beside it — so it shows the
+# shape a real case has. The repository commits no case of its own:
+# a case is a project a deployment imports, and its manifest, its
+# issue text and its overlay are written in that deployment. Every key below is
+# required, and the two commits are the verified triple a case is frozen at;
+# the two here are placeholders no repository holds.
+slug: example-case
+# The owner/name pair the import creates in the deployment's own Forgejo.
+# It is never the upstream's own pair: the import makes a copy this deployment owns.
+repo: tomsquad-public/example-case
+# The https:// URL imported once. It is read by the internal Forgejo's migration
+# and never written to.
+clone_addr: https://example.invalid/owner/name.git
+# The fix commit's FIRST PARENT — the default branch immediately before the fix
+# landed, never today's head and never the pull request's base.sha.
+base_commit: "0000000000000000000000000000000000000000"
+# The commit that fixed the issue; its test files are the held-back grader.
+fix_commit: "1111111111111111111111111111111111111111"
+# The test files the fix commit added or changed. Glob-free: a pattern names no
+# file to read.
+test_paths:
+  - tests/test_example.py
+# The command that runs them. It MUST write its JUnit report to $TOMSQUAD_JUNIT
+# (agentctl/stages.py refuses an Acceptance Command without it).
+test_command: python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT tests/test_example.py
+# The issue's own text, verbatim, fetched once.
+issue: config/cases/example-case/issue.md
+# The Agent Profiles the pass's plan uses, one name per Stage type.
+profiles:
+  test: testwriter
+  implementation: implementer-small
+  report: reporter
+# The Worker overlay this case's dependencies need.
+overlay: docker/worker/overlays/example.Dockerfile

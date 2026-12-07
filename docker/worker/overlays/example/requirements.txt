@@ -1,0 +1,2 @@
+# What the example case's test command needs, and nothing else.
+pytest==8.3.5

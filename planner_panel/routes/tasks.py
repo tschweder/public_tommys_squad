@@ -1,0 +1,653 @@
+"""planner_panel/routes/tasks.py — the Task view and the human's Task actions.
+
+``GET /api/tasks/<int:id>`` answers the Task view the Board opens over
+any tab: the Task with its Blocking Relations, its plan and every
+execution with its attempts and transitions, in exactly the shape the *Panel
+views* contract gives. It reads the queue and the run
+history, through ``deps.db()`` with the panel's role, and nothing else: no
+Forgejo request, no file under the debug root. Each
+attempt carries its ``model_usage`` — the tokens every model that served it spent — from
+the attempt's own column.
+
+Release, requeue and cancel are the human's alone: the
+database refuses them to every role but the panel's, the Planner's
+role cannot perform them, and no agent, loop or timer reaches them. These
+three routes and ``agentctl release|requeue|cancel`` are the two — and the
+only two — callers of ``queue.release``, ``queue.requeue`` and
+``queue.cancel``.
+
+An action on a Task in the wrong state is reported, never forced: the
+functions are compare-and-set in SQL, and a refusal is the Task's current
+state. No code here updates ``tasks`` directly.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from psycopg.types.json import Jsonb
+
+from agentctl import debuglog, history, queue, stages
+
+from ..app import Response
+
+COMPONENT = "panel"
+
+#: The profiles directory ``plan_from_intent`` validates a Stage's profile
+#: against — the same one ``create_task`` passes.
+PROFILES_DIR = "profiles"
+
+# --- one Task, as the built view renders it ------------------------------
+
+# The Task's project answers its slug, as the board's cards do.
+_PROJECT_SLUG = "SELECT slug FROM projects WHERE id = %s"
+
+# The Tasks this one waits on, and the Tasks waiting on it, each as the view's
+# {id, title, state} (the Blocking Relations).
+_BLOCKERS = (
+    "SELECT b.id, b.title, b.state FROM task_dependencies d"
+    " JOIN tasks b ON b.id = d.blocker_id WHERE d.blocked_id = %s ORDER BY b.id"
+)
+
+_BLOCKING = (
+    "SELECT t.id, t.title, t.state FROM task_dependencies d"
+    " JOIN tasks t ON t.id = d.blocked_id WHERE d.blocker_id = %s ORDER BY t.id"
+)
+
+# What each model spent on each of the Task's attempts. The column is
+# read here, by attempt id, because that part of the *Panel views* contract is
+# this route's to answer; ``agentctl/history.py`` is the source of the rest of
+# an attempt. A row written before the column
+# existed carries the migration's default, the empty object.
+_MODEL_USAGE = "SELECT id, model_usage FROM attempts WHERE task_id = %s"
+
+# The three actions the human performs. Their order here is the order the
+# routes are registered in; nothing else in the panel may offer a fourth.
+HUMAN_ACTIONS = ("release", "requeue", "cancel")
+
+HUMAN_CALLS = {"release": queue.release,
+               "requeue": queue.requeue,
+               "cancel": queue.cancel}
+
+
+def _ts(value):
+    """A timestamp as the contract's ISO 8601 string, or None.
+
+    The history returns raw datetimes and the queue's rows do too; the
+    panel's JSON carries strings (the *Panel views* contract), exactly as the
+    board's cards do.
+    """
+    return None if value is None else value.isoformat()
+
+
+def _kind(row) -> str:
+    """The Task's kind: the column's value where the column exists, else code.
+
+    A row without ``tasks.kind`` is a code Task.
+    """
+    return row.get("kind") or "code"
+
+
+def _relations(connection, sql, task_id) -> list[dict]:
+    return [{"id": row[0], "title": row[1], "state": row[2]}
+            for row in connection.execute(sql, (task_id,)).fetchall()]
+
+
+def _usage(counts) -> dict:
+    """One attempt's ``model_usage`` as the contract's shape.
+
+    The column holds ``{model: [tokens_in, tokens_out]}``; the view's contract
+    is ``{model: {"tokens_in", "tokens_out"}}``. A row written before the
+    column existed carries the empty object, and so does an attempt no model
+    served.
+    """
+    if not isinstance(counts, dict):
+        return {}
+    shaped = {}
+    for model, pair in counts.items():
+        if isinstance(pair, dict):
+            tokens_in, tokens_out = pair.get("tokens_in"), pair.get("tokens_out")
+        elif isinstance(pair, (list, tuple)) and len(pair) >= 2:
+            tokens_in, tokens_out = pair[0], pair[1]
+        else:
+            continue
+        shaped[str(model)] = {"tokens_in": tokens_in, "tokens_out": tokens_out}
+    return shaped
+
+
+def _usage_by_attempt(connection, task_id) -> dict:
+    """``{attempt id: {model: {"tokens_in", "tokens_out"}}}`` for one Task."""
+    return {row[0]: _usage(row[1]) for row in
+            connection.execute(_MODEL_USAGE, (task_id,)).fetchall()}
+
+
+def _task(row, slug) -> dict:
+    """One Task, with exactly the keys the *Panel views* contract lists.
+
+    ``skills`` is the approved Worker skills the Planner named when it
+    filed the Task, in the order given, and ``[]`` when it named none. The view
+    draws the names and, for the empty list, says the Task takes every active
+    skill for its Stage types — the rule such a Task has always had.
+    """
+    return {
+        "id": row["id"],
+        "project": slug,
+        "title": row["title"],
+        "body": row["body"],
+        "state": row["state"],
+        "kind": _kind(row),
+        "priority": row["priority"],
+        "created_by": row["created_by"],
+        "created_at": _ts(row["created_at"]),
+        "released_at": _ts(row["released_at"]),
+        "updated_at": _ts(row["updated_at"]),
+        "branch": row["branch"],
+        "pr_number": row["pr_number"],
+        "pr_url": row["pr_url"],
+        "failure_reason": row["failure_reason"],
+        "skills": list(row.get("skills") or ()),
+    }
+
+
+def _attempt(entry, usage) -> dict:
+    """One attempt, with exactly the contract's keys and its times as strings.
+
+    ``flags`` is the names ``textscan`` raised on this attempt's
+    Failure Report, read out of the attempt's ``evidence`` and beside the
+    ``failure_report`` they describe. The list is
+    a report — an attempt with none answers ``[]``, and nothing here changes the
+    outcome, the reason or a Task's state.
+    """
+    return {
+        "id": entry["id"],
+        "stage": entry["stage"],       # the Stage's type, not its id
+        "worker": entry["worker"],     # the Worker's ordinal
+        "attempt_no": entry["attempt_no"],
+        "outcome": entry["outcome"],
+        "reason": entry["reason"],
+        "tests_total": entry["tests_total"],
+        "tests_failed": entry["tests_failed"],
+        "tests_errors": entry["tests_errors"],
+        "tokens_in": entry["tokens_in"],
+        "tokens_out": entry["tokens_out"],
+        "model_id": entry["model_id"],
+        "started_at": _ts(entry["started_at"]),
+        "finished_at": _ts(entry["finished_at"]),
+        "duration_ms": entry["duration_ms"],
+        "failure_report": entry["failure_report"],
+        "flags": list((entry.get("evidence") or {}).get("flags") or []),
+        "skills": list(entry["skills"]),  # empty until the column exists
+        "model_usage": usage,             # {} before the column existed
+    }
+
+
+def _execution(entry, usage) -> dict:
+    """One execution of the history's timeline, serialised for the view.
+
+    ``finished_at`` is already the history's answer: None for the Task's
+    current epoch while it is claimed or building.
+    """
+    return {
+        "epoch": entry["epoch"],
+        "started_at": _ts(entry["started_at"]),
+        "finished_at": _ts(entry["finished_at"]),
+        "attempts": [_attempt(attempt, usage.get(attempt["id"], {}))
+                     for attempt in entry["attempts"]],
+        "transitions": [
+            {"ts": _ts(item["ts"]), "from": item["from"], "to": item["to"],
+             "actor": item["actor"]}
+            for item in entry["transitions"]
+        ],
+    }
+
+
+def _not_found(task_id) -> Response:
+    return Response.json({"ok": False, "error": f"Task {task_id} not found"}, 404)
+
+
+def _view_handler(deps):
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        with deps.db() as connection:
+            row = queue.task(connection, task_id)
+            if row is None:
+                response = _not_found(task_id)
+            else:
+                slug = connection.execute(
+                    _PROJECT_SLUG, (row["project_id"],)).fetchone()[0]
+                task = _task(row, slug)
+                task["blockers"] = _relations(connection, _BLOCKERS, task_id)
+                task["blocking"] = _relations(connection, _BLOCKING, task_id)
+                usage = _usage_by_attempt(connection, task_id)
+                response = Response.json({
+                    "task": task,
+                    "plan": queue.plan(connection, task_id),
+                    "executions": [_execution(entry, usage) for entry
+                                   in history.timeline(connection, task_id)],
+                })
+        debuglog.emit(COMPONENT, "panel.task_view", task=task_id,
+                      ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def _state(connection, task_id):
+    """The Task's state, or None when the queue holds no such Task."""
+    task = queue.task(connection, task_id)
+    return None if task is None else task["state"]
+
+
+def _unknown(task_id) -> Response:
+    return Response.json({"ok": False, "error": f"Task {task_id} is unknown"}, 404)
+
+
+# --- the Filed rail, and the human's edit of a parked Task --------------
+#
+# Beside the conversation, the rail lists the Tasks the session filed — one row
+# of ``tasks`` per Task, newest first — and the same Task can be edited from the
+# Board's drawer. The read is the panel's own role's; the write is the human's
+# own function (``0029_human_edit_parked.sql``), which refuses a Task that is not
+# parked and which no other role may execute.
+#
+# **The edit is validated exactly as ``create_task`` validates.** The route
+# rebuilds the Task's *intent* — the fields a call names, the Task's own values
+# for the fields it leaves out — and runs it through ``stages.plan_from_intent``
+# and ``stages.validate_plan``, the two functions behind the
+# Planner's own door, so an edit cannot store a plan a create would have refused
+# and every problem arrives at once. Nothing is written before that
+# validation has passed.
+
+#: The fields a call may change, and the Task's own value supplies the rest.
+#: ``project``, ``kind`` and ``planner_key`` are deliberately absent: an edit
+#: moves no Task to another project, changes no Task's kind, and claims no
+#: duplicate guard — the same list the Planner's update has, one name
+#: shorter (``size`` is not here because every Stage's profile is pinned).
+EDIT_FIELDS = ("title", "goal", "acceptance_criteria", "test_paths", "impl_paths",
+               "review", "acceptance", "priority")
+
+#: A uuid, as ``planner_sessions.id`` is generated. A value that is not one
+#: cannot name a session, so the route answers its own 404 rather than handing a
+#: malformed uuid to PostgreSQL.
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+                   r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+_SESSION = ("SELECT ps.project_id, ps.title, ps.archived_at, p.slug"
+            " FROM planner_sessions ps JOIN projects p ON p.id = ps.project_id"
+            " WHERE ps.id = %s")
+
+#: The Tasks one session filed, and the plan each one holds, newest first.
+_FILED_TASKS = ("SELECT id, title, state, body, acceptance, priority"
+                " FROM tasks WHERE planner_session = %s ORDER BY id DESC")
+
+_FILED_PLAN = ("SELECT s.ordinal, s.type, w.profile, w.paths FROM task_stages s"
+               " JOIN task_workers w ON w.stage_id = s.id WHERE s.task_id = %s"
+               " ORDER BY s.ordinal, w.ordinal")
+
+_CURRENT = ("SELECT t.title, t.body, t.acceptance, t.priority, t.state,"
+            " t.project_id, p.slug FROM tasks t JOIN projects p ON p.id ="
+            " t.project_id WHERE t.id = %s")
+
+
+def _refusal(message: str, status: int = 400) -> Response:
+    """A route's own error, in the panel's shape (``{"ok": false, ...}``)."""
+    return Response.json({"ok": False, "error": message}, status)
+
+
+class _Refused(ValueError):
+    """A value this route refuses, carrying the status its answer uses."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def _object_body(request):
+    """``(data, refusal)``: the JSON object a POST carries, or why it is refused.
+
+    The router never reads a body for a route; a body that is not a JSON object
+    is this route's own 400, exactly as ``planner_panel/routes/docs.py`` answers
+    one.
+    """
+    if not request.body:
+        return {}, None
+    try:
+        data = json.loads(request.body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, _refusal("the body must be a JSON object")
+    if not isinstance(data, dict):
+        return None, _refusal("the body must be a JSON object")
+    return data, None
+
+
+def _optional_text(args, name: str):
+    """One optional string field, or ``None`` when the call does not name it.
+
+    A value given must be a non-empty string: an empty title or an empty
+    Acceptance Command is a mistake this answers by name rather than a field
+    silently emptied.
+    """
+    raw = args.get(name)
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise _Refused(f"`{name}` must be a non-empty string")
+    return raw.strip()
+
+
+def _paths(args, name: str):
+    """One optional path list, as ``plan_from_intent`` takes it.
+
+    Absent means "keep the Task's own list"; present and empty is a value the
+    caller gave, and the validator is the one that says a Worker needs a path.
+    """
+    raw = args.get(name)
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise _Refused(f"`{name}` must be a list of path strings")
+    return [str(entry).strip() for entry in raw if str(entry).strip()]
+
+
+def _criteria(args):
+    """The optional ``acceptance_criteria`` list, as ``render_body`` takes it."""
+    raw = args.get("acceptance_criteria")
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise _Refused("`acceptance_criteria` must be a list of strings")
+    return [str(entry) for entry in raw]
+
+
+def _review(args):
+    """The optional ``review`` flag: whether the reviewer precedes the Reporter."""
+    raw = args.get("review")
+    if raw is None:
+        return None
+    if not isinstance(raw, bool):
+        raise _Refused("`review` must be true or false")
+    return raw
+
+
+def _priority(args):
+    """The optional ``priority``, as an integer (a dialog sends its text)."""
+    raw = args.get("priority")
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise _Refused("`priority` must be a whole number") from None
+
+
+def _body_parts(body: str) -> tuple[str, list[str]]:
+    """``(goal, acceptance_criteria)`` read back out of a rendered body.
+
+    A code Task's body is ``stages.render_body(goal, criteria)``, so the
+    two are recoverable from it exactly: the goal is what stands between
+    ``## Goal`` and the next heading, and each criterion is one ``- `` line under
+    ``## Acceptance criteria``. The rail sends both back when the human changes
+    neither, which is what keeps the body byte-identical.
+    """
+    goal: list[str] = []
+    criteria: list[str] = []
+    section = None
+    for line in (body or "").splitlines():
+        stripped = line.strip()
+        if stripped == "## Goal":
+            section = "goal"
+            continue
+        if stripped == "## Acceptance criteria":
+            section = "criteria"
+            continue
+        if stripped.startswith("## "):
+            section = None
+            continue
+        if section == "goal":
+            goal.append(line)
+        elif section == "criteria" and stripped.startswith("- "):
+            criteria.append(stripped[2:])
+    return "\n".join(goal).strip(), criteria
+
+
+def _current_intent(connection, task_id) -> dict:
+    """The Task's own intent, read back from its plan and its body.
+
+    The fields a call does not name keep the Task's values, and the ones a plan
+    cannot express are read from the Task's row: the paths and profiles from its
+    own Stages, ``review`` from whether the report Stage holds the reviewer, and
+    the goal and criteria from the rendered body.
+
+    A plan ``plan_from_intent`` did not write cannot be read back, and is refused
+    rather than half-read — the same rule the Planner's ``_parked_task_intent``
+    applies, because the tool would otherwise silently drop Workers it cannot
+    express.
+    """
+    rows = connection.execute(_FILED_PLAN, (task_id,)).fetchall()
+    by_stage: dict[str, list[tuple[str, list[str]]]] = {}
+    order: list[str] = []
+    for _ordinal, stage_type, profile, paths in rows:
+        if stage_type not in by_stage:
+            by_stage[stage_type] = []
+            order.append(stage_type)
+        by_stage[stage_type].append((profile, list(paths)))
+
+    trouble = None
+    if order != list(stages.PLAN_STAGE_TYPES):
+        trouble = "its Stages are " + (" and ".join(order) or "none")
+    elif (len(by_stage["test"]) != 1 or len(by_stage["implementation"]) != 1):
+        trouble = "a Stage holds more than one Worker"
+    elif len(by_stage["report"]) not in (1, 2):
+        trouble = f"its report Stage holds {len(by_stage['report'])} Workers"
+    elif (len(by_stage["report"]) == 2
+          and by_stage["report"][0][0] != stages.REVIEWER_PROFILE):
+        trouble = "its report Stage is not the reviewer before the Reporter"
+    if trouble is not None:
+        raise _Refused(
+            f"Task {task_id}'s plan is not the three Stages `plan_from_intent`"
+            f" writes ({trouble}), so this editor cannot read it", 409)
+
+    return {
+        "test_paths": list(by_stage["test"][0][1]),
+        "impl_paths": list(by_stage["implementation"][0][1]),
+        "profiles": {"test": by_stage["test"][0][0],
+                     "implementation": by_stage["implementation"][0][0],
+                     "report": by_stage["report"][-1][0]},
+        "review": len(by_stage["report"]) == 2,
+    }
+
+
+def _edit_handler(deps):
+    """``POST /api/tasks/<id>/edit`` — the human's edit of a parked Task.
+
+    The Task's state is read first, so a Task that is not parked is refused with
+    the state it is in (409, as the three actions are) before any field is looked
+    at; then the intent is rebuilt, validated and only then written, through
+    ``tomsquad_edit_parked``.
+    """
+
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        with deps.db() as connection:
+            row = connection.execute(_CURRENT, (task_id,)).fetchone()
+            if row is None:
+                return _not_found(task_id)
+            state = row[4]
+            if state != "parked":
+                return _refusal(f"Task {task_id} is {state}", 409)
+            try:
+                intent, title, body, acceptance, priority = _edited(
+                    connection, task_id, row, data)
+            except _Refused as error:
+                return _refusal(str(error), error.status)
+            except stages.StagesError as error:
+                # Every problem the plan has, at once.
+                return Response.json(
+                    {"ok": False,
+                     "error": "the plan is invalid",
+                     "problems": list(error.problems)}, 400)
+
+            changed = connection.execute(
+                "SELECT tomsquad_edit_parked(%s, %s, %s, %s, %s, %s, %s)",
+                (task_id, title, body, acceptance,
+                 Jsonb(intent["plan"]), priority, "panel")).fetchone()[0]
+            connection.commit()
+            if not changed:
+                current = _state(connection, task_id)
+                return _refusal(f"Task {task_id} is {current}", 409)
+        debuglog.emit(COMPONENT, "panel.task_edited", task=task_id,
+                      project=row[5], state=state, changed=list(data))
+        return Response.json({"ok": True})
+
+    return handle
+
+
+def _edited(connection, task_id, row, data: dict):
+    """``(intent, title, body, acceptance, priority)`` — validated, not yet written.
+
+    Raises ``stages.StagesError`` when the plan is invalid; the caller answers
+    every problem without having written anything.
+    """
+    title, body, acceptance, priority, _state, _project_id, _slug = row
+    implied = _current_intent(connection, task_id)
+
+    new_title = _optional_text(data, "title") or title
+    goal = _optional_text(data, "goal")
+    criteria = _criteria(data)
+    if (goal is None) != (criteria is None):
+        raise _Refused(
+            "`goal` and `acceptance_criteria` are one body — the Task's body is"
+            " rendered from the two together, so give both or neither")
+    if goal is None:
+        new_body = body
+    else:
+        new_body = stages.render_body(goal, criteria)
+
+    # The fields the call names replace what the Task holds, and the fields it
+    # does not name keep it — the Planner update's own rule at the human's door.
+    test_paths = _paths(data, "test_paths")
+    impl_paths = _paths(data, "impl_paths")
+    new_review = _review(data)
+    new_acceptance = _optional_text(data, "acceptance")
+    new_priority = _priority(data)
+    intent = {
+        "test_paths": (implied["test_paths"] if test_paths is None
+                       else test_paths),
+        "impl_paths": (implied["impl_paths"] if impl_paths is None
+                       else impl_paths),
+        # Every Stage's profile is pinned below, so `size` can no longer choose
+        # one: it is handed on as absent.
+        "size": None,
+        "review": (implied["review"] if new_review is None else new_review),
+        "profiles": implied["profiles"],
+        "acceptance": acceptance if new_acceptance is None else new_acceptance,
+        "selector": None,
+    }
+    plan, valid_acceptance = stages.plan_from_intent(
+        intent, profiles_dir=PROFILES_DIR)
+    intent["plan"] = plan
+    return (intent, new_title, new_body, valid_acceptance,
+            priority if new_priority is None else new_priority)
+
+
+def _filed(connection, session: str) -> list[dict]:
+    """One session's Tasks, newest first, each as the rail renders it."""
+    tasks = []
+    for task_id, title, state, body, acceptance, _priority in connection.execute(
+            _FILED_TASKS, (session,)).fetchall():
+        rows = connection.execute(_FILED_PLAN, (task_id,)).fetchall()
+        by_stage: dict[str, list[dict]] = {}
+        for _ordinal, stage_type, profile, paths in rows:
+            by_stage.setdefault(stage_type, []).append(
+                {"profile": profile, "paths": list(paths)})
+        review = any(entry["profile"] == stages.REVIEWER_PROFILE
+                     for entry in by_stage.get("report", []))
+        tasks.append({
+            "id": task_id,
+            "title": title,
+            "state": state,
+            "body": body,
+            "acceptance": acceptance,
+            "test_paths": by_stage.get("test", []),
+            "impl_paths": by_stage.get("implementation", []),
+            "review": review,
+        })
+    return tasks
+
+
+def _session_tasks_handler(deps):
+    """``GET /api/planning/sessions/<id>/tasks`` — the rail's own read.
+
+    The session must be one the Queue holds: an id that is not a uuid and one no
+    row names are both this route's 404, so the rail can say the session is gone
+    rather than render an empty list that would read as "it filed nothing".
+    """
+
+    def handle(request) -> Response:
+        session = request.params["session"]
+        if not _UUID.match(session or ""):
+            return _refusal(f"Session {session} not found", 404)
+        with deps.db() as connection:
+            found = connection.execute(_SESSION, (session,)).fetchone()
+            if found is None:
+                return _refusal(f"Session {session} not found", 404)
+            project_id, title, archived_at, slug = found
+            tasks = _filed(connection, session)
+        debuglog.emit(COMPONENT, "panel.session_tasks", project=project_id,
+                      session=session, tasks=len(tasks))
+        return Response.json({
+            "session": session,
+            "title": title,
+            "archived_at": _ts(archived_at),
+            "project": slug,
+            "tasks": tasks,
+        })
+
+    return handle
+
+
+def _handler(action: str, deps):
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        with deps.db() as connection:
+            state = _state(connection, task_id)
+            if state is None:
+                response = _unknown(task_id)
+            elif HUMAN_CALLS[action](connection, task_id, "panel"):
+                response = Response.json({"ok": True})
+            else:
+                # The SQL function refused: the Task is not in a state this
+                # action applies to, and nothing was forced. Report the state
+                # it is in, read from the queue.
+                current = _state(connection, task_id)
+                response = (_unknown(task_id) if current is None else
+                            Response.json(
+                                {"ok": False, "error": f"Task {task_id} is {current}"},
+                                409))
+        debuglog.emit(COMPONENT, "panel.action", action=action, task=task_id,
+                      ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def register(router, deps) -> None:
+    """The Task view, then the three human actions, one route each.
+
+    Beside them are the Filed rail's own read and the human's edit: the rail lists one Planner session's Tasks
+    (``tasks.planner_session``), and the edit writes a parked Task through
+    ``tomsquad_edit_parked``, the human function ``0029_human_edit_parked.sql``
+    grants to this panel's role alone.
+    """
+    router.add("GET", "/api/tasks/<int:id>", _view_handler(deps))
+    for action in HUMAN_ACTIONS:
+        router.add("POST", f"/api/tasks/<int:id>/{action}", _handler(action, deps))
+    # The Filed rail's two. `<session>` takes any value: a session id that is not a uuid
+    # and one the queue does not hold are both the same 404.
+    router.add("POST", "/api/tasks/<int:id>/edit", _edit_handler(deps))
+    router.add("GET", "/api/planning/sessions/<session>/tasks",
+               _session_tasks_handler(deps))

@@ -1,0 +1,55 @@
+# The smoke Task: what one release proves before it is called a release.
+#
+# `agentctl release apply` files this as an ordinary code Task in the
+# `release-smoke` project (`config/projects/smoke.yaml`) and then STOPS. It does
+# not release it: release is the human's function, and this file is the
+# content of a Task, not a licence to release one. Until a human releases it, the
+# release stays `progressing`, and `await_smoke` reads `timeout` — the
+# consequence, stated rather than hidden. Released, the Task is claimed by
+# the builder's own loop for its project, carried through the Stages, judged by
+# the same mechanical gates as any other Task, and ended at `reviewing` with one
+# open pull request nobody merges. Only then is the release
+# `deployed`.
+#
+# **This file carries exactly the arguments `create_task` accepts** — `project`,
+# `title`, `goal`, `acceptance_criteria`, `test_paths`, `impl_paths`,
+# `acceptance` — and nothing else. In particular it names no `stages` mapping:
+# the Stages are built from the paths and the size by the same function a
+# Planner's Task goes through (`agentctl.stages.plan_from_intent`), and a
+# hand-written `stages` block would be a second plan for the same Task. This
+# file is the intent, not a plan.
+project: release-smoke
+title: "The smoke probe: one function and the test that covers it"
+
+# What the Task is for. The test and implementation Workers read this and the
+# criteria below as the Task's body, and nothing else about the release reaches
+# them.
+goal: >-
+  Add a small, deterministic smoke probe to this project: one module and one
+  test, so that a Task carried by the ordinary engine proves that the engine —
+  the Sandbox, the agent loop, the test gate, the diff gate and the pull
+  request — works end to end against the first software a deployment ever
+  carried. The probe is not a service check and does not reach the running
+  stack; it is the smallest change that cannot pass unless every moving part
+  between a model and a pull request moved.
+
+# Each criterion becomes one `- ` line of the Task's body.
+acceptance_criteria:
+  - "The module exposes one pure function whose docstring states what it does."
+  - "The test imports it inside the test function and asserts its result, so the red run is one failing test rather than a collection error."
+  - "The test passes when run by the Acceptance Command below."
+  - "No file outside the two paths this Task names is changed."
+
+# The paths each Worker owns. The test Worker runs first and its file is frozen
+# when the test gate passes; the implementation Worker may not touch it
+# afterwards.
+test_paths:
+  - tests/test_smoke_probe.py
+impl_paths:
+  - smoke_probe.py
+
+# The Acceptance Command the Scheduler runs itself, in a fresh Sandbox on a clean
+# export of the Worker's commit. It writes the JUnit report the verdict
+# is read from; the Scheduler trusts no other claim about the work.
+acceptance: >-
+  python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT tests/test_smoke_probe.py

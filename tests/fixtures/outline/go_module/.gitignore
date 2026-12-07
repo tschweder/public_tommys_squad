@@ -1,0 +1,3 @@
+# the go fixture's own ignore file: build output
+bin/
+*.exe

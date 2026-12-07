@@ -1,0 +1,770 @@
+# tommy's squad — one Compose project. No model runs in the
+# stack: inference is an external OpenAI-compatible endpoint, so this
+# starts on a device without a GPU.
+#
+#   forgejo    the forge: Agent Board + Target Project, published
+#              on the host's loopback by default (FORGEJO_PUBLISH)
+#   postgres   the queue's database, never published to the host
+#
+# All services share the `tomsquad` network and take their configuration
+# from .env.
+#
+# Usage (from this directory):  docker compose up -d
+
+name: tomsquad
+
+# Container logs rotate: Docker's default json-file driver keeps every line a
+# service ever wrote, forever, on the same disk as the Docker VM. A long
+# run (restart: unless-stopped services, AGENTCTL_DEBUG) filled that disk.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  forgejo:
+    logging: *default-logging
+    image: data.forgejo.org/forgejo/forgejo:16.0.3  # codeberg.org's registry mirror; codeberg.org itself returned 503 on 2026-09-09
+    container_name: tomsquad-forgejo
+    restart: unless-stopped
+    environment:
+      # Keep ROOT_URL equal to the URL humans use (the login trap). The
+      # install lock keeps the setup wizard closed: accounts come from
+      # `forgejo-admin` and the CLI, never from a browser.
+      GITEA__server__ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      GITEA__server__DOMAIN: ${FORGEJO_DOMAIN:?set FORGEJO_DOMAIN in .env}
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__server__HTTP_PORT: "3000"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__database__PATH: /data/forgejo.db
+      TZ: "Europe/Vienna"
+    ports:
+      - "${FORGEJO_PUBLISH:-127.0.0.1}:3000:3000"
+    volumes:
+      - ./forgejo-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 24
+    networks: [tomsquad]
+
+  # --- the admin account ---------------------------------
+  # One `forgejo admin user create` per `up`, idempotent: an existing name
+  # makes the create fail and the `user list` grep succeed. Runs as
+  # 1000:1000 — the same uid the forge writes /data with — so it may read
+  # the freshly initialised app.ini. The admin is the only account that may
+  # merge on `main`; its password lives in .env only.
+  forgejo-admin:
+    logging: *default-logging
+    image: data.forgejo.org/forgejo/forgejo:16.0.3
+    container_name: tomsquad-forgejo-admin
+    user: "1000:1000"
+    restart: "no"
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        forgejo admin user create --admin
+        --username "$$FORGEJO_ADMIN_USER"
+        --password "$$FORGEJO_ADMIN_PASSWORD"
+        --email "$$FORGEJO_ADMIN_EMAIL"
+        --must-change-password=false
+        || forgejo admin user list | grep -qw "$$FORGEJO_ADMIN_USER"
+    volumes:
+      - ./forgejo-data:/data
+    depends_on:
+      forgejo: {condition: service_healthy}
+    environment:
+      FORGEJO_ADMIN_USER: ${FORGEJO_ADMIN_USER:?set FORGEJO_ADMIN_USER in .env}
+      FORGEJO_ADMIN_PASSWORD: ${FORGEJO_ADMIN_PASSWORD:?set FORGEJO_ADMIN_PASSWORD in .env}
+      FORGEJO_ADMIN_EMAIL: ${FORGEJO_ADMIN_EMAIL:?set FORGEJO_ADMIN_EMAIL in .env}
+    networks: [tomsquad]
+
+  # --- bootstrap ------------------------------------------
+  # One idempotent bring-up on every `up`: migrations, the per-service roles,
+  # the bot account and its scoped token (written to the secrets volume),
+  # each project's organisation and repository with the bot as a writer,
+  # branch protection that lets only the user merge, the
+  # projection labels, and the project files copied into the queue. It never
+  # creates a Task.
+  bootstrap:
+    logging: *default-logging
+    build: {context: ., dockerfile: docker/app/Dockerfile}
+    image: tomsquad-app:latest
+    command: ["python3", "-m", "agentctl.bootstrap"]
+    restart: "no"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      BUILDER_DB_PASSWORD: ${BUILDER_DB_PASSWORD:?set BUILDER_DB_PASSWORD in .env}
+      PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
+      PLANNER_DB_PASSWORD: ${PLANNER_DB_PASSWORD:?set PLANNER_DB_PASSWORD in .env}
+      # `bootstrap.enable_roles` holds a row for the External
+      # Client's role, and it calls `config.require` for
+      # every row: without this line the `roles` step fails, `builder` and
+      # `panel` never start, and the suite's own role assertions go red.
+      CLIENT_DB_PASSWORD: ${CLIENT_DB_PASSWORD:?set CLIENT_DB_PASSWORD in .env}
+      FORGEJO_ADMIN_USER: ${FORGEJO_ADMIN_USER:?set FORGEJO_ADMIN_USER in .env}
+      FORGEJO_ADMIN_PASSWORD: ${FORGEJO_ADMIN_PASSWORD:?set FORGEJO_ADMIN_PASSWORD in .env}
+      FORGEJO_BOT_USER: ${FORGEJO_BOT_USER:-tomsquad-bot}
+      FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+    volumes:
+      - secrets:/run/tomsquad/secrets
+      - ./config:/srv/config:ro
+      # This deployment's own project files, mounted
+      # over the repository's `config/projects/`, which ships a template and two rigs.
+      - ../tommys_squad.deploy/projects:/srv/config/projects
+      # The shipped rigs, at a path of their own: `install_rigs` copies the
+      # ones this deployment does not have yet.
+      - ./config/projects:/srv/shipped/projects:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      forgejo-admin: {condition: service_completed_successfully}
+    networks: [tomsquad]
+
+  # --- the queue's database -------------------------------
+  # PostgreSQL is the board. Always started (no profile), one named volume,
+  # healthy before anything reads it, and never published to the host: the
+  # services reach it by the name `postgres` on the tomsquad network.
+  postgres:
+    logging: *default-logging
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [tomsquad]
+
+  # --- the builder service --------------------------------
+  # One process, one supervised loop per project: each loop claims its
+  # project's released Tasks and carries them through their Stages.
+  # The Docker socket is the builder's accepted risk: it creates
+  # the Worker sandboxes. No published port, ever.
+  builder:
+    logging: *default-logging
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      # The content address of this Dockerfile and its context, so two
+      # builds of different sources cannot share a tag (the release manifest
+      # records the digest).
+      # The fixed tag stays and still names the same image; the
+      # default empty means `docker compose build` without the export builds only
+      # the fixed tag, exactly as before.
+      tags:
+        - tomsquad-app:${TOMSQUAD_APP_ADDRESS:-latest}
+    image: tomsquad-app:latest
+    command: ["python3", "-m", "agentctl", "run"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      BUILDER_DB_PASSWORD: ${BUILDER_DB_PASSWORD:?set BUILDER_DB_PASSWORD in .env}
+      WORKER_BASE_URL: ${WORKER_BASE_URL:?set WORKER_BASE_URL in .env}
+      WORKER_MODEL_ID: ${WORKER_MODEL_ID:?set WORKER_MODEL_ID in .env}
+      WORKER_API_KEY: ${WORKER_API_KEY:-}
+      FORGEJO_BOT_USER: ${FORGEJO_BOT_USER:-tomsquad-bot}
+      FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-2}
+      LEASE_SECONDS: ${LEASE_SECONDS:-120}
+      MAX_RECLAIMS: ${MAX_RECLAIMS:-3}
+      AGENTCTL_DEBUG: ${AGENTCTL_DEBUG:-0}
+    # The provider keys an Endpoint Settings file names. Optional: a
+    # deployment that keeps none — the deployment default serves every profile —
+    # still starts.
+    env_file:
+      - path: providers.env
+        required: false
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - builder-data:/var/lib/tomsquad
+      - secrets:/run/tomsquad/secrets:ro
+      - ./config:/srv/config:ro
+      # This deployment's own project files, mounted
+      # over the repository's `config/projects/`, which ships a template and two rigs.
+      - ../tommys_squad.deploy/projects:/srv/config/projects:ro
+      - ./profiles:/srv/profiles:ro
+      # This deployment's Endpoint Settings, mounted
+      # over the repository's `profiles/endpoints/`, which ships the example.
+      - ../tommys_squad.deploy/endpoints:/srv/profiles/endpoints:ro
+      # The Worker loads a profile's `system_prompt` under the repository root, so a custom profile's prompt must be visible here.
+      - ./prompts:/srv/prompts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+    networks: [tomsquad, tomsquad-arch]
+
+  # --- the panel service ---------------------------------
+  # The control plane, published on the host's loopback by default; any other
+  # address is an explicit PANEL_PUBLISH. Inside the container it
+  # listens on all interfaces, because a container's loopback is unreachable
+  # from the host. No Docker socket, ever.
+  panel:
+    logging: *default-logging
+    build: {context: ., dockerfile: docker/app/Dockerfile}
+    image: tomsquad-app:latest
+    command: ["python3", "-m", "planner_panel"]
+    restart: unless-stopped
+    environment:
+      PANEL_BIND: 0.0.0.0
+      PANEL_PORT: "8090"
+      PANEL_PASSWORD: ${PANEL_PASSWORD:?set PANEL_PASSWORD in .env}
+      # The deployment's retry budget, so the settings
+      # view can name the layer a project's value sits on. Read, never used.
+      RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-2}
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
+      FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      # New project learns the file it just wrote. `sync_projects`
+      # writes the queue's `projects` table as the owner — the panel role may not
+      # write it — so the owner's password is read for that one
+      # connection, used, and dropped. The admin's credentials create the new
+      # project's organisation and repository, and nothing else: the bot, the
+      # labels and the branch protection stay `bootstrap`'s.
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      FORGEJO_ADMIN_USER: ${FORGEJO_ADMIN_USER:?set FORGEJO_ADMIN_USER in .env}
+      FORGEJO_ADMIN_PASSWORD: ${FORGEJO_ADMIN_PASSWORD:?set FORGEJO_ADMIN_PASSWORD in .env}
+      AGENTCTL_DEBUG_ROOT: /var/lib/tomsquad/debug
+      # The browser reaches TPH only through this proxy, under the panel's own
+      # session: TPH has no login of its own, so this
+      # is the one credential the proxy adds once that session already passed.
+      TPH_PANEL_TOKEN: ${TPH_PANEL_TOKEN:?set TPH_PANEL_TOKEN in .env}
+    ports:
+      - "${PANEL_PUBLISH:-127.0.0.1}:${PANEL_PORT:-8090}:8090"
+    volumes:
+      - builder-data:/var/lib/tomsquad:ro
+      - ./profiles:/srv/profiles
+      # This deployment's Endpoint Settings, mounted
+      # over the repository's `profiles/endpoints/`, which ships the example.
+      - ../tommys_squad.deploy/endpoints:/srv/profiles/endpoints
+      # The same directory the builder and TPH read; the panel's approval is its only writer.
+      - ./prompts:/srv/prompts
+      # Read-write for exactly one file — New and Delete project
+      # write and remove `config/projects/<slug>.yaml`, and nothing else under
+      # `config/` is written by the panel. The queue's `projects` table stays the
+      # bootstrap's cache of these files.
+      - ./config:/srv/config
+      # This deployment's own project files, mounted
+      # over the repository's `config/projects/`, which ships a template and two rigs.
+      - ../tommys_squad.deploy/projects:/srv/config/projects
+      # The approved Planner skills: the panel is their only writer
+      # and rebuilds this volume from the queue, while TPH mounts it
+      # read-only.
+      - tomsquad-skills:/srv/skills/planner
+      # The Manager Repo's own skills, read-only, for the reserved names a
+      # proposal is validated against.
+      - ./.agents/skills:/srv/skills/manager:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      bootstrap: {condition: service_completed_successfully}
+    networks: [tomsquad]
+
+  # --- the external client's board ----------
+  # The board MCP server's second door: the same tool functions
+  # over one POST endpoint speaking JSON-RPC 2.0, serving the External Client's
+  # profile and connecting with its own database role, which may read the board
+  # and append a Board Message and nothing else. It is
+  # published by its own address value alone — loopback by default, so a fresh
+  # `up -d` publishes nothing new — and this stack terminates no
+  # TLS, so BOARD_MCP_TOKEN is the only credential in front of it; the runbook
+  # says what publishing it exposes. No volume, no Docker socket, no provider key.
+  board-mcp:
+    logging: *default-logging
+    build: {context: ., dockerfile: docker/app/Dockerfile}
+    image: tomsquad-app:latest
+    command: ["python3", "-m", "agentctl.board_http"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      # The External Client's role, exactly as the bootstrap and check rows carry it: the
+      # client's own password is a deployment value and its own role is what
+      # bounds the tool profile.
+      CLIENT_DB_PASSWORD: ${CLIENT_DB_PASSWORD:?set CLIENT_DB_PASSWORD in .env}
+      # Inside the container the service listens on all interfaces, exactly as
+      # the panel does: a container's loopback is unreachable from the host, so
+      # binding the loopback here would publish a port nothing answers on.
+      # The address the *host* publishes is the deployment's
+      # own BOARD_MCP_PUBLISH, and its default is the loopback.
+      BOARD_MCP_PUBLISH: 0.0.0.0
+      BOARD_MCP_PORT: ${BOARD_MCP_PORT:-8091}
+      BOARD_MCP_TOKEN: ${BOARD_MCP_TOKEN:?set BOARD_MCP_TOKEN in .env}
+      AGENTCTL_DEBUG: ${AGENTCTL_DEBUG:-0}
+    ports:
+      - "${BOARD_MCP_PUBLISH:-127.0.0.1}:${BOARD_MCP_PORT:-8091}:8091"
+    depends_on:
+      postgres: {condition: service_healthy}
+      # Its role and the `board_messages` table are the bootstrap's work
+      # (migrations, then the role passwords), so it waits for it exactly as the
+      # builder and the panel do.
+      bootstrap: {condition: service_completed_successfully}
+    networks: [tomsquad]
+
+  # --- the human's command line -----------------
+  # `docker compose run --rm -e FORGEJO_USER_TOKEN cli merge <slug> <number>` is
+  # the human's own merge route, the second layer behind Forgejo's branch
+  # protection. In the `tools` profile, so `up` never starts it: it runs when
+  # the human runs it, with the human's token passed per run — never stored in
+  # the stack. No secrets volume, no Docker socket, no ports.
+  cli:
+    logging: *default-logging
+    image: tomsquad-app:latest
+    profiles: ["tools"]
+    entrypoint: ["python3", "-m", "agentctl"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
+      FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+    volumes:
+      - ./config:/srv/config:ro
+      # This deployment's own project files, mounted
+      # over the repository's `config/projects/`, which ships a template and two rigs.
+      - ../tommys_squad.deploy/projects:/srv/config/projects:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [tomsquad]
+
+  # --- the release, the human's own deployment command ----
+  # `release plan` reads the images the machine holds and `release apply` starts
+  # the stack on the manifest's images, so this is the one tools-profile service
+  # that needs the daemon. It is not the `cli`: that one runs the Task actions and
+  # the merge guard and starts no container, so it keeps no socket.
+  #
+  # The checkout is mounted **at the path it has on the host** (${PWD}) and the
+  # command runs from there, because Compose resolves the stack's own relative
+  # bind mounts (`./config`, `./profiles`, …) against the compose file's
+  # directory: inside a container at any other path it would hand the daemon
+  # paths that exist only in the container. The code is the checkout's, not the
+  # image's (PYTHONPATH), so a release runs the tree it is releasing. Read-only:
+  # nothing here writes to the repository.
+  release:
+    logging: *default-logging
+    image: tomsquad-app:latest
+    profiles: ["tools"]
+    entrypoint: ["python3", "-m", "agentctl"]
+    working_dir: ${PWD:?run the release from the repository root}
+    environment:
+      PYTHONPATH: ${PWD:?run the release from the repository root}
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
+      # `release.plan` hashes every knob `agentctl.config` resolves, so the facts
+      # it prints are the deployment's, not a container's emptier environment.
+      FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      FORGEJO_ADMIN_USER: ${FORGEJO_ADMIN_USER:?set FORGEJO_ADMIN_USER in .env}
+      FORGEJO_BOT_USER: ${FORGEJO_BOT_USER:-tomsquad-bot}
+      WORKER_BASE_URL: ${WORKER_BASE_URL:?set WORKER_BASE_URL in .env}
+      WORKER_MODEL_ID: ${WORKER_MODEL_ID:?set WORKER_MODEL_ID in .env}
+      RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-2}
+      LEASE_SECONDS: ${LEASE_SECONDS:-120}
+      MAX_RECLAIMS: ${MAX_RECLAIMS:-3}
+    volumes:
+      # The checkout at its host path, and the daemon the deploy talks to.
+      - .:${PWD:?run the release from the repository root}:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The deployment's own `.env`, read-only, where
+      # the pointer names it **from this checkout's host path** — `.env` is a
+      # symlink to `../tommys_squad.deploy/.env`, the target lies
+      # outside the checkout, and `agentctl release` runs `docker compose` from
+      # here, which reads the project's `.env` and interpolates every required
+      # variable from it. Without this mount each of them interpolates into an
+      # error. The source is the pointer's target, never a copy of it:
+      # `create_host_path: false` so a checkout with no deployment beside it
+      # fails loudly instead of having a directory created where the file
+      # belongs. A fourth service that runs Compose needs this one mount and
+      # nothing else.
+      - type: bind
+        source: ../tommys_squad.deploy/.env
+        target: ${PWD:?run the release from the repository root}/../tommys_squad.deploy/.env
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [tomsquad]
+
+  # --- tph, the Planner's own harness ---------
+  # The Planner's runtime: its own command on the application
+  # image, the Planner's database role, no published port
+  # and no Docker socket, ever. No login of its own:
+  # the panel's proxy is the only caller, and it adds
+  # TPH_PANEL_TOKEN only once the browser's own panel session already passed.
+  # It shares tomsquad-arch with the builder, so its Structurizr tools reach
+  # the sealed service.
+  tph:
+    logging: *default-logging
+    build: {context: ., dockerfile: docker/app/Dockerfile}
+    image: tomsquad-app:latest
+    command: ["python3", "-m", "agentctl.tph"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      PLANNER_DB_PASSWORD: ${PLANNER_DB_PASSWORD:?set PLANNER_DB_PASSWORD in .env}
+      TPH_PANEL_TOKEN: ${TPH_PANEL_TOKEN:?set TPH_PANEL_TOKEN in .env}
+      # The sealed reader's own address on the
+      # internal `research` network. It is the only address TPH dials for the
+      # web — the Planner's two research tools call it and nothing else — and
+      # TPH joins no network with a route out, so the reader is the one egress.
+      RESEARCH_URL: http://research:8093
+      AGENTCTL_DEBUG: ${AGENTCTL_DEBUG:-0}
+    # The provider keys the Planner's endpoint names by variable:
+    # the same optional file the builder reads, resolved per
+    # request exactly as a Worker's key is — never a value in a committed file.
+    # A deployment that keeps none still starts.
+    env_file:
+      - path: providers.env
+        required: false
+    volumes:
+      # Read-only: TPH holds no tool that writes a file,
+      # so its prompt, the Agent Profiles and the approved Planner skills it
+      # reads are all mounted read-only.
+      - ./prompts:/srv/prompts:ro
+      - ./profiles:/srv/profiles:ro
+      # This deployment's Endpoint Settings, mounted
+      # over the repository's `profiles/endpoints/`, which ships the example.
+      - ../tommys_squad.deploy/endpoints:/srv/profiles/endpoints:ro
+      - tomsquad-skills:/srv/skills/planner:ro
+      # The project files, read-only, so a plan the
+      # Planner files is built under the project's settings as the file states
+      # them now — the Worker a Stage gets when the Task names none, and whether
+      # there is a review. Without the mount TPH would read the copy baked into
+      # its image. Read-only like every path TPH reads: it writes no file.
+      - ./config:/srv/config:ro
+      # This deployment's own project files, mounted
+      # over the repository's `config/projects/`, which ships a template and two rigs.
+      - ../tommys_squad.deploy/projects:/srv/config/projects:ro
+    read_only: true
+    depends_on:
+      postgres: {condition: service_healthy}
+      bootstrap: {condition: service_completed_successfully}
+      # A started reader, not a healthy one: the reader has no healthcheck, and
+      # a research call that reaches a reader still starting is a refusal the
+      # model reads (agentctl/tph/research.py), never a failed start.
+      research: {condition: service_started}
+    # `research` is internal — Docker gives it no route out — so a Planner
+    # session can ask the reader and can reach no engine directly. TPH never
+    # joins `research-egress`.
+    networks: [tomsquad, tomsquad-arch, research]
+
+  # --- the architecture service ---------
+  # The only parser of a Target Project's Architecture Model, from
+  # the image whose facts are pinned in `tests/test_architecture_facts.py`:
+  # `structurizr/mcp` by digest, only the DSL and export tools (`-dsl -mermaid
+  # -plantuml`, never a `-server-*` tool), stateless HTTP on `/mcp`. It is
+  # sealed the way a Sandbox is: no published port, no volume, no credential,
+  # a read-only root, a non-root user, no capabilities, and one `internal`
+  # network it shares only with `builder` and `tph`, so it has no route out.
+  # The runtime image has no shell, so there is no healthcheck to write and
+  # none is wanted: `builder` does not wait for it — a missing service is a
+  # snapshot status, never a failed start.
+  # Memory is the measured use (139.6 MiB idle, 137.8 MiB while parsing a
+  # 200-element workspace) plus headroom; the pids and cpu limits were measured
+  # with it.
+  structurizr:
+    logging: *default-logging
+    image: structurizr/mcp@sha256:fc4ef98b7da925d62b08c71a90eb995a527fae30e2c04b39e3041f253c135539
+    restart: unless-stopped
+    command: ["-dsl", "-mermaid", "-plantuml"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    user: nonroot
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 256
+    networks: [tomsquad-arch]
+
+  # --- the reader ---------------------------------
+  # The deployment's one egress the Planner can reach: the application image with
+  # its own command, no published port, no database role, no socket and a
+  # read-only root. It answers `POST /search` through SearXNG and `POST /read`
+  # with a page's text, and every rule it obeys (the screen, the address rule,
+  # the caps) is in `agentctl/research/rules.py`.
+  #
+  # It joins exactly the two research networks: `research`, the internal one
+  # only TPH, this reader and `searxng` join, and `research-egress`, its route
+  # out — which no other service ever joins.
+  #
+  # `RESEARCH_SESSION_TTL_S` is how long a URL stays readable after a search of
+  # that session found it; `RESEARCH_SEARXNG_URL` is the engine's Compose
+  # address and carries no credential. The projects' own `research.allow_domains`
+  # reach the reader through the queue's cached `projects` table, read with the
+  # panel's read-only role — this service mounts no host directory and its root
+  # is read-only. It holds no model and writes no row.
+  research:
+    logging: *default-logging
+    build: {context: ., dockerfile: docker/app/Dockerfile}
+    image: tomsquad-app:latest
+    command: ["python3", "-m", "agentctl.research"]
+    restart: unless-stopped
+    environment:
+      RESEARCH_SEARXNG_URL: http://searxng:8080
+      RESEARCH_SESSION_TTL_S: ${RESEARCH_SESSION_TTL_S:-900}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
+      AGENTCTL_DEBUG: ${AGENTCTL_DEBUG:-0}
+    # The database's Compose address (`postgres`) does not resolve from the
+    # research networks, which `postgres` does not join: the reader dials the
+    # host's own address from the `.env`'s optional `POSTGRES_HOST` instead. The
+    # sink is optional to this service — without it the reader still searches,
+    # reads and refuses, and only its events go unwritten — so the default keeps
+    # the deployment's Compose name and a deployment without the alias starts.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 256
+    depends_on:
+      searxng: {condition: service_started}
+      postgres: {condition: service_healthy}
+    networks: [research, research-egress]
+
+  # --- the search engine -------------------------
+  # One of the two services with an internet route, and the
+  # only one that talks to search engines. It is pinned by a date tag AND the
+  # index digest that tag answered with when it was measured on 2026-11-04
+  # (`tests/test_compose_shape.py` records the measurement), so neither Docker
+  # Hub nor this repository can move it without a commit.
+  #
+  # `config/searxng/settings.yml` enables JSON, turns the limiter off and names
+  # nine engines. Its `server.secret_key` is the name SEARXNG_SECRET, and the
+  # value is the one in `.env` — the engine's only credential, sent in as the
+  # environment variable of the same name.
+  #
+  # Sealed the way `structurizr` is: no capabilities, no privilege escalation,
+  # memory and pids limits and no published port. Three things the image's own
+  # entrypoint does decide the rest, measured when this pin was set:
+  #
+  #   * it runs as root, updates the CA certificates and chowns its config
+  #     directory to `searxng`, and it execs the server as that user. A
+  #     read-only root cannot serve it: Docker copies no root-owned
+  #     `/etc/ca-certificates` onto a tmpfs, and the hook then fails the start.
+  #   * it checks that `/etc/searxng` and `/var/cache/searxng` are
+  #     `searxng:searxng`. The image's own ones are; a tmpfs over either, or a
+  #     read-only settings file whose mount parent is `/etc/searxng`, is not.
+  #   * the settings file is therefore image content rather than a bind. The
+  #     repository copy is read and checked, and copied into the image, by
+  #     `docker/searxng/Dockerfile`.
+  #
+  # `research-egress` is its route out; `research` is the internal network the
+  # `research` reader joins. Nothing else joins either.
+  searxng:
+    logging: *default-logging
+    build: {context: ., dockerfile: docker/searxng/Dockerfile}
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 256
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET in .env}
+    networks: [research, research-egress]
+
+  # --- verification --------------------------------------
+  # The gate: builds the one application image and runs the test suite plus
+  # every scripts/check_*.py inside it. A change is green only when
+  # this passes:   docker compose run --rm check
+  # That is the per-change scope: every non-Docker test, plus the Docker
+  # tests the change can reach. Before merging, the human runs every test:
+  #   docker compose run --rm check "python3 scripts/run_checks.py --full"
+  # In the `tools` profile, so `docker compose up` never starts it.
+  check:
+    logging: *default-logging
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      target: app
+      # The check tier's image carries its own address beside its fixed tag,
+      # and it is its own image.
+      tags:
+        - tomsquad-app-check:${TOMSQUAD_CHECK_ADDRESS:-latest}
+    image: tomsquad-app:latest
+    profiles: ["tools"]
+    entrypoint: ["sh", "-c"]
+    command: ["python3 scripts/run_checks.py"]
+    working_dir: /srv
+    volumes:
+      - .:/srv
+      # The Docker tests run in the gate — the socket is the builder's
+      # accepted risk, never a Sandbox's.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The deployment's own `.env`, read-only, at the
+      # path `.env` names as a symlink into `../tommys_squad.deploy/.env`
+      # — from /srv that is /tommys_squad.deploy/.env. This container
+      # mounts only the checkout, so without it `docker compose` run from here
+      # (the browser step: `docker compose run --rm browser`) reads no
+      # deployment file and every required variable interpolates into an error.
+      # The source is the pointer's target, never a copy; `create_host_path:
+      # false` so a checkout with no deployment beside it fails loudly instead of
+      # having a directory created where the file belongs.
+      - type: bind
+        source: ../tommys_squad.deploy/.env
+        target: /tommys_squad.deploy/.env
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      # `bootstrap.enable_roles` runs `ALTER ROLE ... PASSWORD`, which
+      # is cluster-wide, so a test that invented a role password would rewrite
+      # the running stack's own. The suite asserts these deployment values
+      # instead of fixtures (tests/test_bootstrap.py, tests/test_stack_smoke.py).
+      # This container already holds POSTGRES_USER/POSTGRES_PASSWORD — the owner,
+      # which can do strictly more than any role — so it adds no authority.
+      BUILDER_DB_PASSWORD: ${BUILDER_DB_PASSWORD:?set BUILDER_DB_PASSWORD in .env}
+      PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
+      PLANNER_DB_PASSWORD: ${PLANNER_DB_PASSWORD:?set PLANNER_DB_PASSWORD in .env}
+      # Exactly as the three above: the External
+      # Client's role password is a deployment value, and a test that invented
+      # one would rewrite the running stack's own role.
+      CLIENT_DB_PASSWORD: ${CLIENT_DB_PASSWORD:?set CLIENT_DB_PASSWORD in .env}
+      PANEL_PASSWORD: ${PANEL_PASSWORD:?set PANEL_PASSWORD in .env}
+      FORGEJO_ADMIN_USER: ${FORGEJO_ADMIN_USER:?set FORGEJO_ADMIN_USER in .env}
+      FORGEJO_ADMIN_PASSWORD: ${FORGEJO_ADMIN_PASSWORD:?set FORGEJO_ADMIN_PASSWORD in .env}
+      # The live workflow suite reads the forge's own address and
+      # the bot's name through agentctl.config's own resolution, and
+      # refuses a run without them. Neither is a secret: a URL and a username.
+      # The bot's *token* is not here and is not needed — the suite creates the
+      # temporary project with the admin's basic auth, which is what can do it.
+      FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      FORGEJO_BOT_USER: ${FORGEJO_BOT_USER:?set FORGEJO_BOT_USER in .env}
+      # Exactly as the role passwords above: the one
+      # credential TPH and the panel share is a deployment value, and the live
+      # workflow suite's Planner turns reach TPH with it over the Compose
+      # network, so the suite reads it here rather than accepting a fixture.
+      TPH_PANEL_TOKEN: ${TPH_PANEL_TOKEN:?set TPH_PANEL_TOKEN in .env}
+      TOMSQUAD_DOCKER: "1"
+    networks: [tomsquad]
+
+  # --- the browser ----------------------------
+  # The rendering a journey over HTTP cannot see, proved in a real
+  # headless Chromium. It is the one service that holds no Docker socket, no
+  # host mount and no published port: Chromium runs as root with its sandbox
+  # off, so a browser sharing a container with the socket would turn a test
+  # failure into host access. It reaches the panel and its throwaway
+  # databases over the Compose network alone, and the repository travels in its
+  # image, so there is nothing of the host for it to touch.
+  #
+  # In the `tools` profile, so `docker compose up` never starts it, and no
+  # service depends on it:
+  #   docker compose build browser
+  #   docker compose run --rm -e TOMSQUAD_BROWSER=1 browser
+  # --- the application image's dependency stage (browser cache) ---------------
+  # Builds only the `deps` stage of docker/app/Dockerfile, so docker/browser/
+  # Dockerfile can sit on it instead of on the whole application image. In the
+  # `tools` profile; nothing runs it:
+  #   docker compose build app-deps
+  app-deps:
+    logging: *default-logging
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      target: deps
+    image: tomsquad-app-deps:latest
+    profiles: ["tools"]
+
+  browser:
+    logging: *default-logging
+    build:
+      context: .
+      dockerfile: docker/browser/Dockerfile
+      # The application image as this image's base, declared rather than assumed:
+      # one build gets both, on a machine that has neither.
+      additional_contexts:
+        app: "service:check"
+        # The cached half of that image (the `deps` stage): the browser is built
+        # on it, so Chromium is not rebuilt when a change edits the repository.
+        deps: "service:app-deps"
+    image: tomsquad-browser:latest
+    profiles: ["tools"]
+    entrypoint: ["sh", "-c"]
+    # ONE string, like `check`: a multi-element list is passed as separate argv
+    # entries, so `sh -c` would run bare `python3` reading an empty stdin and
+    # exit zero having run nothing.
+    command: ['python3 -m pytest -q tests/browser']
+    # No volumes, no /var/run/docker.sock, no ports, no secrets, no env_file.
+    # tests/test_compose_shape.py asserts all five, which is where the decision
+    # this service embodies is proved rather than described.
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      # The human's own panel password, so a browser pass can sign in the way a
+      # person does. It is the same value the gate gets, from the same .env.
+      PANEL_PASSWORD: ${PANEL_PASSWORD:?set PANEL_PASSWORD in .env}
+      # The two switches this service is allowed to run under, declared the way
+      # `check` declares TOMSQUAD_DOCKER: a browser test is a live test, so it
+      # needs the live tier's switch, and it needs its own. TOMSQUAD_DOCKER is
+      # absent on purpose: a browser may drive the running stack, never the
+      # socket.
+      TOMSQUAD_STACK: "1"
+      TOMSQUAD_BROWSER: "1"
+    networks: [tomsquad]
+
+networks:
+  tomsquad:
+    name: tomsquad
+  # The architecture service's own network:
+  # `internal: true` means Docker gives it no route out of the Compose project,
+  # and only `builder` and `tph` join it.
+  tomsquad-arch:
+    name: tomsquad-arch
+    internal: true
+  # The route from the Planner to the search engine:
+  # `internal: true`, so Docker gives it no way out of the Compose project.
+  # `searxng` joins it, as do `research` and `tph` — the
+  # Planner's research tools' one door — and nothing else ever does.
+  research:
+    name: research
+    internal: true
+  # The one route to the internet in this deployment, shared
+  # by exactly two services: the search engine and the `research`
+  # reader. Not internal, because leaving is what it is for; the Planner's
+  # harness never joins it.
+  research-egress:
+    name: research-egress
+
+volumes:
+  pgdata:
+    name: tomsquad-pgdata
+  builder-data:
+    name: tomsquad-builder-data
+  secrets:
+    name: tomsquad-secrets
+  # The approved Planner skills: the panel writes them, TPH reads
+  # them read-only.
+  tomsquad-skills:
+    name: tomsquad-skills

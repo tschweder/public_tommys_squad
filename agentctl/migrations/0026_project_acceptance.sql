@@ -1,0 +1,25 @@
+-- 0026_project_acceptance.sql — a project's Acceptance convention.
+--
+-- The Acceptance Command is the one field where the Planner's guess decides
+-- whether a Task can ever go green: each Target Project runs its tests one way,
+-- and that is a fact the human knows and can write down once, in the project
+-- file. The file's optional ``acceptance`` block names the runner, the test
+-- directory and a command template that writes its JUnit report to
+-- ``$TOMSQUAD_JUNIT`` and carries exactly one ``{selector}`` placeholder.
+--
+-- The bootstrap copies the block into the ``projects`` cache beside the ``docs``
+-- columns 0006 added, the ``architecture`` columns 0015 added and the cap 0016
+-- added, and ``create_task`` reads it there when the Planner
+-- gives a selector and no command. A file without the block holds no convention:
+-- the column is NULL, which is a different answer from an empty object and the
+-- one every project that existed before this migration has. The convention never runs
+-- anything; the gate still runs the command the Task stored, and the Planner's
+-- role gains no write.
+--
+-- The column and nothing else. A convention is a project-file fact cached, not a
+-- lifecycle state, so this file defines no function, creates no table and adds
+-- no CHECK beyond the shape the loader already validated: ``nothing else`` keeps
+-- the migration reviewable, and the loader is where a malformed template is
+-- refused by name.
+
+ALTER TABLE projects ADD COLUMN acceptance jsonb;

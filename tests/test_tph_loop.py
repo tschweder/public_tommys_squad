@@ -1,0 +1,702 @@
+"""tests/test_tph_loop.py — TPH's loop.
+
+The Planner's loop reuses
+what the Worker loop already has — ``ModelClient``, the per-request
+``endpoint_for``, ``history.render`` across endpoint switches — and adds what a
+planning session needs: the system message from ``prompts/planner.md`` plus the
+approved Planner skills, tool dispatch through ``planner_tools`` and the
+Structurizr client, long tool results pruned, and a question that ends the turn
+and waits for the human.
+
+One turn: read the transcript, ask the model, run each tool call and append its
+result, repeat until the model answers in text, asks a question, or a budget
+ends it. Every request, answer and tool call is a session event with its tokens
+and model id (``agentctl/tph/sessions.py``) — this file drives
+``run_turn`` against a real throwaway database, under the Planner's own role,
+with a scripted ``FakeModel`` standing in for the endpoint.
+
+What this file asserts, and why each one is here:
+
+- **The system message** is ``prompts/planner.md`` followed by each approved
+  Planner skill under its name, and never the Manager Repo's ``AGENTS.md``.
+- **A full turn** — a board tool call, then a text answer — appends the right
+  events in the right order and records tokens and the model id on the
+  assistant events.
+- **``endpoint_for`` is resolved before every request**, so a
+  switch between two requests of the same turn is used by the second, with no
+  restart.
+- **A long tool result is pruned** for the conversation (DeepSeek Harness's own
+  idea, rewritten here — ``THIRD_PARTY_NOTICES.md``) while the full text still
+  reaches the debug sink.
+- **``ask_user_question`` ends the turn** — it is an ordinary tool call to the
+  loop — and the next turn, once a human's answer is appended, continues
+  from it.
+- **Budgets end a turn honestly**: ``max_steps`` and ``deadline_s`` each stop
+  the loop with their own ``stop_reason`` and a ``notice`` event saying so.
+- **A tool the profile did not offer this turn is refused, never executed**
+  (the same discipline as the Worker loop's, applied to TPH).
+- **The Structurizr tools** are dispatched through ``StructurizrClient``
+  (the handshake completes, so TPH needs no stdio
+  relay), their DSL pre-screened exactly as the relay's own, and their answer
+  labelled under ``planner_tools.UNTRUSTED_HEADER``.
+- **The ported ideas are credited**: ``THIRD_PARTY_NOTICES.md`` names DeepSeek
+  Harness and its MIT licence, and each module that carries a ported idea says
+  so in its own first lines.
+
+Every call that touches the database runs under the Planner's own role,
+exactly as ``tests/test_planner_sessions.py`` already does —
+this is the role TPH runs as in production.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from agentctl import db, debuglog, planner_tools, profiles  # noqa: E402
+from agentctl.agent.model import EndpointRefused, ModelClient, ModelError  # noqa: E402
+from agentctl.endpoints import Endpoint, Provider  # noqa: E402
+from agentctl.testing.fake_model import FakeModel  # noqa: E402
+from agentctl.tph import loop as tph_loop  # noqa: E402
+from agentctl.tph import prompt as tph_prompt  # noqa: E402
+from agentctl.tph import prune as tph_prune  # noqa: E402
+from agentctl.tph import sessions  # noqa: E402
+from agentctl.tph import tools as tph_tools  # noqa: E402
+
+PLANNER_ROLE = "tomsquad_planner"
+SYSTEM = "YOU ARE THE PLANNER (test fixture system message)"
+
+# A Planner profile dict in the shape profiles/planner.yaml declares
+#: role, tools, max_steps, deadline_s — never a Worker's stage,
+# system_prompt, allowed_tools or timeout (TPH runs no Stage).
+PROFILE = {"role": "planner", "tools": ["planner"], "max_steps": 40,
+           "deadline_s": 600}
+
+
+# ---------------------------------------------------------------------------
+# Helpers: the fixtures are the owner's, every call through run_turn and
+# sessions.py is the Planner's own role's — the same pattern
+# tests/test_planner_sessions.py already uses.
+# ---------------------------------------------------------------------------
+
+
+def as_role(connection, role: str):
+    connection.execute(f"SET ROLE {role}")
+    connection.commit()
+    return connection
+
+
+def make_project(conn, slug: str) -> int:
+    return conn.execute(
+        "INSERT INTO projects (slug, owner, repo) VALUES (%s, 'tommy', %s)"
+        " RETURNING id", (slug, f"{slug}-repo")).fetchone()[0]
+
+
+@pytest.fixture
+def planner(fresh_db):
+    """A connection under the Planner's own role, for every ordinary call."""
+    connection = as_role(db.connect_dsn(fresh_db), PLANNER_ROLE)
+    yield connection
+    connection.close()
+
+
+def _reply(content="", tool_calls=None, usage=None):
+    """A responder body in FakeModel's simplified shape."""
+    return {
+        "content": content,
+        "tool_calls": tool_calls or [],
+        "usage": usage or {"prompt_tokens": 10, "completion_tokens": 5},
+    }
+
+
+def _provider(base_url: str) -> Provider:
+    """A keyless, non-reasoning provider pointed at one FakeModel."""
+    return Provider(name="fake", api="openai-chat", base_url=base_url,
+                     api_key_env="", thinking_format="none", levels=None,
+                     temperature="never", tool_choice=True, passback="none")
+
+
+def _endpoint(base_url: str, model: str = "fake-model") -> Endpoint:
+    return Endpoint(profile="planner", provider=_provider(base_url),
+                     base_url=None, model=model, api_key_env="",
+                     temperature=None, reasoning=None, context_window=None,
+                     version="v1")
+
+
+class Switcher:
+    """The endpoint each request gets: one sequence entry each, the last
+    repeating — the same idiom tests/test_endpoint_switch.py uses for the
+    Worker loop's own ``endpoint_for``."""
+
+    def __init__(self, *sequence):
+        self.sequence = sequence
+        self.calls = 0
+
+    def __call__(self):
+        endpoint = self.sequence[min(self.calls, len(self.sequence) - 1)]
+        self.calls += 1
+        return endpoint
+
+
+def _board_tools(*names: str) -> list[dict]:
+    """The real tool schemas TPH would offer, filtered to ``names``.
+
+    Built from :func:`agentctl.tph.tools.definitions`, so a test exercises the
+    same schema ``run_turn`` would really see — never a hand-rolled shape that
+    could drift from it.
+    """
+    rendered = tph_tools.definitions(["planner"])
+    return [tool for tool in rendered if tool["function"]["name"] in names]
+
+
+def _run_turn(conn, session, *, endpoint_for, tools, profile=None, deadline_s=30):
+    return tph_loop.run_turn(
+        conn=conn, session=session, client=ModelClient(None, timeout=10),
+        endpoint_for=endpoint_for, profile=profile or PROFILE, tools=tools,
+        prompt=SYSTEM, deadline_s=deadline_s)
+
+
+def _kinds(conn, session) -> list[str]:
+    return [row["kind"] for row in sessions.events(conn, session)]
+
+
+# ---------------------------------------------------------------------------
+# system_message (agentctl/tph/prompt.py)
+# ---------------------------------------------------------------------------
+
+
+def test_system_message_is_the_prompt_file_with_no_skills(tmp_path):
+    prompt_path = tmp_path / "planner.md"
+    prompt_path.write_text("# Planner\n\nYou are the Planner.\n", encoding="utf-8")
+
+    rendered = tph_prompt.system_message(prompt_path, ())
+
+    assert rendered == prompt_path.read_text(encoding="utf-8")
+    assert "AGENTS.md" not in rendered
+
+
+def test_system_message_appends_each_skill_under_its_name_in_name_order(tmp_path):
+    prompt_path = tmp_path / "planner.md"
+    prompt_path.write_text("# Planner\n\nYou are the Planner.\n", encoding="utf-8")
+
+    rendered = tph_prompt.system_message(prompt_path, [
+        ("b-skill", 1, "Do B things."),
+        ("a-skill", 2, "Do A things."),
+    ])
+
+    assert rendered.startswith("# Planner")
+    assert "a-skill" in rendered and "b-skill" in rendered
+    assert rendered.index("a-skill") < rendered.index("b-skill")
+    assert "Do A things." in rendered and "Do B things." in rendered
+    assert "AGENTS.md" not in rendered
+
+
+def test_system_message_never_reads_agents_md_against_the_real_prompt():
+    """prompts/planner.md is the Planner's own prompt; it never
+    names the Manager Repo's AGENTS.md, and neither does this function."""
+    real = ROOT / "prompts" / "planner.md"
+
+    rendered = tph_prompt.system_message(real, ())
+
+    assert rendered == real.read_text(encoding="utf-8")
+    assert "AGENTS.md" not in rendered
+    assert "coding agent" not in rendered
+
+
+# ---------------------------------------------------------------------------
+# profiles/planner.yaml passes profiles.validate_planner (agentctl/profiles.py)
+# ---------------------------------------------------------------------------
+
+
+def test_the_committed_planner_profile_passes_validate_planner():
+    profile = profiles.load_planner_profile()
+    assert profile["role"] == "planner"
+    # The two research tools' group: the Planner can
+    # search and read the web only through the sealed reader.
+    assert profile["tools"] == ["planner", "structurizr", "research",
+                                "ask_user_question"]
+    assert profile["max_steps"] == 40
+    assert profile["deadline_s"] == 600
+
+
+def test_validate_planner_refuses_a_worker_shaped_profile():
+    with pytest.raises(profiles.ProfileError):
+        profiles.validate_planner({
+            "name": "implementer", "stage": "implementation",
+            "system_prompt": "prompts/implementer.md",
+            "allowed_tools": ["read_file"], "max_turns": 40, "timeout": 900,
+        })
+
+
+def test_validate_planner_refuses_a_model_or_a_harness():
+    base = {"role": "planner", "tools": ["planner"], "max_steps": 40,
+            "deadline_s": 600}
+    with pytest.raises(profiles.ProfileError):
+        profiles.validate_planner({**base, "model": "gpt-9"})
+    with pytest.raises(profiles.ProfileError):
+        profiles.validate_planner({**base, "harness": "tph"})
+
+
+# ---------------------------------------------------------------------------
+# run_turn: a full turn — a board tool, then a text answer
+# ---------------------------------------------------------------------------
+
+
+def test_run_turn_calls_a_board_tool_then_answers_in_text(conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "what's on the board?"})
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "board_status",
+                                       "arguments": {"project": "trivia-game"}}],
+                          usage={"prompt_tokens": 11, "completion_tokens": 7})
+        return _reply(content="nothing is parked",
+                      usage={"prompt_tokens": 20, "completion_tokens": 4})
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    assert result.steps == 2
+    assert result.tokens_in == 31 and result.tokens_out == 11
+
+    rows = sessions.events(planner, session_id)
+    assert [row["kind"] for row in rows] == \
+        ["user", "assistant", "tool_call", "tool_result", "assistant"]
+
+    assistant_rows = [row for row in rows if row["kind"] == "assistant"]
+    assert [row["model_id"] for row in assistant_rows] == ["fake-model", "fake-model"]
+    assert [row["tokens_in"] for row in assistant_rows] == [11, 20]
+    assert [row["tokens_out"] for row in assistant_rows] == [7, 4]
+    assert assistant_rows[1]["payload"]["content"] == "nothing is parked"
+
+    tool_call_row = [row for row in rows if row["kind"] == "tool_call"][0]
+    tool_result_row = [row for row in rows if row["kind"] == "tool_result"][0]
+    assert tool_call_row["payload"]["name"] == "board_status"
+    assert tool_call_row["payload"]["id"] == tool_result_row["payload"]["id"]
+    assert "trivia-game" in tool_result_row["payload"]["content"]
+
+
+# ---------------------------------------------------------------------------
+# endpoint_for: resolved before every request, a switch used by the second
+# ---------------------------------------------------------------------------
+
+
+def test_endpoint_for_is_resolved_before_every_request_and_a_switch_is_used_by_the_second(
+        conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "go"})
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "board_status",
+                                       "arguments": {"project": "trivia-game"}}])
+        return _reply(content="done")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint_a = _endpoint(base_url, model="model-a")
+        endpoint_b = _endpoint(base_url, model="model-b")
+        switcher = Switcher(endpoint_a, endpoint_b)
+        result = _run_turn(planner, session_id, endpoint_for=switcher,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    assert switcher.calls == 2  # no restart: the loop asked again by itself
+    assistant_rows = [row for row in sessions.events(planner, session_id)
+                      if row["kind"] == "assistant"]
+    assert [row["model_id"] for row in assistant_rows] == ["model-a", "model-b"]
+
+
+# ---------------------------------------------------------------------------
+# Pruning a long tool result (agentctl/tph/prune.py) — ported idea
+# ---------------------------------------------------------------------------
+
+
+def test_cap_result_keeps_the_head_and_the_tail_of_a_long_result():
+    big = "x" * 20_000
+
+    capped = tph_prune.cap_result(big)
+
+    elided = 20_000 - tph_prune.PRUNE_HEAD - tph_prune.PRUNE_TAIL
+    marker = f"[... {elided} chars elided; full text in the debug sink ...]"
+    assert capped == big[:tph_prune.PRUNE_HEAD] + "\n" + marker + "\n" + big[-tph_prune.PRUNE_TAIL:]
+
+
+def test_cap_result_keeps_a_short_result_whole():
+    short = "a short result"
+    assert tph_prune.cap_result(short) == short
+
+
+def test_run_turn_caps_a_long_tool_result_and_the_full_text_reaches_the_sink(
+        conn, planner, monkeypatch):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "go"})
+
+    big = "y" * 20_000
+    monkeypatch.setattr(tph_tools, "execute",
+                        lambda name, arguments, *, conn, ctx: big)
+
+    blobs = []
+    monkeypatch.setattr(
+        debuglog, "emit_blob",
+        lambda component, kind, name, content, **fields: blobs.append(
+            (component, kind, name, content)))
+
+    seen = []
+
+    def responder(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return _reply(tool_calls=[{"name": "board_status",
+                                       "arguments": {"project": "trivia-game"}}])
+        return _reply(content="done")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    tool_result_row = [row for row in sessions.events(planner, session_id)
+                       if row["kind"] == "tool_result"][0]
+    content = tool_result_row["payload"]["content"]
+    elided = 20_000 - tph_prune.PRUNE_HEAD - tph_prune.PRUNE_TAIL
+    marker = f"[... {elided} chars elided; full text in the debug sink ...]"
+    assert content == big[:tph_prune.PRUNE_HEAD] + "\n" + marker + "\n" + big[-tph_prune.PRUNE_TAIL:]
+
+    # the second request's own tool message is the capped text, never the whole
+    tool_message = seen[1]["messages"][-1]
+    assert tool_message["role"] == "tool"
+    assert tool_message["content"] == content
+
+    # the untruncated result still reaches the debug sink as a blob
+    assert any(blob_content == big for _c, _k, _n, blob_content in blobs)
+
+
+# ---------------------------------------------------------------------------
+# ask_user_question: ends the turn; the next run_turn continues from an answer
+# ---------------------------------------------------------------------------
+
+
+def test_ask_user_question_ends_the_turn_and_the_next_run_turn_continues_from_an_answer(
+        conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id,
+                    "user", {"content": "which model should the next Task use?"})
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{
+                "name": "ask_user_question",
+                "arguments": {"questions": [
+                    {"id": "model-choice", "question": "cheap or fast?"},
+                    {"id": "size-choice", "question": "small or normal?"},
+                ]},
+            }])
+        return _reply(content="thanks, filing it now")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    tools = tph_tools.definitions(["planner", "ask_user_question"])
+    tools = [tool for tool in tools
+            if tool["function"]["name"] in ("board_status", "ask_user_question")]
+    try:
+        endpoint = _endpoint(base_url)
+        result1 = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                            tools=tools)
+        assert result1.stop_reason == "question"
+
+        rows_after_1 = sessions.events(planner, session_id)
+        assert [row["kind"] for row in rows_after_1] == ["user", "assistant", "question"]
+        question_row = rows_after_1[-1]
+        assert question_row["payload"]["name"] == "ask_user_question"
+        assert len(question_row["payload"]["arguments"]["questions"]) == 2
+        call_id = question_row["payload"]["id"]
+
+        sessions.append(planner, session_id, "answer",
+                        {"id": call_id, "content": "cheap, and small"})
+
+        result2 = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                            tools=tools)
+    finally:
+        fake.stop()
+
+    assert result2.stop_reason == "answered"
+    kinds = _kinds(planner, session_id)
+    assert kinds == ["user", "assistant", "question", "answer", "assistant"]
+
+
+# ---------------------------------------------------------------------------
+# Budgets: max_steps and deadline_s each end the turn with a notice event
+# ---------------------------------------------------------------------------
+
+
+def test_max_steps_ends_the_turn_with_its_stop_reason_and_a_notice_event(conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "go"})
+
+    def responder(request):
+        return _reply(tool_calls=[{"name": "board_status",
+                                   "arguments": {"project": "trivia-game"}}])
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        profile = {"role": "planner", "tools": ["planner"], "max_steps": 2,
+                  "deadline_s": 600}
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), profile=profile)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "max_steps"
+    assert result.steps == 2
+    assert _kinds(planner, session_id)[-1] == "notice"
+
+
+def test_a_zero_deadline_ends_the_turn_at_once_with_a_notice_event(conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "go"})
+
+    def responder(request):
+        raise AssertionError("the model must not be called past a past deadline")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=0)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "deadline"
+    assert result.steps == 0
+    assert _kinds(planner, session_id) == ["user", "notice"]
+
+
+# ---------------------------------------------------------------------------
+# A tool the profile did not offer this turn: refused, never executed
+# ---------------------------------------------------------------------------
+
+
+def test_a_tool_not_offered_this_turn_is_refused_and_never_executed(conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "go"})
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            # get_task is a real board tool, but this turn offers board_status
+            # alone; empty arguments would raise "`task` is required..." if it
+            # were really executed, so that text proves whether it ran.
+            return _reply(tool_calls=[{"name": "get_task", "arguments": {}}])
+        return _reply(content="done")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    tool_result_row = [row for row in sessions.events(planner, session_id)
+                       if row["kind"] == "tool_result"][0]
+    content = tool_result_row["payload"]["content"]
+    assert "not offered" in content
+    assert "required" not in content  # get_task's own refusal never appears
+
+
+# ---------------------------------------------------------------------------
+# Structurizr tools: dispatched through the client, labelled untrusted
+# ---------------------------------------------------------------------------
+
+
+class _FakeStructurizrClient:
+    """Stands in for agentctl.structurizr_client.StructurizrClient."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def call(self, name, arguments):
+        assert name == "validate"
+        assert arguments["dsl"].startswith("workspace")
+        return {"content": [{"type": "text", "text": "OK"}], "isError": False}
+
+
+def test_structurizr_tools_are_dispatched_through_the_client_and_labelled_untrusted(
+        conn, planner, monkeypatch):
+    monkeypatch.setattr(tph_tools, "StructurizrClient", _FakeStructurizrClient)
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "is my design valid?"})
+
+    dsl = 'workspace "W" {\n  model {\n  }\n}\n'
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "validate", "arguments": {"dsl": dsl}}])
+        return _reply(content="it validates")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=tph_tools.definitions(["structurizr"]))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    tool_result_row = [row for row in sessions.events(planner, session_id)
+                       if row["kind"] == "tool_result"][0]
+    content = tool_result_row["payload"]["content"]
+    assert content.startswith(planner_tools.UNTRUSTED_HEADER)
+    assert "OK" in content
+
+
+def test_structurizr_tools_prescreen_a_refused_directive_before_calling_the_client(
+        conn, planner, monkeypatch):
+    calls = []
+
+    class RecordingClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def call(self, name, arguments):
+            calls.append((name, arguments))
+            return {"content": [{"type": "text", "text": "OK"}], "isError": False}
+
+    monkeypatch.setattr(tph_tools, "StructurizrClient", RecordingClient)
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "check this design"})
+
+    dsl = '!script groovy {\n  println "x"\n}\nworkspace "W" {\n  model {\n  }\n}\n'
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": "validate", "arguments": {"dsl": dsl}}])
+        return _reply(content="noted")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                 tools=tph_tools.definitions(["structurizr"]))
+    finally:
+        fake.stop()
+
+    assert calls == []  # the sealed service was never called
+    tool_result_row = [row for row in sessions.events(planner, session_id)
+                       if row["kind"] == "tool_result"][0]
+    assert "!script is refused by the DSL pre-screen" in tool_result_row["payload"]["content"]
+
+
+# ---------------------------------------------------------------------------
+# A model failure ends the turn as "error" (ModelError, EndpointRefused)
+# ---------------------------------------------------------------------------
+
+
+def test_a_model_error_ends_the_turn_with_an_error_event(conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "go"})
+
+    fake = FakeModel(lambda request: 400)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "error"
+    assert _kinds(planner, session_id)[-1] == "error"
+
+
+# ---------------------------------------------------------------------------
+# Third-party credit
+# ---------------------------------------------------------------------------
+
+
+def test_third_party_notices_names_deepseek_harness_and_mit_and_every_module():
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "DeepSeek Harness" in text
+    assert "MIT" in text
+    for module in ("agentctl/tph/sessions.py", "agentctl/tph/prune.py",
+                  "agentctl/tph/tools.py"):
+        assert module in text
+
+
+def test_each_ported_modules_first_lines_name_what_was_ported():
+    for relative in ("agentctl/tph/sessions.py", "agentctl/tph/prune.py",
+                     "agentctl/tph/tools.py"):
+        head = (ROOT / relative).read_text(encoding="utf-8").splitlines()[:20]
+        assert any("DeepSeek Harness" in line for line in head), relative
+
+
+# ---------------------------------------------------------------------------
+# Every new module declares its component and emits (AGENTS.md section 9)
+# ---------------------------------------------------------------------------
+
+
+def test_every_new_module_declares_its_registered_component_and_emits():
+    for module, name in ((tph_loop, "tph.loop"), (tph_prompt, "tph.prompt"),
+                        (tph_prune, "tph.prune"), (tph_tools, "tph.tools")):
+        assert module.COMPONENT == name
+        assert debuglog.COMPONENTS[name].strip()
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        assert "emit(" in source or "emit_blob(" in source
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([str(Path(__file__).resolve()), "-q"]))

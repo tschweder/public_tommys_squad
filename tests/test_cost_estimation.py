@@ -1,0 +1,684 @@
+"""tests/test_cost_estimation.py — cost estimation.
+
+"What did this week cost?" is answered by multiplying the tokens the attempts
+recorded by a per-model price from ``config/prices.yaml``.
+Two rules are absolute, and they are what this file exists to pin:
+
+- **Never guess a price.** A model the file does not price has no price at all:
+  ``attempt_cost`` answers ``None``, its tokens are counted as *unpriced*, and
+  the panel says "no price configured" — never ``0`` and never a default. An
+  unreadable file is the same answer, not a 500.
+- **Money is ``Decimal`` throughout, never float.** The arithmetic is exact, and
+  what the panel serialises is a decimal string in plain notation — ``2E-7``
+  would not be money any renderer can read (``fmt.money`` splits on ``.``).
+
+The second half of the first rule: an attempt's requests can be served
+by more than one model, so each of them is priced by its own price
+from the attempt's ``model_usage``, and a model the file does not price counts
+its own tokens as unpriced. An attempt whose ``model_usage`` is empty — every
+row written before ``model_usage`` existed — is priced by its ``model_id``.
+
+The Planner's model traffic is measured from its own session rows, not here: nothing here looks at the Planner. The cost is read from the
+queue's own ``attempts`` columns, never from an event, a log or a
+model's text.
+
+The route tests drive the two routes over a fresh,
+migrated throwaway database (``fresh_db``) and the panel server on an ephemeral
+port, exactly as ``tests/test_task_metrics.py`` does.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import http.client
+import json
+import sys
+import threading
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from psycopg.types.json import Jsonb
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from agentctl import config, cost, debuglog  # noqa: E402
+from planner_panel import server  # noqa: E402
+from planner_panel.routes import metrics as panel_metrics  # noqa: E402
+from _support import _reset_sink, start_server  # noqa: E402,F401
+
+PASSWORD = "panel-pass-123"
+
+# A deployment's prices: two models, two currencies, so "per million" and "per
+# currency" are both visible in the numbers. 0.20 in / 0.60 out per million
+# (USD), 1.50 / 3.00 (EUR).
+PRICES_YAML = """\
+models:
+  small-model:
+    input_per_million: 0.20
+    output_per_million: 0.60
+    currency: USD
+  euro-model:
+    input_per_million: 1.50
+    output_per_million: 3.00
+    currency: EUR
+"""
+
+# 1 234 567 tokens in at 0.20 per million plus 765 432 out at 0.60 per million,
+# exactly: 0.2469134 + 0.4592592 = 0.7061726 USD. A wrong divisor (1000) or one
+# binary float anywhere changes it.
+EXACT_USD = "0.7061726"
+
+# A third model: 10 USD per million in, nothing out, so a second model's
+# own price is visible beside the first's.
+TINY_MODEL = """\
+  tiny-model:
+    input_per_million: 10
+    output_per_million: 0
+    currency: USD
+"""
+
+# The states a Task must have reached to be listed.
+BASE = datetime(2026, 1, 1, tzinfo=timezone.utc)
+NOW = datetime.now(timezone.utc)
+
+
+def at(seconds: float) -> datetime:
+    """A time ``seconds`` after the fixed base the seeds use."""
+    return BASE + dt.timedelta(seconds=seconds)
+
+
+def ago(days: float) -> datetime:
+    """A time ``days`` before now, for the period query's own clock."""
+    return NOW - dt.timedelta(days=days)
+
+
+# --- the prices file ------------------------------------------------------------
+
+
+def write_prices(tmp_path, text=PRICES_YAML) -> str:
+    """A deployment's ``config/prices.yaml`` on disk, and its path."""
+    path = tmp_path / "prices.yaml"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return str(path)
+
+
+def prices_from(tmp_path, text=PRICES_YAML) -> dict:
+    return cost.load_prices(write_prices(tmp_path, text))
+
+
+def row(model_id, tokens_in=0, tokens_out=0, model_usage=None) -> dict:
+    """An attempt as the panel reads it: the model id, the two token counts and,
+    when present, the tokens each model that served it spent."""
+    attempt = {"model_id": model_id, "tokens_in": tokens_in, "tokens_out": tokens_out}
+    if model_usage is not None:
+        attempt["model_usage"] = model_usage
+    return attempt
+
+
+def price(monkeypatch, tmp_path, text=PRICES_YAML) -> None:
+    """Point the panel's route at a deployment's own prices file."""
+    monkeypatch.setattr(panel_metrics, "PRICES_PATH", write_prices(tmp_path, text))
+
+
+def test_the_committed_prices_file_prices_nothing():
+    """The repository ships ``models: {}``: the deployment
+    adds prices, the repository never invents one."""
+    assert cost.load_prices(ROOT / "config" / "prices.yaml") == {}
+
+
+def test_an_empty_models_map_means_no_prices(tmp_path):
+    assert cost.load_prices(write_prices(tmp_path, "models: {}\n")) == {}
+    # A file that configures nothing at all is a deployment with no prices
+    # rather than a malformed one.
+    assert cost.load_prices(write_prices(tmp_path, "# no models yet\n")) == {}
+
+
+def test_load_prices_reads_the_models_the_file_names(tmp_path):
+    prices = prices_from(tmp_path)
+
+    assert set(prices) == {"small-model", "euro-model"}
+    assert prices["small-model"] == cost.Price(
+        input_per_million=Decimal("0.2"), output_per_million=Decimal("0.6"),
+        currency="USD")
+    assert prices["euro-model"].currency == "EUR"
+    assert isinstance(prices["euro-model"].input_per_million, Decimal)
+
+
+@pytest.mark.parametrize("text, needle", [
+    # models is not a mapping of models
+    ("models: []\n", "models"),
+    ("models: nope\n", "models"),
+    # an entry that is not a mapping, and one missing the keys a price needs
+    ("models:\n  m: 5\n", "m"),
+    ("models:\n  m:\n    output_per_million: 1\n    currency: USD\n", "m"),
+    ("models:\n  m:\n    input_per_million: 1\n    output_per_million: 1\n", "m"),
+    # a price that is not a number, and one that is not a price at all
+    ("models:\n  m:\n    input_per_million: nope\n    output_per_million: 1\n    currency: USD\n", "m"),
+    ("models:\n  m:\n    input_per_million: -0.2\n    output_per_million: 1\n    currency: USD\n", "m"),
+    # a currency is not optional: a number with no currency cannot be money
+    ("models:\n  m:\n    input_per_million: 1\n    output_per_million: 1\n    currency: ''\n", "m"),
+])
+def test_a_malformed_entry_raises_naming_it(tmp_path, text, needle):
+    with pytest.raises(ValueError) as raised:
+        cost.load_prices(write_prices(tmp_path, text))
+
+    assert needle in str(raised.value)
+
+
+def test_a_file_that_is_not_yaml_raises_naming_the_path(tmp_path):
+    with pytest.raises(ValueError) as raised:
+        cost.load_prices(write_prices(tmp_path, "models: [\n"))
+
+    assert "prices.yaml" in str(raised.value)
+
+
+# --- tokens × price, exactly ----------------------------------------------------
+
+
+def test_tokens_times_the_price_per_million_exactly(tmp_path):
+    prices = prices_from(tmp_path)
+
+    amount = cost.attempt_cost(row("small-model", 1_234_567, 765_432), prices)
+
+    assert isinstance(amount, Decimal)
+    assert amount == Decimal(EXACT_USD)
+    # Not a binary float: a float carries 0.7061726000000001, and every sum it
+    # joins drifts.
+    assert not isinstance(amount, float)
+
+
+def test_two_models_with_different_prices_are_priced_apart(tmp_path):
+    prices = prices_from(tmp_path, PRICES_YAML + """\
+  tiny-model:
+    input_per_million: 10
+    output_per_million: 0
+    currency: USD
+""")
+
+    counted = cost.task_cost(
+        [row("small-model", 1_234_567, 765_432), row("tiny-model", 2_000_000, 0)],
+        prices)
+
+    # 0.7061726 + 2 000 000 × 10 / 1 000 000 = 0.7061726 + 20
+    assert counted == {"cost": {"USD": Decimal("20.7061726")},
+                       "unpriced_tokens": 0}
+
+
+def test_two_currencies_stay_separate(tmp_path):
+    prices = prices_from(tmp_path)
+
+    counted = cost.task_cost(
+        [row("small-model", 2_000_000, 1_000_000), row("euro-model", 1_000_000, 0)],
+        prices)
+
+    # 0.4 + 0.6 USD and 1.5 EUR — never added together, never converted.
+    assert counted == {"cost": {"USD": Decimal("1.0"), "EUR": Decimal("1.5")},
+                       "unpriced_tokens": 0}
+
+
+def test_a_model_without_a_price_is_none_and_its_tokens_are_unpriced(tmp_path):
+    """The first hard rule: no price means no number at all."""
+    prices = prices_from(tmp_path)
+
+    assert cost.attempt_cost(row("ghost-model", 1_000, 200), prices) is None
+    # Even with no tokens: the model has no price, so there is nothing to say.
+    assert cost.attempt_cost(row("ghost-model", 0, 0), prices) is None
+    # A model id an attempt never recorded has no price either.
+    assert cost.attempt_cost(row(None, 1_000, 0), prices) is None
+
+    counted = cost.task_cost(
+        [row("ghost-model", 1_000, 200), row("small-model", 1_000_000, 0)], prices)
+
+    assert counted == {"cost": {"USD": Decimal("0.2")}, "unpriced_tokens": 1_200}
+
+
+def test_an_unpriced_model_contributes_no_zero_to_the_cost(tmp_path):
+    """A zero would say the model is free; the answer is an empty map."""
+    prices = prices_from(tmp_path)
+
+    counted = cost.task_cost([row("ghost-model", 4_000_000, 1_000_000)], prices)
+
+    assert counted["cost"] == {}
+    assert counted["unpriced_tokens"] == 5_000_000
+
+
+# --- One attempt, several models, each at its own price -------------------
+
+
+def test_a_two_model_attempt_is_priced_by_each_models_own_price(tmp_path):
+    """The tokens are priced per model, never all at the ``model_id``'s price."""
+    prices = prices_from(tmp_path, PRICES_YAML + TINY_MODEL)
+    attempt = row("small-model", 1_234_567 + 2_000_000, 765_432,
+                  model_usage={"small-model": [1_234_567, 765_432],
+                               "tiny-model": [2_000_000, 0]})
+
+    counted = cost.task_cost([attempt], prices)
+
+    # 0.7061726 (small-model) + 2 000 000 × 10 / 1 000 000 = 20.7061726 USD —
+    # not 3 234 567 in at small-model's 0.20, which would be 0.6469134.
+    assert counted == {"cost": {"USD": Decimal("20.7061726")},
+                       "unpriced_tokens": 0}
+    assert cost.attempt_cost(attempt, prices) == Decimal("20.7061726")
+
+
+def test_one_priced_and_one_unpriced_model_gives_a_cost_and_unpriced_tokens(tmp_path):
+    """The priced model's tokens cost money; the unpriced model's are counted,
+    never guessed at, and the attempt itself has no single cost."""
+    prices = prices_from(tmp_path)
+    attempt = row("small-model", 1_000_000 + 300, 200,
+                  model_usage={"small-model": [1_000_000, 0],
+                               "ghost-model": [300, 200]})
+
+    counted = cost.task_cost([attempt], prices)
+
+    assert counted == {"cost": {"USD": Decimal("0.2")}, "unpriced_tokens": 500}
+    # part of the attempt's tokens have no price, so a partial sum is not its cost
+    assert cost.attempt_cost(attempt, prices) is None
+
+
+def test_a_row_written_before_this_card_is_priced_by_its_model_id(tmp_path):
+    """An empty ``model_usage`` — every row before ``model_usage`` existed — answers exactly what
+    it answered before: the one model its own row recorded."""
+    prices = prices_from(tmp_path)
+    before = row("small-model", 1_234_567, 765_432)
+    after = row("small-model", 1_234_567, 765_432, model_usage={})
+
+    assert cost.attempt_cost(before, prices) == Decimal(EXACT_USD)
+    assert cost.attempt_cost(after, prices) == Decimal(EXACT_USD)
+    assert cost.task_cost([before], prices) == cost.task_cost([after], prices)
+    assert cost.task_cost([after], prices) == {"cost": {"USD": Decimal(EXACT_USD)},
+                                               "unpriced_tokens": 0}
+
+    # an old row whose model has no price is still no number at all
+    ghost = row("ghost-model", 1_000, 200, model_usage={})
+    assert cost.attempt_cost(ghost, prices) is None
+    assert cost.task_cost([ghost], prices) == {"cost": {}, "unpriced_tokens": 1_200}
+
+
+def test_a_two_model_attempt_in_two_currencies_has_no_single_cost(tmp_path):
+    """``attempt_cost`` is one number: two priced models in two currencies have
+    no single sum, and currencies are never added together. ``task_cost`` keeps
+    them apart, as it always has."""
+    prices = prices_from(tmp_path)
+    attempt = row("small-model", 1_000_000 + 1_000_000, 0,
+                  model_usage={"small-model": [1_000_000, 0],
+                               "euro-model": [1_000_000, 0]})
+
+    assert cost.attempt_cost(attempt, prices) is None
+    assert cost.task_cost([attempt], prices) == {
+        "cost": {"USD": Decimal("0.2"), "EUR": Decimal("1.5")},
+        "unpriced_tokens": 0}
+
+
+# --- the period query -----------------------------------------------------------
+
+
+def test_the_period_query_counts_every_attempt_finished_since(conn, tmp_path):
+    prices = prices_from(tmp_path)
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done")
+    make_attempt(conn, task_id, epoch=1, attempt_no=1, model_id="small-model",
+                 tokens_in=1_000_000, tokens_out=0,
+                 started=at(0), finished=at(50))          # before the period
+    make_attempt(conn, task_id, epoch=2, attempt_no=1, model_id="small-model",
+                 tokens_in=2_000_000, tokens_out=0,
+                 started=at(100), finished=at(150))       # inside it
+    make_attempt(conn, task_id, epoch=3, attempt_no=1, model_id="ghost-model",
+                 tokens_in=300, tokens_out=0,
+                 started=at(100), finished=at(200))       # inside it, unpriced
+    make_attempt(conn, task_id, epoch=4, attempt_no=1, model_id="small-model",
+                 tokens_in=5_000_000, tokens_out=0, started=at(300))  # never ended
+
+    counted = cost.period_cost(conn, prices, since=at(100))
+
+    assert counted == {"cost": {"USD": Decimal("0.4")}, "unpriced_tokens": 300}
+
+
+def test_the_period_query_keeps_currencies_apart(conn, tmp_path):
+    prices = prices_from(tmp_path)
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done")
+    make_attempt(conn, task_id, epoch=1, attempt_no=1, model_id="small-model",
+                 tokens_in=1_000_000, tokens_out=0,
+                 started=at(10), finished=at(20))
+    make_attempt(conn, task_id, epoch=2, attempt_no=1, model_id="euro-model",
+                 tokens_in=1_000_000, tokens_out=0,
+                 started=at(20), finished=at(30))
+
+    counted = cost.period_cost(conn, prices, since=at(0))
+
+    assert counted["cost"] == {"USD": Decimal("0.2"), "EUR": Decimal("1.5")}
+    assert counted["unpriced_tokens"] == 0
+
+
+def test_the_period_query_prices_each_model_of_one_attempt(conn, tmp_path):
+    """The ``model_usage`` column is read from the attempts table, like the totals are."""
+    prices = prices_from(tmp_path, PRICES_YAML + TINY_MODEL)
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done")
+    make_attempt(conn, task_id, epoch=1, attempt_no=1, model_id="small-model",
+                 tokens_in=1_234_567 + 2_000_000, tokens_out=765_432,
+                 started=at(0), finished=at(10),
+                 model_usage={"small-model": [1_234_567, 765_432],
+                              "tiny-model": [2_000_000, 0]})
+
+    counted = cost.period_cost(conn, prices, since=at(0))
+
+    assert counted == {"cost": {"USD": Decimal("20.7061726")},
+                       "unpriced_tokens": 0}
+
+
+def test_the_period_query_reads_columns_never_events(conn, tmp_path):
+    """The cost is the attempts' own columns; an event row
+    full of invented tokens changes nothing."""
+    prices = prices_from(tmp_path)
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done")
+    make_attempt(conn, task_id, epoch=1, attempt_no=1, model_id="small-model",
+                 tokens_in=1_000, tokens_out=0, started=at(0), finished=at(10))
+    conn.execute(
+        "INSERT INTO events (component, kind, project_id, task_id, epoch, payload)"
+        " VALUES ('builder', 'attempt.finished', %s, %s, 1, %s)",
+        (project_id, task_id, json.dumps({"tokens_in": 10 ** 6,
+                                          "cost": "999.99"})))
+    conn.commit()
+
+    counted = cost.period_cost(conn, prices, since=at(0))
+
+    assert counted == {"cost": {"USD": Decimal("0.0002")}, "unpriced_tokens": 0}
+
+
+# --- seeding the queue ----------------------------------------------------------
+
+
+def make_project(conn, slug="cost") -> int:
+    project_id = conn.execute(
+        "INSERT INTO projects (slug, owner, repo) VALUES (%s, %s, %s) RETURNING id",
+        (slug, "tommy", f"{slug}-repo"),
+    ).fetchone()[0]
+    conn.commit()
+    return project_id
+
+
+def make_task(conn, project_id, state="done", **fields) -> int:
+    columns = {"project_id": project_id, "title": "a task", "acceptance": "true",
+               "created_by": "planner", "state": state}
+    columns.update(fields)
+    names = ", ".join(columns)
+    placeholders = ", ".join(["%s"] * len(columns))
+    task_id = conn.execute(
+        f"INSERT INTO tasks ({names}) VALUES ({placeholders}) RETURNING id",
+        tuple(columns.values()),
+    ).fetchone()[0]
+    conn.commit()
+    return task_id
+
+
+def make_attempt(conn, task_id, *, epoch=1, attempt_no=1, outcome="pass",
+                 model_id=None, tokens_in=0, tokens_out=0,
+                 started=None, finished=None, model_usage=None) -> int:
+    columns = {"task_id": task_id, "epoch": epoch, "attempt_no": attempt_no,
+               "outcome": outcome, "model_id": model_id, "tokens_in": tokens_in,
+               "tokens_out": tokens_out, "started_at": started or at(0),
+               "finished_at": finished}
+    if model_usage is not None:      # The tokens each model spent
+        columns["model_usage"] = Jsonb(model_usage)
+    names = ", ".join(columns)
+    placeholders = ", ".join(["%s"] * len(columns))
+    attempt_id = conn.execute(
+        f"INSERT INTO attempts ({names}) VALUES ({placeholders}) RETURNING id",
+        tuple(columns.values()),
+    ).fetchone()[0]
+    conn.commit()
+    return attempt_id
+
+
+# --- the panel on an ephemeral port ---------------------------------------------
+
+
+@pytest.fixture()
+def panel(fresh_db, monkeypatch):
+    """The panel server, its deps.db() pointed at the throwaway database."""
+    monkeypatch.setattr(config, "db_dsn", lambda role: fresh_db)
+    monkeypatch.setenv("PANEL_PASSWORD", PASSWORD)
+    httpd = server.build(password=PASSWORD, port=0)
+    thread = start_server(httpd)
+    try:
+        yield httpd
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def _login(port) -> str:
+    """The session cookie, obtained the way the frontend obtains it."""
+    payload = json.dumps({"password": PASSWORD}).encode()
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("POST", "/api/login", body=payload,
+                           headers={"Content-Type": "application/json",
+                                    "X-Requested-With": "tomsquad"})
+        response = connection.getresponse()
+        assert response.status == 200
+        for name, value in response.getheaders():
+            if name.lower() == "set-cookie" and value.startswith("tomsquad_session="):
+                return value.split(";")[0]
+        raise AssertionError("no session cookie")
+    finally:
+        connection.close()
+
+
+def _get(port, path, cookie=None):
+    headers = {"Cookie": cookie} if cookie else {}
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        body = response.read()
+        return response.status, (json.loads(body) if body else None)
+    finally:
+        connection.close()
+
+
+# --- the routes -----------------------------------------------------------------
+
+
+def one_priced_task(conn, rows) -> int:
+    """A listed Task whose attempts are ``(model_id, tokens_in, tokens_out)``.
+
+    The attempts finished half a day ago, so they are inside every cost period
+    the contract allows — the row's own ``cost`` does not depend on the period,
+    but ``GET /api/cost`` does.
+    """
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done", claimed_at=at(0),
+                        updated_at=at(600))
+    for index, (model_id, tokens_in, tokens_out) in enumerate(rows, start=1):
+        make_attempt(conn, task_id, epoch=index, attempt_no=1, model_id=model_id,
+                     tokens_in=tokens_in, tokens_out=tokens_out,
+                     started=ago(0.6), finished=ago(0.5))
+    return task_id
+
+
+def test_the_metrics_route_prices_each_tasks_tokens(panel, conn, monkeypatch, tmp_path):
+    price(monkeypatch, tmp_path)
+    task_id = one_priced_task(conn, [("small-model", 1_234_567, 765_432)])
+    port = panel.server_address[1]
+
+    status, data = _get(port, "/api/metrics", _login(port))
+
+    assert status == 200
+    row = data["tasks"][0]
+    assert row["id"] == task_id
+    assert (row["tokens_in"], row["tokens_out"]) == (1_234_567, 765_432)
+    assert row["cost"] == {"USD": EXACT_USD}
+    assert row["unpriced"] is False
+
+
+def test_the_metrics_route_says_no_price_configured_never_zero(panel, conn,
+                                                               monkeypatch, tmp_path):
+    """The acceptance criterion: an unpriced model says so instead of pretending
+    to be free. An empty cost map is that sentence; ``{"USD": "0"}`` is a lie."""
+    price(monkeypatch, tmp_path)
+    one_priced_task(conn, [("ghost-model", 4_000_000, 1_000_000)])
+    port = panel.server_address[1]
+
+    status, data = _get(port, "/api/metrics", _login(port))
+
+    assert status == 200
+    row = data["tasks"][0]
+    assert row["cost"] == {}
+    assert row["unpriced"] is True
+
+
+def test_the_metrics_route_keeps_the_currencies_apart(panel, conn, monkeypatch,
+                                                      tmp_path):
+    price(monkeypatch, tmp_path)
+    one_priced_task(conn, [("small-model", 1_234_567, 765_432),
+                           ("euro-model", 1_000_000, 0)])
+    port = panel.server_address[1]
+
+    status, data = _get(port, "/api/metrics", _login(port))
+
+    assert status == 200
+    assert data["tasks"][0]["cost"] == {"USD": EXACT_USD, "EUR": "1.5"}
+
+
+def test_with_the_committed_prices_file_every_token_is_unpriced(panel, conn):
+    """No monkeypatched file: the route resolves the panel's own
+    ``config/prices.yaml`` (``/srv/config/prices.yaml``), which
+    ships empty — so every recorded token is unpriced."""
+    assert panel_metrics.PRICES_PATH == cost.DEFAULT_PRICES_PATH
+    assert cost.load_prices(ROOT / "config" / "prices.yaml") == {}
+    one_priced_task(conn, [("any-model", 1_000, 200)])
+    port = panel.server_address[1]
+    cookie = _login(port)
+
+    status, metrics_body = _get(port, "/api/metrics", cookie)
+    cost_status, cost_body = _get(port, "/api/cost", cookie)
+
+    assert status == 200 and cost_status == 200
+    assert metrics_body["tasks"][0]["cost"] == {}
+    assert metrics_body["tasks"][0]["unpriced"] is True
+    assert cost_body["cost"] == {}
+    assert cost_body["unpriced_tokens"] == 1_200
+
+
+def test_the_cost_route_answers_the_period_per_currency(panel, conn, monkeypatch,
+                                                        tmp_path):
+    price(monkeypatch, tmp_path)
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done")
+    make_attempt(conn, task_id, epoch=1, attempt_no=1, model_id="small-model",
+                 tokens_in=1_234_567, tokens_out=765_432,
+                 started=ago(0.6), finished=ago(0.5))
+    make_attempt(conn, task_id, epoch=2, attempt_no=1, model_id="euro-model",
+                 tokens_in=1_000_000, tokens_out=0,
+                 started=ago(0.6), finished=ago(0.5))
+    make_attempt(conn, task_id, epoch=3, attempt_no=1, model_id="ghost-model",
+                 tokens_in=10, tokens_out=5,
+                 started=ago(0.6), finished=ago(0.5))
+    port = panel.server_address[1]
+
+    status, data = _get(port, "/api/cost", _login(port))
+
+    assert status == 200
+    assert set(data) == {"days", "cost", "unpriced_tokens"}
+    assert data["days"] == 7
+    assert data["cost"] == {"USD": EXACT_USD, "EUR": "1.5"}
+    assert data["unpriced_tokens"] == 15
+
+
+def test_the_cost_route_honours_days_and_bounds_it_to_one_and_ninety(
+        panel, conn, monkeypatch, tmp_path):
+    price(monkeypatch, tmp_path)
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done")
+    # One 1 000 000-token attempt is 0.2 USD; the ages put one attempt in each
+    # window the contract allows, and one outside all of them.
+    for epoch, days in ((1, 0.5), (2, 20), (3, 60), (4, 100)):
+        make_attempt(conn, task_id, epoch=epoch, attempt_no=1,
+                     model_id="small-model", tokens_in=1_000_000, tokens_out=0,
+                     started=ago(days), finished=ago(days))
+    port = panel.server_address[1]
+    cookie = _login(port)
+
+    _, week = _get(port, "/api/cost", cookie)
+    _, month = _get(port, "/api/cost?days=30", cookie)
+    _, quarter = _get(port, "/api/cost?days=90", cookie)
+    _, clamped = _get(port, "/api/cost?days=999", cookie)
+    _, zero = _get(port, "/api/cost?days=0", cookie)
+    _, unreadable = _get(port, "/api/cost?days=nope", cookie)
+
+    assert week == {"days": 7, "cost": {"USD": "0.2"}, "unpriced_tokens": 0}
+    assert month["days"] == 30 and month["cost"] == {"USD": "0.4"}
+    assert quarter["days"] == 90 and quarter["cost"] == {"USD": "0.6"}
+    # 999 is clamped to the ceiling, not honoured; the 100-day attempt is
+    # outside every window the contract allows.
+    assert clamped["days"] == 90 and clamped["cost"] == {"USD": "0.6"}
+    assert zero["days"] == 1 and zero["cost"] == {"USD": "0.2"}
+    assert unreadable["days"] == 7
+
+
+def test_money_arrives_as_an_exact_decimal_string_never_a_float(panel, conn,
+                                                                monkeypatch, tmp_path):
+    price(monkeypatch, tmp_path)
+    one_priced_task(conn, [("small-model", 1, 0)])   # 0.2 / 1 000 000
+    port = panel.server_address[1]
+    cookie = _login(port)
+
+    _, metrics_body = _get(port, "/api/metrics", cookie)
+    _, cost_body = _get(port, "/api/cost", cookie)
+
+    for amount in (metrics_body["tasks"][0]["cost"]["USD"],
+                   cost_body["cost"]["USD"]):
+        assert isinstance(amount, str)
+        assert amount == "0.0000002"
+        # Plain notation: "2E-7" is not money a renderer can read.
+        assert "e" not in amount.lower()
+
+
+def test_a_malformed_prices_file_leaves_every_model_unpriced(
+        panel, conn, monkeypatch, tmp_path):
+    """A deployment typo is not a price. The panel answers "no price
+    configured" rather than 500, and never guesses."""
+    price(monkeypatch, tmp_path, "models:\n  small-model:\n"
+                                 "    input_per_million: nope\n"
+                                 "    output_per_million: 1\n    currency: USD\n")
+    one_priced_task(conn, [("small-model", 1_000, 200)])
+    port = panel.server_address[1]
+    cookie = _login(port)
+
+    status, metrics_body = _get(port, "/api/metrics", cookie)
+    cost_status, cost_body = _get(port, "/api/cost", cookie)
+
+    assert status == 200 and cost_status == 200
+    assert metrics_body["tasks"][0]["cost"] == {}
+    assert metrics_body["tasks"][0]["unpriced"] is True
+    assert cost_body["cost"] == {} and cost_body["unpriced_tokens"] == 1_200
+
+
+def test_a_missing_prices_file_leaves_every_model_unpriced(panel, conn,
+                                                           monkeypatch):
+    """``/srv/config/prices.yaml`` comes from a read-only mount; without
+    it the panel still answers, and still does not invent a price."""
+    monkeypatch.setattr(panel_metrics, "PRICES_PATH", "config/no-such-prices.yaml")
+    one_priced_task(conn, [("any-model", 1_000, 200)])
+    port = panel.server_address[1]
+
+    status, data = _get(port, "/api/metrics", _login(port))
+
+    assert status == 200
+    assert data["tasks"][0]["cost"] == {}
+    assert data["tasks"][0]["unpriced"] is True
+
+
+def test_the_cost_route_without_a_session_is_401(panel):
+    status, body = _get(panel.server_address[1], "/api/cost")
+
+    assert status == 401
+    assert body == {"error": "authentication required"}
