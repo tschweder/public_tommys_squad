@@ -65,7 +65,9 @@ def test_validate_plan_accepts_every_profile_by_its_declared_name(monkeypatch):
     # A docs profile names no code Task's Stage: `validate_plan` builds a plan of
     # test, implementation and report only, so its own Stage is collected
     # and left out of the plan.
-    by_stage = {"test": [], "implementation": [], "report": [], "docs": []}
+    # …and so is the holdout Worker's, which runs outside every plan.
+    by_stage = {"test": [], "implementation": [], "report": [], "docs": [],
+                "holdout": []}
     by_name = {}
     for path in PROFILE_FILES:
         prof = profiles.load_profile(path)

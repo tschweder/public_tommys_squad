@@ -1,0 +1,16 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+# Agent Profile — the holdout writer. After a code Task is green the Scheduler
+# may run this Worker once, outside the Task's plan: it reads the
+# specification and the tree as it stood *before* the implementation, and
+# writes a second test suite into `.tomsquad/holdout/` that the test Worker and
+# the implementation Worker never saw. The Scheduler runs that suite against
+# the implementation; the result is advisory. Its Endpoint Settings are its
+# own, so it can — and should — be served by a different model than the
+# testwriter. `stage: holdout` is no Stage of a plan: no Task can name this
+# profile for one of its Workers.
+name: holdout
+stage: holdout
+system_prompt: prompts/holdout.md
+allowed_tools: [read_file, write_file, list_dir, run]
+max_turns: 30
+timeout: 900

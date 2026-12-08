@@ -198,6 +198,12 @@ CATALOG = (
     Setting("proof.mutation.command", "command", None,
             "A command that mutates instead of the built-in Python mutator and writes the result to $TOMSQUAD_MUTATION; empty means the mutator.",
             nullable=True),
+    Setting("proof.holdout.mode", "choice", "off",
+            "Whether a second Worker writes a hidden check suite from the specification after green and the Scheduler runs it: advisory reports the result, off spends no tokens on it.",
+            choices=("advisory", "off")),
+    Setting("proof.holdout.command", "command", None,
+            "The command that runs the hidden suite in .tomsquad/holdout and writes JUnit to $TOMSQUAD_JUNIT; empty means pytest on that directory.",
+            nullable=True),
     Setting("messages.enabled", "bool", True,
             "Whether a Worker's message is passed on to the next Worker of its Task."),
 )

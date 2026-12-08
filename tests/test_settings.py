@@ -67,6 +67,7 @@ def test_the_catalog_carries_the_settings_the_engine_reads():
             "proof.mutation.mode", "proof.mutation.min_score",
             "proof.mutation.max_mutants", "proof.mutation.timeout",
             "proof.mutation.budget", "proof.mutation.command",
+            "proof.holdout.mode", "proof.holdout.command",
             "messages.enabled"} <= declared
 
 

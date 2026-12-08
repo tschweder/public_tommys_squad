@@ -159,3 +159,38 @@ mutmut, Stryker or cargo-mutants names it as `proof.mutation.command`.
 
 `verify` does not run these two again: they are measurements, not verdicts,
 and the Evidence Package carries their whole result.
+
+## The holdout suite — `proof.holdout.*`
+
+Tests and implementation come from the same briefing, and often from the same
+model: what the test Worker did not think of, the implementation Worker is not
+asked for. The holdout suite is a second set of tests, written **from the
+specification** by a Worker of its own (`profiles/holdout.yaml`,
+`prompts/holdout.md`):
+
+- it starts from the **test commit** — the specification, the project's layout
+  and the existing tests, which show how the code is imported — and never sees
+  the implementation;
+- it writes into `.tomsquad/holdout/`, the exchange directory: nothing of it is
+  ever committed, and the test Worker, the implementation Worker and the
+  Reporter never see it;
+- the Scheduler runs it against the implementation commit in a sealed Sandbox
+  (`proof.holdout.command`, by default pytest on that directory) and reads the
+  JUnit report.
+
+It runs once, after the implementation Stage passed and before the report
+Stage, outside the Task's plan: no retry, no budget. Its attempt has a row of
+its own with no Stage and no Worker position, so its tokens are booked like
+any attempt's. Its result — the suite's files, the report, every hidden test
+and how it ended — is in the Evidence Package and the pull request, and it is
+**a hint**: a failing hidden test refuses nothing. A hidden test can be wrong
+about the specification; a human reads which one it is.
+
+Give it another model than the testwriter's: its Endpoint Settings are its
+own (Settings → `holdout`), and a second opinion from the same model is worth
+less.
+
+| Setting | Default | |
+|---|---|---|
+| `proof.holdout.mode` | `off` | `advisory` switches it on. It is off by default because it spends tokens on every Task and needs an endpoint of its own |
+| `proof.holdout.command` | pytest on `.tomsquad/holdout` | the command for another language; it writes JUnit to `$TOMSQUAD_JUNIT` |

@@ -202,6 +202,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import re
 import shutil
 import tempfile
 import threading
@@ -583,6 +584,10 @@ def _carry(conn, claim, project, deps, proof) -> str:
     _claim_snapshots(conn, facts, checkout)
     try:
         for stage in plan["stages"]:
+            if stage["type"] == "report":
+                # The hidden suite, between the implementation and the report:
+                # once, outside the plan, and never a reason to refuse.
+                _holdout(conn, claim, project, deps, checkout, facts)
             for worker in stage["workers"]:
                 _position(conn, claim, project, deps, checkout, facts, stage, worker)
     except _Abandoned as lost:
@@ -775,7 +780,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "criteria": facts.matrix.get("criteria"),
         # What the tests execute and notice of the changed lines.
         "coverage": facts.matrix.get("coverage"),
-        "mutation": facts.matrix.get("mutation")}
+        "mutation": facts.matrix.get("mutation"),
+        # The hidden suite's result, when the project asked for one.
+        "holdout": facts.matrix.get("holdout")}
     resolved = _settings_of(facts)
     try:
         frozen = _frozen(facts)
@@ -2290,6 +2297,213 @@ def _proofs_section(facts: _Facts) -> str:
            " minimum:\n\n" + "\n".join(lines) + "\n"
 
 
+# --- the holdout suite -----------------------------------------------------------
+#
+# A second suite, written from the specification by a Worker that never saw the
+# implementation and whose tests the other Workers never see. It is not a
+# position of the Task's plan: the Scheduler runs it once after the
+# implementation Stage passed, spends no retry on it, and reads its result as a
+# hint. Nothing it does or fails to do changes the Task's verdict.
+
+HOLDOUT_PROFILE = "holdout"
+HOLDOUT_DIRECTORY = ".tomsquad/holdout"
+HOLDOUT_COMMAND = ("python3 -m pytest -q -p no:cacheprovider"
+                   f" --junitxml=$TOMSQUAD_JUNIT {HOLDOUT_DIRECTORY}")
+#: What is read back of a holdout suite: so many files, of so many bytes.
+HOLDOUT_FILES = 20
+HOLDOUT_BYTES = 200_000
+_HOLDOUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,100}$")
+
+HOLDOUT_BRIEFING = """# Task {task_id} — {task_title} (holdout suite)
+
+{body}
+
+## Your work
+
+Write a hidden check suite for this Task into `{directory}/`, and change no
+other file. The workspace is the project as it stood before the implementation:
+the implementation is not here and your tests cannot pass yet.
+
+Your suite will be run against the finished implementation with:
+
+    {command}
+
+The project's own tests are run with `{acceptance}` — read them for how the
+project's code is imported, not for what to test.
+"""
+
+
+def _read_holdout(tree) -> dict:
+    """The suite a holdout Worker left: ``{name: bytes}``, bounded, flat.
+
+    Regular files directly in the directory, with plain names; anything else —
+    a link, a nested path, a name that is not one — is left where it is.
+    """
+    directory = Path(tree) / HOLDOUT_DIRECTORY
+    found, total = {}, 0
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return found
+    for path in entries:
+        if (len(found) >= HOLDOUT_FILES or path.is_symlink() or not path.is_file()
+                or not _HOLDOUT_NAME.match(path.name)):
+            continue
+        data = path.read_bytes()
+        if total + len(data) > HOLDOUT_BYTES:
+            continue
+        found[path.name], total = data, total + len(data)
+    return found
+
+
+def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Run the holdout Worker and its suite, once; record what it showed.
+
+    Called between the implementation Stage and the report Stage of a code
+    Task whose project switched it on. The Worker starts from the **test
+    commit** — the specification and the layout, without the implementation —
+    and its attempt has a row of its own (no Stage, no Worker position), so
+    what it spent is booked like any attempt. Every failure of its own — the
+    model, the endpoint, the Sandbox, an empty suite — ends as a sentence in the
+    result; only a lost lease leaves this function as an exception.
+    """
+    resolved = _settings_of(facts)
+    test, implementation = (_last_passed(facts, "test"),
+                            _last_passed(facts, "implementation"))
+    if (resolved.get("proof.holdout.mode") == "off" or facts.matrix.get("holdout")
+            or test is None or implementation is None):
+        return
+    task_id, epoch = facts.task["id"], claim.epoch
+    head = checkout.head()
+    command = resolved.get("proof.holdout.command") or HOLDOUT_COMMAND
+    result = {"mode": "advisory", "command": command, "start": test.head_sha,
+              "commit": implementation.head_sha, "files": [], "problem": ""}
+    facts.matrix["holdout"] = result
+    try:
+        profile = resolved.profile(select_by_name(HOLDOUT_PROFILE))
+    except Exception as error:  # noqa: BLE001 — a missing profile is a sentence
+        result["problem"] = f"the profile {HOLDOUT_PROFILE} cannot be loaded: {error}"
+        return
+    endpoint = _endpoint_now(deps, profile, resolved)
+    attempt_id = queue.start_attempt(
+        conn, task_id=task_id, epoch=epoch, stage_id=None, worker_id=None,
+        attempt_no=1, base_sha=test.head_sha,
+        model_id=endpoint.model if endpoint is not None else deps.model_id,
+        profile=profile)
+    correlation = {**facts.correlation, "attempt": attempt_id}
+    result["attempt"] = attempt_id
+    recorder = _recorder(facts)
+    recorder.json(f"attempts/{attempt_id}/profile.json", profile)
+    if endpoint is not None:
+        recorder.json(f"attempts/{attempt_id}/endpoint.json",
+                      endpoints.canonical(endpoint))
+    suite: dict = {}
+    spent = None
+    outcome, reason = "fail", ""
+    try:
+        request = attempt.AttemptRequest(
+            start_sha=test.head_sha, profile=profile, endpoint=endpoint,
+            worker={"ordinal": 0, "profile": HOLDOUT_PROFILE, "paths": []},
+            stage_type=HOLDOUT_PROFILE, briefing_inputs={},
+            cancellation=partial(_check_lost_lease, deps, facts),
+            deadline_s=profile["timeout"], image=_image(facts, project),
+            labels=_labels(facts, "worker"), limits=_limits(facts),
+            correlation=correlation)
+        hooks = attempt.AttemptHooks(
+            checkout=checkout, client=deps.model,
+            endpoint_for=_endpoint_for(deps, profile, project, resolved),
+            tiers=_price_tiers(), watchdog=deps.watchdog,
+            brief=lambda _request: HOLDOUT_BRIEFING.format(
+                task_id=task_id, task_title=facts.task.get("title"),
+                body=(facts.task.get("body") or "").strip(),
+                directory=HOLDOUT_DIRECTORY, command=command,
+                acceptance=facts.plan["acceptance"]),
+            output=lambda tree: suite.update(_read_holdout(tree)))
+        spent = attempt.run_attempt(request, hooks=hooks)
+        if spent.stop_reason != attempt.DONE:
+            reason = f"the Worker stopped: {spent.stop_reason}"
+        elif not suite:
+            reason = f"the Worker left no file in {HOLDOUT_DIRECTORY}"
+        else:
+            outcome = "pass"
+    except (ModelError, UnsafeOutput, gates.StageFailure) as error:
+        spent = getattr(error, "partial", None)
+        reason = f"{type(error).__name__}: {error}"
+    except (InfraError, EndpointRefused, SandboxError, CheckoutError) as error:
+        spent = getattr(error, "partial", None)
+        outcome, reason = "infra_error", f"{type(error).__name__}: {error}"
+    finally:
+        # The Worker's tree was imported over the checkout to be looked at;
+        # nothing of it stays.
+        checkout.reset_to(head)
+    tokens = {"tokens_in": getattr(spent, "tokens_in", 0) or 0,
+              "tokens_out": getattr(spent, "tokens_out", 0) or 0,
+              "turns": getattr(spent, "turns", 0) or 0}
+    facts.tokens += tokens["tokens_in"] + tokens["tokens_out"]
+    tests = {}
+    if outcome == "pass":
+        for name, data in suite.items():
+            recorder.file(f"holdout/{name}", data, attempt=attempt_id)
+        result["files"] = sorted(suite)
+        try:
+            with _tree(checkout, implementation.head_sha) as tree:
+                target = Path(tree) / HOLDOUT_DIRECTORY
+                target.mkdir(parents=True, exist_ok=True)
+                for name, data in suite.items():
+                    (target / name).write_bytes(data)
+                ran = gates.run_acceptance(
+                    tree, command, image=_image(facts, project),
+                    labels=_labels(facts, "gate"),
+                    timeout=resolved.get("limits.acceptance_timeout"),
+                    **({} if _limits(facts) is None else {"limits": _limits(facts)}))
+        except (SandboxError, CheckoutError) as error:
+            outcome, reason = "infra_error", f"{type(error).__name__}: {error}"
+        else:
+            if ran.report is None:
+                reason = "the suite wrote no JUnit report"
+            else:
+                recorder.file("junit/holdout.xml", ran.report, attempt=attempt_id)
+                cases = junit.cases(ran.report)
+                result["report"] = _report_fact("junit/holdout.xml", ran,
+                                                implementation.head_sha)
+                result["cases"] = cases
+                tests = {"tests_total": ran.junit.tests, "tests_failed": ran.junit.failures,
+                         "tests_errors": ran.junit.errors,
+                         "tests_skipped": ran.junit.skipped}
+            result["exit_code"] = ran.exit_code
+    result["problem"] = reason
+    queue.finish_attempt(conn, attempt_id, outcome=outcome,
+                         reason=f"holdout: {reason}" if reason else None,
+                         head_sha=head, model_usage=getattr(spent, "usage", None) or {},
+                         skills=[], **tokens, **tests)
+    failing = sorted(name for name, end in (result.get("cases") or {}).items()
+                     if end in ("failure", "error"))
+    debuglog.emit(COMPONENT, "scheduler.advisory", **correlation, position="holdout",
+                  gate="holdout", passed=not reason and not failing,
+                  detail=reason or f"{len(result.get('cases') or {})} hidden tests,"
+                                   f" {len(failing)} failing",
+                  problems=failing[:20])
+
+
+def _holdout_section(facts: _Facts) -> str:
+    """The hidden suite's result, as the pull request shows it."""
+    held = facts.matrix.get("holdout")
+    if not held:
+        return ""
+    head = "\n\nHoldout suite — advisory, written from the specification by a" \
+           " Worker that did not see the implementation:\n\n"
+    if held.get("cases") is None:
+        return head + f"- not run: {held['problem'] or 'no result'}\n"
+    cases = held["cases"]
+    failing = sorted(name for name, end in cases.items() if end in ("failure", "error"))
+    lines = [f"- {len(cases)} hidden tests, {len(cases) - len(failing)} not failing,"
+             f" {len(failing)} failing"]
+    lines += [f"  - failing: `{name}`" for name in failing[:20]]
+    if len(failing) > 20:
+        lines.append(f"  - … {len(failing) - 20} more")
+    return head + "\n".join(lines) + "\n"
+
+
 def _green_again(facts: _Facts, run: _Run, tree, first, gate: dict) -> None:
     """Repeat the green run and refuse a test that does not repeat itself.
 
@@ -3226,6 +3440,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body += _criteria_section(facts)
     body += _matrix_section(facts)
     body += _proofs_section(facts)
+    body += _holdout_section(facts)
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
         raise _Abandoned("heartbeat")
@@ -3693,7 +3908,10 @@ def _attempt_rows(facts: _Facts) -> list:
         " a.tests_total, a.tests_failed, a.tests_errors, a.tokens_in, a.tokens_out"
         " FROM attempts a LEFT JOIN task_stages s ON s.id = a.stage_id"
         " LEFT JOIN task_workers w ON w.id = a.worker_id"
-        " WHERE a.task_id = %s AND a.epoch = %s ORDER BY a.id",
+        # A Worker position's attempts: the holdout Worker has no position,
+        # and what it found is not the Reporter's to read.
+        " WHERE a.task_id = %s AND a.epoch = %s AND a.stage_id IS NOT NULL"
+        " ORDER BY a.id",
         (facts.task["id"], facts.correlation["epoch"])).fetchall()
     names = ("stage_no", "stage", "worker", "attempt_no", "outcome", "reason",
              "tests_total", "tests_failed", "tests_errors", "tokens_in",

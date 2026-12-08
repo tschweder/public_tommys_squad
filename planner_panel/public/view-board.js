@@ -793,8 +793,12 @@
     const row = h('div', { class: 'attempt' },
       h('div', { class: 'attempt-top' },
         TS.ui.badge(OUTCOME_LABEL[a.outcome] || a.outcome, tone, a.outcome === 'running' ? 'pulse' : ''),
-        h('b', {}, noValue('stage', a.stage), ' · worker ', noValue('worker', a.worker),
-           ' · attempt ', noValue('attempt', a.attempt_no)),
+        // An attempt with no Stage and no Worker position is the holdout
+        // Worker's: it runs outside the Task's plan.
+        a.stage === null && a.worker === null
+          ? h('b', { text: 'holdout suite — outside the plan, advisory' })
+          : h('b', {}, noValue('stage', a.stage), ' · worker ', noValue('worker', a.worker),
+              ' · attempt ', noValue('attempt', a.attempt_no)),
         h('span', { class: 'grow' }),
         a.id ? TS.ui.button('Suggest a skill', {
           kind: 'ghost', small: true, icon: 'bulb',
