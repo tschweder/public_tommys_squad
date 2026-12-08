@@ -101,6 +101,7 @@ def test_panel_cannot_update_tasks_but_release_works(conn):
     with pytest.raises(psycopg.Error):
         conn.execute("UPDATE tasks SET state = 'queued' WHERE id = %s", (task_id,))
     conn.rollback()
+    queue.approve(conn, task_id, "panel")
     assert conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,)).fetchone()[0] is True
     assert conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,)).fetchone()[0] is False
     conn.commit()
@@ -112,6 +113,7 @@ def test_release_sets_released_at(conn):
     task_id = make_task(conn, project_id)
     conn.commit()
     conn.execute("SET ROLE tomsquad_panel")
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     conn.execute("RESET ROLE")

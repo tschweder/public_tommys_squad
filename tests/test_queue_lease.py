@@ -176,6 +176,7 @@ def test_human_actions_return_the_sql_function_result(conn):
     queue.claim(conn, project_id, "w1", 300, 10)  # claims 'failed', the only workable Task
     queue.transition(conn, failed, "failed", claimant="w1", epoch=1, reason="boom")
 
+    queue.approve(conn, parked, "panel")
     assert queue.release(conn, parked, "panel") is True
     assert queue.release(conn, parked, "panel") is False
     assert queue.requeue(conn, failed, "tommy") is True

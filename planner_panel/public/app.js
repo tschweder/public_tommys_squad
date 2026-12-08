@@ -612,7 +612,71 @@
     requeue: { verb: 'Requeue', done: 'requeued from the default branch' },
     cancel: { verb: 'Cancel', done: 'cancelled' },
     prove: { verb: 'Prove', done: 'in the merge queue — the builder proves it on the default branch as it is now' },
+    revise: { verb: 'Revise', done: 'parked again as a draft — change it, then approve and release it' },
+    approve: { verb: 'Approve', done: 'approved — it can be released now' },
   };
+
+  /**
+   * The owner's approval of a specification. The Task is read again, so what
+   * the dialog shows is what the queue holds now, and the hash of exactly that
+   * text is what the approval carries: a specification that moved in between
+   * is refused by the route. An open question of the Planner is shown instead
+   * of the button — the queue would refuse the approval anyway.
+   */
+  async function approveSpec(task) {
+    let data;
+    try {
+      data = await TS.api.task(task.id);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+    const spec = data.spec || {};
+    const open = spec.open_questions || [];
+    const named = spec.protected_named || [];
+    const isProtected = (data.task && data.task.type) === 'protected';
+    const workers = ((data.plan && data.plan.stages) || []).map((stage) =>
+      h('div', { class: 'row-wrap' },
+        h('b', { text: stage.type }),
+        h('span', { class: 'mono', text: stage.workers.map((w) => (w.paths || []).join(', ')).filter(Boolean).join(' · ') || '—' })));
+    const body = h('div', { class: 'stack-s' },
+      h('p', {}, h('b', { text: data.task.title }), ' ', TS.ui.chip(data.task.type || 'feature')),
+      h('pre', { class: 'code', text: data.task.body || '' }),
+      h('div', { class: 'stack-s' }, workers),
+      h('p', {}, 'Acceptance: ', h('span', { class: 'mono', text: (data.plan && data.plan.acceptance) || '' })),
+      h('p', { class: 'muted' }, `sha256 ${spec.sha256 || ''}`,
+        spec.versions && spec.versions.length ? ` — this would be version ${spec.versions.length + (spec.approved ? 0 : 1)}` : ' — this would be version 1'),
+      open.length ? TS.ui.notice('warning', 'The Planner has open questions',
+        h('ul', {}, open.map((q) => h('li', { text: q })))) : null,
+      isProtected ? TS.ui.notice('danger', 'This Task changes protected paths',
+        h('div', {}, 'Approving it allows exactly these paths for this Task: ',
+          h('span', { class: 'mono', text: named.join(', ') || '(none named)' }))) : null);
+    if (open.length) {
+      await TS.ui.confirm({
+        title: `Task #${task.id} cannot be approved yet`, icon: 'bulb', body,
+        confirm: { label: 'Close' }, cancel: 'Back',
+      });
+      return null;
+    }
+    const ok = await TS.ui.confirm({
+      title: `Approve the specification of Task #${task.id}?`,
+      icon: 'shield',
+      tone: isProtected ? 'danger' : undefined,
+      body,
+      confirm: isProtected
+        ? { label: 'Approve and allow the protected paths', tone: 'danger-solid' }
+        : { label: 'Approve this specification' },
+      cancel: 'Not yet',
+    });
+    if (!ok) return null;
+    try {
+      return await TS.api.approveSpec(task.id, {
+        sha256: spec.sha256, protected_paths: isProtected ? named : [],
+      });
+    } catch (err) {
+      if (err.data && typeof err.data === 'object' && 'ok' in err.data) return err.data;
+      return { ok: false, error: err.message };
+    }
+  }
 
   /** The UI around postAction: confirm a cancel, call, toast, tell the views. */
   async function taskAction(task, action) {
@@ -629,7 +693,10 @@
       });
       if (!ok) return null;
     }
-    const result = await postAction(task.id, action);
+    const result = action === 'approve'
+      ? await approveSpec(task)
+      : await postAction(task.id, action);
+    if (result === null) return null;
     if (result && result.ok) {
       TS.ui.toast('success', `Task #${task.id} ${ACTION_TEXT[action].done}.`);
     } else {

@@ -262,6 +262,7 @@ def test_queue_depth_counts_queued_tasks(fresh_db, events):
             "INSERT INTO tasks (project_id, title, body, acceptance, created_by)"
             " VALUES (%s, 't', 'b', 'a', 'human') RETURNING id",
             (project_id,)).fetchone()[0]
+        queue.approve(conn, task_id, "panel")
         conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
         # The human has this project paused, so the loop claims nothing
         # and the released Task stays queued — which is what this test counts.
@@ -348,6 +349,7 @@ def test_the_beat_signals_a_refused_renewal_and_not_a_granted_one(fresh_db, even
             "INSERT INTO tasks (project_id, title, body, acceptance, created_by)"
             " VALUES (%s, 't', 'b', 'a', 'human') RETURNING id",
             (project_id,)).fetchone()[0]
+        queue.approve(conn, task_id, "panel")
         conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
         conn.commit()
 

@@ -28,7 +28,8 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from agentctl import conflicts, debuglog, evidence, history, queue, stages
+from agentctl import (conflicts, debuglog, evidence, history, projects, queue, spec,
+                      stages)
 
 from ..app import Response
 
@@ -64,7 +65,7 @@ _MODEL_USAGE = "SELECT id, model_usage FROM attempts WHERE task_id = %s"
 
 # The three actions the human performs. Their order here is the order the
 # routes are registered in; nothing else in the panel may offer a fourth.
-HUMAN_ACTIONS = ("release", "requeue", "cancel", "prove")
+HUMAN_ACTIONS = ("release", "requeue", "cancel", "prove", "revise")
 
 HUMAN_CALLS = {"release": queue.release,
                "requeue": queue.requeue,
@@ -72,7 +73,10 @@ HUMAN_CALLS = {"release": queue.release,
                # Ask the merge queue to prove the Task's branch on today's
                # default branch. It files a request and merges nothing.
                "prove": lambda connection, task_id, actor:
-                   queue.request_proof(connection, task_id, actor) is not None}
+                   queue.request_proof(connection, task_id, actor) is not None,
+               # Bring a Task that is not running back to `parked`, as a draft
+               # whose specification may be changed and approved again.
+               "revise": queue.revise}
 
 
 def _ts(value):
@@ -148,6 +152,7 @@ def _task(row, slug) -> dict:
         "body": row["body"],
         "state": row["state"],
         "kind": _kind(row),
+        "type": row.get("task_type") or spec.FEATURE,
         "priority": row["priority"],
         "created_by": row["created_by"],
         "created_at": _ts(row["created_at"]),
@@ -247,6 +252,10 @@ def _view_handler(deps):
                                 "finished_at": _ts(proof["finished_at"])}
                                for proof in queue.proofs(connection, task_id)],
                     "plan": queue.plan(connection, task_id),
+                    # Where the specification stands: its hash, the version in
+                    # force, every approval so far, and what stands in the way
+                    # of the next one.
+                    "spec": _spec_view(connection, task_id, row, slug),
                     "executions": [_execution(entry, usage) for entry
                                    in history.timeline(connection, task_id)],
                 })
@@ -255,6 +264,80 @@ def _view_handler(deps):
         return response
 
     return handle
+
+
+def _protected_named(connection, task_id, slug) -> list[str]:
+    """The Protected Paths this Task's implementation Workers are given."""
+    return spec.protected_named(queue.plan(connection, task_id),
+                                projects.protected_for(slug))
+
+
+def _spec_view(connection, task_id, row, slug) -> dict:
+    view = spec.state(connection, task_id, task=row)
+    view["open_questions"] = spec.open_questions(connection, task_id)
+    view["protected_named"] = _protected_named(connection, task_id, slug)
+    return view
+
+
+def _approve_handler(deps):
+    """``POST /api/tasks/<id>/approve`` — the owner approves the specification.
+
+    The body names the ``sha256`` the human read (the Task view's
+    ``spec.sha256``); a specification that is no longer that one is refused
+    with 409, and so is whatever ``tomsquad_approve_spec`` refuses — a Task
+    that is not parked, an open question of the Planner — in its own sentence.
+    A `protected` Task's approval also carries ``protected_paths``: exactly the
+    Protected Paths the Task names, said back by the human.
+    """
+
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        read = data.get("sha256")
+        if not isinstance(read, str) or not read.strip():
+            return _refusal("`sha256` is required: the hash of the specification"
+                            " that was read")
+        with deps.db() as connection:
+            row = queue.task(connection, task_id)
+            if row is None:
+                return _not_found(task_id)
+            slug = connection.execute(
+                _PROJECT_SLUG, (row["project_id"],)).fetchone()[0]
+            current = spec.state(connection, task_id, task=row)
+            named = _protected_named(connection, task_id, slug)
+            allowed = data.get("protected_paths") or []
+            if current["sha256"] != read.strip():
+                response = _refusal(
+                    f"the specification of Task {task_id} changed since it was"
+                    f" read — read it again", 409)
+            elif row["task_type"] == spec.PROTECTED and sorted(allowed) != sorted(named):
+                response = _refusal(
+                    f"Task {task_id} changes protected paths — the approval must"
+                    f" name exactly them: {', '.join(named) or '(none)'}", 409)
+            else:
+                try:
+                    version = queue.approve(
+                        connection, task_id, "panel",
+                        protected=named if row["task_type"] == spec.PROTECTED else ())
+                    response = Response.json({"ok": True, "version": version,
+                                              "sha256": current["sha256"]})
+                except queue.SpecRefused as refused:
+                    response = _refusal(str(refused), 409)
+        debuglog.emit(COMPONENT, "panel.action", action="approve", task=task_id,
+                      ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def _release_refusal(connection, task_id, state) -> str:
+    """Why a release was refused: the state, or the draft it would release."""
+    if state == "parked" and not spec.state(connection, task_id)["approved"]:
+        return (f"Task {task_id}'s specification is not approved — approve it"
+                f" first, and again after every change")
+    return f"Task {task_id} is {state}"
 
 
 def _state(connection, task_id):
@@ -650,7 +733,10 @@ def _handler(action: str, deps):
                 current = _state(connection, task_id)
                 response = (_unknown(task_id) if current is None else
                             Response.json(
-                                {"ok": False, "error": f"Task {task_id} is {current}"},
+                                {"ok": False,
+                                 "error": _release_refusal(connection, task_id, current)
+                                 if action == "release" else
+                                 f"Task {task_id} is {current}"},
                                 409))
         debuglog.emit(COMPONENT, "panel.action", action=action, task=task_id,
                       ok=response.status == 200)
@@ -673,5 +759,8 @@ def register(router, deps) -> None:
     # The Filed rail's two. `<session>` takes any value: a session id that is not a uuid
     # and one the queue does not hold are both the same 404.
     router.add("POST", "/api/tasks/<int:id>/edit", _edit_handler(deps))
+    # The owner's approval of a parked Task's specification: the one step
+    # between a draft and a release.
+    router.add("POST", "/api/tasks/<int:id>/approve", _approve_handler(deps))
     router.add("GET", "/api/planning/sessions/<session>/tasks",
                _session_tasks_handler(deps))

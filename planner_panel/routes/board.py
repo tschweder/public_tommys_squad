@@ -98,16 +98,27 @@ _PROJECT = "SELECT id FROM projects WHERE slug = %s"
 
 # The queue's own order: priority DESC, id. Live Tasks of every
 # state come back in it, so each group is ordered by priority then id.
+# The last column is whether the version in force is an approval of the
+# specification as the queue holds it now — what a parked Task's card needs to
+# offer the one control that can work.
+_SPEC_APPROVED = (
+    "(state = 'parked' AND spec_version IS NOT NULL AND EXISTS ("
+    "SELECT 1 FROM task_specs s WHERE s.task_id = tasks.id"
+    " AND s.version = tasks.spec_version AND s.spec = tomsquad_spec(tasks.id)))"
+)
+
 _ACTIVE = (
     "SELECT id, state, kind, title, priority, updated_at, pr_number, pr_url,"
-    " failure_reason FROM tasks WHERE project_id = %s AND state = ANY(%s)"
+    f" failure_reason, task_type, {_SPEC_APPROVED}"
+    " FROM tasks WHERE project_id = %s AND state = ANY(%s)"
     " ORDER BY priority DESC, id"
 )
 
 # done and cancelled are newest first, and capped per state.
 _TERMINAL = (
     "SELECT id, state, kind, title, priority, updated_at, pr_number, pr_url,"
-    " failure_reason FROM tasks WHERE project_id = %s AND state = %s"
+    " failure_reason, task_type, false"
+    " FROM tasks WHERE project_id = %s AND state = %s"
     " ORDER BY updated_at DESC, id DESC LIMIT %s"
 )
 
@@ -180,7 +191,7 @@ def _latest_attempts(connection, task_ids) -> dict:
 
 def _card(row, *, blockers, latest, workable, colliding=None) -> dict:
     (task_id, state, kind, title, priority, updated_at, pr_number, pr_url,
-     failure_reason) = row
+     failure_reason, task_type, spec_approved) = row
     return {
         "id": task_id,
         "title": title,
@@ -189,6 +200,10 @@ def _card(row, *, blockers, latest, workable, colliding=None) -> dict:
         # The Task's own kind, from the queue: a docs Task
         # says so, and the card carries the column rather than an assumption.
         "kind": kind,
+        # What the Task must prove (feature, refactor, protected), and whether
+        # its specification is approved as it stands.
+        "type": task_type,
+        "spec_approved": bool(spec_approved),
         "blockers": blockers.get(task_id, []),
         # Workability is the queue's definition (workable_tasks); a state
         # other than queued is never in it, whatever its blockers say.

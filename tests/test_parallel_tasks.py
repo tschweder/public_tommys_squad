@@ -105,6 +105,7 @@ def _queued(conn, project_id, title) -> int:
         " VALUES (%s, %s, 'a goal', 'the acceptance', 'human') RETURNING id",
         (project_id, title),
     ).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     return task_id

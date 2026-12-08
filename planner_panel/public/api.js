@@ -24,7 +24,7 @@
    *  path a view calls and a route the panel serves cannot drift apart. */
   const ROUTE_PATTERNS = [
     /^\/api\/(login|logout|whoami)$/,
-    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove)$/,
+    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/planning\/sessions\/[^/]+\/tasks$/,
     /^\/api\/builder(\/|$)/,
@@ -340,6 +340,9 @@
     board: (project) => call('GET', '/api/board', { project }),
     task: (id) => call('GET', `/api/tasks/${enc(id)}`),
     taskAction: (id, action) => call('POST', `/api/tasks/${enc(id)}/${action}`),
+    // The owner's approval of a parked Task's specification: the hash that was
+    // read, and — for a `protected` Task — the protected paths it may change.
+    approveSpec: (id, body) => call('POST', `/api/tasks/${enc(id)}/approve`, null, body),
 
     // The Filed rail beside the Planning view's conversation, and the
     // human's edit of a parked Task. The list is the panel's own read of what a

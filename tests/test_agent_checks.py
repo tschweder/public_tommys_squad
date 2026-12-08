@@ -270,6 +270,7 @@ def test_good_rows_are_ok(seeded, tmp_path):
     mine = seeded["mine"]
     conn = psycopg.connect(seeded["dsn"])
     try:
+        queue.approve(conn, mine, "panel")
         assert queue.release(conn, mine, "panel") is True
         # `mine` was released into `queued` above through the queue's own human
         # function, so it is in `workable_tasks` and the fact genuinely

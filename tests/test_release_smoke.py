@@ -549,6 +549,7 @@ def test_a_finished_smoke_lets_the_next_one_file(compose, smoke_project, conn,
     runner = Runner({spec: PANEL_DIGEST for spec in IMAGES.values()})
     first = recorded(conn)
     filed = release.smoke(deps_for(runner, db_connect), the_row(conn, first))
+    queue.approve(conn, filed, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (filed,))
     conn.execute("SELECT tomsquad_cancel(%s, 'human')", (filed,))
     conn.commit()
@@ -616,6 +617,7 @@ def test_a_smoke_that_reaches_reviewing_is_deployed_and_only_then(
     manifest_id = recorded(conn)
     runner = Runner({spec: PANEL_DIGEST for spec in IMAGES.values()})
     filed = release.smoke(deps_for(runner, db_connect), the_row(conn, manifest_id))
+    queue.approve(conn, filed, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (filed,))
     conn.commit()
 
@@ -640,6 +642,7 @@ def test_a_smoke_that_fails_is_degraded_and_names_its_gate(
     manifest_id = recorded(conn)
     runner = Runner({spec: PANEL_DIGEST for spec in IMAGES.values()})
     filed = release.smoke(deps_for(runner, db_connect), the_row(conn, manifest_id))
+    queue.approve(conn, filed, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (filed,))
     conn.commit()
 
@@ -1193,6 +1196,7 @@ def test_a_real_smoke_is_deployed_only_once_its_task_is_reviewing(
     before = release.smoke_state(conn, manifest_id)
     assert before["state"] == "progressing"
     assert queue.task(conn, filed)["state"] == "parked"
+    queue.approve(conn, filed, "panel")
     assert queue.release(conn, filed, "panel") is True
 
     test_path = smoke_intent_file()["test_paths"][0]
@@ -1246,6 +1250,7 @@ def test_a_real_smoke_that_fails_its_gate_is_degraded(
     `degraded` — naming the Task and the gate, and never `deployed`.
     """
     project, manifest_id, filed = _smoke_ready(conn, db_connect, forge_root)
+    queue.approve(conn, filed, "panel")
     assert queue.release(conn, filed, "panel") is True
 
     test_path = smoke_intent_file()["test_paths"][0]

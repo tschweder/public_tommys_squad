@@ -556,6 +556,7 @@ def _task(conn, slug="demo") -> int:
         "SELECT tomsquad_create_parked_task(%s, 'drop the helper', 'a goal', %s,"
         " %s::jsonb, 0, 'planner')",
         (slug, harness.ACCEPTANCE, json.dumps(STAGES))).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     return task_id

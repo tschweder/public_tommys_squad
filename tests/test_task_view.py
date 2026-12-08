@@ -44,7 +44,9 @@ PASSWORD = "panel-pass-123"
 TASK_KEYS = {"id", "project", "title", "body", "state", "kind", "priority",
              "created_by", "created_at", "released_at", "updated_at", "branch",
              "pr_number", "pr_url", "failure_reason", "blockers", "blocking",
-             "skills", "conflicts"}
+             "skills", "conflicts",
+             # What the Task must prove: feature, refactor or protected.
+             "type"}
 
 # One execution: its epoch, its bounds, its attempts and its transitions.
 EXECUTION_KEYS = {"epoch", "started_at", "finished_at", "attempts", "transitions"}
@@ -221,7 +223,8 @@ def test_the_task_view_answers_every_key_the_contract_lists(panel, conn):
     status, data = _task_view(panel.server_address[1], cookie, task_id)
 
     assert status == 200
-    assert set(data) == {"task", "plan", "executions", "evidence", "proofs"}
+    assert set(data) == {"task", "plan", "executions", "evidence", "proofs",
+                         "spec"}
     assert data["proofs"] == []
     task = data["task"]
     assert set(task) == TASK_KEYS

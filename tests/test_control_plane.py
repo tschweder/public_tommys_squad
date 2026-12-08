@@ -138,6 +138,7 @@ def _queued(conn, project_id, title="a task") -> int:
         " 'planner')",
         (_slug_of(conn, project_id), title, ACCEPTANCE, json.dumps(STAGES)),
     ).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     return task_id

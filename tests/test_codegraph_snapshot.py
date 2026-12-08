@@ -317,7 +317,7 @@ def test_the_migration_is_the_one_that_raised_the_schema_version():
     The snapshot's own file is in the series under its
     own number and the constant is the newest file's.
     """
-    assert db.EXPECTED_SCHEMA_VERSION == 54
+    assert db.EXPECTED_SCHEMA_VERSION == 55
     names = [path.name for path in db.migration_files()]
     assert "0051_code_graph.sql" in names
     assert db.EXPECTED_SCHEMA_VERSION == int(names[-1].split("_")[0])
@@ -1192,6 +1192,7 @@ def _task(conn, slug="demo") -> int:
         "SELECT tomsquad_create_parked_task(%s, 'add a function', 'a goal', %s,"
         " %s::jsonb, 0, 'planner')",
         (slug, ACCEPTANCE, json.dumps(STAGES))).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     return task_id

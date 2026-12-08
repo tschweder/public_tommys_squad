@@ -47,20 +47,28 @@
    * tests/browser/test_panel_actions.py pins this map against the derivation, so
    * the next state added to the table without its control fails there. */
   const ACTIONS = {
-    parked: ['release', 'edit', 'cancel'],
-    queued: ['cancel'],
+    // A parked Task is a draft until its specification is approved, and only
+    // then released: of `approve` and `release` the card draws the one that
+    // can work (`actionButtons`).
+    parked: ['approve', 'release', 'edit', 'cancel'],
+    queued: ['revise', 'cancel'],
     claimed: [],
     building: [],
     reviewing: ['prove', 'cancel'],
     // Its branch is not proven on today's default branch: build it again from
     // there, ask once more (the default branch may have moved again), or cancel.
-    needs_rebase: ['requeue', 'prove', 'cancel'],
-    failed: ['requeue', 'cancel'],
+    needs_rebase: ['requeue', 'prove', 'revise', 'cancel'],
+    failed: ['requeue', 'revise', 'cancel'],
     done: [],
     cancelled: [],
   };
   const ACTION_LOOK = {
+    // The owner reads the specification and approves exactly that text.
+    approve: { label: 'Approve', icon: 'shield', kind: 'primary' },
     release: { label: 'Release', icon: 'send', kind: 'primary' },
+    // Back to parked, as a draft: the specification may be changed, and is
+    // approved and released again as its next version.
+    revise: { label: 'Revise', icon: 'edit' },
     requeue: { label: 'Requeue', icon: 'requeue' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
     // Ask the merge queue: is this pull request proven on the default branch
@@ -282,7 +290,11 @@
   }
 
   function actionButtons(task, state, small) {
-    return (ACTIONS[state] || []).map((action) => {
+    // A draft is approved, an approved specification is released: never both.
+    const offered = (ACTIONS[state] || []).filter((action) =>
+      action === 'approve' ? !task.spec_approved
+        : action === 'release' ? !!task.spec_approved : true);
+    return offered.map((action) => {
       const look = ACTION_LOOK[action];
       const btn = TS.ui.button(look.label, {
         kind: look.kind, small, icon: look.icon,
@@ -568,6 +580,8 @@
       const task = data.task;
       this.executions = data.executions || [];
       const body = h('div', { class: 'drawer-body' });
+      const spec = data.spec || {};
+      task.spec_approved = !!spec.approved;
 
       if (task.state === 'failed' && task.failure_reason) {
         body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
@@ -598,6 +612,7 @@
         body.appendChild(section('Description', h('pre', { class: 'code', text: task.body })));
       }
 
+      body.appendChild(section('Specification', specView(spec, task)));
       body.appendChild(section('Skills', skillsView(task)));
       body.appendChild(section('Plan', planView(data.plan || {}, task)));
       body.appendChild(section('Executions', executionsView(this.executions, task)));
@@ -734,6 +749,36 @@
     }
     wrap.appendChild(list);
     return wrap;
+  }
+
+  /**
+   * Where the Task's specification stands: a draft or the version in force,
+   * its hash, every approval so far and the Planner's open questions. All of
+   * it is the queue's record; a question is text the Planner wrote.
+   */
+  function specView(spec, task) {
+    if (!spec || !spec.sha256) return h('span', { class: 'muted', text: 'No specification on record.' });
+    const versions = spec.versions || [];
+    const open = spec.open_questions || [];
+    const stand = spec.approved
+      ? TS.ui.chip(`approved — version ${spec.version}`, 'chip-accent')
+      : TS.ui.chip(task.state === 'parked'
+        ? (versions.length ? 'draft — changed since the last approval' : 'draft — not approved')
+        : (spec.version ? `version ${spec.version}` : 'never approved'));
+    return h('div', { class: 'stack-s' },
+      h('div', { class: 'row-wrap' },
+        TS.ui.chip(task.type || 'feature'), stand,
+        h('span', { class: 'mono muted', title: spec.sha256, text: `sha256 ${spec.sha256.slice(0, 12)}…` })),
+      open.length ? TS.ui.notice('warning', 'Open questions of the Planner',
+        h('ul', {}, open.map((q) => h('li', { text: q })))) : null,
+      (spec.protected_named || []).length ? h('div', { class: 'row-wrap' },
+        h('span', { class: 'muted', text: 'Protected paths it names:' }),
+        h('span', { class: 'mono', text: spec.protected_named.join(', ') })) : null,
+      versions.length ? h('div', { class: 'stack-s' }, versions.map((v) => h('div', { class: 'row-wrap' },
+        h('span', { text: `v${v.version}` }),
+        h('span', { class: 'mono muted', title: v.sha256, text: v.sha256.slice(0, 12) }),
+        h('span', { class: 'muted', title: fmt.dateTime(v.approved_at), text: `approved by ${v.approved_by} ${fmt.ago(v.approved_at)}` }),
+        (v.protected_paths || []).length ? TS.ui.chip(`allows ${v.protected_paths.join(', ')}`) : null))) : null);
   }
 
   function evidenceView(packages, task) {

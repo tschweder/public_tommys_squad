@@ -514,6 +514,18 @@ def record_points(package, manifest) -> list:
                              f"the stored specification hashes to {spec.get('sha256')}"
                              if same else
                              "the stored specification is not the one the manifest hashes"))
+    if "approved" in spec:
+        # A package written before specifications were approved has no such
+        # key and is not asked; one written since must name an approval of
+        # exactly the specification it stores.
+        approved = spec.get("approved") or {}
+        held = bool(approved) and approved.get("sha256") == spec.get("sha256")
+        points.append(_point(
+            "approval", held,
+            f"version {spec.get('version')}, approved by {approved.get('by')}"
+            f" at {approved.get('at')}" if held else
+            ("the approval on record is of another specification"
+             if approved else "no approval of this specification is on record")))
     for name, run in sorted((manifest.get("tests") or {}).items()):
         if not isinstance(run, dict) or not run.get("file"):
             continue

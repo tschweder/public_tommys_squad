@@ -341,6 +341,7 @@ def _docs_task(conn, slug="demo", *, units, title="refresh the units",
          json.dumps(units), actor),
     ).fetchone()[0]
     if release:
+        queue.approve(conn, task_id, "panel")
         conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     return task_id
@@ -512,6 +513,7 @@ def test_the_panel_creates_one_through_the_human_function(conn):
     assert _declared_units(conn, task_id) == [(UNIT_A, ["src/a.py"]), (UNIT_B, None)]
 
     # the human's own function releases it; only the human's action does
+    queue.approve(conn, task_id, "panel")
     conn.execute("SET ROLE tomsquad_panel")
     released = conn.execute("SELECT tomsquad_release(%s, 'panel')",
                             (task_id,)).fetchone()[0]
@@ -771,6 +773,7 @@ def test_a_code_task_creates_no_docs_task(conn, remote, tmp_path, image,
         "SELECT tomsquad_create_parked_task('demo', 'fix add', 'a goal', %s,"
         " %s::jsonb, 0, 'planner')",
         (ACCEPTANCE, json.dumps(CODE_STAGES))).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     project = _project_row(conn, project_id)

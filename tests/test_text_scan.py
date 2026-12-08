@@ -286,6 +286,7 @@ def test_a_flagged_failure_report_is_stored_cleaned_and_recorded(
         "SELECT tomsquad_create_parked_task('demo', 'add a function', 'a goal',"
         " %s, %s::jsonb, 0, 'planner')",
         (ACCEPTANCE, json.dumps(STAGES))).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
 
@@ -355,6 +356,7 @@ def test_a_clean_failure_report_carries_no_flags(conn, forge_root, tmp_path,
         "SELECT tomsquad_create_parked_task('demo', 'add a function', 'a goal',"
         " %s, %s::jsonb, 0, 'planner')",
         (ACCEPTANCE, json.dumps(STAGES))).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
 

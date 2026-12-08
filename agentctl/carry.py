@@ -220,6 +220,7 @@ from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
+from . import spec as specs
 from .agent.model import EndpointRefused, InfraError, ModelError
 from .profiles import select_by_name
 from .sandbox import (Limits, SandboxError, UnsafeOutput, create_argv,
@@ -615,34 +616,17 @@ def _carry(conn, claim, project, deps, proof) -> str:
 # records and returns: no gate, retry, budget, state or draft status reads it.
 
 
-def _spec(task, plan) -> dict:
-    """The Task's specification: what was asked, and what proves it.
-
-    The goal, the Acceptance Command, the Task's kind and every Worker's paths —
-    the facts a human released. It carries no state and no claim.
-    """
-    return {"task": task["id"], "title": task.get("title"),
-            "body": task.get("body"), "kind": task.get("kind"),
-            "acceptance": plan["acceptance"],
-            "skills": list(task.get("skills") or ()),
-            "stages": [{"type": stage["type"],
-                        "workers": [{"profile": worker["profile"],
-                                     "paths": list(worker.get("paths") or ())}
-                                    for worker in stage["workers"]]}
-                       for stage in plan["stages"]]}
-
-
 def _record_claim(proof: _Proof, facts: _Facts, project) -> None:
     """What this execution starts from: the specification, the configuration
     its gates run under, and the image its Sandboxes are created from."""
     recorder = proof.recorder
-    spec = _spec(facts.task, facts.plan)
+    spec = specs.of(facts.task, facts.plan)
     recorder.json("spec.json", spec)
     # The specification is stored whole; its hash is taken over the canonical
-    # form, so it does not move with the file's layout. The version is the
-    # release's to give; nothing versions a specification yet.
-    proof.spec = {"file": "spec.json", "sha256": evidence.sha256(evidence.canonical(spec)),
-                  "version": None}
+    # form, so it does not move with the file's layout. Beside it, every
+    # approval this Task ever had and the one this execution runs under.
+    proof.spec = {"file": "spec.json", "sha256": specs.digest(spec),
+                  **_approval(proof, facts)}
     resolved = _settings_of(facts)
     recorder.json("config/settings.json", {
         "overrides": resolved.overrides(),
@@ -666,6 +650,33 @@ def _record_claim(proof: _Proof, facts: _Facts, project) -> None:
     except (SandboxError, ValueError, AttributeError):
         # The attempt that asks for the image reports why it has none.
         proof.image = {}
+
+
+def _approval(proof: _Proof, facts: _Facts) -> dict:
+    """The approval this execution runs under, as the queue recorded it.
+
+    ``version`` is the Task's version in force when it was claimed and
+    ``approved`` what that approval said — its own hash, so a reader sees for
+    himself whether it is an approval of *this* specification. A Task nobody
+    approved says so: ``approved`` is ``None``, and that is all it changes here.
+    """
+    try:
+        history = specs.versions(facts.connection, facts.task["id"])
+    except Exception as error:  # noqa: BLE001 — the record never ends a Task
+        facts.connection.rollback()
+        debuglog.emit(COMPONENT, "scheduler.spec_unread", **facts.correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return {"version": None, "approved": None}
+    proof.recorder.json("spec.versions.json", history)
+    in_force = next((entry for entry in history
+                     if entry["version"] == facts.task.get("spec_version")), None)
+    if in_force is None:
+        debuglog.emit(COMPONENT, "scheduler.spec_unapproved", **facts.correlation)
+        return {"version": None, "approved": None, "versions": "spec.versions.json"}
+    return {"version": in_force["version"], "versions": "spec.versions.json",
+            "approved": {"sha256": in_force["sha256"], "by": in_force["approved_by"],
+                         "at": in_force["approved_at"],
+                         "protected_paths": in_force["protected_paths"]}}
 
 
 def _image(facts: _Facts, project) -> str:
