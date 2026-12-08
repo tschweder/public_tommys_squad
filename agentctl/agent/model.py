@@ -492,6 +492,26 @@ class ModelClient:
             raise ModelError(f"the model refused the request: {refused}")
         return Reply(**anthropic_native.reply_fields(message))
 
+    def parameters(self, endpoint=None) -> dict:
+        """What a request to this endpoint carries besides the conversation.
+
+        The wire protocol, the model and every parameter the provider's rules
+        send — built by the functions that build the request itself, with an
+        empty conversation, so the record cannot drift from what is sent. A
+        parameter that is not here is not sent: the provider's default applies.
+        """
+        if endpoint is None:
+            # The deployment default speaks Chat Completions (`endpoints.API`).
+            return {"api": "openai-chat", "model": self.settings.model_id,
+                    "tool_choice": "auto"}
+        if endpoint.provider.api == anthropic_native.API:
+            body = anthropic_native.request(endpoint, [], [])
+        else:
+            body = _endpoint_body(endpoint, [], [])
+        return {"api": endpoint.provider.api,
+                **{name: value for name, value in body.items()
+                   if name not in ("messages", "tools", "system")}}
+
     def chat(self, messages, tools, *, endpoint=None) -> Reply:
         """One request, built for ``endpoint`` or for the deployment default.
 

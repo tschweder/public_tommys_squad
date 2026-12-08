@@ -9,6 +9,7 @@ epoch from its `tomsquad.task` and `tomsquad.epoch` labels.
 
 import hashlib
 import io
+import json
 import subprocess
 import tarfile
 import tempfile
@@ -532,6 +533,34 @@ def ensure_base_image() -> str:
     its own.
     """
     return ensure_image(BASE_IMAGE, BASE_DOCKERFILE, BASE_CONTEXT)
+
+
+def image_identity(image) -> dict:
+    """What the daemon says an image *is*: its id, beside the name it was asked by.
+
+    ``id`` is the image's content digest (``sha256:…``) — the one name that
+    cannot move to another build — and ``repo_digests`` the registry digests of
+    an image that was pulled or pushed. A Sandbox may be created from the id as
+    from a tag. An image the daemon does not hold, or a daemon that does not
+    answer, is ``id: None``: the caller keeps the tag and the Sandbox that asks
+    for it reports why there is none.
+    """
+    identity = {"ref": image, "id": None, "repo_digests": []}
+    try:
+        done = subprocess.run(
+            ["docker", "image", "inspect", "--format",
+             "{{.Id}} {{json .RepoDigests}}", image], capture_output=True)
+    except OSError:
+        return identity
+    if done.returncode != 0:
+        return identity
+    found, _, digests = done.stdout.decode("utf-8", "replace").strip().partition(" ")
+    identity["id"] = found or None
+    try:
+        identity["repo_digests"] = list(json.loads(digests or "[]") or [])
+    except ValueError:
+        pass
+    return identity
 
 
 def image_for(project) -> str:

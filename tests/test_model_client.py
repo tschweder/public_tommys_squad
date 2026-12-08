@@ -781,3 +781,31 @@ def test_a_call_without_an_endpoint_ignores_the_environment(monkeypatch):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([str(Path(__file__).resolve()), "-q"]))
+
+
+# --- what a request carries, as a record -----------------------------------------
+
+
+def test_the_parameters_of_a_request_are_the_ones_it_sends(monkeypatch):
+    """An Evidence Package names the model's parameters from the client itself:
+    the same rules that build the body build the record, so one cannot say what
+    the other does not send."""
+    capture = captured(monkeypatch)
+    ep = endpoint_of(provider("openai", levels={"off": None, "high": "high"},
+                              temperature="always", tool_choice=True),
+                     temperature=0.2, reasoning="high")
+
+    named = client().parameters(ep)
+    client().chat(MESSAGES, TOOLS, endpoint=ep)
+
+    sent = {key: value for key, value in capture.sent.items()
+            if key not in ("messages", "tools")}
+    assert named == {"api": "openai-chat", **sent}
+    assert named["temperature"] == 0.2 and named["reasoning_effort"] == "high"
+    # What is not sent is not named: the provider's own default applies.
+    assert "seed" not in named and "max_tokens" not in named
+
+
+def test_the_deployment_default_names_its_own_parameters():
+    assert client().parameters(None) == {
+        "api": "openai-chat", "model": "deployment-model", "tool_choice": "auto"}

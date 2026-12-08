@@ -43,8 +43,8 @@ def _has_child(case, name: str) -> bool:
     return any(_local(child.tag) == name for child in case)
 
 
-def parse(xml: bytes) -> JUnitSummary:
-    """The summary of a JUnit report, or ValueError saying why it is refused."""
+def _testcases(xml: bytes) -> list:
+    """Every ``<testcase>`` of a report this parser accepts, at any depth."""
     if len(xml) > MAX_BYTES:
         raise ValueError(f"the report is larger than {MAX_BYTES} bytes")
     upper = xml.upper()
@@ -59,10 +59,38 @@ def parse(xml: bytes) -> JUnitSummary:
         raise ValueError(
             f"the report's root is <{_local(root.tag)}>, not a test suite")
 
-    cases = [element for element in root.iter() if _local(element.tag) == "testcase"]
+    return [element for element in root.iter() if _local(element.tag) == "testcase"]
+
+
+def parse(xml: bytes) -> JUnitSummary:
+    """The summary of a JUnit report, or ValueError saying why it is refused."""
+    cases = _testcases(xml)
     return JUnitSummary(
         tests=len(cases),
         failures=sum(1 for case in cases if _has_child(case, "failure")),
         errors=sum(1 for case in cases if _has_child(case, "error")),
         skipped=sum(1 for case in cases if _has_child(case, "skipped")),
     )
+
+
+#: How one test ended, in the order a case with several children is read: a
+#: failure outranks an error, and either outranks a skip.
+_ENDS = ("failure", "error", "skipped")
+
+
+def cases(xml: bytes) -> dict:
+    """``{test: how it ended}`` — ``passed``, ``failure``, ``error`` or ``skipped``.
+
+    A test is named ``classname::name``, as the report names it. Two cases that
+    share a name stay two entries (``#2``, ``#3`` …, in the report's order), so
+    the count is the one ``parse`` gives. Refuses what ``parse`` refuses.
+    """
+    ends: dict[str, str] = {}
+    for case in _testcases(xml):
+        name = f"{case.get('classname') or ''}::{case.get('name') or ''}"
+        key, number = name, 1
+        while key in ends:
+            number += 1
+            key = f"{name}#{number}"
+        ends[key] = next((end for end in _ENDS if _has_child(case, end)), "passed")
+    return ends

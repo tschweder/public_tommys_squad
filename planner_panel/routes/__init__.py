@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from typing import Callable, ContextManager
 
 from . import (board, board_messages, builder, debug, deploy, docs, endpoints,
-               events, health, home, lessons, mcp, metrics, profiles, project_settings,
-               projects, release, replay, skills, task_messages, tasks,
+               events, evidence, health, home, lessons, mcp, metrics, profiles,
+               project_settings, projects, release, replay, skills, task_messages, tasks,
                worker_proposals)
 
 COMPONENT = "panel"
@@ -35,6 +35,7 @@ def register_all(router, deps: Deps) -> None:
     events.register(router, deps)  # the live event stream
     profiles.register(router, deps)  # the profile editor
     debug.register(router, deps)  # the debug view and the sink's health
+    evidence.register(router, deps)  # a Task's Evidence Packages, read
     skills.register(router, deps)  # skill review, and the Planner volume
     docs.register(router, deps)  # stale documentation, and the Refresh action
     replay.register(router, deps)  # replay runs, and the human's promotion

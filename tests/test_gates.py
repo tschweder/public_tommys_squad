@@ -72,6 +72,27 @@ def test_parse_counts_testcases_not_suite_attributes():
     assert (summary.tests, summary.failures, summary.errors, summary.skipped) == (4, 1, 1, 1)
 
 
+def test_cases_names_every_test_and_how_it_ended():
+    """The matrix a proof is read from: one line per test, never a count."""
+    assert junit.cases(PYTEST_REPORT) == {
+        "tests.test_add::test_ok": "passed",
+        "tests.test_add::test_broken": "failure",
+        "tests.test_add::test_error": "error",
+        "tests.test_add::test_skip": "skipped",
+    }
+
+
+def test_cases_keeps_two_tests_that_share_a_name_apart():
+    report = (b'<testsuite><testcase classname="a" name="t"/>'
+              b'<testcase classname="a" name="t"><failure/></testcase></testsuite>')
+    assert junit.cases(report) == {"a::t": "passed", "a::t#2": "failure"}
+
+
+def test_cases_refuses_what_parse_refuses():
+    with pytest.raises(ValueError):
+        junit.cases(b'<!DOCTYPE x><testsuite/>')
+
+
 def test_parse_reads_a_testsuite_root():
     summary = junit.parse(JEST_REPORT)
     assert (summary.tests, summary.failures) == (2, 1)
@@ -288,6 +309,9 @@ def test_run_acceptance_reads_a_failing_report(image, tmp_path):
     assert run.junit is not None
     assert (run.junit.tests, run.junit.failures, run.junit.errors) == (1, 1, 0)
     assert gates.verdict_red(run) is True
+    # The report itself is kept, byte for byte: the Evidence Package holds it.
+    assert junit.parse(run.report) == run.junit
+    assert list(junit.cases(run.report).values()) == ["failure"]
 
 
 @requires_docker
@@ -305,6 +329,7 @@ def test_run_acceptance_says_when_there_is_no_report(image, tmp_path):
     tree = _tree(tmp_path, "def test_ok():\n    assert True\n")
     run = gates.run_acceptance(tree, "true", image=image, labels=LABELS, timeout=120)
     assert run.junit is None
+    assert run.report is None
     assert "no JUnit report" in run.output
 
 

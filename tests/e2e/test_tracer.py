@@ -29,7 +29,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from agentctl import (  # noqa: E402
-    builder, carry, config, db, debuglog, forgejo, pdocs, queue,
+    builder, carry, config, db, debuglog, evidence, forgejo, pdocs, queue, verify,
 )
 from agentctl.agent.model import ModelClient  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
@@ -318,6 +318,24 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
                              DEFAULT_BRANCH).decode() == _unit_text(seed_stamp)
         assert admin.file_at(admin_user, repo, f"docs/changes/{task_id}.md",
                              DEFAULT_BRANCH) is None
+
+        # What the execution left is checked the way a third party would check
+        # it: the Evidence Package, the repository as the forge holds it, and
+        # Docker — no queue and no model. The root is the one the pull request
+        # names, and the two acceptance runs are made again in the image the
+        # package names by its id.
+        package = evidence.package_dir(project_id, task_id, epoch)
+        manifest = evidence.read_manifest(package)
+        assert manifest["outcome"] == "green"
+        assert manifest["chain"]["root"] in pull["body"]
+        clone = (f"http://{urllib.parse.quote(admin_user)}:{token}@forgejo:3000/"
+                 f"{admin_user}/{repo}.git")
+        points = verify.verify(package, repo=clone, root=manifest["chain"]["root"])
+        assert verify.overall(points) == verify.CONFIRMED, [
+            (point.name, point.verdict, point.detail) for point in points
+            if point.verdict != verify.CONFIRMED]
+        assert {"red run", "green run"} <= {
+            point.name for point in points if point.verdict == verify.CONFIRMED}
     finally:
         stop.set()
         if fake is not None:

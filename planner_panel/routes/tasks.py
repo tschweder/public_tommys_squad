@@ -28,7 +28,7 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from agentctl import conflicts, debuglog, history, queue, stages
+from agentctl import conflicts, debuglog, evidence, history, queue, stages
 
 from ..app import Response
 
@@ -233,6 +233,10 @@ def _view_handler(deps):
                 usage = _usage_by_attempt(connection, task_id)
                 response = Response.json({
                     "task": task,
+                    # The Evidence Package of every execution so far: what
+                    # the pull request's root is checked against.
+                    "evidence": evidence.packages(project=row["project_id"],
+                                                  task=task_id),
                     "plan": queue.plan(connection, task_id),
                     "executions": [_execution(entry, usage) for entry
                                    in history.timeline(connection, task_id)],

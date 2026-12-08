@@ -464,7 +464,9 @@ def test_a_task_that_changes_no_covered_path_lists_none(
 
     body = forge.created[0]["body"]
     assert "Stale documentation units:" in body
-    assert body.split("Stale documentation units:")[1].strip() == "none"
+    # The list is followed by the Evidence Package's own section.
+    stale = body.split("Stale documentation units:")[1].split("Evidence package:")[0]
+    assert stale.strip() == "none"
 
 
 def test_an_implementation_worker_writing_a_unit_fails_the_protected_gate(

@@ -221,7 +221,7 @@ def test_the_task_view_answers_every_key_the_contract_lists(panel, conn):
     status, data = _task_view(panel.server_address[1], cookie, task_id)
 
     assert status == 200
-    assert set(data) == {"task", "plan", "executions"}
+    assert set(data) == {"task", "plan", "executions", "evidence"}
     task = data["task"]
     assert set(task) == TASK_KEYS
     assert isinstance(task["id"], int) and task["id"] == task_id

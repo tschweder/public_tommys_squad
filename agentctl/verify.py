@@ -1,0 +1,590 @@
+"""agentctl/verify.py — check an Evidence Package without trusting who wrote it.
+
+``python3 -m agentctl.verify <package>`` needs Docker and git and nothing else:
+no model, no queue, no panel. It answers **confirmed** or **refuted**, one
+point at a time and each with its reason:
+
+1. **The record is whole.** Every entry of the log hashes to what it says and
+   names the entry before it; every blob and file is the content its hash
+   names; the manifest is the one the chain's last entry recorded; nothing was
+   lost while recording; the root is the one the pull request names
+   (``--root``); the signature is the owner's (``--public-key``).
+2. **The commits are real.** Each commit the manifest names exists — in the
+   repository given with ``--repo``, or in the package's own bundle — the test
+   commit descends from the base and the implementation commit from the test
+   commit, and the change every Worker position recorded is the diff git
+   computes between its two commits.
+3. **The gates say the same again.** The path and protected gates are judged
+   on that recomputed diff, the frozen gate on the files of the commits
+   themselves, and the Acceptance Command is run again in the recorded image —
+   red on the test commit, green on the implementation commit — in a Sandbox
+   sealed exactly as the Scheduler's was. The verdict functions are the
+   Scheduler's own (``agentctl/gates.py``), given facts this command gathered
+   itself; what the package *says* a gate saw is compared, never believed.
+
+A point that could not be checked — no repository, no image, ``--no-rerun`` —
+is **not checked**, and a package with one is not confirmed: the command exits
+0 only when every point was checked and held, 1 when one was refuted, and 2
+when nothing was refuted but something was left unchecked. The one exception
+is the signature of a package that carries none and was not asked for one: it
+is reported, and it claims nothing that could be left unchecked.
+
+The image is named by its id, never a tag. An image built on one machine does
+not exist on another, so a verifier elsewhere loads it first (``docker load``
+of the owner's ``docker save``); without it the two runs are *not checked*.
+"""
+
+# debug: exempt — a reader's command; it writes no event
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import evidence, gates, junit
+from .sandbox import Limits
+from .workspace import Checkout, CheckoutError
+
+CONFIRMED = "confirmed"
+REFUTED = "refuted"
+NOT_CHECKED = "not checked"
+
+#: The labels of a Sandbox this command creates, so a sweep can tell them apart.
+LABELS = {"tomsquad.role": "verify"}
+
+
+@dataclass(frozen=True)
+class Point:
+    """One thing checked: its name, what was found, and why."""
+
+    name: str
+    verdict: str
+    detail: str = ""
+    # A point that was not checked because the package makes no such claim —
+    # an unsigned package's signature — and so does not stand between the
+    # package and "confirmed".
+    optional: bool = False
+
+
+def _point(name, ok, detail="") -> Point:
+    return Point(name, CONFIRMED if ok else REFUTED, detail)
+
+
+# --- 1. the record is whole -----------------------------------------------------
+
+
+def chain_points(package, *, root=None, public_key=None) -> list:
+    """The points that need the package and nothing else."""
+    package = Path(package)
+    try:
+        log = evidence.entries(package)
+    except evidence.EvidenceError as error:
+        return [Point("chain", REFUTED, str(error))]
+    points = [_chain(log), _blobs(package, log)]
+
+    try:
+        manifest = evidence.read_manifest(package)
+    except evidence.EvidenceError as error:
+        return points + [Point("manifest", REFUTED,
+                               f"the package is not sealed: {error}")]
+    points.append(_files(package, log, manifest))
+    points.append(_manifest(log, manifest))
+    lost = manifest.get("lost")
+    points.append(_point("complete", lost == 0,
+                         "nothing was lost while recording" if lost == 0
+                         else f"{lost} entries could not be recorded"))
+    points.append(_anchor(log, root))
+    points.append(_signature(package, public_key))
+    return points
+
+
+def _chain(log) -> Point:
+    previous = evidence.GENESIS
+    for number, entry in enumerate(log, start=1):
+        if entry.get("seq") != number:
+            return Point("chain", REFUTED,
+                         f"entry {number} is numbered {entry.get('seq')}")
+        if entry.get("hash") != evidence.entry_hash(entry):
+            return Point("chain", REFUTED,
+                         f"entry {number} ({entry.get('kind')}) does not hash to"
+                         " what it says")
+        if entry.get("prev") != previous:
+            return Point("chain", REFUTED,
+                         f"entry {number} ({entry.get('kind')}) does not name the"
+                         " entry before it")
+        previous = entry["hash"]
+    return Point("chain", CONFIRMED, f"{len(log)} entries, each linked to the last")
+
+
+def _blobs(package, log) -> Point:
+    checked = set()
+    for entry in log:
+        blob = entry.get("blob")
+        if not blob:
+            continue
+        pending = [blob["sha256"]]
+        while pending:
+            digest = pending.pop()
+            if digest in checked:
+                continue
+            checked.add(digest)
+            try:
+                data = (package / evidence.BLOBS / digest).read_bytes()
+                pending.extend(evidence.blob_parts(package, digest))
+            except (OSError, ValueError, KeyError):
+                return Point("blobs", REFUTED,
+                             f"blob {digest[:12]} of entry {entry['seq']} is missing")
+            if evidence.sha256(data) != digest:
+                return Point("blobs", REFUTED,
+                             f"blob {digest[:12]} of entry {entry['seq']}"
+                             " is not the content its name says")
+    return Point("blobs", CONFIRMED, f"{len(checked)} blobs match their hashes")
+
+
+def _files(package, log, manifest) -> Point:
+    """Every named file is in the chain, and is the content the chain recorded."""
+    recorded = {}
+    bundle = None
+    for entry in log:
+        if entry.get("kind") == "evidence.file":
+            recorded[entry["fields"]["path"]] = entry["fields"]["sha256"]
+        elif entry.get("kind") == "evidence.bundle":
+            bundle = entry["fields"].get("sha256")
+    if recorded != (manifest.get("files") or {}):
+        return Point("files", REFUTED,
+                     "the manifest's file list is not the one the log recorded")
+    for path, digest in sorted(recorded.items()):
+        try:
+            data = (package / evidence.FILES / path).read_bytes()
+        except OSError:
+            return Point("files", REFUTED, f"{path} is missing")
+        if evidence.sha256(data) != digest:
+            return Point("files", REFUTED, f"{path} is not the file that was recorded")
+    held = package / evidence.BUNDLE
+    if bundle is not None or held.exists():
+        try:
+            same = evidence.sha256(held.read_bytes()) == bundle
+        except OSError:
+            same = False
+        if not same:
+            return Point("files", REFUTED,
+                         f"{evidence.BUNDLE} is not the bundle that was recorded")
+    return Point("files", CONFIRMED, f"{len(recorded)} files match the log")
+
+
+def _manifest(log, manifest) -> Point:
+    chain = manifest.get("chain") or {}
+    last = log[-1] if log else {}
+    if last.get("kind") != "evidence.manifest":
+        return Point("manifest", REFUTED, "the log does not end in the manifest's entry")
+    if last["fields"].get("sha256") != evidence.manifest_hash(manifest):
+        return Point("manifest", REFUTED,
+                     "the manifest is not the one the chain's last entry recorded")
+    if chain.get("root") != last.get("hash") or chain.get("entries") != len(log):
+        return Point("manifest", REFUTED,
+                     "the manifest's root is not the chain's last entry")
+    return Point("manifest", CONFIRMED, f"root {chain['root']}")
+
+
+def _anchor(log, root) -> Point:
+    """The root from elsewhere, held against the chain as it is on disk."""
+    held = log[-1].get("hash") if log else None
+    if not root:
+        return Point("anchor", NOT_CHECKED,
+                     "no --root given: compare the root with the pull request's")
+    return _point("anchor", root == held,
+                  "the root is the one given" if root == held
+                  else f"the package's root is {held}, not the one given")
+
+
+def _signature(package, public_key) -> Point:
+    present = (package / evidence.SIGNATURE).is_file()
+    if public_key is None:
+        if present:
+            return Point("signature", NOT_CHECKED, "signed, but no --public-key given")
+        return Point("signature", NOT_CHECKED, "the package is unsigned",
+                     optional=True)
+    if not present:
+        return Point("signature", REFUTED, "the package carries no signature")
+    holds = evidence.signature_holds(package, public_key)
+    return _point("signature", holds,
+                  "the signature is the given key's" if holds
+                  else "the signature is not the given key's over this manifest")
+
+
+# --- 2. the commits are real -----------------------------------------------------
+
+
+class Repository:
+    """A scratch repository holding what the package's commits are read from.
+
+    It is a bare repository of this command's own: the commits of ``--repo``
+    are fetched into it, then the package's bundle, so a commit the remote no
+    longer has — a branch deleted after the merge — is still there to read, and
+    nothing is ever written to the repository that was given.
+    """
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self._git("init", "--bare", "--quiet", ".")
+        self.checkout = Checkout(self.directory, clone_url="", username="",
+                                 token="", branch="")
+        self.sources = []
+
+    def _git(self, *args, check=True):
+        done = subprocess.run(
+            # `safe.directory`: the repository given is read, never written,
+            # and is usually another user's — a mount, a clone on the host.
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*",
+             *args],
+            cwd=str(self.directory), capture_output=True)
+        if check and done.returncode != 0:
+            raise CheckoutError(done.stderr.decode("utf-8", "replace").strip())
+        return done
+
+    def fetch(self, source, name) -> str:
+        """Fetch every ref of ``source``; '' or why it could not be read."""
+        done = self._git("fetch", "--quiet", "--no-tags", str(source),
+                         f"+refs/*:refs/verify/{name}/*", check=False)
+        if done.returncode != 0:
+            return done.stderr.decode("utf-8", "replace").strip() or "git fetch failed"
+        self.sources.append(name)
+        return ""
+
+    def has(self, sha) -> bool:
+        return self._git("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+
+    def descends(self, child, ancestor) -> bool:
+        return self._git("merge-base", "--is-ancestor", ancestor, child,
+                         check=False).returncode == 0
+
+    def reachable(self, sha, name) -> bool:
+        """Whether a commit is in the history of any ref of one source."""
+        done = self._git("for-each-ref", "--format=%(refname)",
+                         f"refs/verify/{name}/", "--contains", sha, check=False)
+        return done.returncode == 0 and bool(done.stdout.strip())
+
+    def changes(self, start, head) -> list:
+        """``(status, path)`` between two commits, as the Scheduler lists them."""
+        done = self._git("diff", "--no-renames", "--name-status", "-z", start, head)
+        return [list(pair) for pair in Checkout._name_status(done.stdout)]
+
+
+def commit_points(package, manifest, repository, *, repo=None) -> list:
+    """The commits exist, are in order, and differ as the package says."""
+    points = []
+    problems = []
+    if not any((manifest.get("commits") or {}).get(role)
+               for role in ("base", "test", "implementation", "head")):
+        # An execution that ended before it had a checkout names no commit.
+        return []
+    if repo is not None:
+        problem = repository.fetch(repo, "repo")
+        if problem:
+            problems.append(f"--repo: {problem}")
+    bundle = Path(package) / evidence.BUNDLE
+    if bundle.is_file():
+        problem = repository.fetch(bundle, "bundle")
+        if problem:
+            problems.append(f"bundle: {problem}")
+    if not repository.sources:
+        return [Point("commits", NOT_CHECKED,
+                      "; ".join(problems) or "no --repo and no bundle in the package")]
+
+    commits = manifest.get("commits") or {}
+    named = [(role, commits.get(role)) for role in ("base", "test", "implementation",
+                                                    "head") if commits.get(role)]
+    missing = [f"{role} {sha[:12]}" for role, sha in named if not repository.has(sha)]
+    if missing:
+        return [Point("commits", REFUTED, "not in the repository: " + ", ".join(missing))]
+    order = [sha for _role, sha in named]
+    for earlier, later in zip(order, order[1:]):
+        if not repository.descends(later, earlier):
+            return [Point("commits", REFUTED,
+                          f"{later[:12]} does not descend from {earlier[:12]}")]
+    where = ""
+    if "repo" in repository.sources and commits.get("head"):
+        where = (" — the head is in the given repository"
+                 if repository.reachable(commits["head"], "repo")
+                 else " — the head is only in the package's bundle")
+    points.append(Point("commits", CONFIRMED,
+                        ", ".join(f"{role} {sha[:12]}" for role, sha in named) + where))
+
+    for position in manifest.get("positions") or []:
+        name = f"diff {position['stage']} {position['position']}"
+        actual = repository.changes(position["start"], position["head"])
+        recorded = [list(pair) for pair in position.get("changes") or []]
+        points.append(_point(name, sorted(actual) == sorted(recorded),
+                             f"{len(actual)} changed paths, as recorded"
+                             if sorted(actual) == sorted(recorded) else
+                             f"git says {actual}, the package says {recorded}"))
+    return points
+
+
+# --- 3. the gates say the same again ---------------------------------------------
+
+
+def static_points(manifest, repository) -> list:
+    """The gates that need the commits and no Sandbox: paths, protected, frozen."""
+    points = []
+    config = (manifest.get("gates") or {}).get("config") or {}
+    for position in manifest.get("positions") or []:
+        if position["stage"] not in ("test", "implementation"):
+            continue
+        name = f"paths {position['stage']} {position['position']}"
+        changes = [tuple(pair) for pair in
+                   repository.changes(position["start"], position["head"])]
+        protected = (config.get("protected") if position["stage"] == "implementation"
+                     else config.get("docs_protected")) or ()
+        try:
+            gates.check_paths(changes, position.get("paths") or (), protected=protected)
+        except gates.StageFailure as failure:
+            points.append(Point(name, REFUTED, str(failure)))
+            continue
+        points.append(Point(name, CONFIRMED,
+                            "every changed path is the Worker's own, none protected"))
+
+    frozen = config.get("frozen") or {}
+    commits = manifest.get("commits") or {}
+    for role in ("implementation", "head"):
+        sha = commits.get(role)
+        if not sha or not frozen:
+            continue
+        moved = [path for path, digest in sorted(frozen.items())
+                 if repository.checkout.file_hash(path, sha) != digest]
+        points.append(_point(f"frozen at {role}", not moved,
+                             f"{len(frozen)} frozen files hold their hashes"
+                             if not moved else "changed or missing: " + ", ".join(moved)))
+    return points
+
+
+def _cases(package, run) -> dict | None:
+    """The per-test outcomes of a recorded JUnit report, or None without one."""
+    if not run or not run.get("file"):
+        return None
+    try:
+        raw = (Path(package) / evidence.FILES / run["file"]).read_bytes()
+        return junit.cases(raw)
+    except (OSError, ValueError):
+        return None
+
+
+def _image_present(image) -> bool:
+    return subprocess.run(["docker", "image", "inspect", image],
+                          capture_output=True).returncode == 0
+
+
+def _rerun(repository, sha, config, image):
+    """The Acceptance Command on a clean export of one commit, as the gate runs it."""
+    limits = Limits(**config["limits"]) if config.get("limits") else None
+    with tempfile.TemporaryDirectory(prefix="tsq-verify-") as tree:
+        repository.checkout.export_tree(tree, sha)
+        return gates.run_acceptance(tree, config["acceptance"], image=image,
+                                    labels=dict(LABELS),
+                                    timeout=config.get("acceptance_timeout")
+                                    or gates.ACCEPTANCE_TIMEOUT, limits=limits)
+
+
+def rerun_points(package, manifest, repository, *, rerun=True) -> list:
+    """Red on the test commit and green on the implementation commit, run again."""
+    tests = manifest.get("tests") or {}
+    config = (manifest.get("gates") or {}).get("config") or {}
+    commits = manifest.get("commits") or {}
+    wanted = [(name, commits.get(role)) for name, role in
+              (("red", "test"), ("green", "implementation"))
+              if tests.get(name) and commits.get(role)]
+    if not wanted:
+        return []
+    image = ((manifest.get("environment") or {}).get("image") or {}).get("id")
+    why = ""
+    if not rerun:
+        why = "--no-rerun"
+    elif not image:
+        why = "the package names no image id"
+    elif not _image_present(image):
+        why = f"this Docker daemon does not hold the image {image}"
+    if why:
+        return [Point(f"{name} run", NOT_CHECKED, why) for name, _sha in wanted]
+
+    points = []
+    red_tests = red_skipped = 0
+    for name, sha in wanted:
+        recorded = tests[name]
+        try:
+            run = _rerun(repository, sha, config, image)
+        except Exception as error:  # noqa: BLE001 — a point, never a crash
+            points.append(Point(f"{name} run", NOT_CHECKED,
+                                f"{type(error).__name__}: {error}"))
+            continue
+        try:
+            if name == "red":
+                gates.verdict_red(run)
+                red_tests, red_skipped = run.junit.tests, run.junit.skipped
+            else:
+                gates.verdict_green(run, red_tests, red_skipped=red_skipped,
+                                    max_new_skips=config.get("max_new_skips"))
+        except gates.StageFailure as failure:
+            points.append(Point(f"{name} run", REFUTED,
+                                f"run again on {sha[:12]}: {failure}"))
+            continue
+        again = junit.cases(run.report) if run.report else {}
+        before = _cases(package, recorded)
+        if before is None:
+            points.append(Point(f"{name} run", REFUTED,
+                                "the recorded JUnit report cannot be read"))
+        elif again != before:
+            differs = sorted(test for test in set(again) | set(before)
+                             if again.get(test) != before.get(test))
+            points.append(Point(f"{name} run", REFUTED,
+                                f"run again on {sha[:12]}, these tests end differently"
+                                f" than recorded: {', '.join(differs[:10])}"))
+        else:
+            points.append(Point(f"{name} run", CONFIRMED,
+                                f"run again on {sha[:12]} in {image[:19]}:"
+                                f" {len(again)} tests end as recorded"))
+    return points
+
+
+def record_points(package, manifest) -> list:
+    """What the manifest says about its own record, held against the record."""
+    points = []
+    log = evidence.entries(package)
+    said = [[entry["attempt"], entry["fields"].get("gate"), entry["fields"].get("passed")]
+            for entry in log if entry.get("kind") == "scheduler.gate"]
+    listed = [[gate.get("attempt"), gate.get("gate"), gate.get("passed")]
+              for gate in (manifest.get("gates") or {}).get("verdicts") or []]
+    points.append(_point("verdicts", said == listed,
+                         f"{len(said)} gate verdicts, as the log recorded them"
+                         if said == listed else
+                         "the manifest's verdicts are not the ones in the log"))
+    spec = manifest.get("spec") or {}
+    if spec.get("file"):
+        try:
+            stored = json.loads((Path(package) / evidence.FILES / spec["file"])
+                                .read_text(encoding="utf-8"))
+            same = evidence.sha256(evidence.canonical(stored)) == spec.get("sha256")
+        except (OSError, ValueError):
+            same = False
+        points.append(_point("spec", same,
+                             f"the stored specification hashes to {spec.get('sha256')}"
+                             if same else
+                             "the stored specification is not the one the manifest hashes"))
+    for name, run in sorted((manifest.get("tests") or {}).items()):
+        if not isinstance(run, dict) or not run.get("file"):
+            continue
+        cases = _cases(package, run)
+        summary = run.get("summary") or {}
+        counted = None if cases is None else {
+            "tests": len(cases),
+            "failures": sum(1 for end in cases.values() if end == "failure"),
+            "errors": sum(1 for end in cases.values() if end == "error"),
+            "skipped": sum(1 for end in cases.values() if end == "skipped")}
+        points.append(_point(f"{name} report", counted == summary,
+                             f"{run['file']} holds {summary.get('tests')} tests,"
+                             f" {summary.get('failures')} failed,"
+                             f" {summary.get('errors')} errors"
+                             if counted == summary else
+                             f"{run['file']} counts {counted}, the manifest says {summary}"))
+    return points
+
+
+# --- the whole check --------------------------------------------------------------
+
+
+def verify(package, *, repo=None, root=None, public_key=None, rerun=True) -> list:
+    """Every point of one package, in the order a reader follows them."""
+    package = Path(package)
+    points = chain_points(package, root=root, public_key=public_key)
+    try:
+        manifest = evidence.read_manifest(package)
+    except evidence.EvidenceError:
+        return points
+    if any(point.verdict == REFUTED for point in points
+           if point.name in ("chain", "blobs", "files", "manifest")):
+        # A record that is not whole says nothing reliable about commits or
+        # gates: checking them against it would lend it a credit it lost.
+        return points
+    points += record_points(package, manifest)
+    with tempfile.TemporaryDirectory(prefix="tsq-verify-git-") as scratch:
+        repository = Repository(scratch)
+        commits = commit_points(package, manifest, repository, repo=repo)
+        points += commits
+        if commits and commits[0].verdict == CONFIRMED:
+            points += static_points(manifest, repository)
+            points += rerun_points(package, manifest, repository, rerun=rerun)
+        elif manifest.get("commits", {}).get("test"):
+            points.append(Point("gates", NOT_CHECKED,
+                                "the commits could not be read, so no gate was judged"))
+    return points
+
+
+def overall(points) -> str:
+    verdicts = {point.verdict for point in points
+                if not (point.optional and point.verdict == NOT_CHECKED)}
+    if REFUTED in verdicts:
+        return REFUTED
+    return NOT_CHECKED if NOT_CHECKED in verdicts else CONFIRMED
+
+
+EXIT = {CONFIRMED: 0, REFUTED: 1, NOT_CHECKED: 2}
+
+
+def render(package, manifest, points) -> str:
+    lines = [f"Evidence package {package}"]
+    if manifest:
+        identity = manifest.get("package") or {}
+        lines.append(f"Task {identity.get('task')} execution {identity.get('epoch')}"
+                     f" of {identity.get('project')} — recorded outcome:"
+                     f" {manifest.get('outcome')}")
+    lines.append("")
+    width = max(len(point.name) for point in points)
+    for point in points:
+        lines.append(f"  {point.verdict.upper():<11}  {point.name:<{width}}  {point.detail}")
+    lines.append("")
+    result = overall(points)
+    if result == CONFIRMED:
+        lines.append("CONFIRMED — every point was checked and holds.")
+    elif result == REFUTED:
+        lines.append("REFUTED — at least one point does not hold.")
+    else:
+        lines.append("NOT CONFIRMED — nothing was refuted, but not every point"
+                     " could be checked.")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m agentctl.verify",
+        description="Check an Evidence Package: its record, its commits, its gates.")
+    parser.add_argument("package", help="the package's directory")
+    parser.add_argument("--repo", help="a git repository (path or URL) holding the"
+                                       " Target Project's commits")
+    parser.add_argument("--root", help="the root the pull request names")
+    parser.add_argument("--public-key", help="the owner's public key (PEM), to"
+                                             " check manifest.sig against")
+    parser.add_argument("--no-rerun", action="store_true",
+                        help="do not run the Acceptance Command again")
+    parser.add_argument("--json", action="store_true", help="print the points as JSON")
+    args = parser.parse_args(argv)
+
+    points = verify(args.package, repo=args.repo, root=args.root,
+                    public_key=args.public_key, rerun=not args.no_rerun)
+    try:
+        manifest = evidence.read_manifest(args.package)
+    except evidence.EvidenceError:
+        manifest = None
+    if args.json:
+        print(json.dumps({"result": overall(points),
+                          "points": [vars(point) for point in points]}, indent=2))
+    else:
+        sys.stdout.write(render(args.package, manifest, points))
+    return EXIT[overall(points)]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

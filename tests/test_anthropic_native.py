@@ -577,3 +577,15 @@ def test_the_benchmark_prices_an_events_cached_part():
     unpriced = bench_costs.priced(
         [(1, "test", "plain", 1000, 0, 800, 0)], {"plain": PLAIN})
     assert unpriced["unpriced"] == ["plain"]
+
+
+def test_the_parameters_a_native_request_carries_are_named(provider):
+    """For the Evidence Package: the wire protocol, the model, the output cap
+    and the effort — and no conversation, no tools, no key."""
+    client = model.ModelClient(None)
+
+    assert client.parameters(an_endpoint(provider, reasoning="high")) == {
+        "api": "anthropic-messages", "model": "claude-opus-5-5",
+        "max_tokens": native.MAX_TOKENS,
+        "output_config": {"effort": "high"}}
+    assert "output_config" not in client.parameters(an_endpoint(provider))

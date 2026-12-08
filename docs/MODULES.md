@@ -52,6 +52,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |
 | `agentctl.effects` | `agentctl/effects.py` | the durable effects: the intent a state write commits with itself, and the pump that performs each kind's one handler after that commit |
 | `agentctl.endpoints` | `agentctl/endpoints.py` | the provider catalog and a profile's Endpoint Settings |
+| `agentctl.evidence` | `agentctl/evidence.py` | the Evidence Package of one Task Execution |
 | `agentctl.findings` | `agentctl/findings.py` | advisory Findings from a diff |
 | `agentctl.forgejo` | `agentctl/forgejo.py` | the Forgejo client |
 | `agentctl.gates` | `agentctl/gates.py` | the Stage gates |
@@ -90,6 +91,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.settings` | `agentctl/settings.py` | the settings catalog and one project's resolved values: the catalog's default, the deployment's value, the project's own — and no key for a sacred gate or the seal |
 | `agentctl.skill_detector` | `agentctl/skill_detector.py` | the suggestion detector |
 | `agentctl.skill_health` | `agentctl/skill_health.py` | is a skill earning its place? |
+| `agentctl.verify` | `agentctl/verify.py` | check an Evidence Package without trusting who wrote it |
 | `agentctl.worker_proposals` | `agentctl/worker_proposals.py` | a worker bundle's own fields, validated by `profiles.validate_fields` and `skills.validate` — a row, inert until approved |
 | `agentctl.worker_registry` | `agentctl/worker_registry.py` | the Agent Profile registry, projected from the files and the approved bundles: status, provenance and the retirement seam |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
@@ -130,6 +132,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.docs` | `planner_panel/routes/docs.py` | stale documentation in the panel |
 | `planner_panel.routes.endpoints` | `planner_panel/routes/endpoints.py` | the Settings tab's routes |
 | `planner_panel.routes.events` | `planner_panel/routes/events.py` | the live event stream |
+| `planner_panel.routes.evidence` | `planner_panel/routes/evidence.py` | a Task's Evidence Packages, read |
 | `planner_panel.routes.health` | `planner_panel/routes/health.py` | the first-party health board's read |
 | `planner_panel.routes.home` | `planner_panel/routes/home.py` | the home page's one read: what needs the human, what runs, what it costs and the system's state, across every project |
 | `planner_panel.routes.lessons` | `planner_panel/routes/lessons.py` | the Lessons tab's route |
@@ -188,6 +191,9 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | GET | `/api/debug/executions/<task>/<epoch>` | `planner_panel/routes/debug.py` |
 | GET | `/api/debug/blob` | `planner_panel/routes/debug.py` |
 | GET | `/api/debug/why/<task>` | `planner_panel/routes/debug.py` |
+| GET | `/api/evidence/<task>` | `planner_panel/routes/evidence.py` |
+| GET | `/api/evidence/<task>/<epoch>/manifest` | `planner_panel/routes/evidence.py` |
+| GET | `/api/evidence/<task>/<epoch>/package.tar.gz` | `planner_panel/routes/evidence.py` |
 | GET | `/api/skills/suggestions` | `planner_panel/routes/skills.py` |
 | GET | `/api/skills/proposals` | `planner_panel/routes/skills.py` |
 | GET | `/api/skills/proposals/<id>` | `planner_panel/routes/skills.py` |

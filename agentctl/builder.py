@@ -37,7 +37,8 @@ from typing import Callable
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import (config, control, db, debuglog, health, lifecycle, outline_refresh,
+from . import (config, control, db, debuglog, evidence, health, lifecycle,
+               outline_refresh,
                planner_requests, probe, projector, profiles, queue, sandbox)
 from .endpoints import Resolver, load_catalog, load_custom
 from .agent.model import ModelClient
@@ -1458,6 +1459,13 @@ def main(*, stop: threading.Event | None = None,
     # Only the sandboxes this builder's own database owns: a stray container from
     # another environment is not this builder's to remove.
     sandbox.sweep({"tomsquad.db": conn.info.dbname})
+    # An execution this builder's predecessor died under left its Evidence
+    # Package open. Nothing runs yet, so every open package is one of those:
+    # each is sealed as crashed, with what it recorded.
+    for seal in evidence.seal_orphans():
+        debuglog.emit(COMPONENT, "evidence.orphan_sealed", root=seal.root,
+                      entries=seal.entries, lost=seal.lost,
+                      package=str(seal.directory))
 
     builder = Builder(connect, rescan_interval=rescan_interval,
                       heartbeat_interval=heartbeat_interval,

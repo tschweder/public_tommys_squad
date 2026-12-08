@@ -39,6 +39,7 @@
     /^\/api\/profiles(\/|$)/,
     /^\/api\/health$/,
     /^\/api\/debug\//,
+    /^\/api\/evidence\/\d+(\/|$)/,
     /^\/api\/skills\/stocktake$/,
     /^\/api\/skills\/\d+\/verdict$/,
     /^\/api\/skills\/proposals\/human$/,
@@ -377,6 +378,12 @@
     debugEvents: (task, epoch, after) => call('GET', `/api/debug/executions/${enc(task)}/${enc(epoch)}`, { after }),
     debugWhy: (task, attempt) => call('GET', `/api/debug/why/${enc(task)}`, { attempt }),
     blob: (path) => call('GET', '/api/debug/blob', { path }, undefined, { as: 'text' }),
+
+    // A Task's Evidence Packages: the list, and one manifest. The archive is a
+    // plain link — the browser downloads it with the session's own cookie.
+    evidence: (task) => call('GET', `/api/evidence/${enc(task)}`),
+    evidenceManifest: (task, epoch) => call('GET', `/api/evidence/${enc(task)}/${enc(epoch)}/manifest`),
+    evidenceArchive: (task, epoch) => `/api/evidence/${enc(task)}/${enc(epoch)}/package.tar.gz`,
 
     // The narrow first-party health board: each service's claim with
     // its instance and served state, and the names reported not covered.
