@@ -363,7 +363,7 @@
 
     // Debug
     debugExecutions: () => call('GET', '/api/debug/executions'),
-    debugEvents: (task, epoch) => call('GET', `/api/debug/executions/${enc(task)}/${enc(epoch)}`),
+    debugEvents: (task, epoch, after) => call('GET', `/api/debug/executions/${enc(task)}/${enc(epoch)}${after ? `?after=${enc(after)}` : ''}`),
     blob: (path) => call('GET', '/api/debug/blob', { path }, undefined, { as: 'text' }),
 
     // The narrow first-party health board: each service's claim with

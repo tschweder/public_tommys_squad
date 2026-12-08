@@ -743,6 +743,46 @@ def test_one_execution_route_answers_its_events_in_order(panel, conn, fresh_db, 
     assert set(events[0]) == EVENT_KEYS
 
 
+def test_one_execution_route_pages_and_filters(panel, conn, fresh_db, seeded):
+    """A long execution is read page by page, and a question — only the
+    errors, only one kind, only one attempt — is answered without the rest.
+    The page says where the next one starts, or ``null`` when it was the last:
+    nothing is cut off without a word."""
+    debuglog.configure_db(fresh_db)
+    project, task = seeded["project"], seeded["task"]
+    for number in range(5):
+        debuglog.emit("agent", "model.response", project=project, task=task,
+                      epoch=4, turn=number)
+    debuglog.emit("agent", "model.error", project=project, task=task, epoch=4,
+                  status=400)
+    assert debuglog.flush(timeout=5.0) is True
+    port = panel.server_address[1]
+    cookie = login(port)
+
+    def page(query):
+        status, _, body = get(port, f"/api/debug/executions/{task}/4?{query}", cookie)
+        assert status == 200, body
+        return json.loads(body)
+
+    # The route records its own read under the same execution, so the pages
+    # are asked for the Worker's kinds: what they hold then stands still.
+    worker = "kind=model.response,model.error"
+    first = page(f"{worker}&limit=4")
+    assert len(first["events"]) == 4 and first["next"] == first["events"][-1]["id"]
+    second = page(f"{worker}&limit=4&after={first['next']}")
+    assert [event["kind"] for event in second["events"]] == [
+        "model.response", "model.error"]
+    assert second["next"] is None
+
+    assert [event["kind"] for event in page("errors=1")["events"]] == ["model.error"]
+    assert len(page("kind=model.response")["events"]) == 5
+    assert len(page("kind=model.response,model.error")["events"]) == 6
+    assert page("attempt=99")["events"] == []
+    # A bound that cannot be read is the default, never an error and never all.
+    assert len(page(f"{worker}&limit=nope")["events"]) == 6
+    assert len(page(f"{worker}&limit=0")["events"]) == 1
+
+
 def test_one_execution_route_never_reads_the_debug_sink(panel, conn, fresh_db, seeded,
                                                         debug_root, monkeypatch):
     """The events come from the queue; the sink's files are not consulted."""

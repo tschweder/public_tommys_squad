@@ -42,16 +42,35 @@ _PROJECT_FILTER = "\n  AND p.slug = %s"
 
 # One execution's events, in id order — the order they were written, which is
 # the order they happened. `after_id` resumes a page where the live view left
-# off.
+# off. `{filters}` narrows the page to the kinds, the attempt or the failures a
+# caller asked for; every value still travels as a parameter.
 _EVENTS = """
 SELECT e.id, e.created_at, e.component, e.kind, p.slug, e.task_id, e.epoch,
        e.attempt_id, e.payload
 FROM events e
 LEFT JOIN projects p ON p.id = e.project_id
-WHERE e.task_id = %s AND e.epoch = %s AND e.id > %s
+WHERE e.task_id = %s AND e.epoch = %s AND e.id > %s{filters}
 ORDER BY e.id
 LIMIT %s
 """
+
+_KIND_FILTER = "\n  AND e.kind = ANY(%s)"
+_ATTEMPT_FILTER = "\n  AND e.attempt_id = %s"
+
+#: How an event kind ends when it names something that went wrong. The kinds
+#: are the components' own; this is the one place that says which of them a
+#: reader asking "what failed?" is shown.
+ERROR_SUFFIXES = ("error", "failed", "refused", "exhausted", "retrying",
+                  "stalled", "lost", "abandoned", "timeout", "rejected",
+                  "dropped", "cap_reached", "mismatch")
+
+# An event of one of those kinds, a gate that did not pass, or an attempt that
+# finished with any verdict but `pass`.
+_ERROR_FILTER = """
+  AND (e.kind ~ %s
+       OR (e.kind = 'scheduler.gate' AND e.payload->>'passed' = 'false')
+       OR (e.kind = 'attempt.finish' AND e.payload->>'verdict' <> 'pass'))"""
+_ERROR_PATTERN = "[._](" + "|".join(ERROR_SUFFIXES) + ")$"
 
 # Every epoch the Task has: the ones its events name, and the ones only an
 # attempt row names (an execution whose events were dropped is still a fact
@@ -127,21 +146,38 @@ def executions(conn, *, project=None, limit=50) -> list[dict]:
     return rows
 
 
-def events_for(conn, task, epoch, *, after_id=0, limit=1000) -> list[dict]:
+def events_for(conn, task, epoch, *, after_id=0, limit=1000, kinds=(),
+               attempt=None, errors=False) -> list[dict]:
     """One execution's events, in id order, after ``after_id`` and at most
     ``limit`` of them.
 
     Each is ``{"id", "ts", "component", "kind", "project", "task", "epoch",
     "attempt", "fields"}``: ``ts`` is the row's own time and ``fields`` the
     event's payload, so a caller can render the line the debug sink carries.
+
+    ``kinds`` keeps only those kinds, ``attempt`` only one attempt's events,
+    and ``errors`` only what went wrong (:data:`ERROR_SUFFIXES`, a refused
+    gate, an attempt that did not pass). The filters combine, and a page of
+    any of them resumes after its last id like an unfiltered one.
     """
+    filters, extra = "", []
+    if kinds:
+        filters += _KIND_FILTER
+        extra.append(list(kinds))
+    if attempt is not None:
+        filters += _ATTEMPT_FILTER
+        extra.append(attempt)
+    if errors:
+        filters += _ERROR_FILTER
+        extra.append(_ERROR_PATTERN)
     rows = [
         {"id": event_id, "ts": created_at, "component": component, "kind": kind,
          "project": slug, "task": task_id, "epoch": event_epoch,
          "attempt": attempt_id, "fields": payload or {}}
         for event_id, created_at, component, kind, slug, task_id, event_epoch,
         attempt_id, payload
-        in conn.execute(_EVENTS, (task, epoch, after_id, limit)).fetchall()
+        in conn.execute(_EVENTS.format(filters=filters),
+                        (task, epoch, after_id, *extra, limit)).fetchall()
     ]
     conn.commit()
     return rows

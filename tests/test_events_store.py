@@ -137,6 +137,62 @@ def test_events_for_returns_one_executions_events_in_id_order(conn, fresh_db):
     assert history.events_for(conn, 6, 2) != []
 
 
+def _failing_execution(conn, fresh_db) -> int:
+    """One execution: two requests answered, a gate passed, a gate refused, an
+    endpoint error — and the attempts they belong to."""
+    project = seed_project(conn)
+    debuglog.configure_db(fresh_db)
+    for kind, attempt, fields in [
+            ("model.response", 11, {"turn": 1}),
+            ("scheduler.gate", 11, {"gate": "paths", "passed": True}),
+            ("scheduler.gate", 11, {"gate": "red", "passed": False}),
+            ("attempt.retrying", 11, {"reason": "red: tests passed"}),
+            ("model.response", 12, {"turn": 1}),
+            ("model.error", 12, {"status": 400}),
+            ("attempt.exhausted", 12, {"reason": "infra"})]:
+        debuglog.emit("scheduler", kind, project=project, task=5, epoch=2,
+                      attempt=attempt, **fields)
+    assert debuglog.flush(timeout=5.0) is True
+    return project
+
+
+def test_events_for_filters_by_kind_and_by_attempt(conn, fresh_db):
+    _failing_execution(conn, fresh_db)
+
+    responses = history.events_for(conn, 5, 2, kinds=("model.response",))
+    second = history.events_for(conn, 5, 2, attempt=12)
+    both = history.events_for(conn, 5, 2, kinds=("model.response", "model.error"),
+                              attempt=12)
+
+    assert [event["attempt"] for event in responses] == [11, 12]
+    assert [event["kind"] for event in second] == [
+        "model.response", "model.error", "attempt.exhausted"]
+    assert [event["kind"] for event in both] == ["model.response", "model.error"]
+
+
+def test_events_for_can_answer_only_what_went_wrong(conn, fresh_db):
+    """``errors`` keeps the refused gate and drops the passed one, and keeps
+    every kind that names a failure — an error, a retry, an exhausted budget."""
+    _failing_execution(conn, fresh_db)
+
+    wrong = history.events_for(conn, 5, 2, errors=True)
+
+    assert [(event["kind"], event["fields"].get("gate")) for event in wrong] == [
+        ("scheduler.gate", "red"), ("attempt.retrying", None),
+        ("model.error", None), ("attempt.exhausted", None)]
+
+
+def test_a_filtered_page_resumes_after_its_last_id(conn, fresh_db):
+    _failing_execution(conn, fresh_db)
+
+    first = history.events_for(conn, 5, 2, errors=True, limit=3)
+    rest = history.events_for(conn, 5, 2, errors=True, limit=3,
+                              after_id=first[-1]["id"])
+
+    assert [event["kind"] for event in first + rest] == [
+        "scheduler.gate", "attempt.retrying", "model.error", "attempt.exhausted"]
+
+
 def test_events_for_carries_no_secret_in_the_stored_row(conn, fresh_db, monkeypatch):
     """The history reads the same redacted rows the writer stored."""
     project = seed_project(conn)

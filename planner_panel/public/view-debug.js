@@ -177,10 +177,16 @@
         this.blobHost);
       replace(this.log, h('div', { class: 'panel-body' }, TS.ui.skeletons('row', 6)));
       try {
-        const data = await TS.api.debugEvents(task, epoch);
+        let data = await TS.api.debugEvents(task, epoch);
+        let events = data.events || [];
+        // The route answers one page and says where the next starts: read them
+        // all, so a long execution is never shown cut off.
+        while (data.next) {
+          data = await TS.api.debugEvents(task, epoch, data.next);
+          events = events.concat(data.events || []);
+        }
         if (!this.selected || this.selected.task !== task || this.selected.epoch !== epoch) return;
         clear(this.log);
-        const events = data.events || [];
         if (events.some((e) => e.kind === 'debug.cap_reached')) {
           this.log.appendChild(h('div', { class: 'panel-body' }, TS.ui.notice('warning', 'Blob cap reached',
             'This execution reached AGENTCTL_DEBUG_MAX_EXEC_BYTES; later blobs were not written. Events are complete.')));

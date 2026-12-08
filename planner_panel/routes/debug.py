@@ -10,7 +10,10 @@ where a human reads it. Three read-only routes, exactly as the
   root. The panel is the reader, never the recorder.
 - ``GET /api/debug/executions/<task>/<epoch>`` — one execution's events, in id
   order, with the correlation and payload keys the live stream carries, so the
-  read view and the live view are the same lines.
+  read view and the live view are the same lines. It answers one page —
+  ``limit`` events after the id ``after`` — and ``next``, the id the following
+  page starts after, or ``null`` when this was the last; ``kind`` (one or
+  several, comma-separated), ``attempt`` and ``errors=1`` narrow it.
 - ``GET /api/debug/blob?path=`` — one blob — a full transcript or a full
   command output — as ``text/plain``, read-only.
 
@@ -42,6 +45,10 @@ COMPONENT = "panel"
 # ordinary name. A `..` or an absolute path never even reaches the filesystem.
 _EXEC_RE = re.compile(r"^p(?P<project>\d+)/t(?P<task>\d+)-e(?P<epoch>\d+)$")
 _BLOB_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+# One page of an execution's events, and the words that switch `errors` on.
+EVENTS_PAGE = 1000
+ERRORS_ON = ("1", "true", "yes")
 
 # What a served blob is: recorded run output, shown as text and never as HTML.
 BLOB_HEADERS = {
@@ -142,15 +149,38 @@ def _executions_handler(deps):
     return handle
 
 
+def _whole(request, name: str, default, *, low: int, high: int):
+    """One whole-number query parameter, clamped; ``default`` when it is
+    absent or cannot be read — a page bound is never an error."""
+    raw = (request.query.get(name) or "").strip()
+    try:
+        return max(low, min(high, int(raw)))
+    except ValueError:
+        return default
+
+
 def _events_handler(deps):
     def handle(request) -> Response:
         task, epoch = request.params["task"], request.params["epoch"]
+        limit = _whole(request, "limit", EVENTS_PAGE, low=1, high=EVENTS_PAGE)
+        after = _whole(request, "after", 0, low=0, high=2 ** 62)
+        attempt = _whole(request, "attempt", None, low=0, high=2 ** 62)
+        kinds = tuple(kind.strip() for kind in
+                      (request.query.get("kind") or "").split(",") if kind.strip())
+        errors = (request.query.get("errors") or "").strip().lower() in ERRORS_ON
         with deps.db() as connection:
-            events = history.events_for(connection, task, epoch)
+            # One more than the page: whether another page follows is read,
+            # never guessed from a full one.
+            events = history.events_for(connection, task, epoch, after_id=after,
+                                        limit=limit + 1, kinds=kinds,
+                                        attempt=attempt, errors=errors)
+        more = len(events) > limit
+        events = events[:limit]
         debuglog.emit(COMPONENT, "panel.debug_execution", task=task, epoch=epoch,
-                      events=len(events))
+                      events=len(events), more=more)
         return Response.json({"events": [dict(event, ts=_ts(event["ts"]))
-                                         for event in events]})
+                                         for event in events],
+                              "next": events[-1]["id"] if more else None})
 
     return handle
 
