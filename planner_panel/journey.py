@@ -891,7 +891,7 @@ def rows_optional(steps):
 SURFACES = ("board", "planning", "builder", "skills", "docs", "stocktake",
             "proposals", "replay", "workers", "metrics", "events",
             "debug", "lessons", "mcp", "messages", "settings", "profiles",
-            "endpoints", "release")
+            "endpoints", "release", "deploy")
 
 #: The states the board draws, in its own order (the lifecycle, as
 #: ``routes/board.py`` holds it).
@@ -1170,6 +1170,23 @@ def _learn_release(answer: dict) -> dict:
     return returned
 
 
+def _learn_deploy(answer: dict) -> dict:
+    """A target the walk may ask a deploy of, and the ref it would name.
+
+    Only a target that is not protected: the walk types no confirmation, and
+    the live target is not a test's to move. A panel whose host runs no deploy
+    runner publishes no targets and teaches nothing, so the steps that need one
+    are skipped with their reason.
+    """
+    open_targets = [target for target in answer.get("targets") or []
+                    if isinstance(target, dict) and not target.get("protected")]
+    if not open_targets:
+        return {}
+    refs = answer.get("refs") or {}
+    return {"deploy_target": open_targets[0].get("name"),
+            "deploy_ref": refs.get("default") or None}
+
+
 def _learn_board(answer: dict) -> dict:
     """The Tasks the pass acts on, each named by what the human does to it, off
     the board that project selected."""
@@ -1226,6 +1243,10 @@ LEARNS = {
     ("GET", "/api/endpoints"): _learn_endpoints,
     # The release in force, so the rollback step has an id to name.
     ("GET", "/api/release"): _learn_release,
+    # A target a deploy may be asked of, and then the request the walk filed —
+    # which is the one it reads and withdraws again.
+    ("GET", "/api/deploy"): _learn_deploy,
+    ("POST", "/api/deploy"): lambda answer: {"deploy_job": answer.get("id")},
     # The revision the settings were read at, which the save names back.
     ("GET", "/api/projects/<project>/settings"): _learn_settings,
     # The proposals waiting, so the two decisions each have one to name.
@@ -1614,6 +1635,28 @@ STEPS = (
     Step("Roll back", "POST", "/api/release/rollback",
          body={"to": "<manifest>"}, expect=expects.true("ok"), writes=True,
          needs="manifest"),
+
+    # deploy
+    # The Deploy view, after Release. Its read answers what the view draws
+    # whether or not a runner ever published: `configured` says which.
+    Step("The deploy targets", "GET", "/api/deploy",
+         expect=expects.has_keys("configured", "targets", "refs", "waiting",
+                                 "running", "history")),
+    # Asking the runner files a request and deploys nothing; it is a write to
+    # the deployment's folder all the same.
+    Step("Ask the deploy runner", "POST", "/api/deploy/refresh",
+         expect=expects.true("ok"), writes=True),
+    # The request itself, read back, and withdrawn before any runner took it:
+    # the walk leaves the folder as it found it. All three need a target that
+    # is not protected, which only a host with a runner publishes.
+    Step("Deploy", "POST", "/api/deploy",
+         body={"target": "<deploy_target>", "ref": "<deploy_ref>"},
+         expect=expects.true("ok"), writes=True, needs="deploy_ref"),
+    Step("One deploy", "GET", "/api/deploy/jobs/<deploy_job>",
+         expect=expects.has_keys("job", "waiting", "log", "can_cancel"),
+         needs="deploy_job"),
+    Step("Withdraw the deploy", "POST", "/api/deploy/jobs/<deploy_job>/cancel",
+         expect=expects.true("ok"), writes=True, needs="deploy_job"),
 
     # session
     # The walk ends where it began, and the cookie goes with it — as the shell

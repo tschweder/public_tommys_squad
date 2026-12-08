@@ -1163,6 +1163,31 @@ def test_the_release_view_is_a_view_and_shows_what_the_route_reports(
 
 @requires_stack
 @requires_browser
+def test_the_deploy_view_is_a_view_and_says_whether_a_runner_answers(
+        page, panel, expect, sign_in, open_view, titles, oracle, walked):
+    """The Deploy view opens by its sidebar entry, and says what the route says.
+
+    The panel never deploys: it files a request for the runner on the host and
+    reads the runner's record. A throwaway has no host runner, so the honest
+    screen is the one that says none has answered and where its set-up is
+    written — and the route's own answer decides which screen the view owes.
+    """
+    sign_in(page, panel, expect=expect)
+    answer = oracle("/api/deploy")
+    open_view(page, "deploy", expect=expect, headings=titles)
+
+    with walked("deploy", view="deploy", control="Deploy"):
+        if not answer["configured"]:
+            expect(page.get_by_text(re.compile(
+                "No deploy runner has answered yet|Waiting for the deploy runner"))
+            ).to_be_visible()
+            expect(page.get_by_text("docs/DEPLOY.md")).to_be_visible()
+        else:
+            expect(page.get_by_text("Deploy a commit", exact=True)).to_be_visible()
+
+
+@requires_stack
+@requires_browser
 def test_the_project_settings_view_shows_every_setting_and_what_agents_proposed(
         page, panel, expect, sign_in, open_view, titles, seeded, oracle, walked):
     """As a person meets them: every setting of the project by

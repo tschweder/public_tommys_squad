@@ -55,7 +55,7 @@ targets:
   # A target on another host is deployed by that host's own checkout: `ssh` is
   # where, and this file there names the same target without `ssh`.
   # live:
-  #   ssh: root@203.0.113.7
+  #   ssh: root@server.example.org
   #   root: /opt/tommys_squad
   #   project: tomsquad
   #   protected: true

@@ -88,6 +88,8 @@ LABEL = "tomsquad.environment"
 #: How long a step waits, in seconds.
 HEALTH_TIMEOUT_S = 300
 POLL_S = 5
+#: How long every service has to stay up, without one restart, to count as up.
+SETTLE_S = 10
 
 #: Read and written as the database's own superuser, inside its container: the
 #: names and the password are the container's environment and never this file's.
@@ -155,6 +157,8 @@ class Shell:
         self.log = log
         if log is not None:
             log.parent.mkdir(parents=True, exist_ok=True)
+            # Private from its first byte: it is what the commands printed.
+            os.close(os.open(log, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600))
 
     def say(self, text: str) -> None:
         line = f"[{deploys.stamp()}] {text}\n"
@@ -267,8 +271,9 @@ class Deploy:
         its own name — the same shape a throwaway uses.
         """
         if not self.target.isolated:
-            return ["docker", "compose", "--project-directory",
-                    self.target.checkout, *args]
+            return ["docker", "compose", "-f",
+                    self.target.checkout / "docker-compose.yml",
+                    "--project-directory", self.target.checkout, *args]
         return ["docker", "compose", "-f", self.target.compose_file,
                 "-p", self.target.project, "--project-directory",
                 self.target.checkout, *args]
@@ -599,6 +604,21 @@ class Deploy:
                 wrong.append(f"{service} is {state}")
         return wrong, waiting
 
+    def restarts(self) -> dict:
+        """Each container's restart count, by its name."""
+        listed = self.run(self.compose("ps", "-a", "-q"), capture=True)
+        ids = listed.out.split()
+        if listed.code != 0 or not ids:
+            return {}
+        ran = self.run(["docker", "inspect", "--format",
+                        "{{.Name}} {{.RestartCount}}", *ids], capture=True)
+        counts = {}
+        for line in ran.out.splitlines():
+            name, _, count = line.strip().rpartition(" ")
+            if name and count.isdigit():
+                counts[name.lstrip("/")] = int(count)
+        return counts
+
     def step_health(self) -> str:
         return self.healthy()
 
@@ -607,7 +627,18 @@ class Deploy:
         while True:
             wrong, waiting = self.unhealthy()
             if not wrong:
-                break
+                # Between two crashes a container reads `running`. So it is
+                # looked at twice, and no restart may lie between the looks.
+                before = self.restarts()
+                self.sleep(SETTLE_S)
+                wrong, waiting = self.unhealthy()
+                after = self.restarts()
+                looping = sorted(name for name, count in after.items()
+                                 if count > before.get(name, count))
+                if looping:
+                    raise Failed(f"{', '.join(looping)} keeps restarting")
+                if not wrong:
+                    break
             if not waiting or self.clock() >= deadline:
                 raise Failed("; ".join(wrong))
             self.sleep(POLL_S)
@@ -879,8 +910,8 @@ def serve(*, make=Deploy) -> int:
         kind = asked.get("kind")
         actor = str(asked.get("requested_by") or "panel")
         if kind == deploys.REFRESH:
+            # Answered by the publish every run ends with.
             store.discard(asked["id"])
-            publish(targets, store)
             continue
         if kind != deploys.DEPLOY:
             store.discard(asked["id"])
@@ -1097,9 +1128,9 @@ def setup_text(target, repository: str) -> tuple[str, dict]:
                          .replace("{{PORT}}", str(ports[service]))
                          .replace("{{TARGET}}", target.name))
     domains = sorted(files)
+    # The host ports are not among them: a project of its own publishes the
+    # ports the targets file names, whatever its .env says.
     env = [f"POSTGRES_DB={target.database}"]
-    if target.isolated:
-        env += [f"PANEL_PORT={ports['panel']}", f"BOARD_MCP_PORT={ports['board-mcp']}"]
     if target.domains.get("forgejo"):
         env += [f"FORGEJO_ROOT_URL=https://{target.domains['forgejo']}/",
                 f"FORGEJO_DOMAIN={target.domains['forgejo']}"]
@@ -1185,6 +1216,8 @@ def setup(args) -> int:
         raise Refused(f"there is no target {args.target!r}")
     origin = subprocess.run(["git", "-C", ROOT, "remote", "get-url", "origin"],
                             capture_output=True, text=True).stdout.strip()
+    # A new host has no key of this one's: name the address anyone can read.
+    origin = re.sub(r"^git@github\.com:", "https://github.com/", origin)
     text, files = setup_text(target, origin or "<the repository's URL>")
     if not args.out:
         print(text)

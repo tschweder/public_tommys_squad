@@ -24,6 +24,7 @@ import gzip
 import importlib.util
 import io
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -80,6 +81,7 @@ class World:
         self.up_at: list[str] = []        # the commit of every `up -d`
         self.database = target.database
         self.on_poll = None
+        self.restarts = 0
 
     # -- the seam ------------------------------------------------------------------
 
@@ -105,6 +107,10 @@ class World:
             return (1 if "e2e" in self.broken and argv[2] == "run" else 0), ""
         if argv[:2] == ["docker", "compose"]:
             return self.compose(argv, stdout_to=stdout_to, stdin_from=stdin_from)
+        if argv[:2] == ["docker", "inspect"]:
+            if "crash-loop" in self.broken and self.head == NEW:
+                self.restarts += 1
+            return 0, f"/tomsquad-postgres-1 0\n/tomsquad-panel-1 {self.restarts}\n"
         raise AssertionError(f"a command the deploy has no business running: {argv}")
 
     def git(self, args):
@@ -529,6 +535,17 @@ def test_a_panel_that_does_not_answer_is_a_failed_health_check(tmp_path):
     assert "answered nothing" in job["error"]
 
 
+def test_a_service_that_keeps_restarting_is_not_up(tmp_path):
+    """Between two crashes a container reads `running`. One look is not a
+    health check: its restart count must stand still over a second one."""
+    runner, world, _store, job = a_deploy(tmp_path)
+    world.broken.add("crash-loop")
+
+    assert runner.execute() == "rolled_back"
+    assert "tomsquad-panel-1 keeps restarting" in job["error"]
+    assert world.head == OLD
+
+
 def test_a_schema_the_code_does_not_expect_is_a_failed_health_check(tmp_path):
     """The commit expects a migration its bootstrap did not make."""
     runner, world, _store, job = a_deploy(tmp_path)
@@ -621,6 +638,20 @@ def a_dev(tmp_path) -> deploys.Target:
     return a_target(tmp_path, name="dev", root=tmp_path / "dev",
                     project="tomsquad-dev", protected=False,
                     ports={"forgejo": 3100, "panel": 8190, "board-mcp": 8191})
+
+
+def test_the_committed_project_is_run_from_its_own_file(tmp_path):
+    """Wherever the runner was started: the file and its directory are named,
+    so no Compose command of a deploy depends on the current directory."""
+    runner, world, _store, job = a_deploy(tmp_path)
+
+    runner.execute()
+
+    composed = [call for call in world.calls if call[:2] == ["docker", "compose"]]
+    checkout = str(runner.target.checkout)
+    assert composed and all(
+        call[2:6] == ["-f", f"{checkout}/docker-compose.yml",
+                      "--project-directory", checkout] for call in composed)
 
 
 def test_a_target_with_its_own_project_is_addressed_by_that_name_alone(tmp_path):
@@ -733,6 +764,7 @@ def test_what_a_command_is_asked_for_is_not_written_to_the_log(tmp_path):
     text = log.read_text(encoding="utf-8")
     assert "hunter2\n" not in text.replace("echo PANEL_PASSWORD=hunter2", "")
     assert "building" in text and "exit 3" in text
+    assert log.stat().st_mode & 0o077 == 0
 
 
 def test_a_dump_and_its_restore_go_through_files(tmp_path):
@@ -862,8 +894,37 @@ def test_a_refresh_request_is_answered_with_a_publish(folder, monkeypatch):
 
     deploy.serve(make=Scripted)
 
-    assert published and published[0] == ["dev", "live"]
+    assert published == [["dev", "live"]], "one publish answers it"
     assert store.pending() == []
+
+
+def test_publishing_reads_the_refs_and_what_each_target_runs(tmp_path):
+    """The branches and the newest commits of `origin`, and each local
+    target's own HEAD — what the view offers and what it calls deployed."""
+    targets, _ci = deploys.parse_targets(__import__("yaml").safe_load(TARGETS))
+    store = deploys.Store(tmp_path / "deploys")
+
+    def run(argv, *, capture=False, **kw):
+        argv = [str(part) for part in argv]
+        if "for-each-ref" in argv:
+            return deploy.Ran(0, f"origin/HEAD\t{NEW}\t2026-12-08T10:00:00+00:00\tx\n"
+                                 f"origin/main\t{NEW}\t2026-12-08T10:00:00+00:00\tthe newest\n"
+                                 f"origin/feat/x\t{OLD}\t2026-12-07T10:00:00+00:00\tolder\n")
+        if "log" in argv:
+            assert argv[-1] == "origin/main"
+            return deploy.Ran(0, f"{NEW}\t2026-12-08T10:00:00+00:00\tthe newest\n")
+        if "rev-parse" in argv:
+            return deploy.Ran(0 if "/dev/" in argv[2] else 128, OLD + "\n")
+        return deploy.Ran(0, "")
+
+    refs = deploy.publish(targets, store, run=run, clock=lambda: 10)
+
+    assert refs["default"] == "main"
+    assert [branch["name"] for branch in refs["branches"]] == ["main", "feat/x"]
+    assert refs["commits"] == [{"commit": NEW, "at": "2026-12-08T10:00:00+00:00",
+                                "subject": "the newest"}]
+    assert refs["deployed"] == {"dev": OLD}
+    assert store.refs() == refs and sorted(store.targets()["targets"]) == ["dev", "live"]
 
 
 def test_one_deploy_at_a_time(folder):
@@ -1000,7 +1061,12 @@ def test_a_remote_deploy_hands_the_commit_and_the_verdict_to_the_hosts_runner(tm
     sent = ssh[-1]
     assert "/opt/tommys_squad/public_tommys_squad/scripts/deploy.py run live " + NEW in sent
     assert "--confirm live" in sent and "--no-follow" in sent
-    assert "--attested 'success for bbbbbbbbbbbb at http://forge:3000" in sent
+    # One string for the host's shell: read back the way that shell reads it,
+    # the verdict is one argument, whatever it contains.
+    argv = shlex.split(sent)
+    assert argv[argv.index("--attested") + 1] == (
+        "success for bbbbbbbbbbbb at http://forge:3000, read by tester@pc")
+    assert argv[argv.index("--actor") + 1] == "tester@pc"
 
 
 # --- the first set-up is printed, not run ---------------------------------------------------
@@ -1011,7 +1077,7 @@ def test_the_setup_of_a_target_is_words_and_files(tmp_path):
 
     text, files = deploy.setup_text(targets["dev"], "https://example.org/repo.git")
 
-    assert "POSTGRES_DB=tomsquad_dev" in text and "PANEL_PORT=8190" in text
+    assert "POSTGRES_DB=tomsquad_dev" in text
     assert "FORGEJO_ROOT_URL=https://git.dev.tommy.example.org/" in text
     assert "certbot --nginx -d dev.tommy.example.org --redirect" in text
     assert "scripts/deploy.sh dev main" in text

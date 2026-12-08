@@ -43,7 +43,7 @@ name, so two environments with one database name would remove each other's.
 | 4 | `backup` | `pg_dump` of the queue to `<root>/backups/deploy-<id>.sql.gz`, then checks the file is a whole dump | builder released |
 | 5 | `checkout` | checks the commit out (detached) and, for a project of its own, writes the renamed Compose model | **rollback** |
 | 6 | `up` | `docker compose build`, `up -d`; bootstrap must have exited 0 | **rollback** |
-| 7 | `health` | every service is running (and healthy where it has a check), the database's schema is the one the code expects, the panel answers | **rollback** |
+| 7 | `health` | every service is running (and healthy where it has a check) and stays so without a restart, the database's schema is the one the code expects, the panel answers | **rollback** |
 | 8 | `resume` | the projects this deploy drained run again | **rollback** |
 
 **Drain, not pause.** A paused project holds a claimed Task at its next Worker;
@@ -158,8 +158,7 @@ python3 scripts/deploy.py setup dev --out /root/setup-dev
 writes `SETUP-dev.md` and one nginx vhost per host name
 (`deploy/nginx/*.template`, filled in). It covers: the folders and the clone; a
 `.env` of its own with every secret generated anew and the values the target
-fixes (`POSTGRES_DB`, `PANEL_PORT`, `BOARD_MCP_PORT`, `FORGEJO_ROOT_URL`); the
-DNS records; installing the vhosts; `certbot --nginx -d <name> --redirect` per
+fixes (`POSTGRES_DB`, `FORGEJO_ROOT_URL`, `FORGEJO_DOMAIN`); the DNS records; installing the vhosts; `certbot --nginx -d <name> --redirect` per
 name; and the first `scripts/deploy.sh dev main`, which finds nothing deployed,
 skips the drain and the backup, and brings the environment up.
 

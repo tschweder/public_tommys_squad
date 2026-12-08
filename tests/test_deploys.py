@@ -131,10 +131,10 @@ def test_a_target_that_is_not_one_is_refused_by_name(change, said):
 
 
 def test_the_panel_is_told_no_path_and_no_host():
-    document = a_file(dev={"ssh": "root@203.0.113.7"})
+    document = a_file(dev={"ssh": "root@server.example.org"})
     shown = json.dumps(public(document))
 
-    assert "/opt/" not in shown and "203.0.113.7" not in shown and "root@" not in shown
+    assert "/opt/" not in shown and "server.example.org" not in shown and "root@" not in shown
     assert public(document)["dev"] == {
         "name": "dev", "project": "tomsquad-dev", "protected": False,
         "may_skip": ["ci", "e2e"], "domains": {"panel": "dev.tommy.example.org"},

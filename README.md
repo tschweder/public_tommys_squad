@@ -152,7 +152,7 @@ docker compose run --rm release release rollback
 This section is the backup and restore procedure. The store names are the ones
 `docker-compose.yml` uses.
 
-State is kept in twelve stores, and they are one set rather than twelve
+State is kept in thirteen stores, and they are one set rather than thirteen
 independent copies: a Task's history is its rows in the Queue, and the sink's
 `blobs/` are the full transcripts and command output those rows point at, so the
 queue and the sink are copied together and put back together. The Queue, the sink,
@@ -175,6 +175,7 @@ access-restricted exactly like the Target Projects themselves.
 | `providers.env` | the repository root, the optional Compose `env_file` of `builder` and `tph` | the provider API keys the Endpoint Settings resolve by name; never committed | copy the host file (step 7). A deployment that keeps no provider keys has none |
 | `./config` | the host `config/` directory, read-write to `panel` and read-only to every other service | the provider catalog, prices, the example case and the searxng settings, and under `config/projects/` the template and the two rigs the repository ships (`proof`, `smoke`). No deployment's project is here: the deployment's `projects` folder (next row) is mounted over `config/projects/` | nothing to do — it is committed and comes back with the checkout |
 | `../tommys_squad.deploy/projects` | the deployment folder beside the checkout, mounted at `/srv/config/projects` — read-write to `panel` and `bootstrap`, read-only to `builder`, `tph` and `cli` | the project files — which projects exist, each with its consent and its settings. New project writes `<slug>.yaml` here and Delete removes it; `bootstrap` copies a shipped rig in once, when the deployment does not have it. A project is also in the queue's `projects` table once `bootstrap` has run, but the file is the source of truth and nothing rebuilds it | copy the directory (step 7). It is not in Git and nothing rebuilds it |
+| `../tommys_squad.deploy/deploys` | the deployment folder beside the checkout, mounted at `/srv/deploys` — read-write to `panel`; written on the host by `scripts/deploy.py` | the deploy record: the requests the panel files, each deploy's steps and log, the audit log, and what the runner published for the Deploy view. It is history and not state: nothing reads it to run the stack | copy the directory if the history matters (step 7 does not include it). Nothing rebuilds it, and nothing breaks without it |
 | `.env` | the repository root, read by Compose | every deployment value and secret: the database passwords, the Forgejo admin's credentials, the Worker and Planner endpoints and keys, the panel password; never committed | copy the host file (step 7). It has to come from the same backup as `tomsquad-pgdata`: the owner's password lives in the cluster, and Compose authenticates with this file |
 
 **Taking a backup.** Stop every service first, so the stores are still and agree
@@ -206,9 +207,10 @@ queue's `events` rows point at, and `bootstrap` runs on the first `up`.
 7. `./forgejo-data`: `docker compose run --rm --no-deps --user root forgejo sh -c 'tar xzf - -C /data' < backups/forgejo-data.tgz` — the repositories and the accounts, and with them the bot the token in step 6 belongs to.
 8. `tomsquad-skills`: `docker compose run --rm --no-deps --user root panel sh -c 'tar xzf - -C /srv/skills/planner' < backups/tomsquad-skills.tgz` — or skip it and let the panel rebuild the volume from the Queue.
 9. `docker compose up -d`: `bootstrap` runs, finds the migrations applied and the roles present, sets their passwords from `.env` again, keeps the restored bot token, and `builder`, `panel` and `tph` start after it.
-10. Check the projects: the selector lists every project in the deployment's `projects/`, because `bootstrap` in step 9 copied each file into the Queue's `projects` table.
-11. Check the restore: the board lists the Tasks with their Stages, the sink's `debug/` holds the directory of the last execution whose `events` rows are back, and the Planner's sessions are in the Queue (`planner_sessions`) with the `tomsquad-pgdata` copy.
-12. Take a new backup: the stores are live again, and the next recovery would otherwise get whatever is left.
+10. `../tommys_squad.deploy/deploys`, if a copy was kept: put the directory back beside the clone. It is the history of deploys and their logs; the stack runs without it, and the Deploy view then starts with an empty history until its runner publishes again (`python3 scripts/deploy.py publish`).
+11. Check the projects: the selector lists every project in the deployment's `projects/`, because `bootstrap` in step 9 copied each file into the Queue's `projects` table.
+12. Check the restore: the board lists the Tasks with their Stages, the sink's `debug/` holds the directory of the last execution whose `events` rows are back, and the Planner's sessions are in the Queue (`planner_sessions`) with the `tomsquad-pgdata` copy.
+13. Take a new backup: the stores are live again, and the next recovery would otherwise get whatever is left.
 
 ## Running the tests
 
