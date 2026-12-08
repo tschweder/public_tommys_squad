@@ -30,6 +30,13 @@ events table and the sink contain real Target Project source. A field
 whose value the payload's JSON cannot carry is stored as its ``repr``,
 redacted like any other text, so one exotic value never costs the whole
 event.
+
+A Task Execution's Evidence Package is fed from here: ``tap`` registers
+one observer for a Task and its claim epoch, and every event emitted with that
+pair is handed to it — the record as the events table gets it and, for a blob
+event, the whole redacted payload, whether or not the sink is switched on. The
+observer is the package's own (``agentctl/evidence.py``); the sink only routes,
+and an observer that raises costs the emitter nothing.
 """
 
 from __future__ import annotations
@@ -179,6 +186,7 @@ def _reset_state() -> None:
         _write_reported = {}
         _health_queue = []
         _health_pending = 0
+        _taps.clear()
         if _queue is not None:
             try:
                 _queue.put_nowait(_DROP)
@@ -638,6 +646,57 @@ def _emit_unknown(component, kind, project, task, epoch, attempt) -> None:
 
 
 # ---------------------------------------------------------------------------
+# The tap — one observer per Task Execution
+
+_taps: dict[tuple[int, int], object] = {}
+
+
+def tap(task, epoch, observer) -> None:
+    """Hand every event of this Task Execution to ``observer(record, content)``.
+
+    ``content`` is a blob event's whole payload as redacted bytes, and ``None``
+    for an event that has none. One observer per execution; a second
+    registration replaces the first.
+    """
+    with _lock:
+        _taps[(int(task), int(epoch))] = observer
+
+
+def untap(task, epoch) -> None:
+    """The execution is over: its events are nobody's to observe."""
+    with _lock:
+        _taps.pop((int(task), int(epoch)), None)
+
+
+def _observer(task, epoch):
+    """The execution's observer, or None — one dict lookup when nothing taps."""
+    if not _taps or task is None or epoch is None:
+        return None
+    try:
+        return _taps.get((int(task), int(epoch)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _tapped(observer, record: dict, content) -> None:
+    try:
+        observer(dict(record), content)
+    except Exception:
+        _bump_failures()
+
+
+def _blob_bytes(content) -> bytes:
+    """A blob's payload, redacted: text as it is, bytes decoded, a value as JSON."""
+    if isinstance(content, (bytes, bytearray)):
+        text = bytes(content).decode("utf-8", errors="replace")
+    elif isinstance(content, str):
+        text = content
+    else:
+        text = json.dumps(content)
+    return _redact(text).encode("utf-8", errors="replace")
+
+
+# ---------------------------------------------------------------------------
 # The API
 
 
@@ -661,6 +720,9 @@ def emit(component, kind, *, project=None, task=None, epoch=None, attempt=None, 
         for key, value in fields.items():
             record[key] = _sanitize(value)
         _emit_record(record)
+        observer = _observer(task, epoch)
+        if observer is not None:
+            _tapped(observer, record, None)
     except Exception:
         _bump_failures()
 
@@ -693,14 +755,20 @@ def emit_blob(component, kind, name, content, *, project=None, task=None, epoch=
         blob_written = False
         over_cap = False
         just_crossed = False
+        observer = _observer(task, epoch)
+        if observer is not None:
+            # The execution's Evidence Package takes the whole payload, with
+            # the sink on or off and whatever the sink's own cap says.
+            _tapped(observer, record, _blob_bytes(content))
         if enabled():
             if task is None:
                 directory = _process_dir(component)
             else:
                 directory = exec_dir(project, task, epoch)
-            text = content if isinstance(content, str) else json.dumps(content)
-            redacted = _redact(text)
-            encoded = redacted.encode("utf-8", errors="replace")
+            # A gate hands its output over as bytes; `json.dumps` refuses them,
+            # and the refusal used to cost the whole event.
+            encoded = _blob_bytes(content)
+            redacted = encoded.decode("utf-8", errors="replace")
             key = str(directory)
             with _lock:
                 state = _dir_state.setdefault(key, {"bytes": 0, "seq": 0, "capped": False})

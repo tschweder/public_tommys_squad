@@ -167,6 +167,19 @@ def test_blob_is_stored_in_full_and_recorded(sink_on):
     assert values["name"] == "messages"
 
 
+def test_a_blob_handed_over_as_bytes_is_stored_too(sink_on):
+    """The gates hand their output over as bytes. ``json.dumps`` refuses bytes,
+    and that refusal used to cost the event as well as the blob."""
+    debuglog.emit_blob("gates", "gate.acceptance", "output", "1 failed\n".encode(),
+                       project=1, task=1, epoch=1)
+    directory = sink_on / "p1" / "t1-e1"
+    (blob_path,) = list((directory / "blobs").iterdir())
+    assert blob_path.read_text(encoding="utf-8") == "1 failed\n"
+    values = json.loads((directory / "gates.jsonl").read_text(encoding="utf-8"))
+    assert values["blob_written"] is True
+    assert debuglog._failures() == 0
+
+
 def test_exec_dir_cap_records_one_cap_reached(sink_on, monkeypatch):
     monkeypatch.setenv("AGENTCTL_DEBUG_MAX_EXEC_BYTES", "100")
     directory = sink_on / "p1" / "t1-e1"
