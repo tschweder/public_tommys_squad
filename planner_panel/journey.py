@@ -899,7 +899,7 @@ LIVE_STATES = ("parked", "queued", "claimed", "building", "reviewing", "failed")
 
 #: The three values the panel may put in the builder's control row
 #: (``routes/builder.DESIRED``), and the one the journey asks for.
-DESIRED = ("running", "paused", "stopped")
+DESIRED = ("running", "paused", "stopped", "draining")
 PAUSED = "paused"
 
 #: The reason each human decision carries, written as a person writes one. The

@@ -253,7 +253,7 @@ def _control_reader() -> Callable[[int], bool]:
         connection = getattr(local, "connection", None)
         if connection is None or connection.closed:
             connection = local.connection = _connect()
-        return control.desired(connection, project_id) != control.RUNNING
+        return control.holds(control.desired(connection, project_id))
 
     return paused
 
@@ -619,6 +619,8 @@ class ProjectLoop:
     ``paused`` project claims nothing and waits for the row to change, a
     ``stopped`` project behaves the same way and ends its thread once nothing is
     in flight, and neither ever interrupts a Worker that is already running.
+    A ``draining`` project claims nothing either, and unlike the other two it
+    holds no claimed Task at a Worker boundary: what runs, runs to its end.
     The wait is the waker's Event when there is one, so a pause
     lifts at once; ``deps.paused`` is still the *read* the Scheduler's own
     attempt loop uses before every Worker.

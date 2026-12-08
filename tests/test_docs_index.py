@@ -204,7 +204,7 @@ def test_the_schema_version_moves_with_the_migration():
     # Later migrations keep raising the constant, so what this asserts is the
     # property and not the number: the migration is present and the constant
     # still names the newest one.
-    assert db.EXPECTED_SCHEMA_VERSION == 52
+    assert db.EXPECTED_SCHEMA_VERSION == 53
     versions = sorted(p.name for p in db.MIGRATIONS_DIR.glob("*.sql"))
     assert MIGRATION.name in versions
     assert versions[-1].startswith(f"{db.EXPECTED_SCHEMA_VERSION:04d}_")
@@ -235,7 +235,7 @@ def test_the_queue_carries_the_columns_and_the_index(conn):
 
 
 def test_the_schema_the_tests_run_against_is_the_expected_version(conn):
-    assert db.schema_version(conn) == db.EXPECTED_SCHEMA_VERSION == 52
+    assert db.schema_version(conn) == db.EXPECTED_SCHEMA_VERSION == 53
 
 
 # --- the pass that writes it ------------------------------------------------------

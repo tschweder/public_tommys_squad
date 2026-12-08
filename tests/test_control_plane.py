@@ -305,6 +305,21 @@ def test_post_control_writes_the_row_and_notifies(panel_conn, owner, fresh_db, e
                for component, kind, _f in events)
 
 
+def test_post_control_accepts_draining(panel_conn, owner):
+    """The fourth word: claim nothing more, and let what runs finish. The row
+    takes it — the schema's own check names it — and the route answers it."""
+    project_id = _add_project(owner)
+    router = _router(panel_conn)
+
+    response = _call(router, "POST", "/api/builder/demo/control",
+                     body={"desired": "draining"})
+    assert response.status == 200
+    assert json.loads(response.body) == {"ok": True, "desired": "draining"}
+    assert owner.execute(
+        "SELECT desired FROM builder_control WHERE project_id = %s",
+        (project_id,)).fetchone() == ("draining",)
+
+
 def test_post_control_refuses_another_value(panel_conn, owner):
     project_id = _add_project(owner)
     router = _router(panel_conn)
@@ -460,6 +475,55 @@ def test_a_paused_loop_claims_nothing(owner, fresh_db, monkeypatch):
         stop.set()
         thread.join(timeout=10)
     assert not thread.is_alive()
+
+
+def test_a_draining_loop_claims_nothing(owner, fresh_db, monkeypatch):
+    project_id = _add_project(owner, "draining")
+    _set_desired(owner, project_id, "draining")
+    task = _queued(owner, project_id)
+
+    claimed = []
+    real_claim = queue.claim
+
+    def record_claim(*args, **kwargs):
+        claimed.append(args)
+        return real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(queue, "claim", record_claim)
+    monkeypatch.setattr(builder, "IDLE_STEP", IDLE_STEP)
+
+    stop, thread = _run_loop(_project_row(owner, project_id), fresh_db)
+    try:
+        time.sleep(0.5)
+        assert claimed == [], "a draining loop claimed a Task"
+        assert owner.execute("SELECT state, claimed_by FROM tasks WHERE id = %s",
+                             (task,)).fetchone() == ("queued", None)
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+    assert not thread.is_alive()
+
+
+def test_the_boundary_holds_for_a_pause_and_not_for_a_drain():
+    """The two reads of one row: the loop claims only while it says `running`,
+    and a Worker boundary waits only while it says `paused` or `stopped`."""
+    assert control.holds("paused") and control.holds("stopped")
+    assert not control.holds("running")
+    assert not control.holds("draining")
+
+
+def test_the_builders_own_reader_does_not_hold_a_draining_project(
+        owner, fresh_db, monkeypatch):
+    """``Deps.paused`` is what every carry asks before a Worker: it answers
+    for a drain what it answers for `running`, and holds for a pause."""
+    project_id = _add_project(owner, "reader")
+    monkeypatch.setattr(builder, "_connect", lambda: db.connect_dsn(fresh_db))
+    paused = builder._control_reader()
+
+    _set_desired(owner, project_id, "draining")
+    assert paused(project_id) is False
+    _set_desired(owner, project_id, "paused")
+    assert paused(project_id) is True
 
 
 def test_a_stopped_project_ends_the_loop_once_idle(owner, fresh_db, monkeypatch):
@@ -914,5 +978,45 @@ def test_no_attempt_starts_while_the_project_is_paused(
         # One attempt per position, all green: the pause cost no retry.
         assert {row[0] for row in attempts} == {1}, attempts
         assert {row[1] for row in attempts} == {"pass"}, attempts
+    finally:
+        conn.close()
+
+
+def test_a_drain_lets_a_claimed_task_run_to_its_end(
+        owner, fresh_db, tmp_path, events, monkeypatch):
+    """A drain is not a pause: the Task the builder already holds runs every
+    position to its pull request, and no boundary waits for the human."""
+    project_id = _add_project(owner, "drained")
+    task = _queued(owner, project_id)
+    project = _project_row(owner, project_id)
+    remote = _bare_remote(tmp_path, project)
+
+    conn = db.connect_dsn(fresh_db)
+    try:
+        claim = _claim(conn, project_id)
+        _set_desired(owner, project_id, "draining")
+        gates_run = []
+        stages = []
+        _stub_the_worker(monkeypatch, gates_run, _worker(WORKER_FILES, stages))
+        deps = _carry_deps(
+            remote, lambda pid: control.holds(control.desired(conn, pid)))
+
+        carried = {}
+
+        def drive():
+            carried["outcome"] = carry.carry(conn, claim, project, deps)
+
+        thread = threading.Thread(target=drive, daemon=True)
+        thread.start()
+        thread.join(timeout=60)
+        assert not thread.is_alive(), "the carry waited although the project drains"
+        assert carried["outcome"] == "reviewing", carried
+        assert stages == ["test", "implementation", "report"]
+        assert not any(kind == "builder.paused_at_boundary"
+                       for _c, kind, _f in events), \
+            "a drain was held at a Worker boundary"
+        owner.rollback()
+        assert owner.execute("SELECT state FROM tasks WHERE id = %s",
+                             (task,)).fetchone() == ("reviewing",)
     finally:
         conn.close()
