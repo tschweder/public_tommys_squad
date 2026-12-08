@@ -180,6 +180,11 @@ services:
       LEASE_SECONDS: ${LEASE_SECONDS:-120}
       MAX_RECLAIMS: ${MAX_RECLAIMS:-3}
       AGENTCTL_DEBUG: ${AGENTCTL_DEBUG:-0}
+      # Both optional, both the owner's (docs/EVIDENCE.md): the key every
+      # Evidence Package is signed with — a path under the mount below — and
+      # the panel's public address, which a pull request then links.
+      EVIDENCE_SIGNING_KEY: ${EVIDENCE_SIGNING_KEY:-}
+      PANEL_PUBLIC_URL: ${PANEL_PUBLIC_URL:-}
     # The provider keys an Endpoint Settings file names. Optional: a
     # deployment that keeps none — the deployment default serves every profile —
     # still starts.
@@ -200,6 +205,9 @@ services:
       - ../tommys_squad.deploy/endpoints:/srv/profiles/endpoints:ro
       # The Worker loads a profile's `system_prompt` under the repository root, so a custom profile's prompt must be visible here.
       - ./prompts:/srv/prompts:ro
+      # Where the owner puts the key Evidence Packages are signed with, if any.
+      # Nothing in this repository creates one; an empty directory signs nothing.
+      - ../tommys_squad.deploy/evidence-keys:/run/tomsquad/evidence-keys:ro
     depends_on:
       postgres:
         condition: service_healthy

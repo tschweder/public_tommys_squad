@@ -146,6 +146,22 @@ def _endpoint_fields(profile, endpoint, model: str) -> dict:
             "model": model}
 
 
+def _parameters(client, endpoint) -> dict | None:
+    """What this request carries besides the conversation, as the client says.
+
+    Recorded with every request, so an Evidence Package names the model's
+    parameters from the request itself and not from a settings file read
+    later. A client that cannot say — a test's double — records ``None``.
+    """
+    describe = getattr(client, "parameters", None)
+    if describe is None:
+        return None
+    try:
+        return describe(endpoint)
+    except Exception:  # noqa: BLE001 — a record, never a reason to fail a request
+        return None
+
+
 def _tool_schema(allowed: list[str]) -> list[dict]:
     return [schema for schema in tools.TOOLS
             if schema["function"]["name"] in allowed]
@@ -433,7 +449,8 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                 raise refusal
 
         debuglog.emit(COMPONENT, "model.request", turn=turns, messages=len(messages),
-                      **named, **correlation)
+                      parameters=_parameters(client, endpoint),
+                      tools=sorted(offered), **named, **correlation)
         debuglog.emit_blob(COMPONENT, "model.request", "messages",
                            json.dumps(messages, ensure_ascii=False), **correlation)
         try:
@@ -481,7 +498,10 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                       **cached, **named, **correlation)
         debuglog.emit_blob(COMPONENT, "model.response", "reply",
                            json.dumps({"content": reply.content,
-                                       "tool_calls": reply.tool_calls},
+                                       "tool_calls": reply.tool_calls,
+                                       # The reasoning the provider returned
+                                       # with the turn, where it returns any.
+                                       "reasoning": reply.reasoning},
                                       ensure_ascii=False), **correlation)
 
         # The turn keeps the reasoning that produced it and the endpoint

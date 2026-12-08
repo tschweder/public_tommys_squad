@@ -303,6 +303,10 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
             hooks.prepare(tree_in)
         text = (hooks.brief(request) if hooks.brief is not None
                 else render_briefing(request))
+        # The briefing as this attempt received it, whole: the one text a
+        # Worker is given, so an Evidence Package holds it under its own name.
+        debuglog.emit_blob(COMPONENT, "attempt.briefing", "briefing", text,
+                           **correlation)
         debuglog.emit(COMPONENT, "attempt.start", **correlation,
                       stage=request.stage_type,
                       worker=request.worker.get("ordinal"),

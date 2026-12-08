@@ -131,7 +131,12 @@ def test_builder_service():
                           # Settings, read-only, from the folder beside the
                           # checkout — not the repository, and not a new host.
                           "../tommys_squad.deploy/projects",
-                          "../tommys_squad.deploy/endpoints")
+                          "../tommys_squad.deploy/endpoints",
+                          # Where the owner may keep the key Evidence Packages
+                          # are signed with; the builder only ever reads it.
+                          "../tommys_squad.deploy/evidence-keys")
+    assert ("../tommys_squad.deploy/evidence-keys:/run/tomsquad/evidence-keys:ro"
+            in mounts)
     for name, value in builder["environment"].items():  # no literal secret value
         assert value.startswith("${") or name == "POSTGRES_HOST"
     assert compose["volumes"]["builder-data"]["name"] == "tomsquad-builder-data"

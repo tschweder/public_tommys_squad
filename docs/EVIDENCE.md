@@ -1,0 +1,149 @@
+# Evidence — what a Task leaves to be checked
+
+A pull request from the squad is a claim: *these tests were red, this change
+made them green, and nothing else moved*. Every Task Execution leaves an
+**Evidence Package** that the claim is checked against by someone who trusts
+neither this deployment nor a model, and `verify` is the command that checks
+it with Docker and git and nothing else — no model, no database, no panel.
+
+One package per Task Execution (the Task and its claim epoch), whatever its
+end: green, refused, abandoned or crashed.
+
+## What a package holds
+
+A directory under `AGENTCTL_EVIDENCE_ROOT` (in the `builder-data` volume,
+`/var/lib/tomsquad/evidence/p<project>/t<task>-e<epoch>/`):
+
+| | |
+|---|---|
+| `manifest.json` | the summary `verify` starts from — see below |
+| `log.jsonl` | every entry in the order it was made, each naming the hash of the one before it |
+| `blobs/<sha256>` | the full payloads, by content: every model request's conversation, every reply, every tool call and result, every gate's output, a refused attempt's whole diff |
+| `files/spec.json` | the Task's specification, whole: goal, Acceptance Command, kind, every Worker's paths |
+| `files/config/` | the project file and row, and the resolved settings the gates ran under |
+| `files/attempts/<id>/` | each attempt's resolved Agent Profile and its Endpoint Settings (a key variable's *name*, never a value) |
+| `files/junit/attempt-<id>.xml` | each acceptance run's JUnit report, byte for byte as the gate read it |
+| `commits.bundle` | the Task's commits since its base, as a git bundle — so they can be checked after the branch is deleted |
+| `manifest.sig` | optional: the owner's signature over `manifest.json` |
+
+The manifest names:
+
+- **where the Task started and ended** — the base commit, the test commit, the
+  implementation commit, the branch and its head; the specification's hash (its
+  `version` is `null` until specifications are versioned);
+- **the test results** — the red and the green report with their counts and the
+  commits they were read on (`matrix` is `null` until the per-test matrix exists);
+- **the gates** — every verdict in the order it was drawn, and the configuration
+  that applied: the Acceptance Command and its timeout, the Sandbox limits, the
+  protected paths, the frozen files with their hashes, the project's own checks;
+- **the environment** — the Worker image by its **id** (`sha256:…`), never a
+  tag, and the sealed `docker create` line. Every Sandbox of the execution is
+  created from that id;
+- **the models** — per profile the provider, the wire protocol, the model id and
+  every parameter the request carried (a parameter that is not listed was not
+  sent: the provider's default applied), and per attempt the hashes of the
+  system prompt, the profile, the tool definitions and the briefing;
+- **every attempt**, passed or refused, with its gate and its reason.
+
+## What protects it
+
+Each log entry's hash covers everything it says, including the hash of the
+entry before it. The last entry is the hash of the manifest's facts, and the
+manifest names that entry's hash as the **root**. One value therefore covers
+the log, the blobs, the files, the bundle and the manifest.
+
+A hash chain proves a package is *whole and unchanged since it was sealed*. It
+does not prove who sealed it: whoever can rewrite every file can recompute
+every hash. Three things outside the directory close that gap:
+
+1. **The pull request names the root.** The package is sealed immediately
+   before the pull request is opened, and the body carries the root. `verify
+   --root <hex>` holds a package to it.
+2. **The events table names the root** (`evidence.sealed`).
+3. **The owner's signature**, when the owner has named a key — see below.
+
+And whatever a forged package *says*, `verify` does not believe it: the commits
+are read from git and the gates are run again.
+
+Credentials are redacted from every entry and blob exactly as the debug sink
+redacts them, and nothing else is: a package holds Target Project source and
+complete model conversations. Treat it like the repository itself.
+
+Recording is not best-effort instrumentation. An entry that could not be
+written is counted, the count is in the manifest (`lost`), and `verify` refuses
+a package that lost one. A package that cannot be opened at all — a full disk —
+stops no Task: the pull request then says `Evidence package: none` and why.
+
+## Checking a package
+
+```sh
+scripts/verify.sh <package> --repo <repository> --root <root from the pull request>
+```
+
+`<package>` is the directory (from the panel: a Task's drawer → **Evidence** →
+*Package*, unpacked). `<repository>` is a clone or URL of the Target Project.
+The wrapper runs `python3 -m agentctl.verify` in the application image and
+mounts everything read-only; with Python 3.12 and git on the machine the
+module runs directly.
+
+| Point | What is checked | Needs |
+|---|---|---|
+| `chain`, `blobs`, `files`, `manifest` | every hash and every link; the manifest is the one the chain recorded | the package |
+| `complete` | nothing was lost while recording | the package |
+| `anchor` | the root is the one given with `--root` | the pull request's root |
+| `signature` | `manifest.sig` is the given key's | `--public-key` |
+| `verdicts`, `spec`, `red report`, `green report` | what the manifest repeats is what the log, the stored specification and the stored reports say | the package |
+| `commits` | every named commit exists and each descends from the one before | `--repo` or the bundle |
+| `diff <stage> <position>` | the change each Worker position recorded is the diff git computes | git |
+| `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
+| `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
+| `red run`, `green run` | the Acceptance Command run again in the recorded image — red on the test commit, green on the implementation commit — and every single test ends as the stored report says | Docker and the image |
+
+Each point is `CONFIRMED`, `REFUTED` or `NOT CHECKED`, with its reason. The
+command exits 0 only when every point was checked and holds, 1 when one was
+refuted, 2 when nothing was refuted but something could not be checked — a
+missing `--root` included, because nothing else ties a directory to the pull
+request it claims to belong to. An unsigned package's `signature` is reported
+and does not count against it. A record that is not whole is not consulted
+about commits or gates at all.
+
+**The image.** It is named by id, and an image built on one machine does not
+exist on another. On the deployment's own host `verify` finds it; elsewhere the
+owner hands it over (`docker save <id> | gzip > image.tar.gz`, then `docker
+load`). Without it the two runs are `NOT CHECKED`.
+
+**A refused Task.** Its package is checked the same way up to the last commit
+that reached the branch. The refused attempt itself never became a commit, so
+its gate is not run again; its whole diff is in the package
+(`scheduler.refused_diff`).
+
+## Signing (optional, the owner's)
+
+The squad creates no key. To sign every package:
+
+```sh
+# on the host, once — in the deployment folder
+mkdir -p ../tommys_squad.deploy/evidence-keys && cd ../tommys_squad.deploy/evidence-keys
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out evidence-signing-key.pem
+openssl pkey -in evidence-signing-key.pem -pubout -out evidence-signing-key.pub.pem
+chmod 600 evidence-signing-key.pem
+```
+
+The `builder` mounts that directory read-only. Name the key in `.env` —
+`EVIDENCE_SIGNING_KEY=/run/tomsquad/evidence-keys/evidence-signing-key.pem` —
+and recreate the builder (`docker compose up -d builder`). Hand out the public
+key; `verify --public-key evidence-signing-key.pub.pem` then confirms or refutes
+`signature`, and refutes a package that carries none. A key that is named but
+cannot be used signs nothing: the package is sealed unsigned and
+`evidence.sealed` says `signed: false`.
+
+`PANEL_PUBLIC_URL` (for example `https://tommy.example.org`) is optional too:
+with it the pull request links the Task's page in the panel.
+
+## Keeping packages
+
+Packages are never pruned — not by the debug sink's retention, which only
+knows its own directory, and not by this repository's tools. They live in the
+`builder-data` volume: include it in the backup, and move old packages out by
+hand if the disk asks for it. A sealed package is read-only and self-contained;
+copying the directory is a complete export.

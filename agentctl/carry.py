@@ -183,6 +183,19 @@ Task's one pull request. The lost-lease signal travels as the request's
 ``cancellation``, so the dispatch and gate boundaries are read where the attempt
 actually crosses them, and the pause boundary stays here, where the human's
 control of the project is known.
+
+Every Task Execution leaves an **Evidence Package** (``agentctl/evidence.py``),
+whatever its end. ``carry()`` opens it before anything else, so every event this
+execution emits is an entry of its chain, and what the package must hold beyond
+the events is recorded where the Scheduler has it in hand: the specification and
+the configuration at the claim, the image's id — which every Sandbox of the
+execution is then created from, never the tag — each attempt's profile and
+endpoint, each acceptance run's JUnit report as the command wrote it, and a
+refused attempt's whole diff. The package is sealed immediately before the pull
+request is opened, so the body can name its root; an execution that is
+abandoned or raises is sealed on the way out with what it has. A package that
+cannot be written stops no Task: the pull request then says there is none, and
+why.
 """
 
 from __future__ import annotations
@@ -202,12 +215,14 @@ from psycopg.types.json import Jsonb
 
 from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                codegraph_store,
-               control, debuglog, endpoints, findings, gates, pdocs, projects, queue,
+               control, debuglog, endpoints, evidence, findings, gates, pdocs,
+               projects, queue,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
 from .agent.model import EndpointRefused, InfraError, ModelError
 from .profiles import select_by_name
-from .sandbox import Limits, SandboxError, UnsafeOutput, image_for
+from .sandbox import (Limits, SandboxError, UnsafeOutput, create_argv,
+                      image_for, image_identity)
 from .workspace import Checkout, CheckoutError, PushRejected
 
 COMPONENT = "scheduler"
@@ -431,6 +446,40 @@ class _Facts:
     # text a later briefing quotes and nothing else reads.
     messages: list = field(default_factory=list)
     human_notes: list = field(default_factory=list)
+    # This execution's Evidence Package and what its manifest is written
+    # from. A caller that built its own facts has none, and records nothing.
+    proof: object | None = None
+
+
+@dataclass
+class _Proof:
+    """What the manifest of this execution's Evidence Package is written from.
+
+    ``recorder`` is the open package (or the reason there is none); the rest is
+    gathered where the Scheduler holds it — the specification and the image at
+    the claim, every attempt as it ends, every JUnit report as its gate reads
+    it — so the manifest names nothing the Scheduler did not see itself.
+    """
+
+    recorder: object
+    facts: object | None = None
+    checkout: object | None = None
+    spec: dict = field(default_factory=dict)
+    image: dict = field(default_factory=dict)
+    attempts: list = field(default_factory=list)
+    reports: dict = field(default_factory=dict)    # attempt id -> its JUnit report
+    seal: object | None = None
+    closed: bool = False       # sealed, or found to have no package to seal
+
+
+#: The recorder of a caller that never opened a package.
+_NO_PACKAGE = evidence.Unavailable("no package was opened for this execution")
+
+
+def _recorder(facts):
+    """This execution's recorder; one that records nothing when it has none."""
+    proof = getattr(facts, "proof", None)
+    return proof.recorder if proof is not None else _NO_PACKAGE
 
 
 class _Abandoned(Exception):
@@ -454,7 +503,25 @@ class _Refused(Exception):
 
 
 def carry(conn, claim, project, deps) -> str:
-    """Carry one claimed Task to its end; ``reviewing``, ``failed`` or ``abandoned``."""
+    """Carry one claimed Task to its end; ``reviewing``, ``failed`` or ``abandoned``.
+
+    The execution's Evidence Package is opened first and sealed on every path:
+    by ``_succeed`` or ``_fail`` immediately before the pull request, and here
+    for an execution that was abandoned or raised.
+    """
+    proof = _Proof(evidence.begin(project=project.id, task=claim.task["id"],
+                                  epoch=claim.epoch))
+    outcome = "crashed"
+    try:
+        outcome = _carry(conn, claim, project, deps, proof)
+        return outcome
+    finally:
+        if not proof.closed:
+            _seal(proof, {"project": project.id, "task": claim.task["id"],
+                          "epoch": claim.epoch}, outcome)
+
+
+def _carry(conn, claim, project, deps, proof) -> str:
     task = claim.task
     task_id = task["id"]
     epoch = claim.epoch
@@ -494,6 +561,9 @@ def carry(conn, claim, project, deps) -> str:
                    docs_protected=docs_protected)
     facts.settings = _resolve_settings(project, deps, correlation)
     facts.human_notes = _human_notes(conn, task_id, correlation)
+    facts.proof = proof
+    proof.facts, proof.checkout = facts, checkout
+    _record_claim(proof, facts, project)
     refusal: _Refused | None = None
     # One Architecture Snapshot of this Task execution's starting commit,
     # taken from the Scheduler's own export before the first Stage. It is
@@ -528,6 +598,240 @@ def carry(conn, claim, project, deps) -> str:
     # what a skill would have prevented cannot change that.
     _detect_skills(conn, task_id, correlation)
     return outcome
+
+
+# --- the Evidence Package --------------------------------------------------------
+#
+# What the package holds beyond the execution's own events. Everything here
+# records and returns: no gate, retry, budget, state or draft status reads it.
+
+
+def _spec(task, plan) -> dict:
+    """The Task's specification: what was asked, and what proves it.
+
+    The goal, the Acceptance Command, the Task's kind and every Worker's paths —
+    the facts a human released. It carries no state and no claim.
+    """
+    return {"task": task["id"], "title": task.get("title"),
+            "body": task.get("body"), "kind": task.get("kind"),
+            "acceptance": plan["acceptance"],
+            "skills": list(task.get("skills") or ()),
+            "stages": [{"type": stage["type"],
+                        "workers": [{"profile": worker["profile"],
+                                     "paths": list(worker.get("paths") or ())}
+                                    for worker in stage["workers"]]}
+                       for stage in plan["stages"]]}
+
+
+def _record_claim(proof: _Proof, facts: _Facts, project) -> None:
+    """What this execution starts from: the specification, the configuration
+    its gates run under, and the image its Sandboxes are created from."""
+    recorder = proof.recorder
+    spec = _spec(facts.task, facts.plan)
+    recorder.json("spec.json", spec)
+    # The specification is stored whole; its hash is taken over the canonical
+    # form, so it does not move with the file's layout. The version is the
+    # release's to give; nothing versions a specification yet.
+    proof.spec = {"file": "spec.json", "sha256": evidence.sha256(evidence.canonical(spec)),
+                  "version": None}
+    resolved = _settings_of(facts)
+    recorder.json("config/settings.json", {
+        "overrides": resolved.overrides(),
+        # A role's settings are in `overrides` when the project set any.
+        "values": {entry.key: resolved.get(entry.key)
+                   for entry in settings.CATALOG if "*" not in entry.key}})
+    recorder.json("config/project.json", {
+        name: getattr(project, name, None)
+        for name in ("id", "slug", "owner", "repo", "default_branch",
+                     "worker_image", "protected_paths", "concurrency_limit")})
+    path = projects.project_file(projects.PROJECTS_DIR, getattr(project, "slug", "") or "")
+    if path is not None:
+        try:
+            recorder.file("config/project.yaml",
+                          debuglog._redact(path.read_text(encoding="utf-8")))
+        except OSError:
+            pass
+    try:
+        proof.image = image_identity(image_for({
+            "slug": project.slug, "worker_image": project.worker_image}))
+    except (SandboxError, ValueError, AttributeError):
+        # The attempt that asks for the image reports why it has none.
+        proof.image = {}
+
+
+def _image(facts: _Facts, project) -> str:
+    """The image this execution's Sandboxes are created from.
+
+    The id the claim resolved, so every attempt and every gate of the execution
+    runs in the image the package names — a tag can move under a running Task,
+    an id cannot. A caller with no package, or a daemon that could not say,
+    gets the tag as before.
+    """
+    proof = getattr(facts, "proof", None)
+    identity = proof.image if proof is not None else {}
+    return identity.get("id") or image_for({"slug": project.slug,
+                                            "worker_image": project.worker_image})
+
+
+def _record_attempt_start(facts: _Facts, run: _Run, endpoint) -> None:
+    """The profile and the endpoint one attempt starts under, as files."""
+    recorder = _recorder(facts)
+    recorder.json(f"attempts/{run.attempt_id}/profile.json", run.profile)
+    if endpoint is not None:
+        recorder.json(f"attempts/{run.attempt_id}/endpoint.json",
+                      endpoints.canonical(endpoint))
+
+
+def _record_attempt(facts: _Facts, run: _Run, outcome: str) -> None:
+    """One attempt, as the manifest lists it — passed or refused."""
+    proof = getattr(facts, "proof", None)
+    if proof is None:
+        return
+    proof.attempts.append({
+        "id": run.attempt_id, "position": run.position,
+        "stage": run.stage["type"], "profile": run.profile.get("name"),
+        "attempt_no": run.attempt_no, "outcome": outcome,
+        "gate": run.gate, "detail": run.detail,
+        "start": run.start, "head": run.head_sha if outcome == "pass" else None,
+        "changes": [list(change) for change in run.changes],
+        "turns": run.turns, "tokens_in": run.tokens_in, "tokens_out": run.tokens_out,
+        "usage": queue.usage_fact(run.usage) if run.usage else {},
+        "report": (proof.reports.get(run.attempt_id) or {}).get("file")})
+
+
+def _record_report(facts: _Facts, run: _Run, acceptance) -> None:
+    """Keep one acceptance run's JUnit report, byte for byte as it was read."""
+    proof = getattr(facts, "proof", None)
+    if proof is None or acceptance.report is None:
+        return
+    name = f"junit/attempt-{run.attempt_id}.xml"
+    summary = acceptance.junit
+    proof.recorder.file(name, acceptance.report, attempt=run.attempt_id)
+    proof.reports[run.attempt_id] = {
+        "file": name, "sha256": evidence.sha256(acceptance.report),
+        "attempt": run.attempt_id, "commit": run.head_sha,
+        "exit_code": acceptance.exit_code,
+        "summary": {"tests": summary.tests, "failures": summary.failures,
+                    "errors": summary.errors, "skipped": summary.skipped}}
+
+
+def _last_passed(facts: _Facts, stage_type: str):
+    """The last attempt of a Stage type whose gate passed, or None."""
+    return next((run for run in reversed(facts.runs)
+                 if run.stage["type"] == stage_type), None)
+
+
+def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
+    """The manifest's facts, from what this execution gathered.
+
+    An execution that ended before it had facts — a lost transition, a clone
+    that failed — still names itself and how it ended.
+    """
+    facts, checkout = proof.facts, proof.checkout
+    manifest = {"package": dict(identity), "outcome": outcome,
+                "sealed_at": time.time(), "spec": proof.spec or None,
+                "environment": {"image": proof.image or None},
+                "attempts": proof.attempts, "previous": None}
+    if facts is None:
+        return manifest
+    manifest["package"].update(project=getattr(facts.project, "slug", None),
+                               project_id=identity.get("project"),
+                               title=facts.task.get("title"))
+    test, implementation = (_last_passed(facts, "test"),
+                            _last_passed(facts, "implementation"))
+    try:
+        head = checkout.head()
+    except CheckoutError:
+        head = None
+    manifest["commits"] = {
+        "base": facts.base, "branch": checkout.branch, "head": head,
+        "test": test.head_sha if test else None,
+        "implementation": implementation.head_sha if implementation else None}
+    # A position is a Worker whose commit reached the branch; the report Stage
+    # commits nothing and has none.
+    manifest["positions"] = [
+        {"stage": run.stage["type"], "position": run.position,
+         "profile": run.profile.get("name"), "attempt": run.attempt_id,
+         "paths": list(run.worker.get("paths") or ()),
+         "start": run.start, "head": run.head_sha,
+         "changes": [list(change) for change in run.changes]}
+        for run in facts.runs if run.stage["type"] != "report"]
+    manifest["tests"] = {
+        "red": proof.reports.get(test.attempt_id) if test else None,
+        "green": (proof.reports.get(implementation.attempt_id)
+                  if implementation else None),
+        # The per-test matrix is not computed yet; the two reports are whole.
+        "matrix": None}
+    resolved = _settings_of(facts)
+    try:
+        frozen = _frozen(facts)
+    except Exception:  # noqa: BLE001 — a lost connection must not lose the package
+        frozen = None
+    derived = (evidence.derived(proof.recorder.directory)
+               if proof.recorder.available else {})
+    manifest["gates"] = {
+        "config": {"acceptance": facts.plan["acceptance"],
+                   "acceptance_timeout": resolved.get("limits.acceptance_timeout"),
+                   "limits": resolved.sandbox(),
+                   "protected": list(facts.protected),
+                   "docs_protected": list(facts.docs_protected),
+                   "frozen": frozen,
+                   "max_new_skips": resolved.get("gates.green.max_new_skips"),
+                   "parse": resolved.get("gates.parse"),
+                   "checks": resolved.get("gates.checks"),
+                   "settings": "config/settings.json",
+                   "project": "config/project.json"},
+        "verdicts": derived.get("verdicts", [])}
+    manifest["environment"]["sandbox"] = create_argv(
+        "<image>", "<name>", {}, Limits(**resolved.sandbox()))
+    manifest["models"] = derived.get("models", [])
+    manifest["instructions"] = derived.get("instructions", [])
+    return manifest
+
+
+def _seal(proof: _Proof, identity: dict, outcome: str):
+    """Seal this execution's package; the seal, or None when there is none.
+
+    The Task's commits go in as a bundle first, so they can be checked after
+    the branch is gone. ``evidence.sealed`` is emitted after the seal and is
+    therefore no entry of the package: it is the root's second home, in the
+    events table, beside the pull request that names it.
+    """
+    recorder = proof.recorder
+    correlation = {"project": identity.get("project"), "task": identity.get("task"),
+                   "epoch": identity.get("epoch")}
+    proof.closed = True
+    if not recorder.available:
+        debuglog.emit(COMPONENT, "evidence.unavailable", **correlation,
+                      reason=recorder.reason)
+        return None
+    try:
+        if proof.facts is not None and proof.checkout is not None:
+            # Everything on the Task's branch since its base, under the
+            # branch's own name; the base itself is the reader's repository's.
+            span = f"{proof.facts.base}..{proof.checkout.branch}"
+            recorder.bundle(lambda target: proof.checkout._run(
+                "bundle", "create", str(target), span))
+        proof.seal = recorder.seal(_manifest(proof, identity, outcome))
+    except Exception as error:  # noqa: BLE001 — the Task's end is not the package's
+        debuglog.untap(identity.get("task"), identity.get("epoch"))
+        debuglog.emit(COMPONENT, "evidence.unavailable", **correlation,
+                      reason=f"{type(error).__name__}: {error}")
+        return None
+    debuglog.emit(COMPONENT, "evidence.sealed", **correlation, outcome=outcome,
+                  root=proof.seal.root, entries=proof.seal.entries,
+                  lost=proof.seal.lost, signed=proof.seal.signed,
+                  package=str(proof.seal.directory))
+    return proof.seal
+
+
+def _evidence_section(proof, identity: dict, outcome: str) -> str:
+    """Seal the package and say so in the words the pull request carries."""
+    if proof is None:
+        return ""
+    seal = _seal(proof, identity, outcome)
+    return evidence.pull_section(seal, link=evidence.panel_link(identity["task"]),
+                                 reason=proof.recorder.reason)
 
 
 def _deployment_settings(deps) -> dict:
@@ -979,6 +1283,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
                    previous=previous, counts=dict(spent), skills=skill_set)
         correlation = {**facts.correlation, "attempt": attempt_id}
         failure = ""
+        _record_attempt_start(facts, run, endpoint)
 
         try:
             # One attempt, through the one seam. The request states what
@@ -1057,6 +1362,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
             run.head_sha = checkout.head()
             _finish(conn, run, head=run.head_sha)
             facts.runs.append(run)
+            _record_attempt(facts, run, "pass")
             if _is_reviewer(run):
                 # A review is one attempt whose whole product is its note.
                 # It pushes nothing (the report Stage commits nothing anyway),
@@ -1095,7 +1401,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
             # section reads `(none)`.
             run.review_note = ""
             _record_failure(conn, checkout, run, correlation,
-                            outcome="fail" if failure == "model" else "infra_error")
+                            outcome="fail" if failure == "model" else "infra_error",
+                            facts=facts)
             debuglog.emit(COMPONENT, "reviewer.failed", **correlation,
                           position=run.position, budget_kind=failure,
                           reason=f"{run.gate}: {run.detail}")
@@ -1118,7 +1425,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
         # The row is written once the position's fate is known, so a refused
         # attempt's own evidence says which budget ran out.
         _record_failure(conn, checkout, run, correlation,
-                        outcome="fail" if failure == "model" else "infra_error")
+                        outcome="fail" if failure == "model" else "infra_error",
+                        facts=facts)
         debuglog.emit(COMPONENT,
                       "attempt.exhausted" if exhausted else "attempt.retrying",
                       **correlation, position=run.position, budget_kind=failure,
@@ -1450,8 +1758,7 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
         cancellation=partial(_check_lost_lease, deps, facts),
         deadline_s=run.profile["timeout"],
         gate_policy=partial(_gate_policy, facts, run),
-        image=image_for({"slug": project.slug,
-                         "worker_image": project.worker_image}),
+        image=_image(facts, project),
         labels=_labels(facts, "worker"),
         # The project's own Sandbox limits (`sandbox.*`). They size the
         # container and never unseal it: `create_argv` writes the same flags.
@@ -1631,6 +1938,7 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                                               image=image, labels=labels,
                                               timeout=timeout, **limits)
             run.exit_code, run.tests, run.output = _summarise(acceptance)
+            _record_report(facts, run, acceptance)
             _check(facts, run, "red", lambda: gates.verdict_red(acceptance),
                    detail=_tests_detail(run.tests))
             # The project's own gates for this Stage, after the engine's
@@ -1668,6 +1976,7 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                                                   image=image, labels=labels,
                                                   timeout=timeout, **limits)
                 run.exit_code, run.tests, run.output = _summarise(acceptance)
+                _record_report(facts, run, acceptance)
                 summary = acceptance.junit
                 _check(facts, run, "green",
                        lambda: gates.verdict_green(
@@ -2582,6 +2891,9 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
 
     head = checkout.head()
     _guard_frozen(checkout, facts, facts.runs[-1], "pull request")
+    # The package is sealed here, with everything up to the last guard in it,
+    # so the body it travels in can name its root.
+    body += _evidence_section(facts.proof, facts.correlation, "green")
     number, url = _open_pull(deps, project, branch,
                              title=f"Task {task_id} — {task['title']}", body=body)
     if not queue.set_pr(conn, task_id, claimant, epoch, number, url, head):
@@ -2624,6 +2936,9 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
         raise _Abandoned(f"push: {rejected}") from None
 
     _guard_frozen(checkout, facts, run, "pull request")
+    # A refused Task's package is sealed like a green one's: the draft names
+    # its root, and the committed report above is one of its commits.
+    body += _evidence_section(facts.proof, facts.correlation, "refused")
     number, url = _open_pull(deps, project, checkout.branch,
                              title=f"WIP: Task {task_id} — {task['title']}", body=body)
     if not queue.set_pr(conn, task_id, claimant, epoch, number, url, head):
@@ -2698,7 +3013,8 @@ def _findings_of(runs) -> list:
     return [finding for run in runs for finding in _findings_fact(run)]
 
 
-def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str) -> None:
+def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
+                    facts=None) -> None:
     """Close a refused attempt, then discard everything it left.
 
     The Failure Report is scanned before this call stores it: the row
@@ -2708,20 +3024,30 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str) -> 
     nothing the scan finds changes it.
     """
     report, flags = _scan_report(run, correlation)
-    evidence = {"changes": [f"{status} {path}" for status, path in run.changes],
-                "diff": _diff(checkout, run.start)[:FACTS_LIMIT]}
+    diff = _diff(checkout, run.start)
+    kept = {"changes": [f"{status} {path}" for status, path in run.changes],
+            "diff": diff[:FACTS_LIMIT]}
     if run.endpoint:
-        evidence["endpoint"] = run.endpoint
+        kept["endpoint"] = run.endpoint
     if flags:
         # An attempt the scan found nothing in keeps the evidence it always had:
         # an empty list would read like a scan that was never run.
-        evidence["flags"] = flags
+        kept["flags"] = flags
+    if facts is not None:
+        # The refused change never reaches the branch, so the package is the
+        # only place it survives whole — the row above keeps its first bytes.
+        _recorder(facts).entry("scheduler.refused_diff",
+                               {"position": run.position, "gate": run.gate,
+                                "outcome": outcome},
+                               content=diff, name="diff", component=COMPONENT,
+                               attempt=run.attempt_id)
+        _record_attempt(facts, run, outcome)
     queue.finish_attempt(conn, run.attempt_id, outcome=outcome,
                          reason=f"{run.gate}: {run.detail}",
                          head_sha=checkout.head(), exit_code=run.exit_code,
                          tokens_in=run.tokens_in, tokens_out=run.tokens_out,
                          turns=run.turns, failure_report=report,
-                         evidence=evidence, skills=_skills_fact(run),
+                         evidence=kept, skills=_skills_fact(run),
                          model_usage=run.usage,
                          **_tests_facts(run))
     checkout.reset_to(run.start)

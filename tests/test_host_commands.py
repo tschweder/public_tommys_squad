@@ -89,3 +89,27 @@ print("EMITTED-OK")
         f"the debug sink cannot be imported without the driver:\n"
         f"{done.stdout[-800:]}\n{done.stderr[-800:]}")
     assert "EMITTED-OK" in done.stdout, done.stderr[-800:]
+
+
+def test_an_evidence_package_is_checked_where_there_is_no_database(tmp_path):
+    """``verify`` is a third party's command: it reads a package, git and
+    Docker, and the machine it runs on has no queue and no driver for one. The
+    whole closure of ``agentctl.verify`` — the gates, the Sandbox, the Checkout —
+    must therefore import, and do its work, with ``psycopg`` absent.
+    """
+    done = subprocess.run(
+        [sys.executable, "-c", BLOCK_DATABASE + f"""
+from agentctl import evidence, verify
+
+recorder = evidence.Recorder({str(tmp_path / "package")!r})
+recorder.entry("test.step", {{"number": 1}})
+seal = recorder.seal({{"outcome": "green"}})
+code = verify.main([str(seal.directory), "--root", seal.root, "--no-rerun"])
+print("VERIFIED", code)
+"""], cwd=REPO, capture_output=True, text=True, timeout=300)
+
+    assert done.returncode == 0, f"{done.stdout[-800:]}\n{done.stderr[-800:]}"
+    assert "CONFIRMED    chain" in done.stdout
+    # No commit and no run to check in a package this small: nothing is left
+    # unchecked, so the command confirms it.
+    assert "VERIFIED 0" in done.stdout, done.stdout[-800:]

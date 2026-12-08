@@ -52,6 +52,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |
 | `agentctl.effects` | `agentctl/effects.py` | the durable effects: the intent a state write commits with itself, and the pump that performs each kind's one handler after that commit |
 | `agentctl.endpoints` | `agentctl/endpoints.py` | the provider catalog and a profile's Endpoint Settings |
+| `agentctl.evidence` | `agentctl/evidence.py` | the Evidence Package of one Task Execution |
 | `agentctl.findings` | `agentctl/findings.py` | advisory Findings from a diff |
 | `agentctl.forgejo` | `agentctl/forgejo.py` | the Forgejo client |
 | `agentctl.gates` | `agentctl/gates.py` | the Stage gates |
@@ -90,6 +91,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.settings` | `agentctl/settings.py` | the settings catalog and one project's resolved values: the catalog's default, the deployment's value, the project's own — and no key for a sacred gate or the seal |
 | `agentctl.skill_detector` | `agentctl/skill_detector.py` | the suggestion detector |
 | `agentctl.skill_health` | `agentctl/skill_health.py` | is a skill earning its place? |
+| `agentctl.verify` | `agentctl/verify.py` | check an Evidence Package without trusting who wrote it |
 | `agentctl.worker_proposals` | `agentctl/worker_proposals.py` | a worker bundle's own fields, validated by `profiles.validate_fields` and `skills.validate` — a row, inert until approved |
 | `agentctl.worker_registry` | `agentctl/worker_registry.py` | the Agent Profile registry, projected from the files and the approved bundles: status, provenance and the retirement seam |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |

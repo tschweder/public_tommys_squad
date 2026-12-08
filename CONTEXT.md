@@ -184,6 +184,10 @@ _Avoid_: model cache, parsed model
 The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.
 _Avoid_: blast radius (as a noun), architecture context
 
+**Evidence Package**:
+The sealed record of one Task Execution, whatever its end: every model request and reply, tool result, gate verdict and gate output in the order they happened, hash-chained, with the specification, the configuration, the JUnit reports, the image's id and the Task's commits, under one root the Pull Request repeats. Checked by `verify` with Docker and git alone; it decides nothing in the Scheduler.
+_Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
+
 **Target Project**:
 The repository being worked on. Lives outside the Manager Repo and knows nothing about the manager.
 _Avoid_: project (on its own), repo, codebase

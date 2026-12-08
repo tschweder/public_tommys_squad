@@ -167,6 +167,26 @@ def _truncate_public_tables(dsn):
         truncation.close()
 
 
+@pytest.fixture(scope="session")
+def _evidence_base(tmp_path_factory):
+    return tmp_path_factory.mktemp("evidence")
+
+
+@pytest.fixture(autouse=True)
+def _evidence_root(_evidence_base, monkeypatch):
+    """Every test's Evidence Packages go to a directory of its own.
+
+    A Task Execution opens its package under ``AGENTCTL_EVIDENCE_ROOT``, named
+    by its project, Task and epoch — and the throwaway database restarts its ids
+    for every test, so two tests would otherwise claim the same directory. The
+    directory is only named here; a test that opens no package creates nothing.
+    """
+    root = _evidence_base / secrets.token_hex(6)
+    monkeypatch.setenv("AGENTCTL_EVIDENCE_ROOT", str(root))
+    yield root
+    debuglog._taps.clear()
+
+
 @pytest.fixture
 def conn(fresh_db):
     """A connection to the fresh database, truncated after each test."""
