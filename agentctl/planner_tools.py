@@ -1015,7 +1015,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "One project's board, read from the queue: the counts per state, "
                 "the parked Tasks, the blocked Tasks with their blockers and the "
                 "blockers' states, the failed Tasks with their failure reason, "
-                "and the reviewing Tasks with their pull request URL. It also "
+                "and the reviewing Tasks with their pull request URL. `open` "
+                "is every Task not done or cancelled, with its `impl_paths`: "
+                "work not merged yet, which the outline and `read_file` cannot "
+                "show — read it before you specify logic another open Task "
+                "already covers. It also "
                 "reports the Agent Profiles, per Stage type: each name a plan may "
                 "use with its `status`, where it came from — \"hand-written\", or "
                 "the bundle a human approved — and, for a bundle-born one, when "
@@ -2532,6 +2536,25 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
         blockers.setdefault(blocked_id, []).append(
             {"id": blocker_id, "title": blocker_title, "state": blocker_state})
 
+    # The paths each open Task's implementation Worker owns. The Planner
+    # reads code from the default branch, which holds none of this work yet: an
+    # open Task is the only place it can learn what is already being written,
+    # and where — so it does not specify the same logic in a second Task.
+    impl_paths: dict[int, list[str]] = {}
+    for task_id, paths in conn.execute(
+        "SELECT s.task_id, w.paths FROM task_stages s"
+        " JOIN task_workers w ON w.stage_id = s.id"
+        " JOIN tasks t ON t.id = s.task_id"
+        " WHERE t.project_id = %s AND s.type = 'implementation'"
+        " AND t.state <> ALL(%s) ORDER BY s.task_id, s.ordinal, w.ordinal",
+        (project_id, list(TERMINAL_STATES)),
+    ).fetchall():
+        impl_paths.setdefault(task_id, []).extend(paths or [])
+    open_tasks = [{"id": task_id, "title": title, "state": state,
+                   "impl_paths": impl_paths.get(task_id, [])}
+                  for task_id, title, state, *_rest in sorted(tasks)
+                  if state not in TERMINAL_STATES]
+
     parked, blocked_tasks, failed, reviewing = [], [], [], []
     for task_id, title, state, _priority, failure_reason, pr_url in tasks:
         if state == "parked":
@@ -2579,6 +2602,9 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
         "blocked": blocked_tasks,
         "failed": failed,
         "reviewing": reviewing,
+        # Every Task that is not done or cancelled — work the default
+        # branch does not hold yet — with the paths it is being written in.
+        "open": open_tasks,
         # The profiles a plan may name, per Stage, read from profiles/.
         # The Planner has no file tools, so a tool result is one of its two
         # channels to them — the schema is the other. It is narrowed to the
