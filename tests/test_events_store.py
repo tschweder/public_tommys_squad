@@ -520,8 +520,14 @@ def _failed_task(conn, fresh_db):
                                (2, "run", "python3 -m pytest -q")]:
         debuglog.emit("agent", "tool.call", project=project, task=task, epoch=1,
                       attempt=failed, turn=turn, tool=tool, target=target)
+        # The loop also records each call's arguments and each result as a
+        # blob, under the same kinds: a record of a blob is not a second call.
+        debuglog.emit_blob("agent", "tool.call", "arguments", "{}", project=project,
+                           task=task, epoch=1, attempt=failed)
         debuglog.emit("agent", "tool.result", project=project, task=task, epoch=1,
                       attempt=failed, turn=turn, tool=tool, result_bytes=20 * turn)
+        debuglog.emit_blob("agent", "tool.result", "result", "x" * 106,
+                           project=project, task=task, epoch=1, attempt=failed)
     for turn in (1, 2):
         debuglog.emit("agent", "model.response", project=project, task=task,
                       epoch=1, attempt=failed, turn=turn, tokens_in=150,

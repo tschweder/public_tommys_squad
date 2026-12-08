@@ -325,19 +325,22 @@ def why_failed(conn, task, *, attempt=None) -> dict | None:
     answered = events_in = events_out = 0
     for kind, payload in events:
         payload = payload or {}
+        if "blob_written" in payload and kind in ("tool.call", "tool.result"):
+            # The record of a blob, written under the event's own kind: it is
+            # not a second call, and of a result it adds only where the text is.
+            if (kind == "tool.result" and payload.get("name") == "result"
+                    and actions and payload.get("blob_path")):
+                actions[-1]["result_blob"] = payload["blob_path"]
+            continue
         if kind == "tool.call":
             actions.append({"turn": payload.get("turn"), "tool": payload.get("tool"),
                             "target": payload.get("target"), "result_bytes": None,
                             "result_blob": None, "refused": False})
         elif kind in ("tool.result", "tool.refused") and actions:
-            if payload.get("name") == "turn":
-                continue        # the turn's combined blob, not one call's result
             last = actions[-1]
             last["refused"] = kind == "tool.refused"
             if payload.get("result_bytes") is not None:
                 last["result_bytes"] = payload.get("result_bytes")
-            if payload.get("blob_path"):
-                last["result_blob"] = payload.get("blob_path")
         elif kind == "model.response" and "tokens_in" in payload:
             answered += 1
             events_in += int(payload.get("tokens_in") or 0)
