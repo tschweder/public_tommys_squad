@@ -144,7 +144,8 @@ def test_the_profiles_a_plan_may_name_are_exactly_the_active_records():
 
     ``docwriter`` is the one profile outside ``profile_names``: a docs Task's
     Stages are built by its own function and no Task plan names one, so
-    it is a Worker profile the plan cannot offer and not a disagreement.
+    it is a Worker profile the plan cannot offer and not a disagreement. The
+    same holds for ``holdout``, which the Scheduler runs outside every plan.
     """
     records = {record["name"]: record
                for record in worker_registry.registry(REPO, conn=None)}
@@ -156,7 +157,7 @@ def test_the_profiles_a_plan_may_name_are_exactly_the_active_records():
             REPO / "profiles", project=project).values())
 
     expected_default = {name for name in active
-                        if records[name]["scope"] is None} - {"docwriter"}
+                        if records[name]["scope"] is None} - {"docwriter", "holdout"}
     assert offered_for(None) == expected_default   # nothing hidden, nothing invented
 
     probes = [(None, expected_default)]
@@ -164,14 +165,14 @@ def test_the_profiles_a_plan_may_name_are_exactly_the_active_records():
                          if record["scope"]}):
         slug = scope[len(profiles.SCOPE_PREFIX):]
         expected = {name for name in active
-                    if records[name]["scope"] in (None, scope)} - {"docwriter"}
+                    if records[name]["scope"] in (None, scope)} - {"docwriter", "holdout"}
         probes.append((slug, expected))
     for project, expected in probes:
         assert offered_for(project) == expected, project
 
     # …and the other way: every active profile is offered exactly where its
     # scope allows it, and never on another project's plan.
-    for name in active - {"docwriter"}:
+    for name in active - {"docwriter", "holdout"}:
         for project, _ in probes:
             allowed = records[name]["scope"] in (
                 None, f"{profiles.SCOPE_PREFIX}{project}" if project else None)
