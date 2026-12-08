@@ -22,6 +22,11 @@ The boundary is the heart of it, and it is stated here:
 - a failed pull-request effect **still ends in a draft pull request**:
   the handler opens it, the Task stays ``failed``, and the
   reconciler picks the draft up from the forge like any other;
+- a cancelled Task's pull request is **closed, never deleted and never
+  merged**: the human's ``cancel`` runs as a role that may not write an intent,
+  so ``owe_cancelled_pulls`` derives the debt from the queue — a cancelled Task
+  with a pull request and no close intent yet — and the handler closes the pull
+  request only while the forge still reports it open;
 - **one handler per kind**, named in ``HANDLERS``; a kind this deployment does
   not know is a health entry (an event on this component), never an exception
   into the loop;
@@ -68,8 +73,19 @@ BATCH_SIZE = 50
 #: ``due_at``: a row deferred with 0 s is due on the next pass, not this one.
 DUE_SLACK = 0.001
 
-#: The one kind: a Task's pull request, opened after commit.
+#: A Task's pull request, opened after commit.
 PULL_REQUEST = "pull_request"
+
+#: A cancelled Task's pull request, closed after the cancel committed. Its key
+#: is the Task's id: one close per Task, and the performed row is what keeps
+#: ``owe_cancelled_pulls`` from owing it again.
+CLOSE_PULL_REQUEST = "close_pull_request"
+
+#: The one comment a closed pull request gets, so a reader of the forge alone
+#: knows why it closed and that nothing was thrown away.
+CANCEL_COMMENT = ("Task {task} was cancelled in the queue, so this pull request is"
+                  " closed with it. Nothing was deleted: the branch and this pull"
+                  " request stay as they are.")
 
 #: The pull request a failed Task's effect opens is this Status shorthand.
 DRAFT_TITLE_PREFIX = "WIP: "
@@ -136,6 +152,28 @@ def enqueue(conn, kind: str, key: str, payload: dict):
     debuglog.emit(COMPONENT, "effect.enqueued", effect_kind=kind, key=key,
                   effect=row[0], generation=row[1])
     return row[0]
+
+
+def owe_cancelled_pulls(conn) -> int:
+    """Enqueue the close every cancelled Task's pull request is owed; how many.
+
+    The debt is read from the queue, in the caller's transaction like every
+    ``enqueue``: a Task that is ``cancelled``, has a pull request number, and
+    has no close intent of its own — pending or performed, so a paid debt is
+    never owed twice. Whether the pull request is still open is the forge's to
+    say and the handler's to ask; a Task the reconciler cancelled *because* its
+    pull request was closed is owed a close that finds nothing to do.
+    """
+    rows = conn.execute(
+        "SELECT t.id FROM tasks t WHERE t.state = 'cancelled'"
+        " AND t.pr_number IS NOT NULL AND NOT EXISTS ("
+        " SELECT 1 FROM effects e WHERE e.kind = %s AND e.key = t.id::text)"
+        " ORDER BY t.id",
+        (CLOSE_PULL_REQUEST,),
+    ).fetchall()
+    for (task_id,) in rows:
+        enqueue(conn, CLOSE_PULL_REQUEST, str(task_id), {"task": task_id})
+    return len(rows)
 
 
 def pending(conn, kind: str | None = None) -> list[dict]:
@@ -245,6 +283,8 @@ def _default_factory(forge):
     def __tomsquad_find(kind):
         if kind == PULL_REQUEST:
             return PullRequestHandler(forge)
+        if kind == CLOSE_PULL_REQUEST:
+            return ClosePullRequestHandler(forge)
         return None
 
     return __tomsquad_find
@@ -370,6 +410,53 @@ class PullRequestHandler:
         return None
 
 
+class ClosePullRequestHandler:
+    """A cancelled Task's pull request, closed after the cancel committed.
+
+    The intent names the Task and nothing else. The handler reads the Task from
+    the queue and the pull request's own state from the forge — the one Forgejo
+    read that may decide anything — and closes the pull request only while it
+    is open: one merged or closed by a person in the meantime is left exactly as
+    it is, without a comment. It closes and comments; it never deletes a pull
+    request or a branch, never merges, and never moves the Task's state.
+
+    The close comes before the comment, so a pass that dies between them has
+    done the part that matters, and the next one finds nothing open to close.
+    """
+
+    def __init__(self, forge):
+        self.forge = forge
+
+    def __call__(self, conn, row):
+        payload = row.get("payload") or {}
+        task_id = payload.get("task")
+        if task_id is None:
+            raise ValueError(f"a close effect names its Task: {row['key']!r}")
+        task = _task(conn, task_id)
+        if task is None:
+            raise ValueError(f"Task {task_id} does not exist")
+        if task["state"] != "cancelled" or task["pr_number"] is None:
+            debuglog.emit(COMPONENT, "effect.not_owed", effect_kind=row["kind"],
+                          key=row["key"], task=task_id, state=task["state"])
+            return None
+        if self.forge is None:
+            return Later(RETRY_BACKOFF_S)
+        owner, repo, number = task["owner"], task["repo"], task["pr_number"]
+        pull = self.forge.get_pull(owner, repo, number)
+        merged = bool(pull.get("merged")) or pull.get("merged_at") is not None
+        if merged or str(pull.get("state", "")).lower() != "open":
+            debuglog.emit(COMPONENT, "effect.pull_left", task=task_id,
+                          project=task["project_id"], pull=number, merged=merged,
+                          state=pull.get("state"))
+            return None
+        self.forge.close_pull(owner, repo, number)
+        self.forge.comment_pull(owner, repo, number,
+                                CANCEL_COMMENT.format(task=task_id))
+        debuglog.emit(COMPONENT, "effect.pull_closed", task=task_id,
+                      project=task["project_id"], pull=number)
+        return None
+
+
 def _key(row) -> str:
     """The row's coalescing key as the column holds it.
 
@@ -417,7 +504,8 @@ def _failure_body(task, payload) -> str:
 
 
 #: One handler per kind. A kind not named here is a health entry.
-HANDLERS = {PULL_REQUEST: PullRequestHandler}
+HANDLERS = {PULL_REQUEST: PullRequestHandler,
+            CLOSE_PULL_REQUEST: ClosePullRequestHandler}
 
 
 def handler_for(kind: str):

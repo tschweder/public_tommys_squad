@@ -500,3 +500,62 @@ def test_the_convention_migration_adds_the_column_and_nothing_else():
                       "CREATE TRIGGER", "DROP ", "CREATE TABLE", "INSERT INTO",
                       "UPDATE ", "DELETE ", "tomsquad_"):
         assert forbidden not in text, forbidden
+
+
+# ---------------------------------------------------------------------------
+# The template's Acceptance convention imports a package at the repository root
+# ---------------------------------------------------------------------------
+#
+# Every project the panel creates takes its convention from the template. A
+# `pytest` called directly puts the test file's directory on `sys.path` and not
+# the directory it was called in, so `import expenses` fails for a module at the
+# repository root — and every standard way out (`conftest.py`, `pytest.ini`,
+# `pyproject.toml`) is a Protected Path. `python3 -m pytest` puts the working
+# directory on the path, which is why the shipped rig already spells it so.
+
+
+def _shipped_convention(name: str) -> dict:
+    """A shipped file's `acceptance` section, read as YAML: the template is a
+    document and no project, so the loader refuses it for its placeholders."""
+    import yaml
+
+    return yaml.safe_load((REPO / "config" / "projects" / name).read_text(
+        encoding="utf-8"))["acceptance"]
+
+
+def test_the_templates_convention_runs_pytest_as_a_module_like_the_shipped_rig():
+    template = _shipped_convention("_example.yaml")
+
+    assert template["command"] == _shipped_convention("smoke.yaml")["command"]
+    assert template["command"].startswith("python3 -m pytest ")
+
+
+def test_the_templates_convention_imports_a_module_at_the_repository_root(tmp_path):
+    """The command as a Task runs it: filled with the selector, in the
+    repository's root, with nothing but the two files a Task would have."""
+    import os
+    import subprocess
+
+    from agentctl import stages
+
+    (tmp_path / "expenses.py").write_text("def total(items):\n    return sum(items)\n",
+                                          encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_expenses.py").write_text(
+        "import expenses\n\n\ndef test_total():\n    assert expenses.total([1, 2]) == 3\n",
+        encoding="utf-8")
+    _plan, command = stages.plan_from_intent(
+        {"test_paths": ["tests/test_expenses.py"], "impl_paths": ["expenses.py"],
+         "selector": "tests/test_expenses.py"},
+        profiles_dir=REPO / "profiles",
+        convention=_shipped_convention("_example.yaml"))
+    junit = tmp_path / "junit.xml"
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("PYTHONPATH", "PYTEST_ADDOPTS")}
+    env["TOMSQUAD_JUNIT"] = str(junit)
+
+    ran = subprocess.run(["sh", "-c", command], cwd=tmp_path, env=env,
+                         capture_output=True, text=True, timeout=120)
+
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert 'tests="1"' in junit.read_text(encoding="utf-8")

@@ -39,10 +39,14 @@ architecture:
 # the verdict from that report, and it must carry exactly one `{selector}`
 # placeholder. A project that leaves this section out declares no convention,
 # and `create_task` then needs an explicit `acceptance` from the Planner.
+# The command runs pytest as a module: `python3 -m pytest` puts the repository
+# root on the import path, so a test can import a package that lives there. A
+# `pytest` called directly does not, and every file that could teach it to —
+# `conftest.py`, `pytest.ini`, `pyproject.toml` — is a Protected Path.
 acceptance:
   runner: pytest
   test_dir: tests
-  command: "pytest {selector} --junitxml=$TOMSQUAD_JUNIT"
+  command: "python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT {selector}"
 
 # Optional: how this project's repository comes to exist.
 # Absent means `bootstrap` -- the bootstrap creates the repository on every

@@ -24,7 +24,9 @@ file a person just created — the same function ``bootstrap`` calls, so the
 queue can never learn a project the next ``up`` would refuse. Everything else
 reads the queue, and only to say whether a loop is still running for the
 project being removed. A template
-(``_example.yaml``) is not a project and is never written or removed. The
+(``_example.yaml``) is not a project and is never written or removed; a
+deployment's folder holds none, so a create reads it from ``SHIPPED`` when
+the folder it writes into has no template of its own. The
 project file directory is ``ROOT/config/projects`` — a module attribute, as the
 profile editor's is, so a test roots it at a temporary tree.
 """
@@ -50,6 +52,11 @@ COMPONENT = "panel"
 #: this module writes. The deployment mounts ``./config`` there read-write for exactly
 #: this file, and nothing else under it.
 ROOT = Path(__file__).resolve().parents[2]
+
+#: Where the repository's own project files are mounted in a deployment — the
+#: template a create reads. ``root/config/projects`` is the deployment's folder
+#: there, mounted over the repository's, and it holds no template.
+SHIPPED = Path(bootstrap.SHIPPED_PROJECTS_DIR)
 
 #: How the answer ends: what happened, and the one thing still to come. The
 #: builder rescans the projects table every ``RESCAN_INTERVAL`` seconds, so a
@@ -141,7 +148,8 @@ def _create_handler(deps):
         if refusal is not None:
             return refusal
         try:
-            written = project_files.create_project_file(_root(), data)
+            written = project_files.create_project_file(
+                _root(), data, shipped=Path(SHIPPED))
         except ProjectFileError as error:
             debuglog.emit(COMPONENT, "panel.project_refused",
                           slug=str(data.get("slug")), status=error.status,

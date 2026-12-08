@@ -68,6 +68,18 @@ class Price:
     currency: str
 
 
+# The same attempts, each with the Task and the project it belongs to, in the
+# order the breakdown lists them: project by slug, then Task, then attempt.
+_PERIOD_BY_TASK = """
+SELECT p.slug, t.id, t.title, a.model_id, a.tokens_in, a.tokens_out, a.model_usage
+FROM attempts a
+JOIN tasks t ON t.id = a.task_id
+JOIN projects p ON p.id = t.project_id
+WHERE a.finished_at IS NOT NULL AND a.finished_at >= %s
+ORDER BY p.slug, t.id, a.id
+"""
+
+
 def _amount(value, field, model_id, path) -> Decimal:
     """One price field as a ``Decimal``, or a ``ValueError`` naming it.
 
@@ -267,3 +279,55 @@ def period_cost(conn, prices, *, since) -> dict:
     return task_cost(({"model_id": row[0], "tokens_in": row[1],
                        "tokens_out": row[2], "model_usage": row[3]}
                       for row in rows), prices)
+
+
+def _counted() -> dict:
+    """An empty running total: tokens, the tokens with no price, and money."""
+    return {"tokens_in": 0, "tokens_out": 0, "unpriced_tokens": 0, "cost": {}}
+
+
+def _add(total: dict, attempt, prices) -> None:
+    """Add one attempt to a running total, model by model.
+
+    The tokens are the ones a price is applied to — each model's own when the
+    attempt recorded them, the row's totals otherwise — so a total's tokens and
+    its unpriced tokens are counts of the same thing.
+    """
+    for tokens_in, tokens_out in _usage(attempt).values():
+        total["tokens_in"] += tokens_in
+        total["tokens_out"] += tokens_out
+    counted, missing = _priced(attempt, prices)
+    total["unpriced_tokens"] += missing
+    for currency, amount in counted.items():
+        total["cost"][currency] = total["cost"].get(currency, Decimal(0)) + amount
+
+
+def period_breakdown(conn, prices, *, since) -> list[dict]:
+    """The period by project and by Task: where the tokens went.
+
+    One entry per project that has an attempt finished at or after ``since``,
+    in slug order, each ``{"project", "tokens_in", "tokens_out",
+    "unpriced_tokens", "cost", "tasks"}`` with its Tasks in id order under the
+    same keys (``"task"`` and ``"title"`` in place of ``"project"``). The rules
+    are :func:`task_cost`'s: a model with no price adds its tokens to
+    ``unpriced_tokens`` and nothing to ``cost``, so a deployment that prices
+    nothing still reads which project and which Task spent what. The entries
+    add up to :func:`period_cost`'s answer for the same period.
+    """
+    rows = conn.execute(_PERIOD_BY_TASK, (since,)).fetchall()
+    conn.commit()
+    projects: dict[str, dict] = {}
+    tasks: dict[int, dict] = {}
+    for slug, task_id, title, model_id, tokens_in, tokens_out, usage in rows:
+        project = projects.get(slug)
+        if project is None:
+            project = projects[slug] = {"project": slug, **_counted(), "tasks": []}
+        task = tasks.get(task_id)
+        if task is None:
+            task = tasks[task_id] = {"task": task_id, "title": title, **_counted()}
+            project["tasks"].append(task)
+        attempt = {"model_id": model_id, "tokens_in": tokens_in,
+                   "tokens_out": tokens_out, "model_usage": usage}
+        _add(project, attempt, prices)
+        _add(task, attempt, prices)
+    return list(projects.values())

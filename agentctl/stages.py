@@ -64,7 +64,7 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
-from . import debuglog
+from . import debuglog, gates
 from . import skills as skill_rules
 from .profiles import is_builtin, valid_scope
 
@@ -766,7 +766,7 @@ SHELL_METACHARACTERS = (";", "|", "&", "`", "$", "\n", "\r")
 
 
 def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
-                     conn=None, defaults=None):
+                     conn=None, defaults=None, protected=()):
     """Build a code Task's plan from its intent; return ``(plan, acceptance)``.
 
     The intent is what the Planner actually decides:
@@ -813,6 +813,13 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
     (``stages.<type>.profile``) and whether there is a review
     (``stages.review``) — and nothing a Task states: a pinned profile and a
     stated ``review`` are planned exactly as before.
+
+    ``protected`` is the project's Protected Paths — the patterns the
+    ``protected`` gate refuses an implementation Worker's change to. An
+    ``impl_paths`` entry one of them matches is a problem here, with the others,
+    instead of a Task that can only fail at that gate. ``test_paths`` is not
+    matched: the test Stage's path gate does not apply them. Absent, no path is
+    refused for it, exactly as before.
     """
     if not isinstance(intent, dict):
         raise StagesError(
@@ -821,6 +828,7 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
     problems: list[str] = []
     test_paths = _intent_paths(intent, "test_paths", problems)
     impl_paths = _intent_paths(intent, "impl_paths", problems)
+    _intent_protected(impl_paths, protected, problems)
     size = _intent_size(intent, problems)
     review = _intent_review(intent, problems, defaults)
     overrides = _intent_profiles(intent, problems)
@@ -883,6 +891,24 @@ def _intent_paths(intent: dict, name: str, problems: list[str]) -> list[str]:
             continue
         paths.append(raw.strip())
     return paths
+
+
+def _intent_protected(impl_paths, protected, problems: list[str]) -> None:
+    """Every ``impl_paths`` entry a Protected Path pattern matches, as a problem.
+
+    The match is :func:`agentctl.gates.matches`, the one the ``protected`` gate
+    makes on a changed path, so a path refused here is exactly a path that gate
+    refuses. It is made on the entry itself: a directory that merely holds a
+    protected file is a place a Worker may work in, and the file inside it stays
+    the gate's business.
+    """
+    for path in impl_paths:
+        for pattern in protected or ():
+            if gates.matches(path, pattern):
+                problems.append(
+                    f"`impl_paths`: {path} is a protected path ({pattern}) — no"
+                    f" implementation Worker may change it")
+                break
 
 
 def _intent_size(intent: dict, problems: list[str]) -> str:

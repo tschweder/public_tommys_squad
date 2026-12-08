@@ -39,6 +39,14 @@ NOTE = "This issue is a projection of the queue. Editing it changes nothing."
 # The states whose Task is finished, and whose issue is therefore closed.
 CLOSED_STATES = ("done", "cancelled")
 
+# What the writer does with a desired issue, as a number the hash carries. An
+# issue is right when it was written from the same facts *by the same writer*:
+# raising this makes every recorded hash differ once, so the next pass rewrites
+# every issue. 2: an edit replaces the issue's labels through the forge's labels
+# route — the writer before it sent them in the issue edit, which the forge
+# drops, so every issue it edited still carries the label it was created with.
+WRITER_VERSION = 2
+
 
 # ---------------------------------------------------------------------------
 # The desired issue — pure functions, so the hash is reproducible
@@ -87,8 +95,13 @@ def desired_issue(task: dict) -> dict:
 
 
 def issue_hash(desired: dict) -> str:
-    """The desired issue's sha256 — the projection's idempotence key."""
-    canonical = json.dumps(desired, ensure_ascii=False, sort_keys=True)
+    """The desired issue's sha256 — the projection's idempotence key.
+
+    It covers the writer's version beside the issue, so a change to how an
+    issue is written is a change every issue is written again for.
+    """
+    canonical = json.dumps({"issue": desired, "writer": WRITER_VERSION},
+                           ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 

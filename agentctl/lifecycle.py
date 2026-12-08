@@ -164,7 +164,8 @@ class EffectPump:
 
     ``conn_factory`` yields a fresh connection per pass, exactly as the reaper's
     and the reconciler's do; ``forge`` is the bot's ``ForgejoClient``, which the
-    one handler uses for a Task's draft pull request. The pump
+    handlers use for a Task's draft pull request and for closing a cancelled
+    Task's one. The pump
     itself decides nothing: ``agentctl/effects.py``'s ``process_effects`` takes
     the due rows with ``FOR UPDATE SKIP LOCKED`` and runs each kind's one
     handler, and every failure or deferral is that row's, never this loop's.
@@ -181,10 +182,15 @@ class EffectPump:
         started = time.monotonic()
         conn = self.conn_factory()
         try:
+            # The one debt no state write could carry: the human's cancel runs
+            # as a role that writes no intent, so the close its pull request is
+            # owed is read from the queue here and performed below.
+            owed = effects.owe_cancelled_pulls(conn)
+            conn.commit()
             performed = effects.process_effects(conn, forge=self.forge)
         finally:
             conn.close()
-        debuglog.emit(COMPONENT, "effects.pass", performed=performed,
+        debuglog.emit(COMPONENT, "effects.pass", performed=performed, owed=owed,
                       duration_ms=int((time.monotonic() - started) * 1000))
         return performed
 

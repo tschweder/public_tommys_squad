@@ -587,7 +587,7 @@ def test_the_cost_route_answers_the_period_per_currency(panel, conn, monkeypatch
     status, data = _get(port, "/api/cost", _login(port))
 
     assert status == 200
-    assert set(data) == {"days", "cost", "unpriced_tokens"}
+    assert set(data) == {"days", "cost", "unpriced_tokens", "projects"}
     assert data["days"] == 7
     assert data["cost"] == {"USD": EXACT_USD, "EUR": "1.5"}
     assert data["unpriced_tokens"] == 15
@@ -614,7 +614,11 @@ def test_the_cost_route_honours_days_and_bounds_it_to_one_and_ninety(
     _, zero = _get(port, "/api/cost?days=0", cookie)
     _, unreadable = _get(port, "/api/cost?days=nope", cookie)
 
-    assert week == {"days": 7, "cost": {"USD": "0.2"}, "unpriced_tokens": 0}
+    assert {key: week[key] for key in ("days", "cost", "unpriced_tokens")} == \
+        {"days": 7, "cost": {"USD": "0.2"}, "unpriced_tokens": 0}
+    # ... and the breakdown is the same window: one attempt of the four.
+    assert [(project["project"], project["cost"], project["tokens_in"])
+            for project in week["projects"]] == [("cost", {"USD": "0.2"}, 1_000_000)]
     assert month["days"] == 30 and month["cost"] == {"USD": "0.4"}
     assert quarter["days"] == 90 and quarter["cost"] == {"USD": "0.6"}
     # 999 is clamped to the ceiling, not honoured; the 100-day attempt is
@@ -682,3 +686,116 @@ def test_the_cost_route_without_a_session_is_401(panel):
 
     assert status == 401
     assert body == {"error": "authentication required"}
+
+
+# --- the period, by project and by Task ------------------------------------------
+#
+# A deployment whose models have no price was told one number: the tokens nobody
+# priced, over everything. Where they went is the question that number raises, so
+# the period is also answered per project and per Task — tokens always, money
+# where a price exists, and never a guessed price in between.
+
+
+def _two_projects(conn):
+    """Two projects: one Task on an unpriced model, one on a priced and an
+    unpriced one, and an attempt outside the period that belongs to neither."""
+    alpha = make_project(conn, "alpha")
+    beta = make_project(conn, "beta")
+    first = make_task(conn, alpha, state="done", title="Parse amounts")
+    second = make_task(conn, beta, state="done", title="Render the report")
+    third = make_task(conn, beta, state="failed", title="Wire the runner")
+    make_attempt(conn, first, attempt_no=1, model_id="ghost-model",
+                 tokens_in=8_000, tokens_out=1_000, started=ago(0.6), finished=ago(0.5))
+    make_attempt(conn, first, attempt_no=2, model_id="ghost-model",
+                 tokens_in=2_000, tokens_out=500, started=ago(0.6), finished=ago(0.5))
+    make_attempt(conn, second, model_id="small-model",
+                 tokens_in=1_000_000, tokens_out=0, started=ago(0.6), finished=ago(0.5))
+    make_attempt(conn, third, model_id="ghost-model",
+                 tokens_in=300, tokens_out=30, started=ago(0.6), finished=ago(0.5))
+    make_attempt(conn, third, attempt_no=2, model_id="ghost-model",
+                 tokens_in=9_999, tokens_out=9_999, started=ago(40), finished=ago(39))
+    make_attempt(conn, third, attempt_no=3, model_id="ghost-model",
+                 tokens_in=7_777, tokens_out=7_777, started=ago(0.1), finished=None)
+    return first, second, third
+
+
+def test_the_period_is_answered_per_project_and_per_task(conn, tmp_path):
+    prices = prices_from(tmp_path)
+    first, second, third = _two_projects(conn)
+
+    projects = cost.period_breakdown(conn, prices, since=ago(7))
+
+    assert [project["project"] for project in projects] == ["alpha", "beta"]
+    alpha, beta = projects
+    assert (alpha["tokens_in"], alpha["tokens_out"], alpha["unpriced_tokens"]) == \
+        (10_000, 1_500, 11_500)
+    assert alpha["cost"] == {}
+    assert alpha["tasks"] == [
+        {"task": first, "title": "Parse amounts", "tokens_in": 10_000,
+         "tokens_out": 1_500, "unpriced_tokens": 11_500, "cost": {}}]
+    assert [task["task"] for task in beta["tasks"]] == [second, third]
+    assert beta["tasks"][1]["unpriced_tokens"] == 330, (
+        "the attempt before the period and the one that has not finished are no"
+        " part of it")
+    assert beta["unpriced_tokens"] == 330
+    assert set(beta["cost"]) == {"USD"} and beta["cost"] == beta["tasks"][0]["cost"]
+
+
+def test_the_breakdown_adds_up_to_the_periods_own_totals(conn, tmp_path):
+    prices = prices_from(tmp_path)
+    _two_projects(conn)
+
+    projects = cost.period_breakdown(conn, prices, since=ago(7))
+    whole = cost.period_cost(conn, prices, since=ago(7))
+
+    assert sum(project["unpriced_tokens"] for project in projects) == \
+        whole["unpriced_tokens"]
+    assert sum((project["cost"].get("USD", 0) for project in projects)) == \
+        whole["cost"]["USD"]
+
+
+def test_a_two_model_attempt_counts_each_models_tokens_once(conn, tmp_path):
+    prices = prices_from(tmp_path)
+    task_id = make_task(conn, make_project(conn), state="done")
+    make_attempt(conn, task_id, model_id="small-model", tokens_in=150, tokens_out=50,
+                 model_usage={"small-model": [100, 40], "ghost-model": [50, 10]},
+                 started=ago(0.6), finished=ago(0.5))
+
+    (project,) = cost.period_breakdown(conn, prices, since=ago(7))
+
+    assert (project["tokens_in"], project["tokens_out"]) == (150, 50)
+    assert project["unpriced_tokens"] == 60
+
+
+def test_the_cost_route_names_the_tokens_of_an_unpriced_deployment_by_task(panel, conn):
+    """The committed prices file prices nothing — the deployment this was
+    reported from — and the route still says where every token went."""
+    first, _second, third = _two_projects(conn)
+    port = panel.server_address[1]
+
+    status, data = _get(port, "/api/cost", _login(port))
+
+    assert status == 200
+    assert data["cost"] == {}
+    assert [project["project"] for project in data["projects"]] == ["alpha", "beta"]
+    alpha = data["projects"][0]
+    assert alpha["unpriced_tokens"] == 11_500 and alpha["cost"] == {}
+    assert alpha["tasks"] == [
+        {"task": first, "title": "Parse amounts", "tokens_in": 10_000,
+         "tokens_out": 1_500, "unpriced_tokens": 11_500, "cost": {}}]
+    assert data["projects"][1]["tasks"][-1]["task"] == third
+    assert sum(project["unpriced_tokens"] for project in data["projects"]) == \
+        data["unpriced_tokens"]
+
+
+def test_the_routes_breakdown_carries_money_as_decimal_strings(panel, conn, monkeypatch,
+                                                               tmp_path):
+    price(monkeypatch, tmp_path)
+    _two_projects(conn)
+    port = panel.server_address[1]
+
+    _, data = _get(port, "/api/cost", _login(port))
+
+    beta = data["projects"][1]
+    assert isinstance(beta["cost"]["USD"], str)
+    assert beta["cost"] == beta["tasks"][0]["cost"]

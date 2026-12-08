@@ -974,3 +974,111 @@ def test_a_forge_refusal_is_the_routes_own_refusal_and_not_a_500(root, monkeypat
     assert "403" in body["error"]
     # The file is the half that `bootstrap` reads, so it stays.
     assert project_file(root, "my-app").is_file()
+
+
+# --- 6. the template on a deployment: shipped, never installed ------------------
+#
+# A deployment's `projects/` folder is mounted over `config/projects/`, and
+# `install_rigs` copies the rigs into it and never the template ("a template is
+# not a rig"). So the folder a create writes into holds no `_example.yaml`, and
+# the template is read from the directory the repository ships it in.
+
+
+@pytest.fixture
+def deployment(tmp_path):
+    """A deployment's tree: an empty `config/projects/` and the shipped
+    directory beside it, which holds the template."""
+    (tmp_path / "config" / "projects").mkdir(parents=True)
+    shipped = tmp_path / "shipped" / "projects"
+    shipped.mkdir(parents=True)
+    (shipped / "_example.yaml").write_text(
+        (REPO / "config" / "projects" / "_example.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    return tmp_path
+
+
+def test_a_deployment_without_the_template_takes_the_shipped_one(deployment):
+    directory = deployment / "config" / "projects"
+    written = projects.create_project_file(
+        directory, fields(), shipped=deployment / "shipped" / "projects")
+
+    loaded = projects.load_project(written["path"])
+    assert loaded["slug"] == "my-app"
+    assert loaded["concurrency_limit"] == 1
+    assert sorted(path.name for path in directory.iterdir()) == ["my-app.yaml"], (
+        "the template is read where it is shipped and never copied in")
+
+
+def test_the_deployments_own_template_wins_over_the_shipped_one(deployment):
+    directory = deployment / "config" / "projects"
+    (directory / "_example.yaml").write_text(
+        (REPO / "config" / "projects" / "_example.yaml").read_text(encoding="utf-8")
+        .replace("concurrency_limit: 1", "concurrency_limit: 3"),
+        encoding="utf-8")
+
+    written = projects.create_project_file(
+        directory, fields(), shipped=deployment / "shipped" / "projects")
+
+    assert projects.load_project(written["path"])["concurrency_limit"] == 3
+
+
+def test_no_template_anywhere_is_said_and_nothing_is_written(tmp_path):
+    directory = tmp_path / "config" / "projects"
+    directory.mkdir(parents=True)
+
+    with pytest.raises(projects.ProjectFileError) as refused:
+        projects.create_project_file(directory, fields(),
+                                     shipped=tmp_path / "shipped" / "projects")
+
+    assert "_example.yaml" in str(refused.value)
+    assert "concurrency_limit" not in str(refused.value), (
+        "the refusal names the missing template, not the first key it would have set")
+    assert refused.value.status == 503
+    assert list(directory.iterdir()) == []
+
+
+def test_a_template_that_is_not_a_mapping_is_said(deployment):
+    directory = deployment / "config" / "projects"
+    (directory / "_example.yaml").write_text("- not\n- a mapping\n", encoding="utf-8")
+
+    with pytest.raises(projects.ProjectFileError) as refused:
+        projects.create_project_file(
+            directory, fields(), shipped=deployment / "shipped" / "projects")
+
+    assert "_example.yaml" in str(refused.value)
+    assert sorted(path.name for path in directory.iterdir()) == ["_example.yaml"]
+
+
+def test_the_route_creates_a_project_on_a_deployment(deployment, monkeypatch):
+    monkeypatch.setattr(project_routes, "ROOT", deployment)
+    monkeypatch.setattr(project_routes, "SHIPPED", deployment / "shipped" / "projects")
+    monkeypatch.setattr(project_routes, "_learn", lambda slug: {"synced": True})
+
+    response = post(deployment, fields())
+
+    assert response.status == 201, payload(response)
+    assert projects.load_project(project_file(deployment, "my-app"))["slug"] == "my-app"
+
+
+def test_the_route_says_when_the_deployment_ships_no_template(tmp_path, monkeypatch):
+    (tmp_path / "config" / "projects").mkdir(parents=True)
+    monkeypatch.setattr(project_routes, "ROOT", tmp_path)
+    monkeypatch.setattr(project_routes, "SHIPPED", tmp_path / "shipped" / "projects")
+    monkeypatch.setattr(project_routes, "_learn", lambda slug: {"synced": True})
+
+    response = post(tmp_path, fields())
+
+    assert response.status == 503, payload(response)
+    assert "_example.yaml" in payload(response)["error"]
+    assert not project_file(tmp_path, "my-app").exists()
+
+
+def test_the_panel_reads_the_shipped_template_where_the_bootstrap_reads_the_rigs():
+    """The panel's own mount of the shipped directory: read-only, and the
+    path `bootstrap.SHIPPED_PROJECTS_DIR` names."""
+    compose = yaml.safe_load((REPO / "docker-compose.yml").read_text(encoding="utf-8"))
+    mount = f"./config/projects:{bootstrap.SHIPPED_PROJECTS_DIR}:ro"
+
+    assert mount in compose["services"]["panel"]["volumes"]
+    assert mount in compose["services"]["bootstrap"]["volumes"]
+    assert project_routes.SHIPPED == Path(bootstrap.SHIPPED_PROJECTS_DIR)

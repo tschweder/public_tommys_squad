@@ -23,6 +23,7 @@ A Task a Worker can act on, and a human can judge quickly, has:
 - a **goal**: what is wrong or missing, in one or two sentences, not how to fix it;
 - **acceptance criteria** as testable statements — each one a sentence a Worker can turn into a test, not a vague wish;
 - **exact paths** — `test_paths` and `impl_paths` — taken from the Project Outline you read, or clearly marked as new paths the Task creates. Never guess a path the outline does not show;
+- **no Protected Path in `impl_paths`**: conftest.py, pytest.ini, pyproject.toml, setup.cfg, tox.ini, package.json, jest.config.*, vitest.config.*, Makefile and the project's own list are runner configuration no implementation Worker may change. Such an entry is refused; the change is the human's;
 - either a **selector** (the one test or test file the project's own Acceptance convention runs) or, when the project has no such convention, an **acceptance** command you proposed and confirmed with `probe_acceptance` before filing — never a command you invented and never checked.
 
 ## Specialists

@@ -302,6 +302,30 @@ def _plan_defaults(project):
         return None
     return projects_module.settings_for(project)[0]
 
+
+
+def _plan_protected(project):
+    """The project's Protected Paths a plan's ``impl_paths`` may not name.
+
+    Read from the project file, beside :func:`_plan_defaults`; a project with
+    no file is held to the built-in defaults.
+    """
+    if not isinstance(project, str) or not project:
+        return tuple(projects_module.DEFAULT_PROTECTED_PATHS)
+    return tuple(projects_module.protected_for(project))
+
+
+#: What every ``impl_paths`` description ends with: the Protected Paths, named,
+#: so a plan that could only fail at the ``protected`` gate is not written. The
+#: list is rendered from the definition the gate reads; ``**/`` is dropped
+#: because the pattern protects the file at any depth, the root included.
+PROTECTED_NOTE = (
+    " Never a Protected Path — "
+    + ", ".join(pattern[3:] if pattern.startswith("**/") else pattern
+                for pattern in projects_module.DEFAULT_PROTECTED_PATHS)
+    + " or the project's own `protected_paths`: runner configuration no"
+      " implementation Worker may change, so the entry is refused.")
+
 # The paths the worked example gives the test and implementation Workers.
 # They are example paths, not rules — `validate_plan` constrains a path's shape,
 # never the directory it names. The example is a whole intent, because the
@@ -672,7 +696,8 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         "impl_paths": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "the paths the implementation Worker owns",
+            "description": "the paths the implementation Worker owns."
+                           + PROTECTED_NOTE,
         },
         "size": {
             "type": "string",
@@ -798,7 +823,7 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "type": "array",
             "items": {"type": "string"},
             "description": "the paths the implementation Worker now owns; omit"
-                           " them to keep the Task's own",
+                           " them to keep the Task's own." + PROTECTED_NOTE,
         },
         "size": dict(base["size"]),
         "review": dict(base["review"]),
@@ -990,7 +1015,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "One project's board, read from the queue: the counts per state, "
                 "the parked Tasks, the blocked Tasks with their blockers and the "
                 "blockers' states, the failed Tasks with their failure reason, "
-                "and the reviewing Tasks with their pull request URL. It also "
+                "and the reviewing Tasks with their pull request URL. `open` "
+                "is every Task not done or cancelled, with its `impl_paths`: "
+                "work not merged yet, which the outline and `read_file` cannot "
+                "show — read it before you specify logic another open Task "
+                "already covers. It also "
                 "reports the Agent Profiles, per Stage type: each name a plan may "
                 "use with its `status`, where it came from — \"hand-written\", or "
                 "the bundle a human approved — and, for a bundle-born one, when "
@@ -1822,7 +1851,8 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
     plan, acceptance = stages.plan_from_intent(intent, profiles_dir=PROFILES_DIR,
                                                convention=convention,
                                                project=project, conn=conn,
-                                               defaults=_plan_defaults(project))
+                                               defaults=_plan_defaults(project),
+                                               protected=_plan_protected(project))
     return {
         "kind": "code",
         "project": project,
@@ -2400,7 +2430,9 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                                                    convention=convention,
                                                    project=current["slug"],
                                                    conn=conn,
-                                                   defaults=_plan_defaults(current["slug"]))
+                                                   defaults=_plan_defaults(current["slug"]),
+                                                   protected=_plan_protected(
+                                                       current["slug"]))
     except stages.StagesError as error:
         raise ToolError("\n".join(_problems_of(error))) from None
 
@@ -2504,6 +2536,25 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
         blockers.setdefault(blocked_id, []).append(
             {"id": blocker_id, "title": blocker_title, "state": blocker_state})
 
+    # The paths each open Task's implementation Worker owns. The Planner
+    # reads code from the default branch, which holds none of this work yet: an
+    # open Task is the only place it can learn what is already being written,
+    # and where — so it does not specify the same logic in a second Task.
+    impl_paths: dict[int, list[str]] = {}
+    for task_id, paths in conn.execute(
+        "SELECT s.task_id, w.paths FROM task_stages s"
+        " JOIN task_workers w ON w.stage_id = s.id"
+        " JOIN tasks t ON t.id = s.task_id"
+        " WHERE t.project_id = %s AND s.type = 'implementation'"
+        " AND t.state <> ALL(%s) ORDER BY s.task_id, s.ordinal, w.ordinal",
+        (project_id, list(TERMINAL_STATES)),
+    ).fetchall():
+        impl_paths.setdefault(task_id, []).extend(paths or [])
+    open_tasks = [{"id": task_id, "title": title, "state": state,
+                   "impl_paths": impl_paths.get(task_id, [])}
+                  for task_id, title, state, *_rest in sorted(tasks)
+                  if state not in TERMINAL_STATES]
+
     parked, blocked_tasks, failed, reviewing = [], [], [], []
     for task_id, title, state, _priority, failure_reason, pr_url in tasks:
         if state == "parked":
@@ -2551,6 +2602,9 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
         "blocked": blocked_tasks,
         "failed": failed,
         "reviewing": reviewing,
+        # Every Task that is not done or cancelled — work the default
+        # branch does not hold yet — with the paths it is being written in.
+        "open": open_tasks,
         # The profiles a plan may name, per Stage, read from profiles/.
         # The Planner has no file tools, so a tool result is one of its two
         # channels to them — the schema is the other. It is narrowed to the

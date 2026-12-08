@@ -13,7 +13,9 @@ string}`` over the tokens its own attempts recorded — and ``unpriced``, true
 when some of those tokens ran on a model the deployment has not priced. A model
 without a price reads "no price configured" in the view; it is never shown as
 ``0`` and never borrows a default. ``GET /api/cost?days=<n>`` (1…90,
-default 7) answers the same question over the period.
+default 7) answers the same question over the period, and under ``projects``
+by project and by Task: the tokens each spent, whether or not they have a
+price, so an unpriced deployment still reads where they went.
 
 ``project`` is absent for every project; ``limit`` is 1…500 and defaults to 50
 (the contract). The prices come from ``config/prices.yaml`` — ``/srv/config/``
@@ -183,6 +185,16 @@ def _metrics_handler(deps):
     return handle
 
 
+def _breakdown(entry: dict) -> dict:
+    """One project's or one Task's entry of the period, with money as the
+    contract's decimal strings — tokens are counted whether or not they have a
+    price, so a deployment that prices nothing still reads where they went."""
+    shaped = {**entry, "cost": _money(entry["cost"])}
+    if "tasks" in entry:
+        shaped["tasks"] = [_breakdown(task) for task in entry["tasks"]]
+    return shaped
+
+
 def _cost_handler(deps):
     def handle(request) -> Response:
         days = _days(request)
@@ -190,12 +202,15 @@ def _cost_handler(deps):
         prices, unreadable = _prices()
         with deps.db() as connection:
             counted = cost.period_cost(connection, prices, since=since)
+            projects = cost.period_breakdown(connection, prices, since=since)
         debuglog.emit(COMPONENT, "panel.cost", days=days,
                       currencies=sorted(counted["cost"]),
                       unpriced_tokens=counted["unpriced_tokens"],
-                      prices_unreadable=unreadable)
+                      projects=len(projects), prices_unreadable=unreadable)
         return Response.json({"days": days, "cost": _money(counted["cost"]),
-                              "unpriced_tokens": counted["unpriced_tokens"]})
+                              "unpriced_tokens": counted["unpriced_tokens"],
+                              "projects": [_breakdown(project)
+                                           for project in projects]})
 
     return handle
 

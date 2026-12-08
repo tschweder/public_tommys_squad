@@ -2741,7 +2741,7 @@ def _attempt_counts(conn, task_id, epoch, worker_id) -> dict:
 
 
 def _worker_row(run: _Run, attempts: int) -> dict:
-    tests = "—" if run.tests is None else f"{run.tests[0]} ({run.tests[1]} failed)"
+    tests = "—" if run.tests is None else reports.tests_cell(*run.tests[:3])
     return {"stage": f"{run.stage['ordinal']} {run.stage['type']}",
             "worker": f"{run.worker['ordinal']} of {len(run.stage['workers'])}",
             "profile": run.profile["name"], "attempts": attempts, "tests": tests,
@@ -2912,7 +2912,8 @@ def _write_facts(tree: Path, facts: _Facts, checkout, *,
         lines.append(
             "| {stage_no} {stage} | {worker} | {attempt_no} | {outcome} | {reason} |"
             " {tests} | {tokens_in} | {tokens_out} |".format(
-                tests=f"{row['tests_total']} ({row['tests_failed']} failed)",
+                tests=reports.tests_cell(row["tests_total"], row["tests_failed"],
+                                         row["tests_errors"]),
                 reason=row["reason"] or "—",
                 **{key: (row[key] if row[key] is not None else "—")
                    for key in ("stage_no", "stage", "worker", "attempt_no",
@@ -2927,11 +2928,12 @@ def _attempt_rows(facts: _Facts) -> list:
     """The attempt table for this Task execution, as the queue holds it."""
     rows = facts.connection.execute(
         "SELECT s.ordinal, s.type, w.ordinal, a.attempt_no, a.outcome, a.reason,"
-        " a.tests_total, a.tests_failed, a.tokens_in, a.tokens_out"
+        " a.tests_total, a.tests_failed, a.tests_errors, a.tokens_in, a.tokens_out"
         " FROM attempts a LEFT JOIN task_stages s ON s.id = a.stage_id"
         " LEFT JOIN task_workers w ON w.id = a.worker_id"
         " WHERE a.task_id = %s AND a.epoch = %s ORDER BY a.id",
         (facts.task["id"], facts.correlation["epoch"])).fetchall()
     names = ("stage_no", "stage", "worker", "attempt_no", "outcome", "reason",
-             "tests_total", "tests_failed", "tokens_in", "tokens_out")
+             "tests_total", "tests_failed", "tests_errors", "tokens_in",
+             "tokens_out")
     return [dict(zip(names, row)) for row in rows]
