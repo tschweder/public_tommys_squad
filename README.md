@@ -217,6 +217,8 @@ docker compose run --rm check "python3 scripts/run_checks.py --full"   # every t
 
 The default scope runs every test that needs no Docker socket, then the Docker-tier tests of the files your uncommitted change can reach (`scripts/affected.py` works that out), then every `scripts/check_*.py`. `--full` runs all tests. Use `--full` before you open a pull request.
 
+The stack and e2e tiers drive a running stack, so they are not run against a deployment. `python3 scripts/throwaway.py run --ref <commit>` brings that commit up as a second Compose project — its own names, generated secrets, no provider key — runs both tiers in it (`--browser` adds the browser pass) and removes it again; it is safe beside a deployment on the same host. [`docs/CI.md`](docs/CI.md) sets up Forgejo Actions on the deployment's server, which runs the gate and these tiers on every push.
+
 Three suites are never part of either and run only when asked:
 
 | Switch | What it runs | Cost |

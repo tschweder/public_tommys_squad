@@ -280,11 +280,17 @@ def test_the_board_mcp_in_the_tph_container_creates_a_parked_task():
 
 
 def _tph_container_id():
-    """The running tph container's id, through the Docker socket."""
+    """The running tph container's id, through the Docker socket.
+
+    Of *this* Compose project: a throwaway runs beside the deployment on one
+    Docker host (``scripts/throwaway.py``), and the socket lists both.
+    """
     import subprocess
 
+    project = os.environ.get("TOMSQUAD_PROJECT") or "tomsquad"
     listed = subprocess.run(
         ["docker", "ps", "--filter", "label=com.docker.compose.service=tph",
+         "--filter", f"label=com.docker.compose.project={project}",
          "--format", "{{.ID}}"],
         capture_output=True, text=True, timeout=60, check=True)
     containers = listed.stdout.split()
