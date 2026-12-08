@@ -111,3 +111,51 @@ told so.
 
 A Task whose body carries no ids — filed before this, or written by hand — is
 not traced, and its Evidence Package says so.
+
+## Coverage and mutation of the changed lines — `proof.*`
+
+Green does not say the tests *look at* the change: a suite can be green over
+code it never runs, and over code it runs without asserting anything about.
+After the green run the Scheduler measures both, on the implementation commit
+and on **the changed lines only** — the lines the implementation Stage added
+or rewrote in files its Workers' paths name, read from git.
+
+**Coverage.** The Acceptance Command runs once more with a `sitecustomize`
+hook (`sys.settrace`; nothing is installed into the Worker image) that records
+which lines of the changed files execute and which are executable at all, so a
+comment or a docstring is not counted. The result is a percentage and, per
+file, the changed lines no test executed. A changed file no test even loads is
+uncovered.
+
+**Mutation.** For each small change to a changed line — `==` to `!=`, `<` to
+`>=`, `+` to `-`, `and` to `or`, a constant, a returned value — the Acceptance
+Command runs again. A mutant the suite still passes on *survived*: the tests
+did not care what that line does. The mutants come from the file's syntax
+tree, one change each, and run one after another in one Sandbox. The result
+is the score (killed of run) and the survivors by file, line and change. Some
+survivors are equivalent mutants and no fault of the tests; the list is there
+to be read, which is why this is a hint first.
+
+Both are bounded: only the changed lines, at most `proof.mutation.max_mutants`
+mutants (an even sample when there are more — the report says so), each under
+`proof.mutation.timeout`, all inside `proof.mutation.budget`.
+
+| Setting | Default | |
+|---|---|---|
+| `proof.coverage.mode` | `advisory` | `off` |
+| `proof.coverage.min` | empty | a percentage: below it the attempt is refused with the gate `coverage` |
+| `proof.coverage.command` | empty (the Python hook) | another language: a command that reads `$TOMSQUAD_COVER_FILES` (`:`-separated) and appends `{"<file>": {"executed": [...], "executable": [...]}}` lines to `$TOMSQUAD_COVERAGE` |
+| `proof.mutation.mode` | `advisory` | `off` |
+| `proof.mutation.min_score` | empty | a percentage: below it the attempt is refused with the gate `mutation` |
+| `proof.mutation.max_mutants` | 40 | |
+| `proof.mutation.timeout` | 60 | seconds per mutant; a timeout counts as killed |
+| `proof.mutation.budget` | 600 | seconds for the whole measurement |
+| `proof.mutation.command` | empty (the Python mutator) | another language: a command that reads `$TOMSQUAD_MUTATION_LINES` (`file:1,2;file:…`) and writes `{"killed": n, "survivors": [{"file", "line", "mutation"}]}` to `$TOMSQUAD_MUTATION` |
+
+Why an own mutator and not mutmut: it needs nothing in the Worker image and no
+network, it mutates exactly the changed lines without a cache of its own, and
+one file is easier to trust than a tool's configuration. A project that wants
+mutmut, Stryker or cargo-mutants names it as `proof.mutation.command`.
+
+`verify` does not run these two again: they are measurements, not verdicts,
+and the Evidence Package carries their whole result.

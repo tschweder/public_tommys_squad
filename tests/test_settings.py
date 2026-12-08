@@ -63,6 +63,10 @@ def test_the_catalog_carries_the_settings_the_engine_reads():
             "gates.parse", "gates.green.max_new_skips", "gates.checks",
             "gates.matrix.mode", "gates.matrix.assertion", "gates.matrix.stub",
             "gates.criteria.mode", "gates.criteria.pattern",
+            "proof.coverage.mode", "proof.coverage.min", "proof.coverage.command",
+            "proof.mutation.mode", "proof.mutation.min_score",
+            "proof.mutation.max_mutants", "proof.mutation.timeout",
+            "proof.mutation.budget", "proof.mutation.command",
             "messages.enabled"} <= declared
 
 
@@ -104,6 +108,8 @@ def test_no_setting_can_name_a_sacred_gate_or_the_seal():
     ("gates.parse", False, False),
     ("gates.green.max_new_skips", 0, 0),
     ("gates.green.repeat", 5, 5),
+    ("proof.mutation.min_score", 80, 80),
+    ("proof.coverage.command", " npx c8 report ", "npx c8 report"),
     ("gates.matrix.mode", "advisory", "advisory"),
     ("gates.matrix.stub", "off", "off"),
     ("gates.matrix.assertion", r"expect\(", r"expect\("),
@@ -134,6 +140,9 @@ def test_a_valid_value_is_accepted_and_normalised(key, value, stored):
     ("sandbox.network", "bridge", "unknown setting"),
     ("nonsense", 1, "unknown setting"),
     ("gates.green.repeat", 0, "between"),
+    ("proof.mutation.min_score", 101, "between"),
+    ("proof.coverage.mode", "required", "one of"),
+    ("proof.mutation.command", "a\nb", "one-line command"),
     ("gates.matrix.mode", "sometimes", "one of"),
     ("gates.matrix.mode", True, "one of"),
     ("gates.matrix.assertion", "(unclosed", "regular expression"),

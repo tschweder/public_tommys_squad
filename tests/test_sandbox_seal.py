@@ -134,7 +134,10 @@ def test_every_creation_site_goes_through_the_sealed_argv():
             callers.setdefault(path.relative_to(REPO).as_posix(), 0)
             callers[path.relative_to(REPO).as_posix()] += 1
     assert set(callers) == {"agentctl/attempt.py", "agentctl/cases.py",
-                            "agentctl/gates.py", "agentctl/public_source.py"}, (
+                            "agentctl/gates.py", "agentctl/public_source.py",
+                            # The coverage and mutation measurements: a gate's
+                            # Sandbox, created the gate's way.
+                            "agentctl/proofs.py"}, (
         f"the Sandbox creation sites changed: {sorted(callers)}")
 
 

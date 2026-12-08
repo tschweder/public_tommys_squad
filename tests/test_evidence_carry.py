@@ -454,7 +454,8 @@ def test_a_refused_task_leaves_a_package_too(conn, forge_root, tmp_path, image,
             ] == [("fail", "paths"), ("fail", "paths")]
     assert manifest["positions"] == []
     assert manifest["tests"] == {"red": None, "green": None, "matrix": None,
-                                 "repeats": None, "criteria": None}
+                                 "repeats": None, "criteria": None,
+                                 "coverage": None, "mutation": None}
     diffs = [evidence.read_blob(package, entry["blob"]).decode()
              for entry in evidence.entries(package)
              if entry["kind"] == "scheduler.refused_diff"]

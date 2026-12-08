@@ -216,7 +216,7 @@ from psycopg.types.json import Jsonb
 from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                codegraph_store, criteria,
                control, debuglog, endpoints, evidence, findings, gates, junit, matrix,
-               pdocs, projects, queue, redstub,
+               pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
 from .agent.model import EndpointRefused, InfraError, ModelError
@@ -772,7 +772,10 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # The green run's repetitions, when the project asked for any.
         "repeats": facts.matrix.get("repeats"),
         # Which test proves which acceptance criterion.
-        "criteria": facts.matrix.get("criteria")}
+        "criteria": facts.matrix.get("criteria"),
+        # What the tests execute and notice of the changed lines.
+        "coverage": facts.matrix.get("coverage"),
+        "mutation": facts.matrix.get("mutation")}
     resolved = _settings_of(facts)
     try:
         frozen = _frozen(facts)
@@ -2011,6 +2014,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 # The project's own gates, once the Stage is green.
                 _project_checks(facts, run, tree, image, labels, limits)
                 _matrix_green(facts, run, acceptance)
+                _proofs_on_the_change(
+                    facts, run, checkout, tree,
+                    {"image": image, "labels": labels, "timeout": timeout, **limits})
         return attempt.AttemptGate(exit_code=run.exit_code, junit=summary)
 
     if _is_reviewer(run):
@@ -2177,6 +2183,111 @@ def _criteria_section(facts: _Facts) -> str:
     proven = sum(1 for entry in traced["criteria"].values() if entry["tests"])
     return (f"\n\nAcceptance criteria — {proven} of {len(traced['criteria'])}"
             f" with a test:\n\n{criteria.table(traced)}\n")
+
+
+def _changed_lines(facts: _Facts, run: _Run, checkout) -> dict:
+    """The lines the implementation Stage changed, per file, from git.
+
+    From the commit the Stage's first Worker started on to the commit under
+    judgment, and only files an implementation Worker's paths name — never a
+    test file, whose lines are not what the tests are there to look at.
+    """
+    start = next((earlier.start for earlier in facts.runs
+                  if earlier.stage["type"] == "implementation"), run.start)
+    diff = checkout._run("diff", "-U0", "--no-renames", start, run.head_sha,
+                         check=False).stdout
+    allowed = _implementation_paths(facts)
+    return {path: lines for path, lines in proofs.changed_lines(diff).items()
+            if any(gates.matches(path, pattern) for pattern in allowed)}
+
+
+def _minimum(facts: _Facts, run: _Run, name: str, measured, minimum, what: str) -> None:
+    """Hold one measurement to the project's minimum, when it named one.
+
+    Without a minimum the measurement is advisory: one event, no refusal. With
+    one it is a gate like any other — and a measurement that measured nothing
+    (no executable changed line, no mutant) has nothing to fall short with.
+    """
+    problems = []
+    if minimum is not None and measured is not None and measured < minimum:
+        problems = [f"{what} is {measured:g} %, and this project asks for {minimum} %"]
+    _advise(facts, run, name, problems, "required" if minimum is not None else "advisory",
+            detail=f"{what}: " + ("nothing to measure" if measured is None
+                                  else f"{measured:g} %"))
+
+
+def _proofs_on_the_change(facts: _Facts, run: _Run, checkout, tree, gate: dict) -> None:
+    """Coverage and mutation of the changed lines, after the Stage is green.
+
+    Both are advisory unless the project names a minimum. They run last: both
+    write into the export, and nothing judges it afterwards.
+    """
+    resolved = _settings_of(facts)
+    cover = resolved.get("proof.coverage.mode") != "off"
+    mutate = resolved.get("proof.mutation.mode") != "off"
+    if not cover:
+        _gate_skipped(facts, run, "coverage", "proof.coverage.mode")
+    if not mutate:
+        _gate_skipped(facts, run, "mutation", "proof.mutation.mode")
+    if not (cover or mutate):
+        return
+    changed = _changed_lines(facts, run, checkout)
+    sized = {key: value for key, value in gate.items() if key == "limits"}
+    if cover:
+        measured = proofs.measure_coverage(
+            tree, facts.plan["acceptance"], changed, image=gate["image"],
+            labels=gate["labels"], timeout=gate["timeout"], **sized,
+            command=resolved.get("proof.coverage.command"))
+        facts.matrix["coverage"] = measured
+        _minimum(facts, run, "coverage", measured["percent"],
+                 resolved.get("proof.coverage.min"), "coverage of the changed lines")
+    if mutate:
+        measured = proofs.measure_mutation(
+            tree, facts.plan["acceptance"], changed, image=gate["image"],
+            labels=gate["labels"], **sized,
+            timeout=resolved.get("proof.mutation.timeout"),
+            max_mutants=resolved.get("proof.mutation.max_mutants"),
+            budget=resolved.get("proof.mutation.budget"),
+            command=resolved.get("proof.mutation.command"))
+        facts.matrix["mutation"] = measured
+        _minimum(facts, run, "mutation", measured["score"],
+                 resolved.get("proof.mutation.min_score"),
+                 "the mutation score of the changed lines")
+
+
+def _proofs_section(facts: _Facts) -> str:
+    """The two measurements, as the pull request shows them."""
+    lines = []
+    cover = facts.matrix.get("coverage")
+    if cover is not None:
+        if cover["percent"] is None:
+            lines.append("- coverage of the changed lines: no executable line changed")
+        else:
+            lines.append(f"- coverage of the changed lines: {cover['percent']:g} %"
+                         f" ({cover['covered']} of {cover['lines']})")
+            for name, entry in cover["files"].items():
+                if entry["uncovered"]:
+                    shown = ", ".join(map(str, entry["uncovered"][:20]))
+                    lines.append(f"  - `{name}` not executed: {shown}"
+                                 + (" …" if len(entry["uncovered"]) > 20 else ""))
+    mutation = facts.matrix.get("mutation")
+    if mutation is not None:
+        if mutation["score"] is None:
+            lines.append("- mutation of the changed lines: no mutant"
+                         + (f" ({mutation['stopped']})" if mutation["stopped"] else ""))
+        else:
+            lines.append(f"- mutation of the changed lines: {mutation['score']:g} %"
+                         f" ({mutation['killed']} of {mutation['run']} mutants killed"
+                         + (f"; {mutation['stopped']}" if mutation["stopped"] else "") + ")")
+            for survivor in mutation["survivors"][:15]:
+                lines.append(f"  - survived: `{survivor['file']}:{survivor['line']}`"
+                             f" {survivor['mutation']}")
+            if len(mutation["survivors"]) > 15:
+                lines.append(f"  - … {len(mutation['survivors']) - 15} more")
+    if not lines:
+        return ""
+    return "\n\nProofs on the changed lines — advisory unless the project sets a" \
+           " minimum:\n\n" + "\n".join(lines) + "\n"
 
 
 def _green_again(facts: _Facts, run: _Run, tree, first, gate: dict) -> None:
@@ -3114,6 +3225,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
         body += _stale_section(stale)
     body += _criteria_section(facts)
     body += _matrix_section(facts)
+    body += _proofs_section(facts)
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
         raise _Abandoned("heartbeat")

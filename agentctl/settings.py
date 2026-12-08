@@ -33,10 +33,11 @@ from dataclasses import dataclass
 
 #: The kinds of value a setting holds. Each has one checker below.
 KINDS = ("int", "bool", "cpus", "size", "profile", "model", "text", "checks",
-         "choice", "pattern")
+         "choice", "pattern", "command")
 
 #: The groups a surface lists the settings under, in this order.
-GROUPS = ("retries", "limits", "sandbox", "stages", "roles", "gates", "messages")
+GROUPS = ("retries", "limits", "sandbox", "stages", "roles", "gates", "proof",
+          "messages")
 
 #: Where a resolved value came from.
 SOURCE_DEFAULT = "default"
@@ -171,6 +172,32 @@ CATALOG = (
             nullable=True),
     Setting("gates.checks", "checks", [],
             "The project's own gates: commands the Scheduler runs in a fresh Sandbox after a Stage."),
+    Setting("proof.coverage.mode", "choice", "advisory",
+            "Whether the changed lines' coverage by the Acceptance Command is measured after green: advisory reports it, off does not measure.",
+            choices=("advisory", "off")),
+    Setting("proof.coverage.min", "int", None,
+            "The percentage of changed lines the tests must execute; empty means the measurement refuses nothing.",
+            low=0, high=100, nullable=True),
+    Setting("proof.coverage.command", "command", None,
+            "A command that measures coverage instead of the built-in Python hook and writes the result to $TOMSQUAD_COVERAGE; empty means the hook.",
+            nullable=True),
+    Setting("proof.mutation.mode", "choice", "advisory",
+            "Whether the changed lines are mutated after green to see if the tests notice: advisory reports the score and the survivors, off does not measure.",
+            choices=("advisory", "off")),
+    Setting("proof.mutation.min_score", "int", None,
+            "The percentage of mutants the tests must kill; empty means the measurement refuses nothing.",
+            low=0, high=100, nullable=True),
+    Setting("proof.mutation.max_mutants", "int", 40,
+            "How many mutants of the changed lines are run at most.", low=1, high=500),
+    Setting("proof.mutation.timeout", "int", 60,
+            "Seconds the Acceptance Command gets against one mutant; a timeout counts as killed.",
+            low=5, high=3600),
+    Setting("proof.mutation.budget", "int", 600,
+            "Seconds the whole mutation measurement may take; what was not run is said.",
+            low=30, high=14400),
+    Setting("proof.mutation.command", "command", None,
+            "A command that mutates instead of the built-in Python mutator and writes the result to $TOMSQUAD_MUTATION; empty means the mutator.",
+            nullable=True),
     Setting("messages.enabled", "bool", True,
             "Whether a Worker's message is passed on to the next Worker of its Task."),
 )
@@ -297,6 +324,15 @@ def _check_pattern(key, entry, value):
     return value
 
 
+def _check_command(key, entry, value):
+    text = value.strip() if isinstance(value, str) else ""
+    if not text or len(text) > MAX_COMMAND_CHARS or "\n" in text or "\r" in text:
+        raise SettingsError(
+            f"{key} must be a one-line command of at most {MAX_COMMAND_CHARS}"
+            f" characters, got {value!r}")
+    return text
+
+
 def _check_checks(key, entry, value):
     if not isinstance(value, list):
         raise SettingsError(f"{key} must be a list of checks, got {type(value).__name__}")
@@ -345,7 +381,8 @@ def _check_checks(key, entry, value):
 _CHECKERS = {"int": _check_int, "bool": _check_bool, "cpus": _check_cpus,
              "size": _check_size, "profile": _check_profile, "model": _check_model,
              "text": _check_text, "checks": _check_checks,
-             "choice": _check_choice, "pattern": _check_pattern}
+             "choice": _check_choice, "pattern": _check_pattern,
+             "command": _check_command}
 
 
 def check(key, value):

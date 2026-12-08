@@ -78,6 +78,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.profiles` | `agentctl/profiles.py` | Agent Profile validation and loader |
 | `agentctl.projector` | `agentctl/projector.py` | the Forgejo projection |
 | `agentctl.projects` | `agentctl/projects.py` | one file per project |
+| `agentctl.proofs` | `agentctl/proofs.py` | two advisory proofs on the lines a Task changed |
 | `agentctl.public_source` | `agentctl/public_source.py` | the pass's Task, its held-back grader, upstream mode's honest grading, and the run's own record |
 | `agentctl.queue` | `agentctl/queue.py` | the queue store; a claim pins a Task's skill versions |
 | `agentctl.replay` | `agentctl/replay.py` | the replay corpus and the candidate registry, which loads a pinned skill version as the live path does |
