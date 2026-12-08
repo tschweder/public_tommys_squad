@@ -147,6 +147,10 @@ docker compose run --rm release release rollback
 
 `scripts/deploy.sh <target> <branch|commit>` moves an environment — `dev`, `test`, `live`, each a Compose project of its own, several on one host — to another commit, step by step: it asks the CI, runs the stack and e2e tiers in a throwaway, drains the builder and waits for running Tasks, dumps the queue's database, checks the commit out, brings the stack up and checks its health. A step that fails after the checkout is rolled back, with the database put back from the dump when the failed commit had migrated it. It prunes nothing and takes no project down. The panel's **Deploy** view asks the host's runner for the same thing and shows it as it happens. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the targets file, the steps and the set-up.
 
+## Measuring a change
+
+`scripts/bench` is the regression benchmark: a fixed set of Tasks on a small package with known faults, filed in a project of its own in a test environment and released one at a time under a budget. It reports how many ended green and how many on the first try, what a hidden check suite per Task — never shown to a Worker — says about each, the cost from the `model.response` events priced with `config/prices.yaml`, and which pull requests could not be merged together. Run it before a release and after a change to prompts, profiles or providers: [`docs/BENCH.md`](docs/BENCH.md).
+
 ## Data and backups
 
 This section is the backup and restore procedure. The store names are the ones

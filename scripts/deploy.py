@@ -226,6 +226,20 @@ def http_status(url: str) -> int:
         return 0
 
 
+def compose_for(target, *args) -> list:
+    """One Compose command on this target, and on nothing else.
+
+    The project `tomsquad` is the committed file, run where it lies. Any
+    other project is the renamed model beside the checkout, addressed by
+    its own name — the same shape a throwaway uses.
+    """
+    if not target.isolated:
+        return ["docker", "compose", "-f", target.checkout / "docker-compose.yml",
+                "--project-directory", target.checkout, *args]
+    return ["docker", "compose", "-f", target.compose_file, "-p", target.project,
+            "--project-directory", target.checkout, *args]
+
+
 # --- one deploy -----------------------------------------------------------------------
 
 
@@ -264,19 +278,7 @@ class Deploy:
         return self.run(["git", "-C", self.target.checkout, *args], capture=capture)
 
     def compose(self, *args) -> list:
-        """One Compose command on this target, and on nothing else.
-
-        The project `tomsquad` is the committed file, run where it lies. Any
-        other project is the renamed model beside the checkout, addressed by
-        its own name — the same shape a throwaway uses.
-        """
-        if not self.target.isolated:
-            return ["docker", "compose", "-f",
-                    self.target.checkout / "docker-compose.yml",
-                    "--project-directory", self.target.checkout, *args]
-        return ["docker", "compose", "-f", self.target.compose_file,
-                "-p", self.target.project, "--project-directory",
-                self.target.checkout, *args]
+        return compose_for(self.target, *args)
 
     def sql(self, statement: str) -> str:
         ran = self.run(self.compose("exec", "-T", "postgres", "sh", "-c",
