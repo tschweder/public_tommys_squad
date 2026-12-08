@@ -24,6 +24,9 @@ pattern: the default knows pytest and unittest, and a project names its own
 (``gates.matrix.assertion``). JUnit's ``<error>`` is never one — it is a test
 that did not run.
 
+``flaky`` reads the same run made several times: a test that does not end the
+same way every time is a proof of nothing, whichever way it ended first.
+
 Everything here is pure: no Sandbox, no queue, no model. ``carry`` decides what
 a problem costs; ``verify`` rebuilds the matrix from the stored reports.
 """
@@ -160,3 +163,19 @@ def table(rows, *, limit: int = 40) -> str:
     if len(ordered) > limit:
         lines.append(f"| … {len(ordered) - limit} more | | | | |")
     return "\n".join(lines)
+
+
+def flaky(runs) -> list:
+    """The tests that did not end the same way in every run, a sentence each.
+
+    ``runs`` are ``junit.cases`` of the same command on the same commit. A test
+    one run does not have is ``missing`` there — a suite that changes its own
+    size between runs is as unstable as a test that changes its end.
+    """
+    names = sorted(set().union(*runs)) if runs else []
+    problems = []
+    for name in names:
+        ends = [run.get(name, "missing") for run in runs]
+        if len(set(ends)) > 1:
+            problems.append(f"{name} ended {', '.join(ends)} in {len(runs)} runs")
+    return problems

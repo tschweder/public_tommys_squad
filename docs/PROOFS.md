@@ -67,3 +67,15 @@ such as `src/` tells it nothing about the package names beneath it (name the
 files, or the package directory); and a test that fails on the stub with a
 `TypeError` — `isinstance(x, NewClass)` — is not proven. The refusal names the
 test and what it said, and the next attempt reads it.
+
+## Flaky tests — `gates.green.repeat`
+
+The green run is made `gates.green.repeat` times (default 3), each in a fresh
+Sandbox on the same commit. A test that does not end the same way every time —
+or a suite that changes its own size between runs — refuses the attempt with
+the gate `flaky`, a failure reason of its own: the Failure Report names the
+test and how it ended in each run, because the fix is the test, not the
+implementation. Every run's report is in the Evidence Package. `1` is the one
+green run there always was.
+
+It multiplies the green run's time by the number of repetitions.

@@ -77,7 +77,9 @@ def test_no_setting_can_name_a_sacred_gate_or_the_seal():
     # `gates.green.*` tightens green and can never loosen it: its one key adds a
     # condition, and the verdict's own conditions are not settings.
     assert [e.key for e in settings.CATALOG if e.key.startswith("gates.green")] == [
-        "gates.green.max_new_skips"]
+        "gates.green.max_new_skips", "gates.green.repeat"]
+    # …and `repeat` at its lowest is the one green run there always was.
+    assert settings.entry_for("gates.green.repeat").low == 1
     assert set(settings.SACRED_GATES) == {"paths", "frozen", "red", "green", "report"}
 
 
@@ -100,6 +102,7 @@ def test_no_setting_can_name_a_sacred_gate_or_the_seal():
     ("roles.testwriter.instructions", "Use pnpm, never npm.", "Use pnpm, never npm."),
     ("gates.parse", False, False),
     ("gates.green.max_new_skips", 0, 0),
+    ("gates.green.repeat", 5, 5),
     ("gates.matrix.mode", "advisory", "advisory"),
     ("gates.matrix.stub", "off", "off"),
     ("gates.matrix.assertion", r"expect\(", r"expect\("),
@@ -129,6 +132,7 @@ def test_a_valid_value_is_accepted_and_normalised(key, value, stored):
     ("gates.paths", False, "unknown setting"),
     ("sandbox.network", "bridge", "unknown setting"),
     ("nonsense", 1, "unknown setting"),
+    ("gates.green.repeat", 0, "between"),
     ("gates.matrix.mode", "sometimes", "one of"),
     ("gates.matrix.mode", True, "one of"),
     ("gates.matrix.assertion", "(unclosed", "regular expression"),

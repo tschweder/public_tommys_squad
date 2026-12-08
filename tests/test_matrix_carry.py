@@ -8,6 +8,7 @@ what a test costs that was not.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -175,3 +176,58 @@ def test_a_forged_matrix_row_is_refuted(conn, forge_root, tmp_path, image,
         package, repo=remote, rerun=False)}
 
     assert points["matrix"].verdict == verify.REFUTED
+
+
+# --- flaky: the green run, made again ---------------------------------------------
+
+def test_the_green_run_is_repeated_and_every_report_is_kept(
+        conn, forge_root, tmp_path, image, model_server):
+    outcome, package, _, _ = _run(conn, forge_root, tmp_path, model_server,
+                                  _files(PROVEN))
+
+    assert outcome == "reviewing"
+    manifest = evidence.read_manifest(package)
+    repeats = manifest["tests"]["repeats"]
+    assert repeats["runs"] == 3
+    assert [report["summary"]["tests"] for report in repeats["reports"]] == [1, 1]
+    assert ("flaky", True) in [(gate["gate"], gate["passed"])
+                               for gate in manifest["gates"]["verdicts"]]
+
+
+def test_a_test_that_does_not_repeat_itself_is_refused_as_flaky(
+        conn, forge_root, tmp_path, image, model_server, monkeypatch):
+    """The second green run ends differently from the first. The run is real;
+    its report is swapped on the way back, because a test that is flaky on
+    purpose is flaky in this suite too."""
+    from agentctl import gates, junit
+
+    real = gates.run_acceptance
+    green = []
+
+    def sometimes(tree, command, **kwargs):
+        result = real(tree, command, **kwargs)
+        if result.exit_code == 0:
+            green.append(result)
+            if len(green) == 2:
+                failing = re.sub(
+                    rb"<testcase ([^>]*?)\s*/>",
+                    rb"<testcase \1><failure message='assert 0'/></testcase>",
+                    result.report, count=1)
+                assert failing != result.report
+                return gates.AcceptanceRun(1, junit.parse(failing), result.output,
+                                           failing)
+        return result
+
+    monkeypatch.setattr(carry.gates, "run_acceptance", sometimes)
+    outcome, package, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                             _files(PROVEN))
+
+    # The attempt is refused with a reason of its own, and the retry — whose
+    # runs all agree — carries the Task on.
+    refused = [row for row in attempts if row["outcome"] == "fail"]
+    assert [(row["stage"], row["reason"].split(":")[0]) for row in refused] == [
+        ("implementation", "flaky")]
+    assert ("tests.test_add::test_add ended passed, failure, passed in 3 runs"
+            in refused[0]["reason"])
+    assert "test_add ended passed, failure, passed" in refused[0]["failure_report"]
+    assert outcome == "reviewing"

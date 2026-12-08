@@ -768,7 +768,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "red": proof.reports.get(test.attempt_id) if test else None,
         "green": (proof.reports.get(implementation.attempt_id)
                   if implementation else None),
-        "matrix": _matrix_fact(facts)}
+        "matrix": _matrix_fact(facts),
+        # The green run's repetitions, when the project asked for any.
+        "repeats": facts.matrix.get("repeats")}
     resolved = _settings_of(facts)
     try:
         frozen = _frozen(facts)
@@ -1997,6 +1999,11 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                            max_new_skips=_settings_of(facts).get(
                                "gates.green.max_new_skips")),
                        detail=_tests_detail(run.tests))
+                # Green again, as often as the project asks: a test that
+                # ends differently on the same commit proves nothing.
+                _green_again(facts, run, tree, acceptance,
+                             {"image": image, "labels": labels, "timeout": timeout,
+                              **limits})
                 # The project's own gates, once the Stage is green.
                 _project_checks(facts, run, tree, image, labels, limits)
                 _matrix_green(facts, run, acceptance)
@@ -2133,6 +2140,38 @@ def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
     _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
             detail=f"{len(rows)} tests read")
     facts.matrix["rows"] = list(rows)
+
+
+def _green_again(facts: _Facts, run: _Run, tree, first, gate: dict) -> None:
+    """Repeat the green run and refuse a test that does not repeat itself.
+
+    ``gates.green.repeat`` runs in all, the first being the one whose verdict
+    just passed. Every run is a fresh Sandbox on the same export; every report
+    is kept. Differing ends are the gate ``flaky`` — a failure reason of its
+    own, because the fix is a different one: the test, not the implementation.
+    """
+    wanted = _settings_of(facts).get("gates.green.repeat")
+    if wanted <= 1:
+        _gate_skipped(facts, run, "flaky", "gates.green.repeat")
+        return
+    proof = getattr(facts, "proof", None)
+    runs, kept = [junit.cases(first.report) if first.report else {}], []
+    for number in range(2, wanted + 1):
+        again = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
+        runs.append(junit.cases(again.report) if again.report else {})
+        if proof is not None and again.report is not None:
+            name = f"junit/attempt-{run.attempt_id}-green-{number}.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            kept.append(_report_fact(name, again, run.head_sha))
+    problems = matrix.flaky(runs)
+
+    def judge():
+        if problems:
+            run.output = "\n".join(problems)
+            said = "; ".join(problems[:3])
+            raise gates.StageFailure(said, {"gate": "flaky", "detail": said})
+    _check(facts, run, "flaky", judge, detail=f"{wanted} runs end the same")
+    facts.matrix["repeats"] = {"runs": wanted, "reports": kept}
 
 
 def _matrix_fact(facts: _Facts):

@@ -220,9 +220,9 @@ def test_the_log_holds_every_request_reply_and_tool_result_in_order(
     assert TEST_PATH in evidence.read_blob(package, call["blob"]).decode()
     outputs = [evidence.read_blob(package, entry["blob"]).decode() for entry in log
                if entry["kind"] == "gate.acceptance" and entry["blob"]]
-    # red first and green last; between them the base run and the stubbed one.
+    # red first; then the base run, the stubbed one, green and its two repetitions.
     assert "1 failed" in outputs[0] and "1 passed" in outputs[-1]
-    assert len(outputs) == 4
+    assert len(outputs) == 6
 
 
 # --- verify: confirmed ----------------------------------------------------------
@@ -453,7 +453,8 @@ def test_a_refused_task_leaves_a_package_too(conn, forge_root, tmp_path, image,
     assert [(attempt["outcome"], attempt["gate"]) for attempt in manifest["attempts"]
             ] == [("fail", "paths"), ("fail", "paths")]
     assert manifest["positions"] == []
-    assert manifest["tests"] == {"red": None, "green": None, "matrix": None}
+    assert manifest["tests"] == {"red": None, "green": None, "matrix": None,
+                                 "repeats": None}
     diffs = [evidence.read_blob(package, entry["blob"]).decode()
              for entry in evidence.entries(package)
              if entry["kind"] == "scheduler.refused_diff"]

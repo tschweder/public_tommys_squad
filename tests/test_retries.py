@@ -446,9 +446,10 @@ def test_the_briefing_carries_the_queue_acceptance_verbatim_every_attempt(
     # and it is the queue's own text, not a Worker's copy of it: every judged
     # attempt — the red run and both implementation attempts — used it
     assert queue.plan(conn, task_id)["acceptance"] == ACCEPTANCE
-    # …and so did the two runs the red/green matrix adds: the base commit's,
-    # and the red run again with the implementation stubbed.
-    assert [command for command in judged if command == ACCEPTANCE] == [ACCEPTANCE] * 4
+    # …and so did the runs the proofs add: the base commit's, the two
+    # repetitions of the green run, and the red run again with the
+    # implementation stubbed.
+    assert [command for command in judged if command == ACCEPTANCE] == [ACCEPTANCE] * 6
     (stubbed,) = [command for command in judged if command != ACCEPTANCE]
     assert stubbed.endswith(f" && {ACCEPTANCE}")
 

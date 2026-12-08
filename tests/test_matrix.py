@@ -207,3 +207,21 @@ def test_the_table_for_a_pull_request_is_bounded():
 
     assert text.count("\n| `tests.test_x::") == 10
     assert "50 more" in text
+
+
+# --- the same run, made again ----------------------------------------------------
+
+
+def test_runs_that_end_the_same_have_no_flaky_test():
+    one = junit.cases(report(("a", "passed"), ("b", "passed")))
+
+    assert matrix.flaky([one, dict(one), dict(one)]) == []
+
+
+def test_a_test_that_ends_differently_is_named_with_each_end():
+    first = junit.cases(report(("a", "passed"), ("b", "passed")))
+    second = junit.cases(report(("a", "passed"), ("b", "failure", ASSERT)))
+    third = junit.cases(report(("a", "passed")))
+
+    assert matrix.flaky([first, second, third]) == [
+        "tests.test_x::b ended passed, failure, missing in 3 runs"]
