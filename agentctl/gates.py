@@ -104,6 +104,9 @@ class AcceptanceRun:
     exit_code: int
     junit: "junit.JUnitSummary | None"
     output: str
+    # The report as the command wrote it, when there was one this parser
+    # accepted — the bytes an Evidence Package keeps and a verifier re-reads.
+    report: bytes | None = None
 
 
 def _failure(gate: str, detail: str, message: str) -> StageFailure:
@@ -225,7 +228,7 @@ def run_acceptance(tree, command, *, image, labels,
             "mkdir -p /tmp/tomsquad && export TOMSQUAD_JUNIT=/tmp/tomsquad/junit.xml"
             " && " + command, timeout=timeout)
         output = result.output
-        summary, note = _read_summary(sandbox, deadline=REPORT_READ_TIMEOUT)
+        summary, note, raw = _read_report(sandbox, deadline=REPORT_READ_TIMEOUT)
         if note:
             output = output + "\n" + note
     finally:
@@ -238,28 +241,29 @@ def run_acceptance(tree, command, *, image, labels,
                   duration_ms=duration_ms, **correlation)
     debuglog.emit_blob(COMPONENT, "gate.acceptance", "output",
                        output.encode("utf-8"), **correlation)
-    return AcceptanceRun(result.exit_code, summary, output)
+    return AcceptanceRun(result.exit_code, summary, output, raw)
 
 
-def _read_summary(sandbox, *, deadline: float = REPORT_READ_TIMEOUT
-                  ) -> tuple["junit.JUnitSummary | None", str]:
-    """The report as a summary, and the line saying why there is none.
+def _read_report(sandbox, *, deadline: float = REPORT_READ_TIMEOUT
+                 ) -> tuple["junit.JUnitSummary | None", str, bytes | None]:
+    """The report as a summary, the line saying why there is none, and its bytes.
 
     The read is bounded: the path was written by the code under
     judgment, and a path that never answers must not hold the gate past its
     lifecycle. A refusal is a note and never a pass — no summary means the
-    verdict paths below already refuse green.
+    verdict paths below already refuse green. The bytes are returned only with
+    a summary: a report this parser refused is nobody's evidence.
     """
     try:
         raw = sandbox.read_file("/tmp/tomsquad/junit.xml", deadline=deadline)
     except UnsafeOutput as unsafe:
-        return None, f"(the JUnit report is refused: {unsafe})"
+        return None, f"(the JUnit report is refused: {unsafe})", None
     if raw is None:
-        return None, "(no JUnit report at /tmp/tomsquad/junit.xml)"
+        return None, "(no JUnit report at /tmp/tomsquad/junit.xml)", None
     try:
-        return junit.parse(raw), ""
+        return junit.parse(raw), "", raw
     except ValueError as error:
-        return None, f"(the JUnit report does not parse: {error})"
+        return None, f"(the JUnit report does not parse: {error})", None
 
 
 def verdict_red(run: AcceptanceRun) -> bool:
