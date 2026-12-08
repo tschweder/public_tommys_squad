@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from typing import Callable, ContextManager
 
 from . import (board, board_messages, builder, debug, deploy, docs, endpoints,
-               events, evidence, health, lessons, mcp, metrics, profiles, project_settings,
-               projects, release, replay, skills, task_messages, tasks,
+               events, evidence, health, home, lessons, mcp, metrics, profiles,
+               project_settings, projects, release, replay, skills, task_messages, tasks,
                worker_proposals)
 
 COMPONENT = "panel"
@@ -49,3 +49,4 @@ def register_all(router, deps: Deps) -> None:
     task_messages.register(router, deps)  # a Task's messages and the human's note
     worker_proposals.register(router, deps)  # the worker bundle review surface
     health.register(router, deps)  # the first-party health board
+    home.register(router, deps)  # the home page: every project on one screen

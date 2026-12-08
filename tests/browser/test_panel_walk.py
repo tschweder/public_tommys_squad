@@ -103,7 +103,7 @@ def oracle(panel, seeded):
     # Through "The projects", because that step is what learns the project slug
     # every other query is filtered by — an oracle that asked without it would
     # be asking about a project that does not exist.
-    opening = tuple(step for step in journey.STEPS[:3])
+    opening = journey.OPENING
     report = driver.run(opening)
     assert report.ok, report.render()
     assert driver.vars.get("project"), report.render()
@@ -147,10 +147,16 @@ def test_the_sidebar_lists_every_view_in_the_journeys_order(page, panel, expect,
     with walked("sidebar"):
         for group in GROUPS:
             expect(page.get_by_text(group, exact=True)).to_be_visible()
-        entries = nav.get_by_role("link")
-        assert [entry.inner_text().split("\n")[0] for entry in entries.all()][
-            :len(journey.SURFACES)] \
+        # Every entry, in order — those of a folded group too: a folded group
+        # hides its entries and does not take them out of the sidebar.
+        entries = nav.locator("a.nav-item")
+        assert [entry.locator("span").first.text_content()
+                for entry in entries.all()][:len(journey.SURFACES)] \
             == [titles[name] for name in journey.SURFACES]
+        # Review and Insight start folded, and each still says its name.
+        folded = nav.locator(".nav-group.is-folded button.nav-group-label")
+        assert [label.locator("span").first.text_content()
+                for label in folded.all()] == ["Review", "Insight"]
 
     seen = []
     for name in journey.SURFACES:
@@ -1158,6 +1164,39 @@ def test_the_release_view_is_a_view_and_shows_what_the_route_reports(
             expect(page.get_by_text("agentctl release apply")).to_be_visible()
         else:
             expect(page.get_by_text(answer["current"]["revision"], exact=True)
+                   ).to_be_visible()
+
+
+@requires_stack
+@requires_browser
+def test_a_visit_starts_on_the_home_page_and_it_says_what_the_route_says(
+        page, panel, expect, sign_in, open_view, titles, oracle, walked):
+    """The home page opens by its sidebar entry and draws its four blocks.
+
+    What "Needs you" shows is the route's own answer: with nothing waiting it
+    says so in one line, and otherwise it names the groups that have something
+    in them — an empty page must read as "nothing is waiting", never as
+    nothing having loaded.
+    """
+    sign_in(page, panel, expect=expect)
+    answer = oracle("/api/home")
+    open_view(page, "home", expect=expect, headings=titles)
+
+    with walked("home", view="home", control="Home"):
+        home = page.locator('section[data-view="home"]')
+        for block in ("Needs you", "Running", "Cost", "System"):
+            expect(home.get_by_text(block, exact=True).first).to_be_visible()
+        needs = answer["needs_you"]
+        waiting = (needs["to_merge"]["count"] + needs["failed"]["count"]
+                   + needs["blocked"]["count"] + needs["conflicts"]["count"]
+                   + needs["approvals"]["total"])
+        if not waiting:
+            expect(home.get_by_text("Nothing is waiting for you.")).to_be_visible()
+        if needs["failed"]["count"]:
+            expect(home.get_by_text(f"Failed ({needs['failed']['count']})")
+                   ).to_be_visible()
+        if needs["to_merge"]["count"]:
+            expect(home.get_by_text(f"To merge ({needs['to_merge']['count']})")
                    ).to_be_visible()
 
 

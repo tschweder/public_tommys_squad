@@ -49,6 +49,7 @@
     /^\/api\/docs\//,
     /^\/api\/release(\/|$)/,
     /^\/api\/deploy(\/|$)/,
+    /^\/api\/home$/,
     /^\/api\/projects\/[^/]+\/architecture$/,
     /^\/api\/projects\/[^/]+\/codegraph$/,
     /^\/api\/projects\/[^/]+\/settings$/,
@@ -324,6 +325,8 @@
     rollback: (to) => call('POST', '/api/release/rollback', null, { to }),
     // The Deploy view: a request is a file the runner on the host takes; the
     // panel never deploys, and reads the runner's record back.
+    // The home page: every project's waiting work, load, cost and health.
+    home: () => call('GET', '/api/home'),
     deploy: () => call('GET', '/api/deploy'),
     deployStart: (body) => call('POST', '/api/deploy', null, body),
     deployRefresh: () => call('POST', '/api/deploy/refresh', null, {}),

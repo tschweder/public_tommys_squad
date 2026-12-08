@@ -883,7 +883,21 @@ def detach(job_id: str) -> None:
 # --- the refs and the targets, for the panel -----------------------------------------
 
 
-def publish(targets: dict, store, *, run=None, clock=time.time) -> dict:
+def ci_verdict(ci, commit: str, run) -> dict | None:
+    """What the CI says about ``commit`` right now, without waiting; ``None``
+    when no CI is named or it could not be asked."""
+    if not ci or not commit:
+        return None
+    env = {"CI_KIND": ci["kind"], "FORGEJO_URL": ci["url"],
+           "CI_REPOSITORY": ci["repository"], "FORGEJO_TOKEN": "",
+           "FORGEJO_TOKEN_FILE": ci.get("token_file") or ""}
+    ran = run([sys.executable, ROOT / "scripts" / "ci" / "status.py", commit],
+              capture=True, env=env)
+    state = {0: "success", 1: "failure", 3: "pending", 4: "not tested"}.get(ran.code)
+    return None if state is None else {"commit": commit, "state": state}
+
+
+def publish(targets: dict, store, *, ci=None, run=None, clock=time.time) -> dict:
     """Write what the panel offers: the targets, and what a deploy can name."""
     run = run or Shell()
     store.publish(targets, at=clock())
@@ -918,15 +932,20 @@ def publish(targets: dict, store, *, run=None, clock=time.time) -> dict:
         head = run(["git", "-C", target.checkout, "rev-parse", "HEAD"], capture=True)
         if head.code == 0:
             deployed[name] = head.out.strip()
+    head = next((branch["commit"] for branch in branches
+                 if branch["name"] == default), "")
     refs = {"refreshed_at": deploys.stamp(clock()), "default": default,
-            "branches": branches, "commits": commits, "deployed": deployed}
+            "branches": branches, "commits": commits, "deployed": deployed,
+            # The home page's "CI of the default branch": asked here, by the
+            # runner, because the panel makes no outbound request.
+            "ci": ci_verdict(ci, head, run)}
     store.publish_refs(refs)
     return refs
 
 
 def serve(*, make=Deploy) -> int:
     """Take every request the panel filed, oldest first."""
-    targets, _ci, store = home()
+    targets, ci, store = home()
     for asked in store.pending():
         kind = asked.get("kind")
         actor = str(asked.get("requested_by") or "panel")
@@ -964,7 +983,7 @@ def serve(*, make=Deploy) -> int:
                     requested_by=actor, target=job["target"], ref=job["ref"],
                     options=job["options"])
         execute(job["id"], make=make)
-    publish(targets, store)
+    publish(targets, store, ci=ci)
     return 0
 
 
@@ -1295,9 +1314,9 @@ def main(argv=None) -> int:
             return serve()
         if args.command == "setup":
             return setup(args)
-        targets, _ci, store = home()
+        targets, ci, store = home()
         if args.command == "publish":
-            publish(targets, store)
+            publish(targets, store, ci=ci)
             return 0
         if args.command == "cancel":
             job_id = deploys.checked_id(args.id)
