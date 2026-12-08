@@ -297,6 +297,20 @@ def _stalled(signature, repeats: int, correlation, *, source: str) -> None:
                   signature=text, repeats=repeats, **correlation)
 
 
+TARGET_CAP = 200     # characters of a call's target an event carries
+
+
+def _target(arguments) -> str:
+    """What one tool call was aimed at: its path, or the start of its command.
+
+    Enough for "what did the Worker last do?" to be answered from the events
+    alone — a file's content and a command's output stay in the blobs.
+    """
+    if not isinstance(arguments, dict):
+        return ""
+    return str(arguments.get("path") or arguments.get("command") or "")[:TARGET_CAP]
+
+
 # What an aged or capped tool message may never become: an endpoint that maps
 # a tool message onto its own content blocks refuses an empty one, and a file
 # that is empty has a result worth saying.
@@ -469,7 +483,7 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             arguments = call.get("arguments") or {}
             debuglog.emit(COMPONENT, "tool.call", turn=turns, tool=name,
                           argument_bytes=len(json.dumps(arguments).encode()),
-                          **correlation)
+                          target=_target(arguments), **correlation)
             debuglog.emit_blob(COMPONENT, "tool.call", "arguments",
                                json.dumps(arguments, ensure_ascii=False), **correlation)
             # The profile's tools are enforced here, where the call is

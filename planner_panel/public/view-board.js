@@ -771,8 +771,56 @@
         a.flags.map((name) => TS.ui.chip(name, 'chip-warn'))) : null,
       a.failure_report ? h('details', {},
         h('summary', { text: 'Failure Report' }),
-        TS.ui.untrusted(a.failure_report)) : null);
+        TS.ui.untrusted(a.failure_report)) : null,
+      a.id && ['fail', 'infra_error'].includes(a.outcome) ? whyFailed(task, a) : null);
     return row;
+  }
+
+  /** "Why it failed" for one attempt: the gate, the endpoint's own words, the
+   *  Worker's last tool calls, the end of the output and the tokens it had
+   *  spent — one answer from GET /api/debug/why/<task>, read when opened. The
+   *  endpoint's body and the output are text nobody here wrote, so the whole
+   *  answer is drawn as untrusted text. */
+  function whyFailed(task, a) {
+    const body = h('div', {});
+    const box = h('details', {}, h('summary', { text: 'Why it failed' }), body);
+    let asked = false;
+    box.addEventListener('toggle', async () => {
+      if (!box.open || asked) return;
+      asked = true;
+      replace(body, h('div', {}, TS.ui.skeletons('row', 3)));
+      try {
+        replace(body, TS.ui.untrusted(whyText(await TS.api.debugWhy(task.id, a.id))));
+      } catch (err) {
+        asked = false;
+        replace(body, TS.ui.errorState(err, 'This summary', () => { box.open = false; box.open = true; }));
+      }
+    });
+    return box;
+  }
+
+  function whyText(why) {
+    if (!why.attempt) return 'This attempt did not fail.';
+    const t = why.tokens || {};
+    const lines = [`gate: ${why.gate || '—'}`, `detail: ${why.detail || '—'}`,
+      `spent: ${t.tokens_in} in · ${t.tokens_out} out tokens, ${t.turns} turns`
+        + ` (${t.requests_answered} requests answered)`];
+    if (why.endpoint) {
+      const shape = why.endpoint.shape || {};
+      lines.push(`endpoint status: ${why.endpoint.status}`, `endpoint body: ${why.endpoint.body || '(empty)'}`);
+      if (shape.roles) lines.push(`request: ${shape.roles.length} messages (${shape.roles.join(' ')}), ${shape.chars} chars`);
+    }
+    for (const g of why.gates || []) lines.push(`refused gate: ${g.gate} — ${g.detail || ''}`);
+    if ((why.last_actions || []).length) {
+      lines.push('', 'last tool calls:');
+      for (const x of why.last_actions) {
+        lines.push(`  turn ${x.turn}: ${x.tool} ${x.target || ''}`
+          + (x.refused ? ' (refused)' : x.result_bytes !== null ? ` → ${x.result_bytes} bytes` : ''));
+      }
+    }
+    if (why.last_result_tail) lines.push('', 'end of the last result:', why.last_result_tail);
+    if (why.output_tail) lines.push('', 'end of the recorded output:', why.output_tail);
+    return lines.join('\n');
   }
 
   /* ================================================================== suggest a skill */

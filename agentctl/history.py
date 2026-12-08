@@ -3,8 +3,8 @@
 The ``events`` table **is** the run history: every component writes to it
 through ``agentctl.debuglog.emit`` and nothing else records the run. This
 module only asks it questions — which Task executions ran, what happened in
-one, and how a Task got where it is — so a question about a run is answered
-by a query rather than by reading log files.
+one, how a Task got where it is, and why an attempt of it failed — so a
+question about a run is answered by a query rather than by reading log files.
 
 The correlation key is the project, the Task and the claim epoch, together
 one *Task execution*; every process that takes part writes the key
@@ -241,3 +241,133 @@ def timeline(conn, task) -> list[dict]:
             "transitions": transitions.get(epoch, []),
         })
     return history
+
+
+# --- why an attempt failed ---------------------------------------------------------
+
+#: How many of the Worker's last tool calls, and how many lines of the end of
+#: the attempt's recorded output, the answer carries.
+WHY_ACTIONS = 3
+WHY_TAIL_LINES = 40
+
+_WHY_TASK = "SELECT id, state, failure_reason FROM tasks WHERE id = %s"
+
+# One attempt of a Task with everything the answer names: where it ran, how it
+# ended, what it spent and what it left. `{which}` is either the attempt asked
+# for or the Task's failed attempts, newest first.
+_WHY_ATTEMPT = """
+SELECT a.id, a.epoch, s.type, w.ordinal, w.profile, a.attempt_no, a.outcome,
+       a.reason, a.tokens_in, a.tokens_out, a.turns, a.model_id, a.model_usage,
+       a.failure_report, a.evidence, a.exit_code, a.tests_total, a.tests_failed,
+       a.tests_errors, a.started_at, a.finished_at
+FROM attempts a
+LEFT JOIN task_stages s ON s.id = a.stage_id
+LEFT JOIN task_workers w ON w.id = a.worker_id
+WHERE a.task_id = %s AND {which}
+ORDER BY a.id DESC
+LIMIT 1
+"""
+_WHY_NAMED = "a.id = %s"
+_WHY_LAST_FAILED = "a.outcome IN ('fail', 'infra_error')"
+
+# The events one attempt wrote that the answer is read from, in id order.
+_WHY_EVENTS = """
+SELECT e.kind, e.payload
+FROM events e
+WHERE e.task_id = %s AND e.attempt_id = %s
+  AND e.kind = ANY(%s)
+ORDER BY e.id
+"""
+_WHY_KINDS = ["tool.call", "tool.result", "tool.refused", "model.response",
+              "model.error", "scheduler.gate"]
+
+
+def why_failed(conn, task, *, attempt=None) -> dict | None:
+    """Why one attempt of a Task failed, in one answer; ``None`` for no Task.
+
+    ``attempt`` names the attempt; without it the Task's newest failed attempt
+    is read, and a Task that has none — or an id that is not this Task's —
+    answers ``"attempt": None``. Otherwise:
+
+    - ``gate`` and ``detail`` — the attempt's own reason, split where the
+      Scheduler joined them;
+    - ``endpoint`` — the status, the body and the request's shape when a model
+      endpoint answered an error (the attempt's evidence, else its
+      ``model.error`` event), or ``None``;
+    - ``gates`` — every gate that refused this attempt;
+    - ``last_actions`` — the Worker's last :data:`WHY_ACTIONS` tool calls,
+      oldest first, each with the size and the blob path of its result;
+    - ``output_tail`` — the last :data:`WHY_TAIL_LINES` lines of the output its
+      Failure Report recorded;
+    - ``tokens`` — what the row says it spent, beside the sum of its
+      ``model.response`` events, so a row that disagrees with them shows.
+    """
+    row = conn.execute(_WHY_TASK, (task,)).fetchone()
+    if row is None:
+        conn.commit()
+        return None
+    answer = {"task": {"id": row[0], "state": row[1], "failure_reason": row[2]},
+              "attempt": None}
+    which, params = ((_WHY_NAMED, (task, attempt)) if attempt is not None
+                     else (_WHY_LAST_FAILED, (task,)))
+    found = conn.execute(_WHY_ATTEMPT.format(which=which), params).fetchone()
+    if found is None:
+        conn.commit()
+        return answer
+    (attempt_id, epoch, stage, worker, profile, attempt_no, outcome, reason,
+     tokens_in, tokens_out, turns, model_id, usage, report, evidence, exit_code,
+     tests_total, tests_failed, tests_errors, started, finished) = found
+    events = conn.execute(_WHY_EVENTS, (task, attempt_id, _WHY_KINDS)).fetchall()
+    conn.commit()
+
+    gate, _, detail = (reason or "").partition(": ")
+    actions, gates, endpoint = [], [], (evidence or {}).get("endpoint")
+    answered = events_in = events_out = 0
+    for kind, payload in events:
+        payload = payload or {}
+        if kind == "tool.call":
+            actions.append({"turn": payload.get("turn"), "tool": payload.get("tool"),
+                            "target": payload.get("target"), "result_bytes": None,
+                            "result_blob": None, "refused": False})
+        elif kind in ("tool.result", "tool.refused") and actions:
+            if payload.get("name") == "turn":
+                continue        # the turn's combined blob, not one call's result
+            last = actions[-1]
+            last["refused"] = kind == "tool.refused"
+            if payload.get("result_bytes") is not None:
+                last["result_bytes"] = payload.get("result_bytes")
+            if payload.get("blob_path"):
+                last["result_blob"] = payload.get("blob_path")
+        elif kind == "model.response" and "tokens_in" in payload:
+            answered += 1
+            events_in += int(payload.get("tokens_in") or 0)
+            events_out += int(payload.get("tokens_out") or 0)
+        elif kind == "model.error" and endpoint is None \
+                and payload.get("status") is not None:
+            endpoint = {"status": payload.get("status"),
+                        "body": payload.get("body") or "",
+                        "shape": payload.get("request") or {}}
+        elif kind == "scheduler.gate" and payload.get("passed") is False:
+            gates.append({"gate": payload.get("gate"),
+                          "detail": payload.get("detail")})
+
+    _, _, output = (report or "").partition("output:\n")
+    answer.update({
+        "attempt": {"id": attempt_id, "epoch": epoch, "stage": stage,
+                    "worker": worker, "profile": profile,
+                    "attempt_no": attempt_no, "outcome": outcome,
+                    "reason": reason, "model_id": model_id,
+                    "model_usage": usage or {}, "exit_code": exit_code,
+                    "tests_total": tests_total, "tests_failed": tests_failed,
+                    "tests_errors": tests_errors, "started_at": started,
+                    "finished_at": finished},
+        "gate": gate, "detail": detail,
+        "endpoint": endpoint,
+        "gates": gates,
+        "last_actions": actions[-WHY_ACTIONS:],
+        "output_tail": "\n".join(output.splitlines()[-WHY_TAIL_LINES:]),
+        "tokens": {"tokens_in": tokens_in or 0, "tokens_out": tokens_out or 0,
+                   "turns": turns or 0, "requests_answered": answered,
+                   "events_tokens_in": events_in, "events_tokens_out": events_out},
+    })
+    return answer

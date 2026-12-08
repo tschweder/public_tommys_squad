@@ -176,6 +176,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | GET | `/api/debug/executions` | `planner_panel/routes/debug.py` |
 | GET | `/api/debug/executions/<task>/<epoch>` | `planner_panel/routes/debug.py` |
 | GET | `/api/debug/blob` | `planner_panel/routes/debug.py` |
+| GET | `/api/debug/why/<task>` | `planner_panel/routes/debug.py` |
 | GET | `/api/skills/suggestions` | `planner_panel/routes/skills.py` |
 | GET | `/api/skills/proposals` | `planner_panel/routes/skills.py` |
 | GET | `/api/skills/proposals/<id>` | `planner_panel/routes/skills.py` |

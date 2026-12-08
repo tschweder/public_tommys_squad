@@ -783,6 +783,32 @@ def test_one_execution_route_pages_and_filters(panel, conn, fresh_db, seeded):
     assert len(page(f"{worker}&limit=0")["events"]) == 1
 
 
+def test_the_why_route_answers_one_failed_attempt(panel, conn, fresh_db, seeded):
+    """``GET /api/debug/why/<task>`` is the history's own answer as JSON, and a
+    Task nobody filed is a 404 that names it."""
+    task = seeded["task"]
+    attempt_id = conn.execute(
+        "INSERT INTO attempts (task_id, epoch, attempt_no, outcome, reason,"
+        " tokens_in, tokens_out, turns, started_at, finished_at)"
+        " VALUES (%s, 1, 1, 'fail', 'paths: stray.txt', 10, 2, 1, now(), now())"
+        " RETURNING id", (task,)).fetchone()[0]
+    conn.commit()
+    port = panel.server_address[1]
+    cookie = login(port)
+
+    status, _, body = get(port, f"/api/debug/why/{task}", cookie)
+    named, _, _ = get(port, f"/api/debug/why/{task}?attempt={attempt_id}", cookie)
+    missing, _, refusal = get(port, "/api/debug/why/999999", cookie)
+
+    assert (status, named) == (200, 200), body
+    why = json.loads(body)
+    assert why["attempt"]["id"] == attempt_id
+    assert (why["gate"], why["detail"]) == ("paths", "stray.txt")
+    assert why["tokens"]["tokens_in"] == 10
+    assert why["attempt"]["started_at"].startswith("20")     # a string, not a datetime
+    assert missing == 404 and "999999" in json.loads(refusal)["error"]
+
+
 def test_one_execution_route_never_reads_the_debug_sink(panel, conn, fresh_db, seeded,
                                                         debug_root, monkeypatch):
     """The events come from the queue; the sink's files are not consulted."""

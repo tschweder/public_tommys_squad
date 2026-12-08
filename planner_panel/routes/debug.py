@@ -1,7 +1,7 @@
 """planner_panel/routes/debug.py — the debug view's routes.
 
 The debug sink is how this system gets diagnosed, and the panel is
-where a human reads it. Three read-only routes, exactly as the
+where a human reads it. Four read-only routes, the first three exactly as the
 *Panel views* contract gives them:
 
 - ``GET /api/debug/executions`` — the Task executions from
@@ -16,6 +16,12 @@ where a human reads it. Three read-only routes, exactly as the
   several, comma-separated), ``attempt`` and ``errors=1`` narrow it.
 - ``GET /api/debug/blob?path=`` — one blob — a full transcript or a full
   command output — as ``text/plain``, read-only.
+- ``GET /api/debug/why/<task>`` — why one attempt of a Task failed, in one
+  answer (``agentctl.history.why_failed``): the gate, the endpoint's own words
+  where it refused a request, the Worker's last tool calls, the end of the
+  recorded output and what the attempt had spent. ``attempt`` names one;
+  without it the Task's newest failed attempt is read. Where the sink holds
+  the last call's result, its end is added as ``last_result_tail``.
 
 **Nothing is served outside the debug root** (HARD RULES): an empty path, a
 path that is absolute, a path with a ``..`` segment, and a path that resolves
@@ -203,8 +209,48 @@ def _blob_handler(deps):
     return handle
 
 
+def _last_result_tail(why: dict) -> str | None:
+    """The end of the last tool call's result, when the sink has its blob.
+
+    The events hold a result's size and its blob path, never its text; the
+    text is in the sink, which a deployment may have switched off. A blob that
+    is not there is ``None`` — a fact, not an error.
+    """
+    for action in reversed(why.get("last_actions") or []):
+        path = _relative_blob(_root(), action.get("result_blob") or "")
+        if path is None:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return "\n".join(text.splitlines()[-history.WHY_TAIL_LINES:])
+    return None
+
+
+def _why_handler(deps):
+    def handle(request) -> Response:
+        task = request.params["task"]
+        attempt = _whole(request, "attempt", None, low=0, high=2 ** 62)
+        with deps.db() as connection:
+            why = history.why_failed(connection, task, attempt=attempt)
+        if why is None:
+            return _refusal(f"no Task {task}", 404)
+        found = why["attempt"]
+        if found is not None:
+            found["started_at"] = _ts(found["started_at"])
+            found["finished_at"] = _ts(found["finished_at"])
+            why["last_result_tail"] = _last_result_tail(why)
+        debuglog.emit(COMPONENT, "panel.debug_why", task=task,
+                      attempt=None if found is None else found["id"])
+        return Response.json(why)
+
+    return handle
+
+
 def register(router, deps) -> None:
-    """The Debug tab's three routes. Nothing here registers a write."""
+    """The Debug tab's four routes. Nothing here registers a write."""
+    router.add("GET", "/api/debug/why/<int:task>", _why_handler(deps))
     router.add("GET", "/api/debug/executions", _executions_handler(deps))
     router.add("GET", "/api/debug/executions/<int:task>/<int:epoch>",
                _events_handler(deps))
