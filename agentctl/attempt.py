@@ -140,6 +140,9 @@ class AttemptHooks:
     checkout: object
     client: object
     endpoint_for: Callable | None = None
+    # ``{model: prompt tokens}`` — the thresholds the deployment's prices name,
+    # so the loop counts the requests over one apart (``cost.tiers``).
+    tiers: dict | None = None
     prepare: Callable | None = None
     brief: Callable | None = None
     output: Callable | None = None
@@ -317,7 +320,8 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
                                 profile=request.profile, client=hooks.client,
                                 correlation=correlation,
                                 deadline_s=request.deadline_s,
-                                endpoint_for=hooks.endpoint_for)
+                                endpoint_for=hooks.endpoint_for,
+                                tiers=hooks.tiers)
             sandbox.copy_out(tree_out)
         finally:
             _disarm(hooks, correlation)

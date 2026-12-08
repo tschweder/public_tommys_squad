@@ -68,7 +68,7 @@ _PROJECT = "SELECT id FROM projects WHERE slug = %s"
 # columns a price is applied to. No filter on time: a Task row's
 # cost covers the same attempts its ``tokens_in``/``tokens_out`` columns sum.
 _ATTEMPT_TOKENS = """
-SELECT a.task_id, a.model_id, a.tokens_in, a.tokens_out
+SELECT a.task_id, a.model_id, a.tokens_in, a.tokens_out, a.model_usage
 FROM attempts a
 WHERE a.task_id = ANY(%s)
 """
@@ -128,11 +128,13 @@ def _attempts_by_task(connection, task_ids) -> dict:
     grouped: dict[int, list[dict]] = {}
     if not task_ids:
         return grouped
-    for task_id, model_id, tokens_in, tokens_out in connection.execute(
+    for task_id, model_id, tokens_in, tokens_out, usage in connection.execute(
             _ATTEMPT_TOKENS, (list(task_ids),)).fetchall():
+        # ``model_usage`` names the models that really served the attempt, so
+        # a role a project's settings moved is priced by the model it used.
         grouped.setdefault(task_id, []).append(
             {"model_id": model_id, "tokens_in": tokens_in,
-             "tokens_out": tokens_out})
+             "tokens_out": tokens_out, "model_usage": usage})
     return grouped
 
 
@@ -190,8 +192,9 @@ def _breakdown(entry: dict) -> dict:
     contract's decimal strings — tokens are counted whether or not they have a
     price, so a deployment that prices nothing still reads where they went."""
     shaped = {**entry, "cost": _money(entry["cost"])}
-    if "tasks" in entry:
-        shaped["tasks"] = [_breakdown(task) for task in entry["tasks"]]
+    for nested in ("tasks", "stages", "models"):
+        if nested in entry:
+            shaped[nested] = [_breakdown(item) for item in entry[nested]]
     return shaped
 
 

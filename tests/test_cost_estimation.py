@@ -123,10 +123,85 @@ def price(monkeypatch, tmp_path, text=PRICES_YAML) -> None:
     monkeypatch.setattr(panel_metrics, "PRICES_PATH", write_prices(tmp_path, text))
 
 
-def test_the_committed_prices_file_prices_nothing():
-    """The repository ships ``models: {}``: the deployment
-    adds prices, the repository never invents one."""
-    assert cost.load_prices(ROOT / "config" / "prices.yaml") == {}
+def test_the_committed_prices_file_prices_the_models_it_sources():
+    """The repository prices exactly the models whose list price the owner
+    entered, with the source and its date in the file — and no other model: a
+    price is still never invented."""
+    path = ROOT / "config" / "prices.yaml"
+    prices = cost.load_prices(path)
+
+    assert set(prices) == {"claude-opus-5-5", "claude-sonnet-5-5",
+                           "claude-haiku-5-5"}
+    assert (prices["claude-opus-5-5"].input_per_million,
+            prices["claude-opus-5-5"].output_per_million) == (4, 20)
+    assert (prices["claude-sonnet-5-5"].input_per_million,
+            prices["claude-sonnet-5-5"].output_per_million) == (2, 10)
+    haiku = prices["claude-haiku-5-5"]
+    assert (haiku.input_per_million, haiku.output_per_million) == \
+        (Decimal("0.1"), Decimal("0.5"))
+    assert haiku.above_prompt_tokens == 100_000
+    assert (haiku.input_per_million_above, haiku.output_per_million_above) == \
+        (Decimal("0.5"), Decimal("2.5"))
+    assert {price.currency for price in prices.values()} == {"USD"}
+    text = path.read_text(encoding="utf-8")
+    assert "2026-10-06" in text and "Source" in text
+
+
+# --- a price with a second tier ---------------------------------------------------
+
+TIERED = """\
+models:
+  tiered-model:
+    input_per_million: 0.10
+    output_per_million: 0.50
+    above_prompt_tokens: 100000
+    input_per_million_above: 0.50
+    output_per_million_above: 2.50
+    currency: USD
+"""
+
+
+def test_a_request_over_the_threshold_is_priced_by_the_second_tier(tmp_path):
+    """A tier is decided per request, by that request's own prompt: the loop
+    counts the tokens of the requests over the threshold apart, and only those
+    are priced by the second tier."""
+    prices = prices_from(tmp_path, TIERED)
+    usage = {"tiered-model": {"tokens_in": 1_150_000, "tokens_out": 30_000,
+                              "tokens_in_above": 150_000,
+                              "tokens_out_above": 10_000}}
+
+    amount = cost.attempt_cost(row("tiered-model", 1_150_000, 30_000, usage), prices)
+
+    # 1 000 000 × 0.10 + 150 000 × 0.50 in; 20 000 × 0.50 + 10 000 × 2.50 out.
+    assert amount == Decimal("0.1") + Decimal("0.075") + Decimal("0.01") + Decimal("0.025")
+
+
+def test_usage_without_tier_counts_is_priced_by_the_first_tier(tmp_path):
+    prices = prices_from(tmp_path, TIERED)
+
+    for usage in ({"tiered-model": [1_000_000, 0]},
+                  {"tiered-model": {"tokens_in": 1_000_000, "tokens_out": 0}}):
+        assert cost.attempt_cost(row("tiered-model", 1_000_000, 0, usage),
+                                 prices) == Decimal("0.1")
+
+
+def test_the_thresholds_the_loop_counts_by_come_from_the_prices(tmp_path):
+    prices = prices_from(tmp_path, TIERED + TINY_MODEL)
+
+    assert cost.tiers(prices) == {"tiered-model": 100_000}
+
+
+@pytest.mark.parametrize("missing", ["above_prompt_tokens",
+                                     "input_per_million_above",
+                                     "output_per_million_above"])
+def test_half_a_second_tier_is_malformed(tmp_path, missing):
+    text = "\n".join(line for line in TIERED.splitlines()
+                     if not line.strip().startswith(missing + ":")) + "\n"
+
+    with pytest.raises(ValueError) as raised:
+        cost.load_prices(write_prices(tmp_path, text))
+
+    assert "tiered-model" in str(raised.value)
 
 
 def test_an_empty_models_map_means_no_prices(tmp_path):
@@ -548,12 +623,13 @@ def test_the_metrics_route_keeps_the_currencies_apart(panel, conn, monkeypatch,
     assert data["tasks"][0]["cost"] == {"USD": EXACT_USD, "EUR": "1.5"}
 
 
-def test_with_the_committed_prices_file_every_token_is_unpriced(panel, conn):
+def test_with_the_committed_prices_file_an_unsourced_model_is_unpriced(panel, conn):
     """No monkeypatched file: the route resolves the panel's own
     ``config/prices.yaml`` (``/srv/config/prices.yaml``), which
-    ships empty — so every recorded token is unpriced."""
+    prices only the models it names a source for — so every token of any other
+    model is unpriced."""
     assert panel_metrics.PRICES_PATH == cost.DEFAULT_PRICES_PATH
-    assert cost.load_prices(ROOT / "config" / "prices.yaml") == {}
+    assert "any-model" not in cost.load_prices(ROOT / "config" / "prices.yaml")
     one_priced_task(conn, [("any-model", 1_000, 200)])
     port = panel.server_address[1]
     cookie = _login(port)
@@ -730,9 +806,11 @@ def test_the_period_is_answered_per_project_and_per_task(conn, tmp_path):
     assert (alpha["tokens_in"], alpha["tokens_out"], alpha["unpriced_tokens"]) == \
         (10_000, 1_500, 11_500)
     assert alpha["cost"] == {}
-    assert alpha["tasks"] == [
-        {"task": first, "title": "Parse amounts", "tokens_in": 10_000,
-         "tokens_out": 1_500, "unpriced_tokens": 11_500, "cost": {}}]
+    (task,) = alpha["tasks"]
+    assert {key: task[key] for key in ("task", "title", "tokens_in", "tokens_out",
+                                       "unpriced_tokens", "cost")} == {
+        "task": first, "title": "Parse amounts", "tokens_in": 10_000,
+        "tokens_out": 1_500, "unpriced_tokens": 11_500, "cost": {}}
     assert [task["task"] for task in beta["tasks"]] == [second, third]
     assert beta["tasks"][1]["unpriced_tokens"] == 330, (
         "the attempt before the period and the one that has not finished are no"
@@ -780,9 +858,12 @@ def test_the_cost_route_names_the_tokens_of_an_unpriced_deployment_by_task(panel
     assert [project["project"] for project in data["projects"]] == ["alpha", "beta"]
     alpha = data["projects"][0]
     assert alpha["unpriced_tokens"] == 11_500 and alpha["cost"] == {}
-    assert alpha["tasks"] == [
-        {"task": first, "title": "Parse amounts", "tokens_in": 10_000,
-         "tokens_out": 1_500, "unpriced_tokens": 11_500, "cost": {}}]
+    (task,) = alpha["tasks"]
+    assert {key: task[key] for key in ("task", "title", "tokens_in", "tokens_out",
+                                       "unpriced_tokens", "cost")} == {
+        "task": first, "title": "Parse amounts", "tokens_in": 10_000,
+        "tokens_out": 1_500, "unpriced_tokens": 11_500, "cost": {}}
+    assert task["stages"][0]["models"][0]["model"] == "ghost-model"
     assert data["projects"][1]["tasks"][-1]["task"] == third
     assert sum(project["unpriced_tokens"] for project in data["projects"]) == \
         data["unpriced_tokens"]
@@ -799,3 +880,91 @@ def test_the_routes_breakdown_carries_money_as_decimal_strings(panel, conn, monk
     beta = data["projects"][1]
     assert isinstance(beta["cost"]["USD"], str)
     assert beta["cost"] == beta["tasks"][0]["cost"]
+
+
+# --- by Stage type and by the model that really served ---------------------------
+#
+# "What did the test Stage cost, and on which model?" A project's settings can
+# put a role on another model than its profile names, so the model is read from
+# what the attempt recorded per model, never from the profile.
+
+
+def _staged(conn):
+    """One Task with a test Stage served by two models and an implementation
+    Stage whose attempt recorded an override model its row does not name."""
+    task_id = make_task(conn, make_project(conn, "staged"), state="done")
+    stages = {}
+    for ordinal, kind in enumerate(("test", "implementation"), start=1):
+        stages[kind] = conn.execute(
+            "INSERT INTO task_stages (task_id, ordinal, type) VALUES (%s, %s, %s)"
+            " RETURNING id", (task_id, ordinal, kind)).fetchone()[0]
+    first = make_attempt(conn, task_id, attempt_no=1, model_id="small-model",
+                         tokens_in=1_500_000, tokens_out=0,
+                         model_usage={"small-model": [1_000_000, 0],
+                                      "ghost-model": [500_000, 0]},
+                         started=ago(0.6), finished=ago(0.5))
+    second = make_attempt(conn, task_id, attempt_no=2, model_id="small-model",
+                          tokens_in=2_000_000, tokens_out=0,
+                          model_usage={"tiny-model": {"tokens_in": 2_000_000,
+                                                      "tokens_out": 0}},
+                          started=ago(0.6), finished=ago(0.5))
+    conn.execute("UPDATE attempts SET stage_id = %s WHERE id = %s",
+                 (stages["test"], first))
+    conn.execute("UPDATE attempts SET stage_id = %s WHERE id = %s",
+                 (stages["implementation"], second))
+    conn.commit()
+    return task_id
+
+
+def test_a_task_is_broken_down_by_stage_type_and_serving_model(conn, tmp_path):
+    prices = prices_from(tmp_path, PRICES_YAML + TINY_MODEL)
+    _staged(conn)
+
+    (project,) = cost.period_breakdown(conn, prices, since=ago(7))
+    (task,) = project["tasks"]
+
+    assert [stage["stage"] for stage in task["stages"]] == ["test", "implementation"]
+    test, implementation = task["stages"]
+    assert [(m["model"], m["tokens_in"], m["unpriced_tokens"]) for m in test["models"]] == [
+        ("ghost-model", 500_000, 500_000), ("small-model", 1_000_000, 0)]
+    assert test["models"][1]["cost"] == {"USD": Decimal("0.2")}
+    assert test["cost"] == {"USD": Decimal("0.2")} and test["unpriced_tokens"] == 500_000
+    # The model that served, not the one the attempt row started with.
+    assert [m["model"] for m in implementation["models"]] == ["tiny-model"]
+    assert implementation["cost"] == {"USD": Decimal("20")}
+    # A project names its models too, and everything adds up.
+    assert [(m["model"], m["tokens_in"]) for m in project["models"]] == [
+        ("ghost-model", 500_000), ("small-model", 1_000_000),
+        ("tiny-model", 2_000_000)]
+    assert task["cost"] == {"USD": Decimal("20.2")} == project["cost"]
+
+
+def test_the_cost_route_carries_stages_and_models_as_decimal_strings(
+        panel, conn, monkeypatch, tmp_path):
+    price(monkeypatch, tmp_path, PRICES_YAML + TINY_MODEL)
+    _staged(conn)
+    port = panel.server_address[1]
+
+    _, data = _get(port, "/api/cost", _login(port))
+
+    (project,) = data["projects"]
+    stage = project["tasks"][0]["stages"][1]
+    assert stage["stage"] == "implementation"
+    assert stage["models"] == [{"model": "tiny-model", "tokens_in": 2_000_000,
+                                "tokens_out": 0, "unpriced_tokens": 0,
+                                "cost": {"USD": "20"}}]
+    assert project["models"][2]["cost"] == {"USD": "20"}
+
+
+def test_the_metrics_route_prices_a_task_by_the_models_that_served_it(
+        panel, conn, monkeypatch, tmp_path):
+    """A Task row's cost is priced from each attempt's own per-model record: an
+    attempt a project's settings put on another model is priced by that one."""
+    price(monkeypatch, tmp_path, PRICES_YAML + TINY_MODEL)
+    _staged(conn)
+    port = panel.server_address[1]
+
+    _, data = _get(port, "/api/metrics", _login(port))
+
+    assert data["tasks"][0]["cost"] == {"USD": "20.2"}
+    assert data["tasks"][0]["unpriced"] is True

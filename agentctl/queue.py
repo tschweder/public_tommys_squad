@@ -441,6 +441,36 @@ def start_attempt(conn, *, task_id, epoch, stage_id, worker_id, attempt_no,
     return attempt_id
 
 
+#: The names one model's counts carry in ``attempts.model_usage``, in the
+#: order the loop counts them: the totals, then the part of them spent in
+#: requests whose prompt was over the model's price tier.
+USAGE_KEYS = ("tokens_in", "tokens_out", "tokens_in_above", "tokens_out_above")
+
+
+def usage_fact(model_usage) -> dict:
+    """``model_usage`` in the one shape the column holds.
+
+    ``{model: {"tokens_in", "tokens_out"}}``, plus ``tokens_in_above`` and
+    ``tokens_out_above`` when a request crossed the model's price tier — the
+    shape the Task view always answered, so the column, the route and the cost
+    breakdown say the same thing. The loop counts in lists (``[tokens_in,
+    tokens_out, …]``); a mapping that already carries the names is kept. Rows
+    written before this hold the bare pair, and every reader still takes it.
+    """
+    shaped = {}
+    for model, counts in dict(model_usage or {}).items():
+        if isinstance(counts, dict):
+            named = {key: int(counts.get(key) or 0) for key in USAGE_KEYS}
+        else:
+            values = [*counts, 0, 0, 0, 0]
+            named = {key: int(values[index] or 0)
+                     for index, key in enumerate(USAGE_KEYS)}
+        if not (named["tokens_in_above"] or named["tokens_out_above"]):
+            del named["tokens_in_above"], named["tokens_out_above"]
+        shaped[str(model)] = named
+    return shaped
+
+
 def finish_attempt(conn, attempt_id, *, outcome, reason=None, model_usage=None,
                    **facts) -> bool:
     if outcome not in ("pass", "fail", "infra_error"):
@@ -457,11 +487,10 @@ def finish_attempt(conn, attempt_id, *, outcome, reason=None, model_usage=None,
         # rule, on the same grounds — a list of {"skill", "version"}.
         facts["skills"] = Jsonb(facts["skills"])
     if model_usage is not None:
-        # The tokens each model spent on this attempt, ``{model id:
-        # [tokens_in, tokens_out]}``. Given, it is written; not given, the
-        # column keeps the empty object the migration's default supplies, which
-        # is what every row written without it carries.
-        facts["model_usage"] = Jsonb(model_usage)
+        # The tokens each model spent on this attempt. Given, it is written;
+        # not given, the column keeps the empty object the migration's default
+        # supplies, which is what every row written without it carries.
+        facts["model_usage"] = Jsonb(usage_fact(model_usage))
     assignments = ", ".join(f"{name} = %s" for name in facts)
     values = list(facts.values())
     # The statement's placeholders are outcome, reason, each fact, then the id —

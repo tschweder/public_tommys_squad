@@ -1,7 +1,31 @@
-# Optional per-model prices: the keys are the model ids a
-# deployment prices, because a price must name its model. A model nobody
-# serves changes nothing.
-models: {}
+# Per-model prices: the keys are the model ids a deployment prices, because a
+# price must name its model. A model nobody serves changes nothing, and a model
+# with no entry here has no price at all — it is never guessed.
+#
+# Amounts are per one million tokens. A model whose price changes with the size
+# of the prompt names a second tier: a request whose prompt is over
+# `above_prompt_tokens` is priced by the two `_above` amounts.
+#
+# Source: Anthropic's published list prices, as read on 2026-10-06 and entered
+# at the owner's request. Prompt caching and batch discounts are not modelled:
+# the OpenAI-compatible endpoint this deployment uses offers neither. Check the
+# source before relying on a figure after that date.
+models:
+  claude-opus-5-5:
+    input_per_million: 4
+    output_per_million: 20
+    currency: USD
+  claude-sonnet-5-5:
+    input_per_million: 2
+    output_per_million: 10
+    currency: USD
+  claude-haiku-5-5:
+    input_per_million: 0.10
+    output_per_million: 0.50
+    above_prompt_tokens: 100000
+    input_per_million_above: 0.50
+    output_per_million_above: 2.50
+    currency: USD
 # models:
 #   some-provider/some-model:
 #     input_per_million: 0.20

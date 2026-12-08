@@ -200,7 +200,7 @@ from typing import Callable
 
 from psycopg.types.json import Jsonb
 
-from . import (agent_messages, architecture, attempt, briefing, codegraph,
+from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                codegraph_store,
                control, debuglog, endpoints, findings, gates, pdocs, projects, queue,
                repomap, reports, settings, skill_detector, skills, stages,
@@ -1482,8 +1482,22 @@ def _attempt_hooks(run: _Run, facts: _Facts, checkout, deps) -> attempt.AttemptH
         checkout=checkout, client=deps.model,
         endpoint_for=_endpoint_for(
             deps, run.profile, getattr(facts, "project", None), _settings_of(facts)),
-        prepare=prepare,
+        prepare=prepare, tiers=_price_tiers(),
         brief=brief, output=partial(_read_output, run), watchdog=deps.watchdog)
+
+
+def _price_tiers() -> dict:
+    """The prompt sizes the deployment's prices change at, per model.
+
+    Read for each attempt, so a price the human adds is counted by from the
+    next one. A prices file that cannot be read prices nothing and therefore
+    names no threshold — it is the cost view's to report, never an attempt's
+    to fail on.
+    """
+    try:
+        return cost.tiers(cost.load_prices())
+    except (OSError, ValueError):
+        return {}
 
 
 def _docs_renderer(run: _Run, facts: _Facts, request) -> str:

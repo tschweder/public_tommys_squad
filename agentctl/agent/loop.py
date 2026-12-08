@@ -112,7 +112,10 @@ class WorkerResult:
     models: list = field(default_factory=list)
     # What each of those models spent — model id -> [tokens_in, tokens_out].
     # The two fields above stay the totals, so a reader that never learned of
-    # this one sees exactly the numbers it always saw.
+    # this one sees exactly the numbers it always saw. A model whose price has
+    # a second tier gets two more counts once a request crosses it — the
+    # tokens of the requests whose prompt was over the threshold, which are
+    # part of the first two and never added to them.
     usage: dict = field(default_factory=dict)
 
 
@@ -331,7 +334,7 @@ def _interrupted(error, *, turns, tokens_in, tokens_out, models, usage, named,
 
 
 def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
-               endpoint_for=None) -> WorkerResult:
+               endpoint_for=None, tiers=None) -> WorkerResult:
     system_path = Path(profile["system_prompt"])
     if not system_path.is_absolute():
         system_path = Path(__file__).resolve().parent.parent.parent / system_path
@@ -424,6 +427,14 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             counted = usage.setdefault(model, [0, 0])
             counted[0] += reply.tokens_in
             counted[1] += reply.tokens_out
+            # A price tier is decided per request, by that request's own
+            # prompt, and only the loop sees one request at a time: ``tiers``
+            # is ``{model: prompt tokens}`` from the deployment's prices.
+            threshold = (tiers or {}).get(model)
+            if threshold is not None and reply.tokens_in > threshold:
+                counted.extend([0, 0][len(counted) - 2:])
+                counted[2] += reply.tokens_in
+                counted[3] += reply.tokens_out
         debuglog.emit(COMPONENT, "model.response", turn=turns,
                       tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
                       finish_reason=reply.finish_reason, duration_ms=duration_ms,
