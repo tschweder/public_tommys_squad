@@ -1163,6 +1163,39 @@ def test_the_release_view_is_a_view_and_shows_what_the_route_reports(
 
 @requires_stack
 @requires_browser
+def test_a_visit_starts_on_the_home_page_and_it_says_what_the_route_says(
+        page, panel, expect, sign_in, open_view, titles, oracle, walked):
+    """The home page opens by its sidebar entry and draws its four blocks.
+
+    What "Needs you" shows is the route's own answer: with nothing waiting it
+    says so in one line, and otherwise it names the groups that have something
+    in them — an empty page must read as "nothing is waiting", never as
+    nothing having loaded.
+    """
+    sign_in(page, panel, expect=expect)
+    answer = oracle("/api/home")
+    open_view(page, "home", expect=expect, headings=titles)
+
+    with walked("home", view="home", control="Home"):
+        home = page.locator('section[data-view="home"]')
+        for block in ("Needs you", "Running", "Cost", "System"):
+            expect(home.get_by_text(block, exact=True).first).to_be_visible()
+        needs = answer["needs_you"]
+        waiting = (needs["to_merge"]["count"] + needs["failed"]["count"]
+                   + needs["blocked"]["count"] + needs["conflicts"]["count"]
+                   + needs["approvals"]["total"])
+        if not waiting:
+            expect(home.get_by_text("Nothing is waiting for you.")).to_be_visible()
+        if needs["failed"]["count"]:
+            expect(home.get_by_text(f"Failed ({needs['failed']['count']})")
+                   ).to_be_visible()
+        if needs["to_merge"]["count"]:
+            expect(home.get_by_text(f"To merge ({needs['to_merge']['count']})")
+                   ).to_be_visible()
+
+
+@requires_stack
+@requires_browser
 def test_the_deploy_view_is_a_view_and_says_whether_a_runner_answers(
         page, panel, expect, sign_in, open_view, titles, oracle, walked):
     """The Deploy view opens by its sidebar entry, and says what the route says.

@@ -45,6 +45,9 @@
   let current = null;
   let els = null;
   let stopBuilderPoll = null;
+  let stopHomePoll = null;
+  // Where a visit starts, and where an unknown address leads.
+  const START = '#/home';
 
   /* ------------------------------------------------------------------ polling */
 
@@ -84,7 +87,7 @@
 
     const nav = h('nav', { class: 'nav', 'aria-label': 'Views' });
     const sidebar = h('aside', { class: 'sidebar', id: 'sidebar' },
-      h('a', { class: 'brand', href: '#/board', title: "tommy's squad" },
+      h('a', { class: 'brand', href: '#/home', title: "tommy's squad" },
         TS.ui.brandLockup()),
       nav);
 
@@ -153,20 +156,65 @@
     renderNav();
   }
 
+  /* Review and Insight are folded by default: most visits go to Home and the
+   * Work views, and a folded group still says how much waits inside it — the
+   * sum of its views' counts. A person's own choice is remembered. */
+  const FOLDED_BY_DEFAULT = new Set('review insight'.split(' '));
+  const groupEls = new Map();
+
+  function isFolded(group) {
+    const kept = store.get('nav.' + group);
+    return kept === null ? FOLDED_BY_DEFAULT.has(group) : kept === 'folded';
+  }
+
+  function setFolded(group, folded) {
+    store.set('nav.' + group, folded ? 'folded' : 'open');
+    const g = groupEls.get(group);
+    if (!g) return;
+    g.el.classList.toggle('is-folded', folded);
+    g.label.setAttribute('aria-expanded', String(!folded));
+  }
+
+  function renderGroupCount(group) {
+    const g = groupEls.get(group);
+    if (!g) return;
+    let total = 0;
+    let attn = false;
+    for (const v of views.values()) {
+      if (v.group !== group || !v.navCount) continue;
+      total += Number(v.navCount.textContent) || 0;
+      attn = attn || v.navCount.classList.contains('attn');
+    }
+    g.count.textContent = total ? String(total) : '';
+    g.count.classList.toggle('attn', attn);
+  }
+
   function renderNav() {
     clear(els.nav);
+    groupEls.clear();
     for (const [group, label] of GROUPS) {
       const items = [...views.values()].filter((v) => v.group === group).sort((a, b) => a.order - b.order);
       if (!items.length) continue;
-      const g = h('div', { class: 'nav-group' }, h('div', { class: 'nav-group-label', text: label }));
+      const count = h('span', { class: 'nav-count' });
+      const head = h('button', {
+        class: 'nav-group-label', type: 'button',
+        on: { click: () => setFolded(group, !isFolded(group)) },
+      }, icon('chevron-down', 'icon-s'), h('span', { text: label }), count);
+      const g = h('div', { class: 'nav-group' }, head);
       for (const v of items) {
+        const kept = v.navCount ? [v.navCount.textContent, v.navCount.classList.contains('attn')] : ['', false];
         v.navItem = h('a', {
           class: 'nav-item', href: `#/${v.name}`, dataset: { view: v.name },
           on: { click: () => els.root.classList.remove('nav-open') },
         }, icon(v.icon), h('span', { text: v.title }), v.navCount = h('span', { class: 'nav-count' }));
+        v.navCount.textContent = kept[0];
+        v.navCount.classList.toggle('attn', kept[1]);
         g.appendChild(v.navItem);
       }
+      groupEls.set(group, { el: g, label: head, count });
       els.nav.appendChild(g);
+      setFolded(group, isFolded(group));
+      renderGroupCount(group);
     }
   }
 
@@ -181,6 +229,7 @@
     if (!v || !v.navCount) return;
     v.navCount.textContent = n ? String(n) : '';
     v.navCount.classList.toggle('attn', !!attn);
+    renderGroupCount(v.group);
   }
 
   /* ------------------------------------------------------------------ projects */
@@ -323,6 +372,30 @@
     return null;
   }
 
+  /* ------------------------------------------------------------------ home */
+
+  /* The home page's answer, read by the shell: the view draws it, and the
+   * sidebar's counts come from it, so a folded group says what waits inside. */
+  async function refreshHome() {
+    try {
+      state.home = await TS.api.home();
+      state.homeError = null;
+    } catch (err) {
+      state.homeError = err;
+      TS.bus.dispatchEvent(new CustomEvent('home', { detail: null }));
+      return null;
+    }
+    const needs = state.home.needs_you;
+    const waiting = needs.to_merge.count + needs.failed.count + needs.blocked.count
+      + needs.conflicts.count + needs.approvals.total;
+    setCount('home', waiting, waiting > 0);
+    setCount('proposals', needs.approvals.skills, needs.approvals.skills > 0);
+    setCount('workers', needs.approvals.workers, needs.approvals.workers > 0);
+    setCount('settings', needs.approvals.settings, needs.approvals.settings > 0);
+    TS.bus.dispatchEvent(new CustomEvent('home', { detail: state.home }));
+    return state.home;
+  }
+
   /* ------------------------------------------------------------------ builder pill */
 
   async function refreshBuilder() {
@@ -382,7 +455,7 @@
     const parts = parseHash();
     const name = parts[0];
     if (!views.has(name)) {
-      location.replace('#/board');
+      location.replace(START);
       return;
     }
     activate(name, parts.slice(1));
@@ -407,6 +480,8 @@
       }
       def.section.hidden = false;
       def.navItem && def.navItem.setAttribute('aria-current', 'page');
+      // The view a person is on is never inside a folded group.
+      if (isFolded(def.group)) setFolded(def.group, false);
       setHeader(def.title, def.subtitle);
       window.scrollTo(0, 0);
       def.show && def.show(rest);
@@ -480,6 +555,8 @@
     current = null;
     if (stopBuilderPoll) stopBuilderPoll();
     stopBuilderPoll = null;
+    if (stopHomePoll) stopHomePoll();
+    stopHomePoll = null;
     if (TS.taskView) TS.taskView.close();
     document.getElementById('app').hidden = true;
     document.getElementById('login').hidden = false;
@@ -501,7 +578,9 @@
     await loadProjects();
     refreshBuilder();
     stopBuilderPoll = every(5000, refreshBuilder);
-    if (!location.hash || location.hash === '#' || location.hash === '#/') location.replace('#/board');
+    refreshHome();
+    stopHomePoll = every(30000, refreshHome);
+    if (!location.hash || location.hash === '#' || location.hash === '#/') location.replace(START);
     route();
   }
 
@@ -589,7 +668,8 @@
 
   TS.app = {
     state, store, every, registerView, setHeader, setCount,
-    requireProject, builderFor, refreshBuilder, taskAction, postAction,
+    requireProject, builderFor, refreshBuilder, refreshHome, taskAction, postAction,
+    current: () => (current ? current.name : null),
     project: () => state.project,
     projects: () => state.projects,
     // A view whose address names its own project asks the shell's own

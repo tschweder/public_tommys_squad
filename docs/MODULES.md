@@ -131,6 +131,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.endpoints` | `planner_panel/routes/endpoints.py` | the Settings tab's routes |
 | `planner_panel.routes.events` | `planner_panel/routes/events.py` | the live event stream |
 | `planner_panel.routes.health` | `planner_panel/routes/health.py` | the first-party health board's read |
+| `planner_panel.routes.home` | `planner_panel/routes/home.py` | the home page's one read: what needs the human, what runs, what it costs and the system's state, across every project |
 | `planner_panel.routes.lessons` | `planner_panel/routes/lessons.py` | the Lessons tab's route |
 | `planner_panel.routes.mcp` | `planner_panel/routes/mcp.py` | the MCP view's route |
 | `planner_panel.routes.metrics` | `planner_panel/routes/metrics.py` | the Metrics tab's routes |
@@ -161,6 +162,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |
 | GET | `/api/release` | `planner_panel/routes/release.py` |
 | POST | `/api/release/rollback` | `planner_panel/routes/release.py` |
+| GET | `/api/home` | `planner_panel/routes/home.py` |
 | GET | `/api/deploy` | `planner_panel/routes/deploy.py` |
 | POST | `/api/deploy` | `planner_panel/routes/deploy.py` |
 | POST | `/api/deploy/refresh` | `planner_panel/routes/deploy.py` |

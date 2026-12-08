@@ -888,7 +888,7 @@ def rows_optional(steps):
 #: frontend registers, and the journey's test says the whole set — so a view nobody
 #: walks fails the gate there. The Planning view is the panel's own
 #: chat over TPH, so it is walked like every other surface.
-SURFACES = ("board", "planning", "builder", "skills", "docs", "stocktake",
+SURFACES = ("home", "board", "planning", "builder", "skills", "docs", "stocktake",
             "proposals", "replay", "workers", "metrics", "events",
             "debug", "lessons", "mcp", "messages", "settings", "profiles",
             "endpoints", "release", "deploy")
@@ -1275,6 +1275,12 @@ JOURNEY_SLUG_LABEL = "journeyproject"
 STEPS = (
     Step("Sign in", "POST", LOGIN_PATH, expect=expects.true("ok")),
     Step("Is this session good?", "GET", "/api/whoami", expect=expects.true("ok")),
+
+    # home
+    # Where a visit starts: every project's waiting work, load, cost and
+    # health in one answer. A read, so a pass against a deployment makes it too.
+    Step("What needs me", "GET", "/api/home",
+         expect=expects.has_keys("needs_you", "running", "cost", "system")),
 
     # board
     Step("The projects", "GET", "/api/projects",

@@ -383,6 +383,22 @@ pre { margin: 0; }
   letter-spacing: .08em;
   text-transform: uppercase;
 }
+/* A group's label folds it; folded, it still carries the sum of what waits. */
+button.nav-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+button.nav-group-label:hover { color: var(--text-2); }
+button.nav-group-label .icon { transition: transform .12s var(--ease); }
+.nav-group.is-folded button.nav-group-label .icon { transform: rotate(-90deg); }
+.nav-group.is-folded .nav-item { display: none; }
+.nav-group:not(.is-folded) button.nav-group-label .nav-count { display: none; }
 .nav-item {
   display: flex;
   align-items: center;

@@ -22,7 +22,7 @@ and the browser calls them from the cards this data draws.
 
 from __future__ import annotations
 
-from agentctl import control, debuglog, queue
+from agentctl import conflicts, control, debuglog, queue
 
 from ..app import Response
 from .builder import DOWN_AFTER_S
@@ -176,7 +176,7 @@ def _latest_attempts(connection, task_ids) -> dict:
                                           (list(task_ids),)).fetchall()}
 
 
-def _card(row, *, blockers, latest, workable) -> dict:
+def _card(row, *, blockers, latest, workable, colliding=None) -> dict:
     (task_id, state, kind, title, priority, updated_at, pr_number, pr_url,
      failure_reason) = row
     return {
@@ -195,6 +195,9 @@ def _card(row, *, blockers, latest, workable) -> dict:
         "pr_number": pr_number,
         "pr_url": pr_url,
         "failure_reason": failure_reason,
+        # How many other open Tasks change a file this one changes, with no
+        # Blocking Relation ordering them: their pull requests would collide.
+        "conflicts": (colliding or {}).get(task_id, 0),
     }
 
 
@@ -405,10 +408,12 @@ def _board_handler(deps):
             latest = _latest_attempts(connection, task_ids)
             workable = {task["id"]
                         for task in queue.workable(connection, project_id)}
+            colliding = conflicts.colliding(connection, project_id)
             groups = {state: [] for state in STATES}
             for row in rows:
                 groups[row[1]].append(_card(row, blockers=blockers,
-                                            latest=latest, workable=workable))
+                                            latest=latest, workable=workable,
+                                            colliding=colliding))
             try:
                 overview = _overview(connection, project_id, groups=groups,
                                      counts=counts)
