@@ -28,6 +28,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -135,6 +136,62 @@ def test_events_for_returns_one_executions_events_in_id_order(conn, fresh_db):
     assert [event["kind"] for event in history.events_for(conn, 5, 2, limit=1)] == ["first"]
     assert history.events_for(conn, 5, 9) == []
     assert history.events_for(conn, 6, 2) != []
+
+
+def _failing_execution(conn, fresh_db) -> int:
+    """One execution: two requests answered, a gate passed, a gate refused, an
+    endpoint error — and the attempts they belong to."""
+    project = seed_project(conn)
+    debuglog.configure_db(fresh_db)
+    for kind, attempt, fields in [
+            ("model.response", 11, {"turn": 1}),
+            ("scheduler.gate", 11, {"gate": "paths", "passed": True}),
+            ("scheduler.gate", 11, {"gate": "red", "passed": False}),
+            ("attempt.retrying", 11, {"reason": "red: tests passed"}),
+            ("model.response", 12, {"turn": 1}),
+            ("model.error", 12, {"status": 400}),
+            ("attempt.exhausted", 12, {"reason": "infra"})]:
+        debuglog.emit("scheduler", kind, project=project, task=5, epoch=2,
+                      attempt=attempt, **fields)
+    assert debuglog.flush(timeout=5.0) is True
+    return project
+
+
+def test_events_for_filters_by_kind_and_by_attempt(conn, fresh_db):
+    _failing_execution(conn, fresh_db)
+
+    responses = history.events_for(conn, 5, 2, kinds=("model.response",))
+    second = history.events_for(conn, 5, 2, attempt=12)
+    both = history.events_for(conn, 5, 2, kinds=("model.response", "model.error"),
+                              attempt=12)
+
+    assert [event["attempt"] for event in responses] == [11, 12]
+    assert [event["kind"] for event in second] == [
+        "model.response", "model.error", "attempt.exhausted"]
+    assert [event["kind"] for event in both] == ["model.response", "model.error"]
+
+
+def test_events_for_can_answer_only_what_went_wrong(conn, fresh_db):
+    """``errors`` keeps the refused gate and drops the passed one, and keeps
+    every kind that names a failure — an error, a retry, an exhausted budget."""
+    _failing_execution(conn, fresh_db)
+
+    wrong = history.events_for(conn, 5, 2, errors=True)
+
+    assert [(event["kind"], event["fields"].get("gate")) for event in wrong] == [
+        ("scheduler.gate", "red"), ("attempt.retrying", None),
+        ("model.error", None), ("attempt.exhausted", None)]
+
+
+def test_a_filtered_page_resumes_after_its_last_id(conn, fresh_db):
+    _failing_execution(conn, fresh_db)
+
+    first = history.events_for(conn, 5, 2, errors=True, limit=3)
+    rest = history.events_for(conn, 5, 2, errors=True, limit=3,
+                              after_id=first[-1]["id"])
+
+    assert [event["kind"] for event in first + rest] == [
+        "scheduler.gate", "attempt.retrying", "model.error", "attempt.exhausted"]
 
 
 def test_events_for_carries_no_secret_in_the_stored_row(conn, fresh_db, monkeypatch):
@@ -428,3 +485,106 @@ def test_the_cli_prints_the_executions_and_one_tasks_timeline(conn, fresh_db, ca
 
 if __name__ == "__main__":
     raise SystemExit(__import__("pytest").main([os.path.abspath(__file__), "-q"]))
+
+
+# --- why_failed -------------------------------------------------------------------
+#
+# "Why did it fail?" in one answer: the gate, the endpoint's own words where it
+# refused a request, what the Worker last did, how its output ended and what it
+# had spent — read from the attempt row and the execution's events, nothing else.
+
+
+def _failed_task(conn, fresh_db):
+    project = seed_project(conn)
+    task = seed_task(conn, project, state="failed",
+                     failure_reason="infra: EndpointError: HTTP 400: Bad Request")
+    stage = seed_stage(conn, task, ordinal=2, type="implementation")
+    worker = seed_worker(conn, stage, ordinal=1, profile="implementer")
+    passed = seed_attempt(conn, task, epoch=1, attempt_no=1, outcome="pass")
+    refused = seed_attempt(
+        conn, task, epoch=1, attempt_no=1, stage_id=stage, worker_id=worker,
+        outcome="fail", reason="red: 2 tests failed", tokens_in=900, tokens_out=90,
+        turns=4, failure_report="gate: red\noutput:\n" + "\n".join(
+            f"line {number}" for number in range(100)))
+    failed = seed_attempt(
+        conn, task, epoch=1, attempt_no=2, stage_id=stage, worker_id=worker,
+        outcome="infra_error", reason="infra: EndpointError: HTTP 400: Bad Request",
+        tokens_in=300, tokens_out=14, turns=3, model_id="a-model",
+        model_usage=Jsonb({"a-model": {"tokens_in": 300, "tokens_out": 14}}),
+        failure_report="gate: infra\noutput:\n",
+        evidence=Jsonb({"endpoint": {"status": 400, "body": "{\"error\": \"bad\"}",
+                                    "shape": {"roles": ["system", "user"]}}}))
+    debuglog.configure_db(fresh_db)
+    for turn, tool, target in [(1, "list_dir", "."), (1, "read_file", "calc.py"),
+                               (2, "write_file", "calc.py"),
+                               (2, "run", "python3 -m pytest -q")]:
+        debuglog.emit("agent", "tool.call", project=project, task=task, epoch=1,
+                      attempt=failed, turn=turn, tool=tool, target=target)
+        debuglog.emit("agent", "tool.result", project=project, task=task, epoch=1,
+                      attempt=failed, turn=turn, tool=tool, result_bytes=20 * turn)
+    for turn in (1, 2):
+        debuglog.emit("agent", "model.response", project=project, task=task,
+                      epoch=1, attempt=failed, turn=turn, tokens_in=150,
+                      tokens_out=7)
+    debuglog.emit("agent", "model.error", project=project, task=task, epoch=1,
+                  attempt=failed, turn=3, status=400, body="{\"error\": \"bad\"}",
+                  error="EndpointError")
+    debuglog.emit("scheduler", "scheduler.gate", project=project, task=task,
+                  epoch=1, attempt=refused, gate="red", passed=False,
+                  detail="2 tests failed")
+    assert debuglog.flush(timeout=5.0) is True
+    return task, passed, refused, failed
+
+
+def test_why_failed_answers_the_last_failed_attempt_in_one_piece(conn, fresh_db):
+    task, _passed, _refused, failed = _failed_task(conn, fresh_db)
+
+    why = history.why_failed(conn, task)
+
+    assert why["task"] == {"id": task, "state": "failed", "failure_reason":
+                           "infra: EndpointError: HTTP 400: Bad Request"}
+    assert why["attempt"]["id"] == failed
+    assert (why["attempt"]["stage"], why["attempt"]["profile"],
+            why["attempt"]["attempt_no"], why["attempt"]["outcome"]) == (
+        "implementation", "implementer", 2, "infra_error")
+    assert (why["gate"], why["detail"]) == (
+        "infra", "EndpointError: HTTP 400: Bad Request")
+    assert why["endpoint"] == {"status": 400, "body": "{\"error\": \"bad\"}",
+                               "shape": {"roles": ["system", "user"]}}
+    # The last three things the Worker did, oldest first, each with its result.
+    assert [(action["turn"], action["tool"], action["target"], action["result_bytes"])
+            for action in why["last_actions"]] == [
+        (1, "read_file", "calc.py", 20), (2, "write_file", "calc.py", 40),
+        (2, "run", "python3 -m pytest -q", 40)]
+    # What it had spent: the row, and the events' own sum beside it.
+    assert why["tokens"] == {"tokens_in": 300, "tokens_out": 14, "turns": 3,
+                             "requests_answered": 2, "events_tokens_in": 300,
+                             "events_tokens_out": 14}
+
+
+def test_why_failed_reads_a_named_attempt_and_the_end_of_its_output(conn, fresh_db):
+    task, _passed, refused, _failed = _failed_task(conn, fresh_db)
+
+    why = history.why_failed(conn, task, attempt=refused)
+
+    assert why["attempt"]["id"] == refused
+    assert (why["gate"], why["detail"]) == ("red", "2 tests failed")
+    assert why["endpoint"] is None
+    assert why["gates"] == [{"gate": "red", "detail": "2 tests failed"}]
+    tail = why["output_tail"].splitlines()
+    assert len(tail) == history.WHY_TAIL_LINES and tail[-1] == "line 99"
+    assert why["last_actions"] == []
+
+
+def test_why_failed_of_a_task_with_no_failed_attempt_says_so(conn, fresh_db):
+    project = seed_project(conn)
+    task = seed_task(conn, project, state="reviewing")
+    seed_attempt(conn, task, epoch=1, outcome="pass")
+
+    why = history.why_failed(conn, task)
+
+    assert why["attempt"] is None and why["task"]["state"] == "reviewing"
+    assert history.why_failed(conn, 999_999) is None
+    # An attempt of another Task is not this Task's.
+    other = seed_attempt(conn, seed_task(conn, project), epoch=1, outcome="fail")
+    assert history.why_failed(conn, task, attempt=other)["attempt"] is None

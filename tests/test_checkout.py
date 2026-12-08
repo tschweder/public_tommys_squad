@@ -201,6 +201,68 @@ def test_tomsquad_is_never_imported(tmp_path, remote):
     assert not (checkout.path / ".tomsquad").exists()
 
 
+def test_build_artifacts_are_never_imported(tmp_path, remote):
+    """A cache a tool wrote is not the Worker's work.
+
+    Five Tasks of 2026-12-08 were refused with `paths: __pycache__/….pyc`: the
+    briefing invites a Worker to run the project's gates, and running them
+    leaves caches behind. They are dropped where the output is imported, so no
+    change list, no gate and no commit ever holds one.
+    """
+    checkout = _checkout(tmp_path / "co", remote)
+    base = checkout.head()
+    tree = tmp_path / "out"
+    _write(tree, "README.md", "hello\n")
+    _write(tree, "calc.py", "value = 1\n")
+    _write(tree, "__pycache__/calc.cpython-312.pyc", "bytecode")
+    _write(tree, "pkg/__pycache__/mod.cpython-312.pyc", "bytecode")
+    _write(tree, "pkg/stray.pyc", "bytecode")
+    _write(tree, ".pytest_cache/v/cache/lastfailed", "{}")
+    _write(tree, "tests/.pytest_cache/README.md", "cache")
+
+    checkout.import_tree(tree)
+
+    assert checkout.changes(base) == [("A", "calc.py")]
+    assert not (checkout.path / "__pycache__").exists()
+    assert not (checkout.path / ".pytest_cache").exists()
+    assert not (checkout.path / "pkg" / "stray.pyc").exists()
+    checkout.commit("work")
+    assert [path for _mode, _sha, path in checkout._tree("HEAD")] == [
+        "README.md", "calc.py"]
+
+
+@pytest.mark.parametrize("path, artifact", [
+    ("__pycache__/calc.cpython-312.pyc", True),
+    ("src/pkg/__pycache__/x.pyc", True),
+    ("stray.pyc", True),
+    (".pytest_cache/v/cache/nodeids", True),
+    ("calc.py", False),
+    ("docs/pycache.md", False),
+    ("my__pycache__/x.py", False),
+])
+def test_what_counts_as_a_build_artifact(path, artifact):
+    assert workspace.is_artifact(path) is artifact
+
+
+def test_a_tracked_artifact_is_left_as_the_repository_has_it(tmp_path, remote):
+    """The list drops what a run *left*, never what a project chose to track:
+    a tracked file under an artifact name is neither deleted nor changed by an
+    import, so it cannot become a change no Worker made."""
+    checkout = _checkout(tmp_path / "co", remote)
+    tree = tmp_path / "out"
+    _write(tree, "README.md", "hello\n")
+    _write(checkout.path, "legacy.pyc", "tracked")
+    checkout._git("add", "-f", "legacy.pyc")
+    checkout.commit("a project that tracks one")
+    base = checkout.head()
+
+    _write(tree, "legacy.pyc", "rewritten by a run")
+    checkout.import_tree(tree)
+
+    assert checkout.changes(base) == []
+    assert (checkout.path / "legacy.pyc").read_text() == "tracked"
+
+
 def test_a_git_path_in_the_workers_output_is_refused(tmp_path, remote):
     checkout = _checkout(tmp_path / "co", remote)
     tree = tmp_path / "out"

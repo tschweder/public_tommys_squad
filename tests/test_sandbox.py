@@ -80,7 +80,8 @@ def test_create_argv_seals_everything():
     assert not any("docker.sock" in part for part in argv)
     assert "-v" not in argv
     envs = [argv[i + 1] for i, part in enumerate(argv) if part == "-e"]
-    assert envs == ["HOME=/tmp/home", "PYTHONDONTWRITEBYTECODE=1"]
+    assert envs == ["HOME=/tmp/home", "PYTHONDONTWRITEBYTECODE=1",
+                    "PYTEST_ADDOPTS=-p no:cacheprovider"]
     assert not any(_credential_looking(part) for part in argv)
 
     labels = [(argv[i + 1]) for i, part in enumerate(argv) if part == "--label"]

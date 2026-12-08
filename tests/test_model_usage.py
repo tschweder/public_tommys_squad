@@ -277,8 +277,11 @@ def test_finish_attempt_writes_the_tokens_per_model(conn):
         conn, attempt_id, outcome="pass", tokens_in=14, tokens_out=16,
         model_usage={"first-model": [10, 5], "second-model": [4, 9]}) is True
 
-    assert usage_of(conn, attempt_id) == {"first-model": [10, 5],
-                                          "second-model": [4, 9]}
+    # One shape, with names: what the queue stores is what the Task view and
+    # the cost breakdown hand on, whatever shape the loop counted in.
+    assert usage_of(conn, attempt_id) == {
+        "first-model": {"tokens_in": 10, "tokens_out": 5},
+        "second-model": {"tokens_in": 4, "tokens_out": 9}}
 
 
 def test_finish_attempt_without_usage_leaves_the_empty_object(conn):
@@ -374,6 +377,43 @@ def test_the_migration_applies_on_a_database_at_version_eleven(version_eleven_db
     assert connection.execute(
         "SELECT model_id FROM attempts WHERE id = %s",
         (attempt_id,)).fetchone()[0] == "before-model"
+
+
+def test_finish_attempt_keeps_the_tokens_of_requests_over_a_price_tier(conn):
+    attempt_id = make_attempt(conn, make_task(conn, make_project(conn)))
+
+    queue.finish_attempt(conn, attempt_id, outcome="pass",
+                         model_usage={"big-model": [250_000, 900, 150_000, 400]})
+    conn.commit()
+
+    assert usage_of(conn, attempt_id) == {"big-model": {
+        "tokens_in": 250_000, "tokens_out": 900,
+        "tokens_in_above": 150_000, "tokens_out_above": 400}}
+
+
+def test_the_loop_counts_the_requests_over_a_models_tier_apart(tmp_path):
+    """Two requests on one model, one of them with a prompt over the tier the
+    deployment's prices name for it: the totals stay the totals, and the tokens
+    of the request over the threshold are counted a second time, apart."""
+    replies = iter([
+        _reply(tool_calls=[_write("a.txt", "a")],
+               usage={"prompt_tokens": 90, "completion_tokens": 5}),
+        _reply(content="done", usage={"prompt_tokens": 150, "completion_tokens": 7}),
+    ])
+    fake = FakeModel(lambda request: next(replies))
+    base_url = fake.start()
+    try:
+        result = run_worker(
+            sandbox=FakeSandbox(), briefing=BRIEFING, profile=_profile(tmp_path),
+            client=ModelClient(config.ModelSettings(
+                base_url=base_url, model_id="only-model", api_key=None), timeout=10),
+            correlation={"project": 1, "task": 7, "epoch": 2}, deadline_s=30,
+            tiers={"only-model": 100})
+    finally:
+        fake.stop()
+
+    assert result.usage == {"only-model": [240, 12, 150, 7]}
+    assert (result.tokens_in, result.tokens_out) == (240, 12)
 
 
 # --- metrics' "models" and the Task view's "model_usage" -----------------------

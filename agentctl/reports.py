@@ -122,6 +122,7 @@ def failure_report(facts: dict) -> str:
         attempt=_text(facts, "attempt"),
         gate=_text(facts, "gate"),
         detail=_text(facts, "detail"),
+        endpoint=facts.get("endpoint") or DASH,
         exit_code=_text(facts, "exit_code"),
         tests_total=_text(facts, "tests_total"),
         tests_failed=_text(facts, "tests_failed"),

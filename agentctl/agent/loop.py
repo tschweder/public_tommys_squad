@@ -65,7 +65,7 @@ from pathlib import Path
 from .. import debuglog
 from . import tools
 from .history import estimate_tokens, identity, render
-from .model import EndpointRefused
+from .model import EndpointRefused, InfraError, ModelError
 
 COMPONENT = "agent"
 
@@ -107,12 +107,15 @@ class WorkerResult:
     tokens_in: int
     tokens_out: int
     finished: bool
-    stop_reason: str  # done | max_turns | deadline | stalled
+    stop_reason: str  # done | max_turns | deadline | stalled | error
     # The distinct model ids that served this attempt, in first-use order.
     models: list = field(default_factory=list)
     # What each of those models spent — model id -> [tokens_in, tokens_out].
     # The two fields above stay the totals, so a reader that never learned of
-    # this one sees exactly the numbers it always saw.
+    # this one sees exactly the numbers it always saw. A model whose price has
+    # a second tier gets two more counts once a request crosses it — the
+    # tokens of the requests whose prompt was over the threshold, which are
+    # part of the first two and never added to them.
     usage: dict = field(default_factory=dict)
 
 
@@ -294,8 +297,58 @@ def _stalled(signature, repeats: int, correlation, *, source: str) -> None:
                   signature=text, repeats=repeats, **correlation)
 
 
+TARGET_CAP = 200     # characters of a call's target an event carries
+
+
+def _target(arguments) -> str:
+    """What one tool call was aimed at: its path, or the start of its command.
+
+    Enough for "what did the Worker last do?" to be answered from the events
+    alone — a file's content and a command's output stay in the blobs.
+    """
+    if not isinstance(arguments, dict):
+        return ""
+    return str(arguments.get("path") or arguments.get("command") or "")[:TARGET_CAP]
+
+
+# What an aged or capped tool message may never become: an endpoint that maps
+# a tool message onto its own content blocks refuses an empty one, and a file
+# that is empty has a result worth saying.
+EMPTY_RESULT = "(empty)"
+
+# Why an attempt that raised stopped: its ``partial`` result's ``stop_reason``.
+ERROR = "error"
+
+
+def _interrupted(error, *, turns, tokens_in, tokens_out, models, usage, named,
+                 correlation) -> None:
+    """Record a request that ended in an exception, and what it had cost.
+
+    One ``model.error`` event carries the status and the endpoint's own words
+    where it answered any, and the *shape* of the request — roles, sizes and
+    call ids from :func:`agentctl.agent.model.request_shape`, never a message's
+    content. They are fields, not a blob, so they are on the record with the
+    sink switched off. The exception leaves with ``partial``: the turns and the
+    tokens the attempt had spent, which the Scheduler writes on the attempt row
+    — an attempt that died on its tenth request did not cost nothing.
+    """
+    error.partial = WorkerResult(turns=turns, tokens_in=tokens_in,
+                                 tokens_out=tokens_out, finished=False,
+                                 stop_reason=ERROR, models=list(models),
+                                 usage={model: list(counted)
+                                        for model, counted in usage.items()})
+    shape = getattr(error, "request", None) or {}
+    debuglog.emit(COMPONENT, "model.error", turn=turns,
+                  error=type(error).__name__, message=str(error),
+                  status=getattr(error, "status", None),
+                  body=getattr(error, "body", "") or "",
+                  roles=shape.get("roles"), request=shape or None,
+                  tokens_in=tokens_in, tokens_out=tokens_out,
+                  **named, **correlation)
+
+
 def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
-               endpoint_for=None) -> WorkerResult:
+               endpoint_for=None, tiers=None) -> WorkerResult:
     system_path = Path(profile["system_prompt"])
     if not system_path.is_absolute():
         system_path = Path(__file__).resolve().parent.parent.parent / system_path
@@ -359,16 +412,26 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
         if endpoint is not None and endpoint.context_window is not None:
             estimated = estimate_tokens(rendered, tool_schemas)
             if estimated > endpoint.context_window:
-                raise EndpointRefused(
+                refusal = EndpointRefused(
                     "context",
                     f"the history is about {estimated} tokens and the context"
                     f" window is {endpoint.context_window}")
+                _interrupted(refusal, turns=turns, tokens_in=tokens_in,
+                             tokens_out=tokens_out, models=models, usage=usage,
+                             named=named, correlation=correlation)
+                raise refusal
 
         debuglog.emit(COMPONENT, "model.request", turn=turns, messages=len(messages),
                       **named, **correlation)
         debuglog.emit_blob(COMPONENT, "model.request", "messages",
                            json.dumps(messages, ensure_ascii=False), **correlation)
-        reply = client.chat(rendered, tool_schemas, endpoint=endpoint)
+        try:
+            reply = client.chat(rendered, tool_schemas, endpoint=endpoint)
+        except (InfraError, ModelError, EndpointRefused) as error:
+            _interrupted(error, turns=turns, tokens_in=tokens_in,
+                         tokens_out=tokens_out, models=models, usage=usage,
+                         named=named, correlation=correlation)
+            raise
         duration_ms = int((time.monotonic() - started) * 1000)
         tokens_in += reply.tokens_in
         tokens_out += reply.tokens_out
@@ -378,6 +441,14 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             counted = usage.setdefault(model, [0, 0])
             counted[0] += reply.tokens_in
             counted[1] += reply.tokens_out
+            # A price tier is decided per request, by that request's own
+            # prompt, and only the loop sees one request at a time: ``tiers``
+            # is ``{model: prompt tokens}`` from the deployment's prices.
+            threshold = (tiers or {}).get(model)
+            if threshold is not None and reply.tokens_in > threshold:
+                counted.extend([0, 0][len(counted) - 2:])
+                counted[2] += reply.tokens_in
+                counted[3] += reply.tokens_out
         debuglog.emit(COMPONENT, "model.response", turn=turns,
                       tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
                       finish_reason=reply.finish_reason, duration_ms=duration_ms,
@@ -412,7 +483,7 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             arguments = call.get("arguments") or {}
             debuglog.emit(COMPONENT, "tool.call", turn=turns, tool=name,
                           argument_bytes=len(json.dumps(arguments).encode()),
-                          **correlation)
+                          target=_target(arguments), **correlation)
             debuglog.emit_blob(COMPONENT, "tool.call", "arguments",
                                json.dumps(arguments, ensure_ascii=False), **correlation)
             # The profile's tools are enforced here, where the call is
@@ -432,7 +503,7 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             results_blob.append({"tool": name, "result": result})
             messages.append({"role": "tool",
                              "tool_call_id": _call_id(turns, index),
-                             "content": _cap_result(result)})
+                             "content": _cap_result(result) or EMPTY_RESULT})
             history.append({"index": len(messages) - 1, "turn": turns,
                             "stubbed": False,
                             "stub": _stub(name, arguments,
@@ -476,7 +547,8 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                              correlation, source="run")
                     return WorkerResult(turns=turns, tokens_in=tokens_in,
                                         tokens_out=tokens_out, finished=False,
-                                        stop_reason="stalled", models=models)
+                                        stop_reason="stalled", models=models,
+                                        usage=usage)
         debuglog.emit_blob(COMPONENT, "tool.result", "turn",
                            json.dumps(results_blob, ensure_ascii=False), **correlation)
     return WorkerResult(turns=turns, tokens_in=tokens_in, tokens_out=tokens_out,

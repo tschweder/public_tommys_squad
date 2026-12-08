@@ -97,8 +97,9 @@ def _relations(connection, sql, task_id) -> list[dict]:
 def _usage(counts) -> dict:
     """One attempt's ``model_usage`` as the contract's shape.
 
-    The column holds ``{model: [tokens_in, tokens_out]}``; the view's contract
-    is ``{model: {"tokens_in", "tokens_out"}}``. A row written before the
+    The column holds ``{model: {"tokens_in", "tokens_out"}}`` — the view's own
+    contract — and rows written before ``queue.usage_fact`` hold the bare
+    pair ``[tokens_in, tokens_out]``, which is answered in the same shape. A row written before the
     column existed carries the empty object, and so does an attempt no model
     served.
     """
@@ -113,6 +114,12 @@ def _usage(counts) -> dict:
         else:
             continue
         shaped[str(model)] = {"tokens_in": tokens_in, "tokens_out": tokens_out}
+        if isinstance(pair, dict):
+            # The part spent in requests over the model's price tier, when
+            # the row recorded one: the same names the column carries.
+            shaped[str(model)].update(
+                {key: pair[key] for key in ("tokens_in_above", "tokens_out_above")
+                 if pair.get(key)})
     return shaped
 
 

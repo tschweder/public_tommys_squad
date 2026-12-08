@@ -42,12 +42,14 @@ import os
 from pathlib import Path
 
 import psycopg
+import yaml
 
-from agentctl import debuglog, setting_proposals, settings, stages
+from agentctl import debuglog, endpoints, setting_proposals, settings, stages
 from agentctl import projects as project_files
 from agentctl.projects import ProjectFileError
 from agentctl.setting_proposals import ProposalError
 
+from .. import probes
 from ..app import Response
 
 COMPONENT = "panel"
@@ -195,6 +197,76 @@ def _after_write(changed) -> str:
     return APPLIES_UNSYNCED.format(problem=problem) if problem else APPLIES
 
 
+_ROLE_MODEL = ("roles.", ".model")
+NOT_CHECKED = "{key}: the model id {model!r} was not checked — {why}"
+
+
+def _role_models(changes: dict) -> list:
+    """``(key, profile, model)`` for every role model this save sets."""
+    found = []
+    for key, value in changes.items():
+        if (isinstance(key, str) and key.startswith(_ROLE_MODEL[0])
+                and key.endswith(_ROLE_MODEL[1]) and isinstance(value, str)
+                and value.strip()):
+            profile = key[len(_ROLE_MODEL[0]):-len(_ROLE_MODEL[1])]
+            found.append((key, profile, value.strip()))
+    return found
+
+
+def _endpoint_settings(profile: str):
+    """The profile's own Endpoint Settings file as a mapping, or None.
+
+    A profile without one is served by the deployment's default endpoint, whose
+    address and key the panel does not hold — there is nothing here to probe a
+    model through.
+    """
+    path = Path(ROOT).joinpath(*endpoints.ENDPOINTS_DIR) / f"{profile}.yaml"
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    if not isinstance(data, dict) or data.get("provider") == endpoints.DEPLOYMENT:
+        return None
+    return {key: data[key] for key in endpoints.ENDPOINT_KEYS if key in data}
+
+
+def _probe_role_models(deps, changes: dict):
+    """Probe every role model a save sets; ``(refusal or None, warnings)``.
+
+    The builder sends one request through the profile's own Endpoint Settings
+    with the model replaced — the probe the Endpoint Settings tab saves by. A
+    model the endpoint refuses refuses the save, naming the key and the
+    endpoint's words. A model that could not be asked about — no builder
+    answered, or the profile has no Endpoint Settings of its own — is saved
+    with a warning: the file is the project's, and a stopped builder is no
+    reason to refuse it.
+    """
+    warnings = []
+    for key, profile, model in _role_models(changes):
+        current = _endpoint_settings(profile)
+        if current is None or deps is None or deps.db is None:
+            warnings.append(NOT_CHECKED.format(
+                key=key, model=model,
+                why=f"{profile} has no Endpoint Settings of its own to probe it"
+                    f" through"))
+            continue
+        with deps.db() as connection:
+            probe = probes.request_probe(connection, profile,
+                                         {**current, "model": model}, ACTOR)
+        state = probe.get("state")
+        if state == "passed":
+            continue
+        detail = debuglog._redact(probe.get("detail") or f"the probe {state}")
+        if state == "timeout":
+            warnings.append(NOT_CHECKED.format(key=key, model=model, why=detail))
+            continue
+        debuglog.emit(COMPONENT, "panel.settings_refused", status=422,
+                      keys=[key], reason=detail)
+        return _refusal(f"{key}: the endpoint refused the model id {model!r} —"
+                        f" {detail}", 422, probe=probe), warnings
+    return None, warnings
+
+
 def _save_handler(deps):
     def handle(request) -> Response:
         slug = request.params["slug"]
@@ -207,6 +279,9 @@ def _save_handler(deps):
                             " again and repeat the change")
         if not isinstance(changes, dict):
             return _refusal("`changes` must be an object of setting keys and values")
+        refusal, warnings = _probe_role_models(deps, changes)
+        if refusal is not None:
+            return refusal
         try:
             written = project_files.update_project_file(
                 _directory(), slug, changes, revision=revision)
@@ -222,9 +297,11 @@ def _save_handler(deps):
                     pass
             return _refusal(str(error), error.status, **extra)
         debuglog.emit(COMPONENT, "panel.settings_saved", slug=slug,
-                      keys=written["changed"], file=str(written["path"]))
+                      keys=written["changed"], file=str(written["path"]),
+                      warnings=len(warnings))
         return Response.json(_answer(deps, slug, changed=written["changed"],
-                                     applies=_after_write(written["changed"])))
+                                     applies=_after_write(written["changed"]),
+                                     warnings=warnings))
 
     return handle
 

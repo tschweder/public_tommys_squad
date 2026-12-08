@@ -118,6 +118,8 @@
         this.pending = {};
         this.render();
         TS.ui.toast('success', data.applies || 'Saved.');
+        // A model id nobody could check is saved and said, never silent.
+        for (const warning of data.warnings || []) TS.ui.toast('warning', warning);
       } catch (err) {
         if (err.status === 409) {
           TS.ui.toast('error', 'The project file changed since this page read it. It was read again; repeat the change.');

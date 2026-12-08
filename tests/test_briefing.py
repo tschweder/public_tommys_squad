@@ -87,6 +87,24 @@ def test_the_stage_line_matches_the_stage_type():
         assert STAGE_LINES[stage_type] in _briefing(index)
 
 
+def test_a_test_worker_is_told_the_repository_root_imports_by_name():
+    """Thirteen of seventeen test files of one benchmark opened with a
+    `sys.path` change nobody needed: `python3 -m pytest` already puts the
+    repository root on the import path. The test Worker is told so — when the
+    Acceptance Command is spelt that way, and only then."""
+    assert briefing.IMPORT_NOTE in _briefing(0)
+    assert "sys.path" in briefing.IMPORT_NOTE
+    # The implementation Worker and the Reporter write no test.
+    assert briefing.IMPORT_NOTE not in _briefing(1)
+    assert briefing.IMPORT_NOTE not in _briefing(2)
+    # Another runner, or pytest called directly, is promised nothing.
+    for acceptance in ("npm test", "pytest -q --junitxml=$TOMSQUAD_JUNIT tests"):
+        plan = {**PLAN, "acceptance": acceptance}
+        stage = plan["stages"][0]
+        text = briefing.worker_briefing(TASK, plan, stage, stage["workers"][0])
+        assert briefing.IMPORT_NOTE not in text
+
+
 def test_the_goal_is_the_task_body():
     assert "Implement add() so the tests pass." in _briefing()
 

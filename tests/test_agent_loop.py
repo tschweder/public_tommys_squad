@@ -382,13 +382,16 @@ def test_5xx_three_times_raises_infra_error(monkeypatch):
         fake.stop()
 
 
-def test_4xx_raises_model_error():
+def test_4xx_raises_an_endpoint_error_that_is_infrastructure():
     fake = FakeModel(lambda request: 400)
     base_url = fake.start()
     try:
-        with pytest.raises(ModelError):
+        with pytest.raises(InfraError) as excinfo:
             ModelClient(_settings(base_url)).chat(
                 [{"role": "user", "content": "hi"}], tools=[])
+        assert not isinstance(excinfo.value, ModelError)
+        assert excinfo.value.status == 400
+        assert "scripted failure" in excinfo.value.body
     finally:
         fake.stop()
 
@@ -911,3 +914,133 @@ def test_docker_worker_leaves_src_x_py(tmp_path):
     finally:
         box.destroy()
         fake.stop()
+
+# ---------------------------------------------------------------------------
+# An endpoint's error is recorded, and the attempt keeps what it had spent
+# ---------------------------------------------------------------------------
+
+
+def _two_turns_then(status):
+    """Two tool turns, then the endpoint answers ``status``."""
+    seen = {"n": 0}
+
+    def responder(request):
+        seen["n"] += 1
+        if seen["n"] <= 2:
+            return _reply(tool_calls=[
+                {"name": "run", "arguments": {"command": f"echo {seen['n']}"}}],
+                usage={"prompt_tokens": 100 * seen["n"], "completion_tokens": 7})
+        return status
+
+    return responder
+
+
+def test_an_endpoint_error_is_one_event_with_status_body_and_shape(
+        tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: events.append((kind, fields)))
+
+    with pytest.raises(InfraError):
+        _run(tmp_path, _two_turns_then(400))
+
+    errors = [fields for kind, fields in events if kind == "model.error"]
+    assert len(errors) == 1
+    error = errors[0]
+    assert error["status"] == 400
+    assert "scripted failure" in error["body"]
+    assert error["error"] == "EndpointError"
+    assert error["turn"] == 3
+    # The shape of the refused request: every role in order and each tool
+    # message beside the call it answers — and none of the briefing's words.
+    assert error["roles"] == ["system", "user", "assistant", "tool",
+                              "assistant", "tool"]
+    assert error["request"]["messages"][3]["tool_call_id"] == "call_1_0"
+    assert BRIEFING not in json.dumps(error, default=str)
+    # What the attempt had spent when the endpoint refused it.
+    assert (error["tokens_in"], error["tokens_out"]) == (300, 14)
+
+
+def test_an_endpoint_error_keeps_the_tokens_the_turns_before_it_spent(tmp_path):
+    """An attempt that died on its third request spent two requests' tokens:
+    the exception carries them, so the attempt row is not written as zero."""
+    with pytest.raises(InfraError) as excinfo:
+        _run(tmp_path, _two_turns_then(400))
+
+    partial = excinfo.value.partial
+    assert (partial.tokens_in, partial.tokens_out) == (300, 14)
+    assert partial.turns == 3
+    assert partial.usage == {"fake-model": [300, 14]}
+    assert partial.finished is False
+
+
+def test_a_repeated_run_failure_keeps_its_usage(tmp_path):
+    """The stall a repeated `run` result ends reports the same usage as every
+    other way an attempt stops."""
+    result, _requests = _run(tmp_path, lambda request: _reply(tool_calls=[
+        {"name": "run",
+         "arguments": {"command": f"boom {len(request['messages'])}"}}]),
+        profile=_profile(tmp_path, max_turns=10))
+
+    assert result.stop_reason == "stalled"
+    assert result.usage == {"fake-model": [result.tokens_in, result.tokens_out]}
+
+
+# ---------------------------------------------------------------------------
+# The conversation the loop sends is one an endpoint accepts
+# ---------------------------------------------------------------------------
+
+
+def _wellformed(messages) -> list:
+    """Every way a chat request's message sequence can be malformed."""
+    problems = []
+    open_calls: list = []
+    for index, message in enumerate(messages):
+        role = message.get("role")
+        if role == "tool":
+            if message.get("tool_call_id") not in open_calls:
+                problems.append(f"{index}: an orphaned tool_call_id")
+            else:
+                open_calls.remove(message["tool_call_id"])
+            if not message.get("content"):
+                problems.append(f"{index}: an empty tool message")
+            continue
+        if open_calls:
+            problems.append(f"{index}: {role} before the results of {open_calls}")
+            open_calls = []
+        if role == "assistant":
+            open_calls = [call["id"] for call in message.get("tool_calls") or []]
+            if not message.get("content") and not open_calls:
+                problems.append(f"{index}: an empty assistant message")
+        elif not message.get("content"):
+            problems.append(f"{index}: an empty {role} message")
+    return problems
+
+
+def test_every_request_of_an_attempt_is_a_wellformed_conversation(tmp_path):
+    """The requests a real attempt sends — an empty file read, a command with no
+    output, a refused tool, two calls in one turn, and enough turns for the
+    ageing to stub old results — never carry an empty message, an orphaned
+    ``tool_call_id`` or anything between a call and its results."""
+    requests = []
+    script = [
+        [{"name": "write_file", "arguments": {"path": "empty.txt", "content": ""}}],
+        [{"name": "read_file", "arguments": {"path": "empty.txt"}}],
+        [{"name": "run", "arguments": {"command": "mkdir -p out"}},
+         {"name": "delete_everything", "arguments": {}}],
+    ] + [[{"name": "run", "arguments": {"command": f"echo {n}"}}]
+         for n in range(12)]
+
+    def responder(request):
+        requests.append(request["messages"])
+        turn = len(requests)
+        if turn <= len(script):
+            return _reply(tool_calls=script[turn - 1])
+        return _reply(content="done")
+
+    result, _sent = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=30))
+
+    assert result.finished
+    for index, messages in enumerate(requests):
+        assert _wellformed(messages) == [], f"request {index + 1}"

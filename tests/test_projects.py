@@ -559,3 +559,39 @@ def test_the_templates_convention_imports_a_module_at_the_repository_root(tmp_pa
 
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert 'tests="1"' in junit.read_text(encoding="utf-8")
+
+
+def test_a_new_test_that_cannot_be_collected_does_not_stop_the_existing_ones(tmp_path):
+    """The red run of a Task that adds a test file to a project with tests.
+
+    The new file imports a module that does not exist yet, so pytest cannot
+    collect it. Without `--continue-on-collection-errors` that one error ends
+    the whole run ("1 test, 1 error") and the tests the project already had
+    never run — the red run then says nothing about them. With it the report
+    holds the error *and* the existing tests' results.
+    """
+    import os
+    import subprocess
+
+    command = _shipped_convention("_example.yaml")["command"].replace(
+        "{selector}", "tests")
+    (tmp_path / "shop.py").write_text("def price():\n    return 3\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_shop.py").write_text(
+        "import shop\n\n\ndef test_price():\n    assert shop.price() == 3\n",
+        encoding="utf-8")
+    (tmp_path / "tests" / "test_discount.py").write_text(
+        "import discount\n\n\ndef test_discount():\n    assert discount.rate() == 1\n",
+        encoding="utf-8")
+    junit = tmp_path / "junit.xml"
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("PYTHONPATH", "PYTEST_ADDOPTS")}
+    env["TOMSQUAD_JUNIT"] = str(junit)
+
+    ran = subprocess.run(["sh", "-c", command], cwd=tmp_path, env=env,
+                         capture_output=True, text=True, timeout=120)
+
+    report = junit.read_text(encoding="utf-8")
+    assert ran.returncode != 0
+    assert 'errors="1"' in report and 'tests="2"' in report, report[:300]
+    assert 'name="test_price"' in report

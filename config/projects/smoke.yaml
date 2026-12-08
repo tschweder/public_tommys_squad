@@ -76,4 +76,4 @@ architecture:
 acceptance:
   runner: pytest
   test_dir: tests
-  command: "python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT {selector}"
+  command: "python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=$TOMSQUAD_JUNIT {selector}"

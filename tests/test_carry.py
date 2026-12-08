@@ -648,6 +648,78 @@ def test_a_refused_endpoint_spends_the_infra_budget_and_records_config(
     assert refused[0]["reason"] == "auth"
 
 
+# --- an error status mid-attempt is the endpoint's, and it is on the record ---
+
+
+def test_an_endpoint_error_mid_attempt_spends_the_infra_budget_and_is_recorded(
+        conn, forge_root, tmp_path, image, events):
+    """A 400 after two turns judged no work, and it did not cost nothing.
+
+    Each attempt makes two requests that are answered and a third the endpoint
+    answers with 400. That is the endpoint's failure: every attempt is an
+    ``infra_error`` and the model budget is untouched. The attempt row keeps
+    the turns and the tokens the two answered requests spent, and the Failure
+    Report names the status, what the endpoint said and the shape of the
+    request it refused — never a message's content.
+    """
+    project_id = _project(conn)
+    task_id = _task(conn)
+    project = _project_row(conn, project_id)
+    forge = FakeForgejo()
+
+    def respond(request):
+        answered = sum(1 for message in request["messages"]
+                       if message.get("role") == "assistant")
+        if answered >= 2:
+            return 400
+        return {"tool_calls": [{"name": "run",
+                                "arguments": {"command": f"echo {answered}"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 7}}
+
+    fake = FakeModel(respond)
+    url = fake.start()
+    try:
+        deps = _deps(forge_root, tmp_path, url, forge)
+        claim = _claim(conn, project_id)
+        assert carry.carry(conn, claim, project, deps) == "failed"
+    finally:
+        fake.stop()
+
+    attempts = _attempts(conn, task_id, claim.epoch)
+    assert [a["outcome"] for a in attempts] == ["infra_error"] * 3
+    assert all(a["reason"].startswith("infra: EndpointError: HTTP 400")
+               for a in attempts)
+    # What the answered requests spent is what the row says.
+    assert all((a["tokens_in"], a["tokens_out"], a["turns"]) == (200, 14, 3)
+               for a in attempts)
+    usage = conn.execute(
+        "SELECT model_usage FROM attempts WHERE task_id = %s ORDER BY id",
+        (task_id,)).fetchall()
+    assert all(sum(_pair(counts)[0] for counts in row[0].values()) == 200
+               for row in usage)
+
+    report = attempts[0]["failure_report"]
+    assert "endpoint status: 400" in report
+    assert "scripted failure" in report
+    assert "system user assistant tool assistant tool" in report
+    assert "echo 0" not in report          # the shape, never the content
+
+    body = forge.created[0]["body"]
+    assert "HTTP 400" in body and "scripted failure" in body
+    assert "system user assistant tool assistant tool" in body
+
+    errors = [fields for component, kind, fields in events
+              if kind == "model.error"]
+    assert len(errors) == 3 and errors[0]["status"] == 400
+
+
+def _pair(counts) -> tuple:
+    """One model's usage, whichever shape the row holds."""
+    if isinstance(counts, dict):
+        return counts.get("tokens_in"), counts.get("tokens_out")
+    return counts[0], counts[1]
+
+
 # --- a reply that cannot be decoded is a model failure ---
 
 

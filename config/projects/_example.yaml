@@ -43,10 +43,14 @@ architecture:
 # root on the import path, so a test can import a package that lives there. A
 # `pytest` called directly does not, and every file that could teach it to —
 # `conftest.py`, `pytest.ini`, `pyproject.toml` — is a Protected Path.
+# `--continue-on-collection-errors` matters for the red run of a Task whose
+# selector covers more than its own new test file: a new test that imports code
+# not written yet cannot be collected, and without the flag that one error ends
+# the run before the tests the project already has are run at all.
 acceptance:
   runner: pytest
   test_dir: tests
-  command: "python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT {selector}"
+  command: "python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=$TOMSQUAD_JUNIT {selector}"
 
 # Optional: how this project's repository comes to exist.
 # Absent means `bootstrap` -- the bootstrap creates the repository on every

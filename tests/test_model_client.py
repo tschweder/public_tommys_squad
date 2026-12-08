@@ -481,16 +481,151 @@ def test_a_refused_endpoint_is_neither_a_model_nor_an_infrastructure_error():
     assert not issubclass(model_mod.EndpointRefused, InfraError)
 
 
-@pytest.mark.parametrize("status", [400, 418, 429])
-def test_every_other_4xx_stays_a_model_failure(monkeypatch, status):
+@pytest.mark.parametrize("status", [400, 418])
+def test_every_other_4xx_is_an_endpoint_error_and_never_a_model_failure(
+        monkeypatch, status):
+    """A status with no model reply judged no work: it is the endpoint's own
+    failure, spent from the infrastructure budget, and it is not retried here —
+    the same request would be refused the same way."""
     capture = captured(monkeypatch, status=status,
                        body=b'{"error": "scripted failure"}')
 
-    with pytest.raises(ModelError):
+    with pytest.raises(model_mod.EndpointError) as excinfo:
         client().chat(MESSAGES, TOOLS,
                       endpoint=endpoint_of(provider("openai", levels=None)))
 
+    assert isinstance(excinfo.value, InfraError)
+    assert not isinstance(excinfo.value, ModelError)
     assert len(capture.calls) == 1
+
+
+def test_a_429_is_retried_like_a_5xx_and_ends_as_infrastructure(monkeypatch):
+    monkeypatch.setattr(model_mod.time, "sleep", lambda _s: None)
+    capture = captured(monkeypatch, status=429, body=b'{"error": "slow down"}')
+
+    with pytest.raises(InfraError) as excinfo:
+        client().chat(MESSAGES, TOOLS,
+                      endpoint=endpoint_of(provider("openai", levels=None)))
+
+    assert excinfo.value.status == 429
+    assert len(capture.calls) == 4
+
+
+def test_an_endpoint_error_carries_the_status_the_body_and_the_requests_shape(
+        monkeypatch):
+    """What the next 400 is diagnosed from: the status, what the endpoint
+    said, and the *shape* of what was sent — roles, sizes and call ids, never a
+    message's content."""
+    body = json.dumps({"error": {"message": "messages.3: unexpected tool_use_id"}})
+    captured(monkeypatch, status=400, body=body.encode("utf-8"))
+    messages = [
+        {"role": "system", "content": "SECRET-SYSTEM-TEXT"},
+        {"role": "user", "content": "SECRET-BRIEFING"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_1_0", "type": "function",
+             "function": {"name": "run", "arguments": "{\"command\": \"ls\"}"}}]},
+        {"role": "tool", "tool_call_id": "call_1_0", "content": "SECRET-OUTPUT"},
+    ]
+
+    with pytest.raises(model_mod.EndpointError) as excinfo:
+        client().chat(messages, TOOLS,
+                      endpoint=endpoint_of(provider("openai", levels=None)))
+
+    error = excinfo.value
+    assert error.status == 400
+    assert "unexpected tool_use_id" in error.body
+    assert "unexpected tool_use_id" in str(error)
+    shape = error.request
+    assert shape["model"] == "a-model"
+    assert shape["roles"] == ["system", "user", "assistant", "tool"]
+    assert shape["messages"][2]["tool_calls"] == ["call_1_0"]
+    assert shape["messages"][3]["tool_call_id"] == "call_1_0"
+    assert shape["messages"][3]["chars"] == len("SECRET-OUTPUT")
+    assert "SECRET" not in json.dumps(shape)
+
+
+def test_a_refusal_and_a_5xx_carry_the_status_and_the_body_too(monkeypatch):
+    monkeypatch.setattr(model_mod.time, "sleep", lambda _s: None)
+    ep = endpoint_of(provider("openai", levels=None))
+    captured(monkeypatch, status=401, body=b'{"error": "invalid api key"}')
+    with pytest.raises(model_mod.EndpointRefused) as refused:
+        client().chat(MESSAGES, TOOLS, endpoint=ep)
+    captured(monkeypatch, status=503, body=b'{"error": "unavailable"}')
+    with pytest.raises(InfraError) as down:
+        client().chat(MESSAGES, TOOLS, endpoint=ep)
+
+    assert (refused.value.status, down.value.status) == (401, 503)
+    assert "invalid api key" in refused.value.body
+    assert "unavailable" in down.value.body
+    assert refused.value.request["roles"] and down.value.request["roles"]
+
+
+def test_the_recorded_body_is_bounded_and_redacted(monkeypatch):
+    body = ("Authorization: Bearer abcdef123456\n" + "x" * 9000).encode("utf-8")
+    captured(monkeypatch, status=400, body=body)
+
+    with pytest.raises(model_mod.EndpointError) as excinfo:
+        client().chat(MESSAGES, TOOLS,
+                      endpoint=endpoint_of(provider("openai", levels=None)))
+
+    assert len(excinfo.value.body) <= model_mod.BODY_LIMIT
+    assert "abcdef123456" not in excinfo.value.body
+
+
+# --- the redaction never breaks the request it protects -------------------------
+
+# Source a Worker really writes — a tokenizer — and what the pattern redaction
+# makes of it. On 2026-12-08 two attempts at a calculator Task died of
+# ``HTTP 400: Bad Request``: the redaction ran over the *serialised* body, its
+# ``token = …`` rule consumed the backslash of an escaped quote, and the JSON
+# that left the host ended its string early.
+TOKENIZER = 'token = "+"\nif token == "(":\n    password = "x"\nAuthorization: yes\n'
+
+
+def test_a_request_whose_text_trips_the_redaction_is_still_valid_json(monkeypatch):
+    sent = []
+
+    def record(url, body, headers, timeout):
+        sent.append(body)
+        return reply_payload()
+
+    monkeypatch.setattr(model_mod, "_request_json", record)
+    arguments = json.dumps({"path": "calc.py", "content": TOKENIZER})
+    messages = [
+        {"role": "user", "content": "write a tokenizer"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_1_0", "type": "function",
+             "function": {"name": "write_file", "arguments": arguments}}]},
+        {"role": "tool", "tool_call_id": "call_1_0", "content": TOKENIZER},
+    ]
+
+    client().chat(messages, TOOLS,
+                  endpoint=endpoint_of(provider("openai", levels=None)))
+
+    body = json.loads(sent[0].decode("utf-8"))      # the wire body parses
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant", "tool"]
+    call = body["messages"][1]["tool_calls"][0]
+    inner = json.loads(call["function"]["arguments"])   # and so do the arguments
+    assert inner["path"] == "calc.py"
+    assert body["messages"][2]["tool_call_id"] == "call_1_0"
+
+
+def test_a_secret_in_a_message_is_still_redacted_on_the_wire(monkeypatch):
+    sent = []
+
+    def record(url, body, headers, timeout):
+        sent.append(body)
+        return reply_payload()
+
+    monkeypatch.setattr(model_mod, "_request_json", record)
+    messages = [{"role": "user",
+                 "content": "curl -H 'Authorization: Bearer abcdef123456' x"}]
+
+    client().chat(messages, TOOLS,
+                  endpoint=endpoint_of(provider("openai", levels=None)))
+
+    assert b"abcdef123456" not in sent[0]
+    assert b"<redacted>" in sent[0]
 
 
 def test_a_malformed_reply_stays_a_model_failure(monkeypatch):
@@ -525,14 +660,15 @@ def test_the_detail_carries_at_most_300_characters_of_the_body(monkeypatch):
     assert excinfo.value.detail in body.decode("utf-8")
 
 
-def test_a_400_naming_a_key_this_request_did_not_send_stays_a_model_failure(
+def test_a_400_naming_a_key_this_request_did_not_send_is_no_parameter_refusal(
         monkeypatch):
     """Only a body key *this request sent* makes a 400 a parameter refusal: a
-    provider that was never asked for a temperature did not refuse one."""
+    provider that was never asked for a temperature did not refuse one. It is
+    the endpoint's own error, never configuration and never the model's."""
     captured(monkeypatch, status=400,
              body=b'{"error": "temperature is out of range"}')
 
-    with pytest.raises(ModelError):
+    with pytest.raises(model_mod.EndpointError):
         client().chat(MESSAGES, TOOLS,
                       endpoint=endpoint_of(provider("openai", levels=None)))
 

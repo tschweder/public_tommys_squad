@@ -864,8 +864,8 @@ def _usage(record: RunRecord) -> dict:
 def _cost(attempts: list) -> dict:
     """What the recorded tokens cost, priced by the deployment's own file.
 
-    ``config/prices.yaml`` ships with an empty ``models`` map, so this deployment
-    prices nothing: the answer is a token count and no currency. A price is never
+    ``config/prices.yaml`` prices only the models it names a source for, so a
+    run on any other model is a token count and no currency. A price is never
     guessed (``agentctl/cost.py``), and the shape of the answer is the
     finding.
     """
@@ -1229,8 +1229,8 @@ def test_the_model_was_asked_and_answered_and_the_tokens_are_recorded(workflow_r
 def test_the_cost_of_the_run_is_printed_and_never_guessed(workflow_run):
     """Stage 5b. The price, from the deployment's own file, or the reason there is none.
 
-    ``config/prices.yaml`` ships empty, so this deployment prices no model and the
-    honest answer is a token count with no currency. A price invented here would
+    ``config/prices.yaml`` prices only the models it names a source for; for
+    any other the honest answer is a token count with no currency. A price invented here would
     be the most expensive lie in the suite.
     """
     record = workflow_run

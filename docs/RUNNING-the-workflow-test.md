@@ -43,8 +43,9 @@ because both depend on the model you configured:
   a test Stage, an implementation Stage and a report Stage, each retried within
   the retry budget if its gate fails. The run prints the token counts it read
   from the queue.
-- **Money.** `config/prices.yaml` ships with no model priced, so the run reports
-  unpriced tokens and prints no currency. To get a figure, add your model to
+- **Money.** `config/prices.yaml` prices only the models it names a source
+  for, so a run on any other model reports unpriced tokens and prints no
+  currency. To get a figure, add your model to
   `models:` in that file with `input_per_million`, `output_per_million` and
   `currency`.
 - **Time.** A run that reaches a model takes minutes: a model that reasons, a
