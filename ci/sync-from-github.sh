@@ -39,3 +39,11 @@ GIT_CONFIG_COUNT=1 \
 GIT_CONFIG_KEY_0=http.extraHeader \
 GIT_CONFIG_VALUE_0="Authorization: token $(cat "$CI_PUSH_TOKEN_FILE")" \
     git -C "$MIRROR" push -q --prune --force "$CI_PUSH_URL" 'refs/heads/*:refs/heads/*'
+
+# With a GitHub token named, say there what the CI said about each branch head
+# (ci/report-status.py), so a host that cannot reach this Forgejo can ask
+# GitHub. A report that fails is tried again by the next run and never fails
+# the sync.
+if [ -n "${CI_GITHUB_TOKEN_FILE:-}" ]; then
+    python3 "$(dirname "$0")/report-status.py" || echo "sync: the verdicts were not reported to GitHub" >&2
+fi
