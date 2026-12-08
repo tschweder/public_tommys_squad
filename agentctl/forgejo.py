@@ -320,11 +320,17 @@ class ForgejoClient:
         """Rewrite one projected issue, closing it when its Task is terminal.
 
         ``state`` is the forge's own field: ``closed`` for a done or cancelled
-        Task, ``open`` otherwise.
+        Task, ``open`` otherwise. The labels are a second request: the forge's
+        issue edit has no ``labels`` field and drops one without an error, so
+        they are *replaced* through the issue's own labels route — after which
+        the issue carries exactly ``label_ids``.
         """
-        return self.patch(f"/repos/{owner}/{repo}/issues/{number}",
-                          {"title": title, "body": body, "labels": list(label_ids),
-                           "state": "closed" if closed else "open"})
+        edited = self.patch(f"/repos/{owner}/{repo}/issues/{number}",
+                            {"title": title, "body": body,
+                             "state": "closed" if closed else "open"})
+        self.put(f"/repos/{owner}/{repo}/issues/{number}/labels",
+                 {"labels": list(label_ids)})
+        return edited
 
     # -- administration ----------------------------------
     # Everything a fresh device needs, idempotently. Basic auth per request (the

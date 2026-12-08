@@ -111,10 +111,19 @@ class FakeForgejo(forgejo.ForgejoClient):
             owner, repo = edited.group(1), edited.group(2)
             self._maybe_fail(body["title"], method, path)
             issue = self.issues[(owner, repo, int(edited.group(3)))]
+            # As the forge itself: its `EditIssueOption` has no `labels` field,
+            # so one sent here is dropped without an error and the issue keeps
+            # the labels it had.
             issue.update({"title": body["title"], "body": body["body"],
-                          "labels": list(body.get("labels") or []),
                           "state": body.get("state", issue["state"])})
             return issue
+        relabelled = re.fullmatch(r"/repos/([^/]+)/([^/]+)/issues/(\d+)/labels", path)
+        if relabelled and method == "PUT":
+            owner, repo = relabelled.group(1), relabelled.group(2)
+            issue = self.issues[(owner, repo, int(relabelled.group(3)))]
+            self._maybe_fail(issue["title"], method, path)
+            issue["labels"] = list(body["labels"])  # replaced, never added to
+            return [{"id": number} for number in issue["labels"]]
         raise AssertionError(f"the projector made an unexpected request: {method} {path}")
 
     def _maybe_fail(self, title, method, path):
@@ -376,12 +385,88 @@ def test_a_state_change_edits_exactly_that_task_s_issue(conn, connect, forge):
     set_state(conn, moved, "reviewing")
     assert speaker.run_once() == 1
 
-    assert forge.issue_writes()[-1] == ("PATCH", f"/repos/{OWNER}/{REPO_NAME}/issues/{moved_number}")
+    assert forge.issue_writes()[-2:] == [
+        ("PATCH", f"/repos/{OWNER}/{REPO_NAME}/issues/{moved_number}"),
+        ("PUT", f"/repos/{OWNER}/{REPO_NAME}/issues/{moved_number}/labels")]
     issue = forge.issues[(OWNER, REPO_NAME, moved_number)]
     assert "State: reviewing" in issue["body"]
     assert forge.label_names(OWNER, REPO_NAME, issue) == ["state/reviewing"]
     assert forge.issues[(OWNER, REPO_NAME, still_number)] == untouched
     assert projection_rows(conn)[moved][0] == moved_number  # the same issue, edited
+
+
+def test_an_edit_sets_the_label_through_the_issue_s_labels_route(conn, connect, forge):
+    """The forge's issue edit takes no labels — it drops the field without an
+    error — so an edit is two requests: the PATCH without `labels`, and the PUT
+    that replaces the issue's labels with the one the queue wants."""
+    _project_id, task_id = _one_task(conn, title="Add a function", state="parked")
+    speaker = projector.Projector(connect, forge)
+    speaker.run_once()
+    number = projection_rows(conn)[task_id][0]
+    forge.requests.clear()
+
+    set_state(conn, task_id, "queued")
+    assert speaker.run_once() == 1
+
+    queued = forge.labels[(OWNER, REPO_NAME)]["state/queued"]
+    writes = [(method, path, body) for method, path, body in forge.requests
+              if "/issues" in path]
+    assert [(method, path) for method, path, _body in writes] == [
+        ("PATCH", f"/repos/{OWNER}/{REPO_NAME}/issues/{number}"),
+        ("PUT", f"/repos/{OWNER}/{REPO_NAME}/issues/{number}/labels")]
+    assert "labels" not in writes[0][2], "the issue edit has no labels field"
+    assert writes[1][2] == {"labels": [queued]}
+    issue = forge.issues[(OWNER, REPO_NAME, number)]
+    assert forge.label_names(OWNER, REPO_NAME, issue) == ["state/queued"]
+
+
+@pytest.mark.parametrize("states", [
+    ("parked", "queued", "claimed", "building", "reviewing", "done"),
+    ("parked", "queued", "claimed", "building", "failed", "cancelled"),
+])
+def test_the_issue_carries_exactly_one_label_through_a_task_s_life(conn, connect,
+                                                                    forge, states):
+    _project_id, task_id = _one_task(conn, title="Add a function", state=states[0])
+    speaker = projector.Projector(connect, forge)
+    speaker.run_once()
+    number = projection_rows(conn)[task_id][0]
+
+    for state in states[1:]:
+        set_state(conn, task_id, state)
+        speaker.run_once()
+        issue = forge.issues[(OWNER, REPO_NAME, number)]
+        assert forge.label_names(OWNER, REPO_NAME, issue) == [f"state/{state}"]
+
+
+def test_an_issue_written_before_the_labels_route_is_written_again(conn, connect, forge):
+    """The issues an earlier writer left behind carry the label they were
+    created with, under a hash that says they are right. The hash names the
+    writer's version, so the next pass rewrites each of them once."""
+    import hashlib
+    import json
+
+    _project_id, task_id = _one_task(conn, title="Add a function", state="building")
+    speaker = projector.Projector(connect, forge)
+    speaker.run_once()
+    number = projection_rows(conn)[task_id][0]
+    # What that writer left for a Task now reviewing: the label of the create,
+    # and the hash of the desired issue as it computed it.
+    set_state(conn, task_id, "reviewing")
+    with connect() as reader:  # closed again: an open one blocks the drop
+        desired = projector.desired_issue(projector._tasks(reader, _project_id)[0])
+    earlier = hashlib.sha256(json.dumps(
+        desired, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    conn.execute("UPDATE projection_state SET last_written_hash = %s WHERE task_id = %s",
+                 (earlier, task_id))
+    conn.commit()
+    issue = forge.issues[(OWNER, REPO_NAME, number)]
+    assert forge.label_names(OWNER, REPO_NAME, issue) == ["state/building"]
+
+    assert speaker.run_once() == 1
+
+    assert forge.label_names(OWNER, REPO_NAME, issue) == ["state/reviewing"]
+    assert projection_rows(conn)[task_id][1] == projector.issue_hash(desired)
+    assert speaker.run_once() == 0  # and only once
 
 
 @pytest.mark.parametrize("state", ["done", "cancelled"])
@@ -606,7 +691,8 @@ def _issue_write_calls(path: Path) -> set[str]:
 
 def test_forgejo_never_requests_an_issues_path_with_get():
     """The AST check of the client's own request calls: it builds issue writes
-    (POST, PATCH) and no issue read, ever."""
+    (POST, PATCH, and the PUT that replaces an issue's labels) and no issue
+    read, ever."""
     source = (REPO / "agentctl" / "forgejo.py").read_text(encoding="utf-8")
     tree = ast.parse(source, filename="agentctl/forgejo.py")
     reads = []
@@ -622,7 +708,7 @@ def test_forgejo_never_requests_an_issues_path_with_get():
             reads.append(path)
     assert reads == [], f"forgejo.py GETs an issues path: {reads}"
     assert issue_paths, "the check found no issues path at all — it would pass vacuously"
-    assert {method for method, _path in issue_paths} == {"POST", "PATCH"}
+    assert {method for method, _path in issue_paths} == {"POST", "PATCH", "PUT"}
 
 
 def test_no_other_module_names_an_issues_path():
