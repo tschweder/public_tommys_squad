@@ -477,8 +477,8 @@ def test_the_migration_changes_no_grant_either_way():
 def test_the_schema_version_is_thirty_six(conn):
     # Later migrations raised the constant; none of them adds a column to the
     # tasks table or changes either of the two columns below.
-    assert db.EXPECTED_SCHEMA_VERSION == 52
-    assert db.schema_version(conn) == 52
+    assert db.EXPECTED_SCHEMA_VERSION == 53
+    assert db.schema_version(conn) == 53
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

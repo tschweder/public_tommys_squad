@@ -859,8 +859,8 @@ def test_the_migration_grants_the_panel_select_and_nothing_else():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 52
-    assert db.schema_version(conn) == 52
+    assert db.EXPECTED_SCHEMA_VERSION == 53
+    assert db.schema_version(conn) == 53
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

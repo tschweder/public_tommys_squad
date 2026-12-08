@@ -14,6 +14,7 @@
     { value: 'running', label: 'Running', icon: 'play', title: 'Claim and run Tasks' },
     { value: 'paused', label: 'Paused', icon: 'pause', title: 'Finish the running Worker, then wait' },
     { value: 'stopped', label: 'Stopped', icon: 'stop', title: 'Like paused; the loop exits once idle' },
+    { value: 'draining', label: 'Draining', icon: 'pause', title: 'Claim nothing more; running Tasks finish. A deploy sets this.' },
   ];
 
   const builder = {
@@ -70,6 +71,7 @@
       running: { key: 'running', label: 'Running', tone: 'success' },
       paused: { key: 'paused', label: 'Paused', tone: 'warning' },
       stopped: { key: 'stopped', label: 'Stopped', tone: 'neutral' },
+      draining: { key: 'draining', label: 'Draining', tone: 'warning' },
     }[s] || { key: s, label: s || 'Unknown', tone: 'neutral' };
   }
 

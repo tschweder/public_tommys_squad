@@ -24,8 +24,8 @@ from ..app import Response
 
 COMPONENT = "panel"
 
-# The three values the row may hold, in the order the Builder tab offers them.
-DESIRED = ("running", "paused", "stopped")
+# The values the row may hold, in the order the Builder tab offers them.
+DESIRED = control.DESIRED
 
 # A heartbeat older than this means the builder is not there.
 DOWN_AFTER_S = 30.0

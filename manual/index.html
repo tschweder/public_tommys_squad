@@ -1058,7 +1058,9 @@ and this is how the project reaches the queue:</p>
     <b>Figure 8 — Builder control, per project.</b> One card per project with a
     <b>Running · Paused · Stopped</b> control, a heartbeat, the queue depth and what is in flight.
     The panel writes the <em>desired</em> state into PostgreSQL; the builder reads it before every
-    claim and every Worker.
+    claim and every Worker. A fourth value, <b>Draining</b>, claims nothing more and lets the Tasks
+    that run finish — a pause would hold them at the next Worker; a deploy sets it before it
+    restarts the builder.
   </figcaption>
 </figure>
 
@@ -1902,7 +1904,7 @@ Blocked: nothing.</code></pre>
     </tr>
     <tr>
       <td>A Task sits in <span class="pill queued">queued</span> forever</td>
-      <td>The project is paused or stopped, or its <code>concurrency_limit</code> is saturated by
+      <td>The project is paused, stopped or draining, or its <code>concurrency_limit</code> is saturated by
           other Tasks. Check the Builder view and the in-flight count.</td>
     </tr>
     <tr>

@@ -713,17 +713,20 @@ def test_the_journey_runs_green_and_really_changed_the_queue(panel, conn):
                         # bundle the bundle's own steps already need.
                         "Deprecate the worker profile",
                         "Un-deprecate the worker profile"}
+    # A deploy needs a target, and only a host with a deploy runner publishes
+    # one: the request, its read and its withdrawal have no premise here.
+    without_a_target = {"Deploy", "One deploy", "Withdraw the deploy"}
     for result in report.steps:
         if result.status != 0:
             continue
-        if result.name in without_a_bundle:
+        if result.name in without_a_bundle | without_a_target:
             assert "because the step before it was skipped" in result.detail
         else:
             # The rollback is skipped because the builder answers it — the
             # same reason as the endpoint probe's save.
             assert result.detail == journey.BUILDER_REASON, result.detail
     assert len(performed) == (len(journey.STEPS) - 1 - len(premised)
-                              - len(without_a_bundle))
+                              - len(without_a_bundle) - len(without_a_target))
 
     # Release moved a parked Task to queued, requeue moved a failed one back to
     # queued, cancel moved the other parked one to cancelled — the
@@ -1273,7 +1276,9 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
         # The two deprecation writes, skipped because the bundle they
         # would deprecate is not here either.
         "Deprecate the worker profile",
-        "Un-deprecate the worker profile"}
+        "Un-deprecate the worker profile",
+        # The read of the deploy request the walk would have filed.
+        "One deploy"}
     # Every write step really is the human's: the three Task actions and the
     # builder's control, the skills decisions, the docs Refresh, the profile
     # save, the two endpoint writes, the stocktake verdict, the human's own
@@ -1282,17 +1287,19 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # project and Delete project, "Roll back", the bundle's approve and reject,
     # retire and un-retire a profile, deprecate and un-deprecate the profile an
     # approved bundle wrote, the human's note on a Task, a save of a project's
-    # settings and the two decisions on a Settings Proposal — plus the reads
-    # that had nothing to click because the write that would have supplied
-    # their premise was skipped. Together that is 39.
-    assert len(skipped) == 39
+    # settings and the two decisions on a Settings Proposal, and the Deploy
+    # view's three (ask the runner, the request, its withdrawal) — plus the
+    # reads that had nothing to click because the write that would have
+    # supplied their premise was skipped. Together that is 43.
+    assert len(skipped) == 43
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New
     # itself was, and it says so with the reason its own premise gives. The
     # bundle read is the same shape: its premise is a bundle the queue has not
     # been given.
-    premise_skipped = {"The project that was made", "Open a worker bundle"}
+    premise_skipped = {"The project that was made", "Open a worker bundle",
+                       "One deploy"}
     for result in skipped:
         assert result.ok, "a skipped step is not a failed step"
         if result.name in nothing_to_click:
@@ -1346,7 +1353,10 @@ def test_a_step_the_builder_answers_is_skipped_and_named(panel, conn):
     without_a_bundle = {"Open a worker bundle", "Approve the worker bundle",
                         "Reject the worker bundle",
                         "Deprecate the worker profile",
-                        "Un-deprecate the worker profile"}
+                        "Un-deprecate the worker profile",
+                        # And a deploy's premise is a target only a host with
+                        # a deploy runner publishes.
+                        "Deploy", "One deploy", "Withdraw the deploy"}
     names = {r.name for r in skipped}
     assert names == {"Save the endpoint", "Roll back"} | without_a_bundle, \
         [(r.name, r.status, r.detail) for r in report.steps

@@ -283,7 +283,7 @@ def _builder_down(*, status, desired, counts, blocked) -> list[dict]:
 
 
 def _loop_paused(*, status, desired, counts, blocked) -> list[dict]:
-    """The human's control row is paused or stopped and the queue holds work.
+    """The control row says paused, stopped or draining and the queue holds work.
 
     Not reported beside ``builder-down``: a loop that is not answering is one
     failing source and keeps one name.
@@ -293,7 +293,7 @@ def _loop_paused(*, status, desired, counts, blocked) -> list[dict]:
     age = status["heartbeat_age_s"]
     if age is None or age > DOWN_AFTER_S:
         return []
-    if desired not in ("paused", "stopped"):
+    if desired not in ("paused", "stopped", "draining"):
         return []
     waiting = counts.get("queued", 0)
     if waiting < 1:

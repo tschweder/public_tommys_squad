@@ -259,6 +259,20 @@ def test_a_paused_loop_with_work_waiting_is_a_problem(conn):
     assert "paused" in problems["items"][0]["label"]
 
 
+def test_a_draining_loop_with_work_waiting_is_named_as_such(conn):
+    """A drain hands out nothing either — a deploy asked for it — and the
+    board says which word the row holds rather than leaving the queue unexplained."""
+    project_id = a_project(conn)
+    a_task(conn, project_id, state="queued", title="waiting for the deploy")
+    a_status(conn, project_id, heartbeat_age_s=2.0)
+    paused(conn, project_id, "draining")
+
+    problems = section(body_of(answer(conn)), "problems")
+
+    assert [item["kind"] for item in problems["items"]] == ["loop-paused"]
+    assert "draining" in problems["items"][0]["label"]
+
+
 def test_one_row_per_section_is_enough_and_an_empty_section_is_absent(conn):
     """The same four sections with one row each; then a second project with only
     a parked Task and a live builder — its gaps are absent, never empty."""

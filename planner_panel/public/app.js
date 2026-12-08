@@ -362,7 +362,7 @@
     const shown = b.down ? 'down' : (b.state || b.desired || 'unknown');
     pill.setAttribute('aria-label', `Builder for ${state.project}: ${shown}`);
     pill.classList.add(`is-${shown}`);
-    const label = { running: 'Running', paused: 'Paused', stopped: 'Stopped', down: 'Builder down' }[shown] || shown;
+    const label = { running: 'Running', paused: 'Paused', stopped: 'Stopped', draining: 'Draining', down: 'Builder down' }[shown] || shown;
     text.textContent = shown === 'down' ? label : `Builder ${label.toLowerCase()}`;
     pill.title = b.down
       ? `No heartbeat for ${fmt.duration(b.heartbeat_age_s)} — open Builder`

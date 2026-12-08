@@ -1,0 +1,20 @@
+# Copy to /etc/systemd/system/ (docs/DEPLOY.md). One run of the runner: it
+# takes every request the panel filed, oldest first, and runs each deploy to
+# its end — as this unit, so a panel that restarts in the middle ends nothing.
+[Unit]
+Description=tommy's squad deploy: take the requests and run them
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/tommys_squad/public_tommys_squad
+ExecStart=/usr/bin/python3 /opt/tommys_squad/public_tommys_squad/scripts/deploy.py serve
+# A deploy builds images and waits for running Tasks: it has no deadline here.
+# Its own steps have theirs.
+TimeoutStartSec=infinity
+# Stopping the unit fails the step the deploy is in, and a deploy that had
+# moved the checkout then rolls back. Only the runner is signalled, and it is
+# given the time a rollback takes.
+KillMode=mixed
+TimeoutStopSec=30min

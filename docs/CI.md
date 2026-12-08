@@ -17,7 +17,17 @@ its own on the commit:
 
 `scripts/ci/status.py <commit>` asks Forgejo what the three said and answers
 with an exit code: `0` success, `1` failure, `3` pending, `4` when the commit
-was never tested. A deploy asks it before anything else.
+was never tested, `2` when Forgejo could not be asked. A deploy asks it before
+anything else ([`docs/DEPLOY.md`](DEPLOY.md)).
+
+**Saying it on GitHub.** With `CI_GITHUB_TOKEN_FILE` set in `ci.env`, the sync
+also runs `ci/report-status.py`: each branch head's verdict is posted to
+GitHub as a commit status under the context `tomsquad-ci`, once, and again
+when it changes. A pull request then shows it, and a machine that cannot reach
+this Forgejo — a server, when the CI runs on a PC — asks GitHub instead
+(`CI_KIND=github`, or `ci: {kind: github}` in the deploy targets). The token is
+a GitHub fine-grained token for this one repository with *Commit statuses:
+read and write*; the owner creates it and puts it in a root-only file.
 
 ## The pieces
 

@@ -1,8 +1,11 @@
 """agentctl/control.py — the control plane's own row and its waker.
 
 The human's control of a project is **one row** — ``builder_control``, whose
-``desired`` is ``running``, ``paused`` or ``stopped`` — written by the panel and
-read by the builder *before every claim* and *before every Worker attempt*.
+``desired`` is ``running``, ``paused``, ``stopped`` or ``draining`` — written by
+the panel and read by the builder *before every claim* and *before every Worker
+attempt*. The loop claims only while it says ``running``; a Worker boundary
+waits only while it says ``paused`` or ``stopped`` (:func:`holds`), so a
+``draining`` project takes nothing new and finishes what it holds.
 The two processes never call each other and never share a file: the
 row is the order and PostgreSQL's own notification is the doorbell.
 
@@ -27,9 +30,12 @@ COMPONENT = "control"
 # The channel the panel notifies on and the builder listens to.
 CONTROL_CHANNEL = "tomsquad_control"
 
-# The three words the row may hold, and the one it holds without a row.
-DESIRED = ("running", "paused", "stopped")
+# The four words the row may hold, and the one it holds without a row.
+DESIRED = ("running", "paused", "stopped", "draining")
 RUNNING = "running"
+# Claim nothing more and let what runs finish: what a deploy asks for before
+# it restarts the builder.
+DRAINING = "draining"
 
 # How long the listener thread waits after a dropped connection before it
 # reconnects; short, because a notification missed here only costs a poll.
@@ -53,6 +59,15 @@ def desired(conn, project_id: int) -> str:
     if row is None or row[0] not in DESIRED:
         return RUNNING
     return row[0]
+
+
+def holds(desired: str) -> bool:
+    """Whether a claimed Task waits at its next Worker boundary.
+
+    ``paused`` and ``stopped`` hold it there until the human says otherwise;
+    ``draining`` does not, because a drain exists to let the Task finish.
+    """
+    return desired not in (RUNNING, DRAINING)
 
 
 def notify(conn, project_id: int) -> None:

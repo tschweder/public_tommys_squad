@@ -180,10 +180,17 @@ def test_panel_service():
                                        # writes beside the checkout.
                                        "../tommys_squad.deploy/projects",
                                        "../tommys_squad.deploy/endpoints",
+                                       # The deploy record: requests the
+                                       # panel files and the runner's record
+                                       # it reads. The targets file beside it
+                                       # is not mounted.
+                                       "../tommys_squad.deploy/deploys",
                                        # The approved Planner skills the
                                        # panel alone writes, and the Manager
                                        # Repo's skills it only reads.
                                        "tomsquad-skills", "./.agents/skills")
+    assert "../tommys_squad.deploy/deploys:/srv/deploys" in mounts
+    assert not any("deploy-targets" in mount for mount in mounts)
 
 
 def test_panel_owns_the_planner_skills_volume_and_reads_the_manager_skills():

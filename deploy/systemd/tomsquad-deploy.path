@@ -1,0 +1,13 @@
+# Copy to /etc/systemd/system/ and `systemctl enable --now tomsquad-deploy.path`
+# (docs/DEPLOY.md). It watches for a request the panel filed and starts the
+# runner; the paths are the live deployment's — change them if yours differ.
+[Unit]
+Description=tommy's squad deploy: a request was filed
+
+[Path]
+PathExistsGlob=/opt/tommys_squad/tommys_squad.deploy/deploys/requests/*.json
+MakeDirectory=yes
+DirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

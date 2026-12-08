@@ -289,3 +289,22 @@ def test_the_script_holds_no_host_wide_removal():
 
     assert '"prune"' not in code
     assert "system" not in re.findall(r'"docker",\s*"(\w+)"', code)
+
+
+def test_the_rewrite_serves_a_name_that_is_not_a_throwaways_and_down_still_refuses_it():
+    """A deploy target with a project of its own is renamed by the same
+    rewrite. Its name is not a throwaway's, so the interlock is not in the
+    rewrite — and stays in front of everything that removes."""
+    model = throwaway.renamed(a_model(), "tomsquad-dev", ports={"forgejo": 3100},
+                              label="tomsquad.environment")
+
+    assert model["name"] == "tomsquad-dev"
+    assert model["services"]["forgejo"]["container_name"] == "tomsquad-dev-forgejo"
+    assert model["services"]["forgejo"]["ports"][0]["published"] == "3100"
+    assert model["services"]["builder"]["image"] == "tomsquad-app:tomsquad-dev"
+    assert model["services"]["builder"]["labels"] == {
+        "tomsquad.environment": "tomsquad-dev"}
+    with pytest.raises(throwaway.Refused):
+        throwaway.isolate(a_model(), "tomsquad-dev")
+    with pytest.raises(throwaway.Refused):
+        throwaway.down("tomsquad-dev", run=lambda *a, **k: pytest.fail("ran"))

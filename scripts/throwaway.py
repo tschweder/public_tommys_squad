@@ -145,7 +145,18 @@ def isolate(model: dict, name: str, *, ports=None, retag=True) -> dict:
     throwaway's label, and the gate inside it is told never to prune and which
     project it is in.
     """
-    name = checked_name(name)
+    return renamed(model, checked_name(name), ports=ports, retag=retag)
+
+
+def renamed(model: dict, name: str, *, ports=None, retag=True,
+            label: str = LABEL) -> dict:
+    """:func:`isolate` for any project name: the rewrite, without the interlock.
+
+    A throwaway is one use of it. A deploy target with a project of its own —
+    a `dev` beside the `live` on one host — is the other: the same file, the
+    same rewrite, a name that is not a throwaway's and is therefore never
+    handed to :func:`down`. ``label`` is the label the result carries.
+    """
     model = copy.deepcopy(model)
     original = model.get("name") or "tomsquad"
     model["name"] = name
@@ -172,12 +183,12 @@ def isolate(model: dict, name: str, *, ports=None, retag=True) -> dict:
                                  "published": str(ports[service_name]),
                                  "target": published[0]["target"],
                                  "protocol": "tcp", "mode": "ingress"}]
-        service.setdefault("labels", {})[LABEL] = name
+        service.setdefault("labels", {})[label] = name
 
     for group in ("networks", "volumes"):
         for key, entry in (model.get(group) or {}).items():
             entry["name"] = f"{name}-{key}"
-            entry.setdefault("labels", {})[LABEL] = name
+            entry.setdefault("labels", {})[label] = name
 
     check = (model.get("services") or {}).get("check")
     if check is not None:
@@ -466,6 +477,8 @@ def main(argv=None) -> int:
     parser.add_argument("--ref", help="the commit or branch to bring up")
     parser.add_argument("--name", help=f"the throwaway's name ({PREFIX}<commit>)")
     parser.add_argument("--workdir", type=Path, default=WORKDIR)
+    parser.add_argument("--repo", type=Path, default=ROOT,
+                        help="the repository the ref is read from (this one)")
     parser.add_argument("--publish", action="append", metavar="SERVICE=PORT",
                         help="publish one service's port on 127.0.0.1")
     parser.add_argument("--browser", action="store_true",
@@ -487,15 +500,15 @@ def main(argv=None) -> int:
             raise Refused(f"`{args.action}` needs --ref")
         if args.action == "up":
             print(up(args.ref, name=args.name, workdir=args.workdir,
-                     ports=_ports(args.publish)))
+                     repo=args.repo, ports=_ports(args.publish)))
             return 0
         # `run` and `gate`: bring it up, run, and remove it whatever happened.
         # The name is fixed before the first step, so a step that fails half
         # way leaves nothing behind either.
-        commit = _run(["git", "-C", ROOT, "rev-parse", "--verify",
+        commit = _run(["git", "-C", args.repo, "rev-parse", "--verify",
                        f"{args.ref}^{{commit}}"], capture=True)
         if commit.code != 0:
-            raise Refused(f"{args.ref!r} names no commit in {ROOT}")
+            raise Refused(f"{args.ref!r} names no commit in {args.repo}")
         name = checked_name(args.name or name_for(commit.out.strip()))
         if args.action == "gate":
             # Its own name, so a gate and the live tiers of one commit can
@@ -512,10 +525,11 @@ def main(argv=None) -> int:
                         " live tiers here with `run`, or pass --shared-host to"
                         " accept that it rebuilds `tomsquad-app:latest` and"
                         " starts a transient container under that project name")
-                up(args.ref, name=name, workdir=args.workdir, retag=False)
+                up(args.ref, name=name, workdir=args.workdir, repo=args.repo,
+                   retag=False)
                 code = gate(name, workdir=args.workdir)
             else:
-                up(args.ref, name=name, workdir=args.workdir,
+                up(args.ref, name=name, workdir=args.workdir, repo=args.repo,
                    ports=_ports(args.publish))
                 code = test(name, workdir=args.workdir, browser=args.browser)
         finally:

@@ -48,6 +48,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.cost` | `agentctl/cost.py` | what the recorded tokens cost |
 | `agentctl.db` | `agentctl/db.py` | connections, the migration runner, the schema-version check |
 | `agentctl.debuglog` | `agentctl/debuglog.py` | the event API |
+| `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |
 | `agentctl.effects` | `agentctl/effects.py` | the durable effects: the intent a state write commits with itself, and the pump that performs each kind's one handler after that commit |
 | `agentctl.endpoints` | `agentctl/endpoints.py` | the provider catalog and a profile's Endpoint Settings |
 | `agentctl.findings` | `agentctl/findings.py` | advisory Findings from a diff |
@@ -124,6 +125,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.board_messages` | `planner_panel/routes/board_messages.py` | the exchange's route |
 | `planner_panel.routes.builder` | `planner_panel/routes/builder.py` | the control plane's panel side |
 | `planner_panel.routes.debug` | `planner_panel/routes/debug.py` | the debug view's routes |
+| `planner_panel.routes.deploy` | `planner_panel/routes/deploy.py` | the Deploy view's routes: a request filed for the host's runner, and its record read back; nothing here deploys |
 | `planner_panel.routes.docs` | `planner_panel/routes/docs.py` | stale documentation in the panel |
 | `planner_panel.routes.endpoints` | `planner_panel/routes/endpoints.py` | the Settings tab's routes |
 | `planner_panel.routes.events` | `planner_panel/routes/events.py` | the live event stream |
@@ -158,6 +160,11 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |
 | GET | `/api/release` | `planner_panel/routes/release.py` |
 | POST | `/api/release/rollback` | `planner_panel/routes/release.py` |
+| GET | `/api/deploy` | `planner_panel/routes/deploy.py` |
+| POST | `/api/deploy` | `planner_panel/routes/deploy.py` |
+| POST | `/api/deploy/refresh` | `planner_panel/routes/deploy.py` |
+| GET | `/api/deploy/jobs/<id>` | `planner_panel/routes/deploy.py` |
+| POST | `/api/deploy/jobs/<id>/cancel` | `planner_panel/routes/deploy.py` |
 | GET | `/api/projects` | `planner_panel/routes/board.py` |
 | POST | `/api/projects` | `planner_panel/routes/projects.py` |
 | DELETE | `/api/projects/<slug>` | `planner_panel/routes/projects.py` |
