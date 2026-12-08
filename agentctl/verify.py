@@ -46,7 +46,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import evidence, gates, junit
+from . import criteria, evidence, gates, junit, matrix, redstub
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -390,6 +390,38 @@ def _rerun(repository, sha, config, image):
                                     or gates.ACCEPTANCE_TIMEOUT, limits=limits)
 
 
+def _same_again(package, repository, name, recorded, sha, config, image,
+                paths) -> Point:
+    """A run the matrix was built from, made again: every test ends the same.
+
+    ``paths`` makes it the stubbed run — the same command under the import
+    hook, for the same implementation paths.
+    """
+    limits = Limits(**config["limits"]) if config.get("limits") else None
+    command = config["acceptance"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="tsq-verify-") as tree:
+            repository.checkout.export_tree(tree, sha)
+            if paths:
+                redstub.write(tree)
+                command = redstub.command(command, paths)
+            run = gates.run_acceptance(tree, command, image=image, labels=dict(LABELS),
+                                       timeout=config.get("acceptance_timeout")
+                                       or gates.ACCEPTANCE_TIMEOUT, limits=limits)
+    except Exception as error:  # noqa: BLE001 — a point, never a crash
+        return Point(f"{name} run", NOT_CHECKED, f"{type(error).__name__}: {error}")
+    again = junit.cases(run.report) if run.report else {}
+    before = _cases(package, recorded) or {}
+    if again != before:
+        differs = sorted(test for test in set(again) | set(before)
+                         if again.get(test) != before.get(test))
+        return Point(f"{name} run", REFUTED,
+                     f"run again on {sha[:12]}, these tests end differently than"
+                     f" recorded: {', '.join(differs[:10])}")
+    return Point(f"{name} run", CONFIRMED,
+                 f"run again on {sha[:12]}: {len(again)} tests end as recorded")
+
+
 def rerun_points(package, manifest, repository, *, rerun=True) -> list:
     """Red on the test commit and green on the implementation commit, run again."""
     tests = manifest.get("tests") or {}
@@ -412,6 +444,14 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
         return [Point(f"{name} run", NOT_CHECKED, why) for name, _sha in wanted]
 
     points = []
+    held = tests.get("matrix") or {}
+    extra = [("base", held.get("base"), commits.get("base"), None),
+             ("stubbed", held.get("stubbed"), commits.get("test"),
+              held.get("stub_paths"))]
+    for name, recorded, sha, paths in extra:
+        if recorded and sha:
+            points.append(_same_again(package, repository, name, recorded, sha,
+                                      config, image, paths))
     red_tests = red_skipped = 0
     for name, sha in wanted:
         recorded = tests[name]
@@ -490,7 +530,66 @@ def record_points(package, manifest) -> list:
                              f" {summary.get('errors')} errors"
                              if counted == summary else
                              f"{run['file']} counts {counted}, the manifest says {summary}"))
+    held = (manifest.get("tests") or {}).get("matrix")
+    if held:
+        points.append(_matrix(package, manifest, held))
+    traced = (manifest.get("tests") or {}).get("criteria")
+    if traced:
+        points.append(_criteria(package, manifest, traced))
     return points
+
+
+def _criteria(package, manifest, traced) -> Point:
+    """The trace, made again from the stored specification and the red report."""
+    spec = manifest.get("spec") or {}
+    try:
+        body = json.loads((Path(package) / evidence.FILES / spec["file"])
+                          .read_text(encoding="utf-8")).get("body")
+        tests = _stored(package, (manifest.get("tests") or {}).get("red"))
+    except (OSError, ValueError, KeyError) as error:
+        return Point("criteria", REFUTED, f"cannot be read: {error}")
+    again = criteria.trace(criteria.of_body(body), tests,
+                           pattern=traced.get("pattern"))
+    if any(again[key] != traced.get(key) for key in again):
+        return Point("criteria", REFUTED,
+                     "the trace is not the one the specification and the red"
+                     " report give")
+    problems = criteria.problems(again)
+    if problems and traced.get("mode") == "required" and manifest.get("outcome") == "green":
+        return Point("criteria", REFUTED, f"recorded as green, but: {problems[0]}")
+    return Point("criteria", CONFIRMED,
+                 f"{len(again['criteria'])} criteria, each traced to its tests"
+                 + (f"; {len(problems)} problems, advisory" if problems else ""))
+
+
+def _stored(package, run):
+    """``junit.details`` of one stored report; ``{}`` when the run wrote none."""
+    if not run or not run.get("file"):
+        return {}
+    return junit.details((Path(package) / evidence.FILES / run["file"]).read_bytes())
+
+
+def _matrix(package, manifest, held) -> Point:
+    """The matrix, built again from the stored reports and read by its rules."""
+    tests = manifest.get("tests") or {}
+    try:
+        rows = matrix.build(
+            _stored(package, held.get("base")), _stored(package, tests.get("red")),
+            _stored(package, tests.get("green")),
+            stubbed=_stored(package, held["stubbed"]) if held.get("stubbed") else None,
+            pattern=held.get("assertion") or matrix.ASSERTION)
+    except (OSError, ValueError) as error:
+        return Point("matrix", REFUTED, f"a stored report cannot be read: {error}")
+    if list(rows) != held.get("rows"):
+        return Point("matrix", REFUTED,
+                     "the matrix is not the one the stored reports give")
+    problems = matrix.red_problems(rows) + matrix.green_problems(rows)
+    if problems and held.get("mode") == "required" and manifest.get("outcome") == "green":
+        return Point("matrix", REFUTED,
+                     f"recorded as green, but: {problems[0]}")
+    return Point("matrix", CONFIRMED,
+                 f"{len(rows)} tests, each as the stored reports say"
+                 + (f"; {len(problems)} problems, advisory" if problems else ""))
 
 
 # --- the whole check --------------------------------------------------------------

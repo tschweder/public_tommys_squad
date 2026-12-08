@@ -23,3 +23,5 @@ stage_types:
   implementation: [read_file, write_file, list_dir, run]
   docs: [read_file, write_file, list_dir]
   report: [read_file, list_dir, run]
+  # The holdout Worker writes a hidden suite into its exchange directory.
+  holdout: [read_file, write_file, list_dir, run]

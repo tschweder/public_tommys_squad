@@ -44,6 +44,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from . import criteria
 from .agent import tools
 from .profiles import PROMPT_BASE
 from .stages import SECURITY_PROFILE
@@ -84,6 +85,24 @@ IMPORT_NOTE = ("The Acceptance Command runs pytest as a module from the "
                "repository root, so the project's own modules import by name: "
                "do not change `sys.path` in a test.")
 _MODULE_PYTEST = "-m pytest"
+
+# What a test Worker is told when the Task's criteria carry ids: a
+# test says which criterion it proves in its own name, and the Scheduler reads
+# the red run for a test per criterion.
+CRITERIA_NOTE = ("The acceptance criteria carry ids (K1, K2, …). Put the id of "
+                 "the criterion a test proves into the test's name — "
+                 "`test_k1_…` — and give every criterion at least one test; a "
+                 "test may not name an id the Task does not have.")
+
+# What a test Worker is told about the red/green matrix: the
+# Scheduler reads the red run test by test, and a test that only failed to
+# import, or that would pass on an implementation that does nothing, is not
+# red. Said so the Worker writes the proof the gate will ask for.
+ASSERTION_NOTE = ("Every test you add must fail at an assertion while the "
+                  "implementation is missing: assert a value the implementation "
+                  "has to produce. A test that would also pass on an "
+                  "implementation that does nothing — one that only asserts a "
+                  "negative, or is skipped — proves nothing and is refused.")
 
 # The one sentence under "Previous attempt". The Failure
 # Report labels its own blocks — the Scheduler's facts, then the model's words
@@ -530,6 +549,10 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
             f"it does not know") from None
     if stage_type == "test" and _MODULE_PYTEST in str(plan.get("acceptance") or ""):
         stage_line = f"{stage_line} {IMPORT_NOTE}"
+    if stage_type == "test":
+        stage_line = f"{stage_line} {ASSERTION_NOTE}"
+        if criteria.of_body(task.get("body")):
+            stage_line = f"{stage_line} {CRITERIA_NOTE}"
 
     may_change = _bullets(worker["paths"]) or "(nothing — you may change no file)"
     forbidden = list(dict.fromkeys([*_others(stages, worker), *sorted(frozen),

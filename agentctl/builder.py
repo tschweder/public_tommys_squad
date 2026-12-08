@@ -39,7 +39,7 @@ from psycopg.types.json import Jsonb
 
 from . import (config, control, db, debuglog, evidence, health, lifecycle,
                outline_refresh,
-               planner_requests, probe, projector, profiles, queue, sandbox)
+               planner_requests, probe, projector, profiles, queue, reprove, sandbox)
 from .endpoints import Resolver, load_catalog, load_custom
 from .agent.model import ModelClient
 from .carry import ABANDONED, Deps, LostLease, carry
@@ -1480,6 +1480,9 @@ def main(*, stop: threading.Event | None = None,
     builder.start_lifecycle("reaper", lambda: Reaper(connect, deps.engine))
     builder.start_lifecycle("reconciler", lambda: Reconciler(connect, deps.forge))
     builder.start_lifecycle("projector", lambda: Projector(connect, deps.forge))
+    # The merge queue: a reviewing Task's branch proven again on today's
+    # default branch, one request at a time, with no model.
+    builder.start_lifecycle("prover", lambda: reprove.Prover(connect, deps))
     # The durable effects a state write committed, performed after that
     # commit — beside the loops above, with its own connection, and performing
     # side effects only.

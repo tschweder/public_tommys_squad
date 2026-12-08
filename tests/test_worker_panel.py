@@ -682,8 +682,8 @@ def test_the_rejection_migration_is_this_cards_and_the_constant_matches_it(conn)
     """0044 is above the recorded maximum, so the constant rises with it."""
     names = [path.name for path in db.migration_files()]
     assert "0044_worker_rejection.sql" in names, names[-3:]
-    assert db.EXPECTED_SCHEMA_VERSION == 53
-    assert db.schema_version(conn) == 53
+    assert db.EXPECTED_SCHEMA_VERSION == 54
+    assert db.schema_version(conn) == 54
     columns = [row[0] for row in conn.execute(
         "SELECT column_name FROM information_schema.columns"
         " WHERE table_name = 'worker_proposals'").fetchall()]

@@ -202,6 +202,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import re
 import shutil
 import tempfile
 import threading
@@ -214,9 +215,9 @@ from typing import Callable
 from psycopg.types.json import Jsonb
 
 from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
-               codegraph_store,
-               control, debuglog, endpoints, evidence, findings, gates, pdocs,
-               projects, queue,
+               codegraph_store, criteria,
+               control, debuglog, endpoints, evidence, findings, gates, junit, matrix,
+               pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
 from .agent.model import EndpointRefused, InfraError, ModelError
@@ -449,6 +450,10 @@ class _Facts:
     # This execution's Evidence Package and what its manifest is written
     # from. A caller that built its own facts has none, and records nothing.
     proof: object | None = None
+    # The red/green matrix's runs, as `junit.details`: `base` once per
+    # execution, `red` and `stubbed` from the test attempt that passed, and
+    # `rows` once the Task is green.
+    matrix: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -579,6 +584,10 @@ def _carry(conn, claim, project, deps, proof) -> str:
     _claim_snapshots(conn, facts, checkout)
     try:
         for stage in plan["stages"]:
+            if stage["type"] == "report":
+                # The hidden suite, between the implementation and the report:
+                # once, outside the plan, and never a reason to refuse.
+                _holdout(conn, claim, project, deps, checkout, facts)
             for worker in stage["workers"]:
                 _position(conn, claim, project, deps, checkout, facts, stage, worker)
     except _Abandoned as lost:
@@ -705,14 +714,18 @@ def _record_report(facts: _Facts, run: _Run, acceptance) -> None:
     if proof is None or acceptance.report is None:
         return
     name = f"junit/attempt-{run.attempt_id}.xml"
-    summary = acceptance.junit
     proof.recorder.file(name, acceptance.report, attempt=run.attempt_id)
     proof.reports[run.attempt_id] = {
-        "file": name, "sha256": evidence.sha256(acceptance.report),
-        "attempt": run.attempt_id, "commit": run.head_sha,
-        "exit_code": acceptance.exit_code,
-        "summary": {"tests": summary.tests, "failures": summary.failures,
-                    "errors": summary.errors, "skipped": summary.skipped}}
+        **_report_fact(name, acceptance, run.head_sha), "attempt": run.attempt_id}
+
+
+def _report_fact(name: str, acceptance, commit) -> dict:
+    """One stored JUnit report as the manifest names it."""
+    summary = acceptance.junit
+    return {"file": name, "sha256": evidence.sha256(acceptance.report),
+            "commit": commit, "exit_code": acceptance.exit_code,
+            "summary": {"tests": summary.tests, "failures": summary.failures,
+                        "errors": summary.errors, "skipped": summary.skipped}}
 
 
 def _last_passed(facts: _Facts, stage_type: str):
@@ -760,8 +773,16 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "red": proof.reports.get(test.attempt_id) if test else None,
         "green": (proof.reports.get(implementation.attempt_id)
                   if implementation else None),
-        # The per-test matrix is not computed yet; the two reports are whole.
-        "matrix": None}
+        "matrix": _matrix_fact(facts),
+        # The green run's repetitions, when the project asked for any.
+        "repeats": facts.matrix.get("repeats"),
+        # Which test proves which acceptance criterion.
+        "criteria": facts.matrix.get("criteria"),
+        # What the tests execute and notice of the changed lines.
+        "coverage": facts.matrix.get("coverage"),
+        "mutation": facts.matrix.get("mutation"),
+        # The hidden suite's result, when the project asked for one.
+        "holdout": facts.matrix.get("holdout")}
     resolved = _settings_of(facts)
     try:
         frozen = _frozen(facts)
@@ -1944,6 +1965,13 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
             # The project's own gates for this Stage, after the engine's
             # verdict and on the same commit. They are added, never substituted.
             _project_checks(facts, run, tree, image, labels, limits)
+            # The red run, read for a test per acceptance criterion.
+            _criteria_red(facts, run, acceptance)
+            # The red run, read test by test. Last, because it may write
+            # the stub hook into this export.
+            _matrix_red(facts, run, checkout, tree, acceptance,
+                        {"image": image, "labels": labels, "timeout": timeout,
+                         **limits})
         queue.freeze(conn, task_id, epoch, run.attempt_id,
                      {path: checkout.file_hash(path) for status, path in changes
                       if status in ("A", "M")})
@@ -1985,8 +2013,17 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                            max_new_skips=_settings_of(facts).get(
                                "gates.green.max_new_skips")),
                        detail=_tests_detail(run.tests))
+                # Green again, as often as the project asks: a test that
+                # ends differently on the same commit proves nothing.
+                _green_again(facts, run, tree, acceptance,
+                             {"image": image, "labels": labels, "timeout": timeout,
+                              **limits})
                 # The project's own gates, once the Stage is green.
                 _project_checks(facts, run, tree, image, labels, limits)
+                _matrix_green(facts, run, acceptance)
+                _proofs_on_the_change(
+                    facts, run, checkout, tree,
+                    {"image": image, "labels": labels, "timeout": timeout, **limits})
         return attempt.AttemptGate(exit_code=run.exit_code, junit=summary)
 
     if _is_reviewer(run):
@@ -2005,6 +2042,526 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
     # Nothing the Reporter leaves is committed: the note is its whole output.
     checkout.reset_to(run.start)
     return attempt.AttemptGate()
+
+
+# --- the red/green matrix --------------------------------------------------------
+#
+# The red and green verdicts count; the matrix names. It is read after each
+# verdict passed, on the same commit, and what a problem costs is the project's
+# setting: `required` refuses the attempt like any gate, `advisory` records the
+# same sentence and refuses nothing, `off` does not look.
+
+
+def _details(acceptance) -> dict:
+    """``junit.details`` of one acceptance run; ``{}`` for a run with no report."""
+    return junit.details(acceptance.report) if acceptance.report else {}
+
+
+def _assertion(facts: _Facts) -> str:
+    return _settings_of(facts).get("gates.matrix.assertion") or matrix.ASSERTION
+
+
+def _advise(facts: _Facts, run: _Run, name: str, problems, mode: str,
+            *, detail: str = "") -> None:
+    """Judge one switchable proof: refuse when required, report when advisory.
+
+    ``problems`` are sentences. Required, they refuse the attempt through
+    ``_check`` — the gate ``name``, the first of them as its detail, and all of
+    them as the output the next attempt's Failure Report quotes. Advisory, the
+    same sentences are one ``scheduler.advisory`` event and nothing else.
+    """
+    said = "; ".join(problems[:3]) + (
+        f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+    if mode == "required":
+        def judge():
+            if problems:
+                run.output = "\n".join(problems)
+                raise gates.StageFailure(said, {"gate": name, "detail": said})
+        _check(facts, run, name, judge, detail=detail)
+        return
+    debuglog.emit(COMPONENT, "scheduler.advisory", **facts.correlation,
+                  attempt=run.attempt_id, position=run.position, gate=name,
+                  passed=not problems, detail=said or detail,
+                  problems=list(problems))
+
+
+def _base_details(facts: _Facts, checkout, gate: dict) -> dict:
+    """How every test ends on the base commit — one run per execution.
+
+    A test this run has is an *existing* one. The base commit is the same for
+    every attempt, so the run is made once; a base with no report has no
+    existing tests, which is what a new suite's first Task looks like.
+    """
+    if "base" not in facts.matrix:
+        with _tree(checkout, facts.base) as tree:
+            base = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and base.report is not None:
+            proof.recorder.file("junit/base.xml", base.report, commit=facts.base)
+            proof.reports["base"] = _report_fact("junit/base.xml", base, facts.base)
+        facts.matrix["base"] = _details(base)
+    return facts.matrix["base"]
+
+
+def _implementation_paths(facts: _Facts) -> list:
+    return [path for stage in facts.plan["stages"] if stage["type"] == "implementation"
+            for worker in stage["workers"] for path in worker.get("paths") or ()]
+
+
+def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict) -> None:
+    """Read the red run test by test, stubbing the implementation when needed.
+
+    Called after the red verdict passed. A new test whose failure was not an
+    assertion gets a second chance in the stubbed run (``agentctl/redstub.py``)
+    — made only then, in a Sandbox of its own, on the same tree. What the two
+    runs said is kept for the green matrix only when this attempt passes.
+    """
+    mode = _settings_of(facts).get("gates.matrix.mode")
+    if mode == "off":
+        _gate_skipped(facts, run, "matrix", "gates.matrix.mode")
+        return
+    pattern = _assertion(facts)
+    base = _base_details(facts, checkout, gate)
+    red, stubbed = _details(acceptance), None
+    rows = matrix.build(base, red, None, pattern=pattern)
+    paths = _implementation_paths(facts)
+    unreached = any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)
+    if unreached and paths and _settings_of(facts).get("gates.matrix.stub") == "python":
+        redstub.write(tree)
+        again = gates.run_acceptance(
+            tree, redstub.command(facts.plan["acceptance"], paths), **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and again.report is not None:
+            name = f"junit/attempt-{run.attempt_id}-stubbed.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            proof.reports[f"stubbed-{run.attempt_id}"] = _report_fact(
+                name, again, run.head_sha)
+        stubbed = _details(again)
+        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
+    _advise(facts, run, "matrix", matrix.red_problems(rows), mode,
+            detail=f"{len(rows)} tests read")
+    facts.matrix.update(red=red, stubbed=stubbed, red_attempt=run.attempt_id,
+                        stub_paths=paths if stubbed is not None else None)
+
+
+def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
+    """Read the green run test by test, beside the base and the red runs."""
+    mode = _settings_of(facts).get("gates.matrix.mode")
+    if mode == "off" or "red" not in facts.matrix:
+        if mode == "off":
+            _gate_skipped(facts, run, "matrix", "gates.matrix.mode")
+        return
+    rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"],
+                        _details(acceptance), stubbed=facts.matrix.get("stubbed"),
+                        pattern=_assertion(facts))
+    _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
+            detail=f"{len(rows)} tests read")
+    facts.matrix["rows"] = list(rows)
+
+
+def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
+    """Read the red run for a test per acceptance criterion.
+
+    The criteria are the Task's own body's (``- K1: …``); a test names the one
+    it proves in its name. Two rules: every criterion has a test, and no test
+    names a criterion the Task does not have. A Task whose criteria carry no
+    ids — filed before they had any, or by hand — is not traced, and says so.
+    """
+    resolved = _settings_of(facts)
+    mode = resolved.get("gates.criteria.mode")
+    known = criteria.of_body(facts.task.get("body"))
+    if mode == "off" or not known:
+        _gate_skipped(facts, run, "criteria",
+                      "gates.criteria.mode" if mode == "off"
+                      else "(the Task's criteria carry no ids)")
+        return
+    pattern = resolved.get("gates.criteria.pattern")
+    traced = criteria.trace(known, _details(acceptance), pattern=pattern)
+    _advise(facts, run, "criteria", criteria.problems(traced), mode,
+            detail=f"{len(known)} criteria, each with a test")
+    facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}
+
+
+def _criteria_section(facts: _Facts) -> str:
+    """Which test proves which criterion, as the pull request shows it."""
+    traced = facts.matrix.get("criteria")
+    if not traced:
+        return ""
+    proven = sum(1 for entry in traced["criteria"].values() if entry["tests"])
+    return (f"\n\nAcceptance criteria — {proven} of {len(traced['criteria'])}"
+            f" with a test:\n\n{criteria.table(traced)}\n")
+
+
+def _changed_lines(facts: _Facts, run: _Run, checkout) -> dict:
+    """The lines the implementation Stage changed, per file, from git.
+
+    From the commit the Stage's first Worker started on to the commit under
+    judgment, and only files an implementation Worker's paths name — never a
+    test file, whose lines are not what the tests are there to look at.
+    """
+    start = next((earlier.start for earlier in facts.runs
+                  if earlier.stage["type"] == "implementation"), run.start)
+    diff = checkout._run("diff", "-U0", "--no-renames", start, run.head_sha,
+                         check=False).stdout
+    allowed = _implementation_paths(facts)
+    return {path: lines for path, lines in proofs.changed_lines(diff).items()
+            if any(gates.matches(path, pattern) for pattern in allowed)}
+
+
+def _minimum(facts: _Facts, run: _Run, name: str, measured, minimum, what: str) -> None:
+    """Hold one measurement to the project's minimum, when it named one.
+
+    Without a minimum the measurement is advisory: one event, no refusal. With
+    one it is a gate like any other — and a measurement that measured nothing
+    (no executable changed line, no mutant) has nothing to fall short with.
+    """
+    problems = []
+    if minimum is not None and measured is not None and measured < minimum:
+        problems = [f"{what} is {measured:g} %, and this project asks for {minimum} %"]
+    _advise(facts, run, name, problems, "required" if minimum is not None else "advisory",
+            detail=f"{what}: " + ("nothing to measure" if measured is None
+                                  else f"{measured:g} %"))
+
+
+def _proofs_on_the_change(facts: _Facts, run: _Run, checkout, tree, gate: dict) -> None:
+    """Coverage and mutation of the changed lines, after the Stage is green.
+
+    Both are advisory unless the project names a minimum. They run last: both
+    write into the export, and nothing judges it afterwards.
+    """
+    resolved = _settings_of(facts)
+    cover = resolved.get("proof.coverage.mode") != "off"
+    mutate = resolved.get("proof.mutation.mode") != "off"
+    if not cover:
+        _gate_skipped(facts, run, "coverage", "proof.coverage.mode")
+    if not mutate:
+        _gate_skipped(facts, run, "mutation", "proof.mutation.mode")
+    if not (cover or mutate):
+        return
+    changed = _changed_lines(facts, run, checkout)
+    sized = {key: value for key, value in gate.items() if key == "limits"}
+    if cover:
+        measured = proofs.measure_coverage(
+            tree, facts.plan["acceptance"], changed, image=gate["image"],
+            labels=gate["labels"], timeout=gate["timeout"], **sized,
+            command=resolved.get("proof.coverage.command"))
+        facts.matrix["coverage"] = measured
+        _minimum(facts, run, "coverage", measured["percent"],
+                 resolved.get("proof.coverage.min"), "coverage of the changed lines")
+    if mutate:
+        measured = proofs.measure_mutation(
+            tree, facts.plan["acceptance"], changed, image=gate["image"],
+            labels=gate["labels"], **sized,
+            timeout=resolved.get("proof.mutation.timeout"),
+            max_mutants=resolved.get("proof.mutation.max_mutants"),
+            budget=resolved.get("proof.mutation.budget"),
+            command=resolved.get("proof.mutation.command"))
+        facts.matrix["mutation"] = measured
+        _minimum(facts, run, "mutation", measured["score"],
+                 resolved.get("proof.mutation.min_score"),
+                 "the mutation score of the changed lines")
+
+
+def _proofs_section(facts: _Facts) -> str:
+    """The two measurements, as the pull request shows them."""
+    lines = []
+    cover = facts.matrix.get("coverage")
+    if cover is not None:
+        if cover["percent"] is None:
+            lines.append("- coverage of the changed lines: no executable line changed")
+        else:
+            lines.append(f"- coverage of the changed lines: {cover['percent']:g} %"
+                         f" ({cover['covered']} of {cover['lines']})")
+            for name, entry in cover["files"].items():
+                if entry["uncovered"]:
+                    shown = ", ".join(map(str, entry["uncovered"][:20]))
+                    lines.append(f"  - `{name}` not executed: {shown}"
+                                 + (" …" if len(entry["uncovered"]) > 20 else ""))
+    mutation = facts.matrix.get("mutation")
+    if mutation is not None:
+        if mutation["score"] is None:
+            lines.append("- mutation of the changed lines: no mutant"
+                         + (f" ({mutation['stopped']})" if mutation["stopped"] else ""))
+        else:
+            lines.append(f"- mutation of the changed lines: {mutation['score']:g} %"
+                         f" ({mutation['killed']} of {mutation['run']} mutants killed"
+                         + (f"; {mutation['stopped']}" if mutation["stopped"] else "") + ")")
+            for survivor in mutation["survivors"][:15]:
+                lines.append(f"  - survived: `{survivor['file']}:{survivor['line']}`"
+                             f" {survivor['mutation']}")
+            if len(mutation["survivors"]) > 15:
+                lines.append(f"  - … {len(mutation['survivors']) - 15} more")
+    if not lines:
+        return ""
+    return "\n\nProofs on the changed lines — advisory unless the project sets a" \
+           " minimum:\n\n" + "\n".join(lines) + "\n"
+
+
+# --- the holdout suite -----------------------------------------------------------
+#
+# A second suite, written from the specification by a Worker that never saw the
+# implementation and whose tests the other Workers never see. It is not a
+# position of the Task's plan: the Scheduler runs it once after the
+# implementation Stage passed, spends no retry on it, and reads its result as a
+# hint. Nothing it does or fails to do changes the Task's verdict.
+
+HOLDOUT_PROFILE = "holdout"
+HOLDOUT_DIRECTORY = ".tomsquad/holdout"
+HOLDOUT_COMMAND = ("python3 -m pytest -q -p no:cacheprovider"
+                   f" --junitxml=$TOMSQUAD_JUNIT {HOLDOUT_DIRECTORY}")
+#: What is read back of a holdout suite: so many files, of so many bytes.
+HOLDOUT_FILES = 20
+HOLDOUT_BYTES = 200_000
+_HOLDOUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,100}$")
+
+HOLDOUT_BRIEFING = """# Task {task_id} — {task_title} (holdout suite)
+
+{body}
+
+## Your work
+
+Write a hidden check suite for this Task into `{directory}/`, and change no
+other file. The workspace is the project as it stood before the implementation:
+the implementation is not here and your tests cannot pass yet.
+
+Your suite will be run against the finished implementation with:
+
+    {command}
+
+The project's own tests are run with `{acceptance}` — read them for how the
+project's code is imported, not for what to test.
+"""
+
+
+def _read_holdout(tree) -> dict:
+    """The suite a holdout Worker left: ``{name: bytes}``, bounded, flat.
+
+    Regular files directly in the directory, with plain names; anything else —
+    a link, a nested path, a name that is not one — is left where it is.
+    """
+    directory = Path(tree) / HOLDOUT_DIRECTORY
+    found, total = {}, 0
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return found
+    for path in entries:
+        if (len(found) >= HOLDOUT_FILES or path.is_symlink() or not path.is_file()
+                or not _HOLDOUT_NAME.match(path.name)):
+            continue
+        data = path.read_bytes()
+        if total + len(data) > HOLDOUT_BYTES:
+            continue
+        found[path.name], total = data, total + len(data)
+    return found
+
+
+def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Run the holdout Worker and its suite, once; record what it showed.
+
+    Called between the implementation Stage and the report Stage of a code
+    Task whose project switched it on. The Worker starts from the **test
+    commit** — the specification and the layout, without the implementation —
+    and its attempt has a row of its own (no Stage, no Worker position), so
+    what it spent is booked like any attempt. Every failure of its own — the
+    model, the endpoint, the Sandbox, an empty suite — ends as a sentence in the
+    result; only a lost lease leaves this function as an exception.
+    """
+    resolved = _settings_of(facts)
+    test, implementation = (_last_passed(facts, "test"),
+                            _last_passed(facts, "implementation"))
+    if (resolved.get("proof.holdout.mode") == "off" or facts.matrix.get("holdout")
+            or test is None or implementation is None):
+        return
+    task_id, epoch = facts.task["id"], claim.epoch
+    head = checkout.head()
+    command = resolved.get("proof.holdout.command") or HOLDOUT_COMMAND
+    result = {"mode": "advisory", "command": command, "start": test.head_sha,
+              "commit": implementation.head_sha, "files": [], "problem": ""}
+    facts.matrix["holdout"] = result
+    try:
+        profile = resolved.profile(select_by_name(HOLDOUT_PROFILE))
+    except Exception as error:  # noqa: BLE001 — a missing profile is a sentence
+        result["problem"] = f"the profile {HOLDOUT_PROFILE} cannot be loaded: {error}"
+        return
+    endpoint = _endpoint_now(deps, profile, resolved)
+    attempt_id = queue.start_attempt(
+        conn, task_id=task_id, epoch=epoch, stage_id=None, worker_id=None,
+        attempt_no=1, base_sha=test.head_sha,
+        model_id=endpoint.model if endpoint is not None else deps.model_id,
+        profile=profile)
+    correlation = {**facts.correlation, "attempt": attempt_id}
+    result["attempt"] = attempt_id
+    recorder = _recorder(facts)
+    recorder.json(f"attempts/{attempt_id}/profile.json", profile)
+    if endpoint is not None:
+        recorder.json(f"attempts/{attempt_id}/endpoint.json",
+                      endpoints.canonical(endpoint))
+    suite: dict = {}
+    spent = None
+    outcome, reason = "fail", ""
+    try:
+        request = attempt.AttemptRequest(
+            start_sha=test.head_sha, profile=profile, endpoint=endpoint,
+            worker={"ordinal": 0, "profile": HOLDOUT_PROFILE, "paths": []},
+            stage_type=HOLDOUT_PROFILE, briefing_inputs={},
+            cancellation=partial(_check_lost_lease, deps, facts),
+            deadline_s=profile["timeout"], image=_image(facts, project),
+            labels=_labels(facts, "worker"), limits=_limits(facts),
+            correlation=correlation)
+        hooks = attempt.AttemptHooks(
+            checkout=checkout, client=deps.model,
+            endpoint_for=_endpoint_for(deps, profile, project, resolved),
+            tiers=_price_tiers(), watchdog=deps.watchdog,
+            brief=lambda _request: HOLDOUT_BRIEFING.format(
+                task_id=task_id, task_title=facts.task.get("title"),
+                body=(facts.task.get("body") or "").strip(),
+                directory=HOLDOUT_DIRECTORY, command=command,
+                acceptance=facts.plan["acceptance"]),
+            output=lambda tree: suite.update(_read_holdout(tree)))
+        spent = attempt.run_attempt(request, hooks=hooks)
+        if spent.stop_reason != attempt.DONE:
+            reason = f"the Worker stopped: {spent.stop_reason}"
+        elif not suite:
+            reason = f"the Worker left no file in {HOLDOUT_DIRECTORY}"
+        else:
+            outcome = "pass"
+    except (ModelError, UnsafeOutput, gates.StageFailure) as error:
+        spent = getattr(error, "partial", None)
+        reason = f"{type(error).__name__}: {error}"
+    except (InfraError, EndpointRefused, SandboxError, CheckoutError) as error:
+        spent = getattr(error, "partial", None)
+        outcome, reason = "infra_error", f"{type(error).__name__}: {error}"
+    finally:
+        # The Worker's tree was imported over the checkout to be looked at;
+        # nothing of it stays.
+        checkout.reset_to(head)
+    tokens = {"tokens_in": getattr(spent, "tokens_in", 0) or 0,
+              "tokens_out": getattr(spent, "tokens_out", 0) or 0,
+              "turns": getattr(spent, "turns", 0) or 0}
+    facts.tokens += tokens["tokens_in"] + tokens["tokens_out"]
+    tests = {}
+    if outcome == "pass":
+        for name, data in suite.items():
+            recorder.file(f"holdout/{name}", data, attempt=attempt_id)
+        result["files"] = sorted(suite)
+        try:
+            with _tree(checkout, implementation.head_sha) as tree:
+                target = Path(tree) / HOLDOUT_DIRECTORY
+                target.mkdir(parents=True, exist_ok=True)
+                for name, data in suite.items():
+                    (target / name).write_bytes(data)
+                ran = gates.run_acceptance(
+                    tree, command, image=_image(facts, project),
+                    labels=_labels(facts, "gate"),
+                    timeout=resolved.get("limits.acceptance_timeout"),
+                    **({} if _limits(facts) is None else {"limits": _limits(facts)}))
+        except (SandboxError, CheckoutError) as error:
+            outcome, reason = "infra_error", f"{type(error).__name__}: {error}"
+        else:
+            if ran.report is None:
+                reason = "the suite wrote no JUnit report"
+            else:
+                recorder.file("junit/holdout.xml", ran.report, attempt=attempt_id)
+                cases = junit.cases(ran.report)
+                result["report"] = _report_fact("junit/holdout.xml", ran,
+                                                implementation.head_sha)
+                result["cases"] = cases
+                tests = {"tests_total": ran.junit.tests, "tests_failed": ran.junit.failures,
+                         "tests_errors": ran.junit.errors,
+                         "tests_skipped": ran.junit.skipped}
+            result["exit_code"] = ran.exit_code
+    result["problem"] = reason
+    queue.finish_attempt(conn, attempt_id, outcome=outcome,
+                         reason=f"holdout: {reason}" if reason else None,
+                         head_sha=head, model_usage=getattr(spent, "usage", None) or {},
+                         skills=[], **tokens, **tests)
+    failing = sorted(name for name, end in (result.get("cases") or {}).items()
+                     if end in ("failure", "error"))
+    debuglog.emit(COMPONENT, "scheduler.advisory", **correlation, position="holdout",
+                  gate="holdout", passed=not reason and not failing,
+                  detail=reason or f"{len(result.get('cases') or {})} hidden tests,"
+                                   f" {len(failing)} failing",
+                  problems=failing[:20])
+
+
+def _holdout_section(facts: _Facts) -> str:
+    """The hidden suite's result, as the pull request shows it."""
+    held = facts.matrix.get("holdout")
+    if not held:
+        return ""
+    head = "\n\nHoldout suite — advisory, written from the specification by a" \
+           " Worker that did not see the implementation:\n\n"
+    if held.get("cases") is None:
+        return head + f"- not run: {held['problem'] or 'no result'}\n"
+    cases = held["cases"]
+    failing = sorted(name for name, end in cases.items() if end in ("failure", "error"))
+    lines = [f"- {len(cases)} hidden tests, {len(cases) - len(failing)} not failing,"
+             f" {len(failing)} failing"]
+    lines += [f"  - failing: `{name}`" for name in failing[:20]]
+    if len(failing) > 20:
+        lines.append(f"  - … {len(failing) - 20} more")
+    return head + "\n".join(lines) + "\n"
+
+
+def _green_again(facts: _Facts, run: _Run, tree, first, gate: dict) -> None:
+    """Repeat the green run and refuse a test that does not repeat itself.
+
+    ``gates.green.repeat`` runs in all, the first being the one whose verdict
+    just passed. Every run is a fresh Sandbox on the same export; every report
+    is kept. Differing ends are the gate ``flaky`` — a failure reason of its
+    own, because the fix is a different one: the test, not the implementation.
+    """
+    wanted = _settings_of(facts).get("gates.green.repeat")
+    if wanted <= 1:
+        _gate_skipped(facts, run, "flaky", "gates.green.repeat")
+        return
+    proof = getattr(facts, "proof", None)
+    runs, kept = [junit.cases(first.report) if first.report else {}], []
+    for number in range(2, wanted + 1):
+        again = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
+        runs.append(junit.cases(again.report) if again.report else {})
+        if proof is not None and again.report is not None:
+            name = f"junit/attempt-{run.attempt_id}-green-{number}.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            kept.append(_report_fact(name, again, run.head_sha))
+    problems = matrix.flaky(runs)
+
+    def judge():
+        if problems:
+            run.output = "\n".join(problems)
+            said = "; ".join(problems[:3])
+            raise gates.StageFailure(said, {"gate": "flaky", "detail": said})
+    _check(facts, run, "flaky", judge, detail=f"{wanted} runs end the same")
+    facts.matrix["repeats"] = {"runs": wanted, "reports": kept}
+
+
+def _matrix_fact(facts: _Facts):
+    """The matrix as the manifest holds it, or None when none was built."""
+    rows = facts.matrix.get("rows")
+    if rows is None:
+        return None
+    proof = getattr(facts, "proof", None)
+    reports = proof.reports if proof is not None else {}
+    return {"rows": rows, "summary": matrix.summary(rows),
+            "assertion": _assertion(facts),
+            "mode": _settings_of(facts).get("gates.matrix.mode"),
+            "stub_paths": facts.matrix.get("stub_paths"),
+            "base": reports.get("base"),
+            "stubbed": reports.get(f"stubbed-{facts.matrix.get('red_attempt')}")}
+
+
+def _matrix_section(facts: _Facts) -> str:
+    """The matrix as the pull request shows it; '' when none was built."""
+    rows = facts.matrix.get("rows")
+    if not rows:
+        return ""
+    counted = matrix.summary(rows)
+    line = (f"{counted['new']} new tests, {counted['red_by_assertion']} red at an"
+            f" assertion ({counted['red_by_stub']} of them with the implementation"
+            f" stubbed); {counted['existing']} existing tests;"
+            f" {counted['green']} of {len(rows)} green")
+    return f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
 
 
 # --- the message gate -----------------------------------------------------------
@@ -2880,6 +3437,10 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body = reports.success_report(_success_facts(facts))
     if stale is not None:
         body += _stale_section(stale)
+    body += _criteria_section(facts)
+    body += _matrix_section(facts)
+    body += _proofs_section(facts)
+    body += _holdout_section(facts)
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
         raise _Abandoned("heartbeat")
@@ -3347,7 +3908,10 @@ def _attempt_rows(facts: _Facts) -> list:
         " a.tests_total, a.tests_failed, a.tests_errors, a.tokens_in, a.tokens_out"
         " FROM attempts a LEFT JOIN task_stages s ON s.id = a.stage_id"
         " LEFT JOIN task_workers w ON w.id = a.worker_id"
-        " WHERE a.task_id = %s AND a.epoch = %s ORDER BY a.id",
+        # A Worker position's attempts: the holdout Worker has no position,
+        # and what it found is not the Reporter's to read.
+        " WHERE a.task_id = %s AND a.epoch = %s AND a.stage_id IS NOT NULL"
+        " ORDER BY a.id",
         (facts.task["id"], facts.correlation["epoch"])).fetchall()
     names = ("stage_no", "stage", "worker", "attempt_no", "outcome", "reason",
              "tests_total", "tests_failed", "tests_errors", "tokens_in",

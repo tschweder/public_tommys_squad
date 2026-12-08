@@ -24,7 +24,7 @@
    *  path a view calls and a route the panel serves cannot drift apart. */
   const ROUTE_PATTERNS = [
     /^\/api\/(login|logout|whoami)$/,
-    /^\/api\/tasks\/\d+\/(release|requeue|cancel)$/,
+    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/planning\/sessions\/[^/]+\/tasks$/,
     /^\/api\/builder(\/|$)/,
@@ -383,7 +383,7 @@
     // plain link — the browser downloads it with the session's own cookie.
     evidence: (task) => call('GET', `/api/evidence/${enc(task)}`),
     evidenceManifest: (task, epoch) => call('GET', `/api/evidence/${enc(task)}/${enc(epoch)}/manifest`),
-    evidenceArchive: (task, epoch) => `/api/evidence/${enc(task)}/${enc(epoch)}/package.tar.gz`,
+    evidenceArchive: (task, epoch, proof) => `/api/evidence/${enc(task)}/${enc(epoch)}/package.tar.gz` + (proof ? `?proof=${enc(proof)}` : ''),
 
     // The narrow first-party health board: each service's claim with
     // its instance and served state, and the names reported not covered.

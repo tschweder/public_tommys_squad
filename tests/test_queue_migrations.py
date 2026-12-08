@@ -19,6 +19,7 @@ from agentctl import db  # noqa: E402
 EXPECTED_TABLES = {
     "schema_migrations",
     "projects",
+    "proof_requests",
     "tasks",
     "task_stages",
     "task_workers",

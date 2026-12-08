@@ -61,6 +61,13 @@ def test_the_catalog_carries_the_settings_the_engine_reads():
             "roles.*.max_turns", "roles.*.timeout", "roles.*.model",
             "roles.*.instructions",
             "gates.parse", "gates.green.max_new_skips", "gates.checks",
+            "gates.matrix.mode", "gates.matrix.assertion", "gates.matrix.stub",
+            "gates.criteria.mode", "gates.criteria.pattern",
+            "proof.coverage.mode", "proof.coverage.min", "proof.coverage.command",
+            "proof.mutation.mode", "proof.mutation.min_score",
+            "proof.mutation.max_mutants", "proof.mutation.timeout",
+            "proof.mutation.budget", "proof.mutation.command",
+            "proof.holdout.mode", "proof.holdout.command",
             "messages.enabled"} <= declared
 
 
@@ -76,7 +83,9 @@ def test_no_setting_can_name_a_sacred_gate_or_the_seal():
     # `gates.green.*` tightens green and can never loosen it: its one key adds a
     # condition, and the verdict's own conditions are not settings.
     assert [e.key for e in settings.CATALOG if e.key.startswith("gates.green")] == [
-        "gates.green.max_new_skips"]
+        "gates.green.max_new_skips", "gates.green.repeat"]
+    # …and `repeat` at its lowest is the one green run there always was.
+    assert settings.entry_for("gates.green.repeat").low == 1
     assert set(settings.SACRED_GATES) == {"paths", "frozen", "red", "green", "report"}
 
 
@@ -99,6 +108,13 @@ def test_no_setting_can_name_a_sacred_gate_or_the_seal():
     ("roles.testwriter.instructions", "Use pnpm, never npm.", "Use pnpm, never npm."),
     ("gates.parse", False, False),
     ("gates.green.max_new_skips", 0, 0),
+    ("gates.green.repeat", 5, 5),
+    ("proof.mutation.min_score", 80, 80),
+    ("proof.coverage.command", " npx c8 report ", "npx c8 report"),
+    ("gates.matrix.mode", "advisory", "advisory"),
+    ("gates.matrix.stub", "off", "off"),
+    ("gates.matrix.assertion", r"expect\(", r"expect\("),
+    ("gates.matrix.assertion", None, None),
 ])
 def test_a_valid_value_is_accepted_and_normalised(key, value, stored):
     assert settings.check(key, value) == stored
@@ -124,6 +140,14 @@ def test_a_valid_value_is_accepted_and_normalised(key, value, stored):
     ("gates.paths", False, "unknown setting"),
     ("sandbox.network", "bridge", "unknown setting"),
     ("nonsense", 1, "unknown setting"),
+    ("gates.green.repeat", 0, "between"),
+    ("proof.mutation.min_score", 101, "between"),
+    ("proof.coverage.mode", "required", "one of"),
+    ("proof.mutation.command", "a\nb", "one-line command"),
+    ("gates.matrix.mode", "sometimes", "one of"),
+    ("gates.matrix.mode", True, "one of"),
+    ("gates.matrix.assertion", "(unclosed", "regular expression"),
+    ("gates.matrix.assertion", "", "regular expression"),
 ])
 def test_an_invalid_value_is_refused_by_name(key, value, word):
     with pytest.raises(settings.SettingsError) as refused:
@@ -320,4 +344,5 @@ def test_the_description_lists_every_setting_with_its_value_and_its_source():
     assert rows["roles.testwriter.max_turns"]["source"] == settings.SOURCE_PROFILE
     for row in rows.values():
         assert set(row) == {"key", "group", "kind", "help", "value", "default",
-                            "source", "low", "high", "nullable", "proposable"}
+                            "source", "low", "high", "nullable", "proposable",
+                            "choices"}

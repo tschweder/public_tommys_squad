@@ -216,7 +216,9 @@ def test_the_parse_gate_can_be_switched_off_and_says_so(
     assert "parse" not in names
     assert {"paths", "frozen", "red", "green", "report"} <= set(names)
     skipped = [fields for _, kind, fields in events if kind == "scheduler.gate_skipped"]
-    assert [fields["gate"] for fields in skipped] == ["parse"]
+    # …beside the criteria trace, which a Task filed without criterion ids
+    # does not have either.
+    assert [fields["gate"] for fields in skipped] == ["parse", "criteria"]
 
 
 def test_a_projects_own_gate_runs_after_the_engines_and_can_refuse(

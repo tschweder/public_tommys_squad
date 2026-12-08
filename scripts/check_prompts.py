@@ -85,7 +85,10 @@ WORD_SPELLINGS = frozenset({"bash", "shell"})
 #: ``carry.py``): the facts in, the note out. Any other ``.tomsquad/`` path is
 #: a Worker writing where nothing reads. The last character is not a dot, so
 #: the period that ends the sentence around a path is not read as part of it.
-EXCHANGE_PATHS = (".tomsquad/facts.md", ".tomsquad/note.md")
+EXCHANGE_PATHS = (".tomsquad/facts.md", ".tomsquad/note.md",
+                  # The holdout Worker's own: the directory its hidden suite is
+                  # read from (``carry.HOLDOUT_DIRECTORY``).
+                  ".tomsquad/holdout")
 EXCHANGE_PATH = re.compile(r"\.tomsquad/[A-Za-z0-9_.-]*[A-Za-z0-9_-]")
 
 #: Files of the retired engine, by the names the old prompts used.

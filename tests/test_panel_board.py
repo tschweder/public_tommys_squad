@@ -38,7 +38,7 @@ PASSWORD = "panel-pass-123"
 
 # The lifecycle: every state the board has a column for, and no other.
 BOARD_STATES = ("parked", "queued", "claimed", "building", "reviewing",
-                "failed", "done", "cancelled")
+                "needs_rebase", "failed", "done", "cancelled")
 
 # The shape of one card on the board.
 CARD_KEYS = {"id", "title", "priority", "updated_at", "kind", "blockers",

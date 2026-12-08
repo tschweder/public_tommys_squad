@@ -1,0 +1,236 @@
+# Proofs — what "green" has to mean
+
+A Task's pull request says *the specification is met*. The gates are what
+makes that sentence worth reading, and this document is the list of what they
+ask for beyond "the tests failed, then passed". Each proof is a setting of the
+project (`settings:` in the project file, or the panel's project settings);
+what each one found is in the Task's Evidence Package
+([`docs/EVIDENCE.md`](EVIDENCE.md)) and in its pull request.
+
+A proof is `required` (a problem refuses the attempt, like any gate),
+`advisory` (the same sentence is recorded and shown, and refuses nothing) or
+`off`.
+
+## The red/green matrix — `gates.matrix.*`
+
+The red and green verdicts count: at least one failure, then none. The matrix
+names. It is one row per test:
+
+| | |
+|---|---|
+| `kind` | `existing` when the base commit's run had the test, else `new` |
+| `base` | how it ended on the base commit |
+| `red` | how it ended in the red run: `assertion`, `error`, `passed`, `skipped`, `missing` |
+| `stubbed` | the same for the stubbed red run, when one was made |
+| `green` | how it ended in the green run |
+
+and it is read by three rules:
+
+1. **A new test must be red at an assertion.** A test that passed before the
+   implementation exists asserts nothing about it. A test that only failed to
+   import, or was skipped, never ran. JUnit's `<error>` is never an assertion.
+2. **A new test must be green** after the implementation.
+3. **An existing test must be green before and after.** A suite that was
+   already failing proves nothing about this Task's change.
+
+**Why a stubbed run.** A test written first usually cannot import what it
+tests, and the plain red run then reports an import error for every test. Two
+ways out were on the table: check each test again after green against the base
+commit — which only repeats the import error, because the base has no
+implementation either — or run red with the implementation stubbed. The second
+one answers the question that matters: *would this test fail at its assertion
+if the implementation were there and did nothing?* So when the plain red run
+leaves a new test at `error`, the Scheduler runs the Acceptance Command once
+more on the test commit with an import hook (`agentctl/redstub.py`): a module
+an implementation path could hold becomes importable as a stub, and a missing
+name of an existing module under those paths resolves to one. The stub absorbs
+every use and equals nothing, so `assert total(cart) == 3` fails at the
+assertion; a name that reads like an exception class is a real exception
+class, so `pytest.raises(PriceError)` fails with *did not raise*. A test that
+still passes on the stub asserts nothing the implementation has to provide —
+`assert not is_valid("")` is the usual one — and is refused.
+
+The stubbed run proves red and never green: the red verdict is the plain
+run's, and the green run has no hook.
+
+It costs two more Sandbox runs per Task: the base commit's (once per
+execution) and the stubbed one (only when needed).
+
+| Setting | Default | |
+|---|---|---|
+| `gates.matrix.mode` | `required` | `advisory` reports the same sentences and refuses nothing; `off` builds no matrix |
+| `gates.matrix.assertion` | pytest's and unittest's wording | the regular expression a failure's message matches when it is an assertion — for another runner, e.g. `expect\(` |
+| `gates.matrix.stub` | `python` | `off` for a project in another language: its tests are read by the plain red run alone, so they must reach their assertions without help |
+
+What the stub cannot do: it knows Python imports only; a directory pattern
+such as `src/` tells it nothing about the package names beneath it (name the
+files, or the package directory); and a test that fails on the stub with a
+`TypeError` — `isinstance(x, NewClass)` — is not proven. The refusal names the
+test and what it said, and the next attempt reads it.
+
+## Flaky tests — `gates.green.repeat`
+
+The green run is made `gates.green.repeat` times (default 3), each in a fresh
+Sandbox on the same commit. A test that does not end the same way every time —
+or a suite that changes its own size between runs — refuses the attempt with
+the gate `flaky`, a failure reason of its own: the Failure Report names the
+test and how it ended in each run, because the fix is the test, not the
+implementation. Every run's report is in the Evidence Package. `1` is the one
+green run there always was.
+
+It multiplies the green run's time by the number of repetitions.
+
+## Criteria and their tests — `gates.criteria.*`
+
+Every acceptance criterion of a Task has an id — `K1`, `K2`, … — given when
+the Task is filed and written into its body (`- K1: …`). `preview_task` shows
+the ids a Task would get; an update keeps the id of a criterion that is sent
+back with it or word for word, and numbers a new one past every id the Task
+ever had, so a removed criterion's id is never handed to another.
+
+A test says which criterion it proves by carrying the id in its name —
+`test_k1_adds_two_numbers`, `TestK2`, `it("K3 rounds half up")` — because a
+name is what every runner writes into its JUnit report. After the red run the
+Scheduler reads the names:
+
+1. **every criterion has at least one test**;
+2. **no test names a criterion the Task does not have**.
+
+A test that names none is listed (`untraced`) and is no problem. The trace is
+in the pull request, criterion by criterion, and in the Evidence Package;
+`verify` makes it again from the stored specification and the red report.
+
+So a criterion has to be something a test can assert. "No file outside the two
+paths is changed" is not one — that is the path gate's — and the Planner is
+told so.
+
+| Setting | Default | |
+|---|---|---|
+| `gates.criteria.mode` | `required` | `advisory`, `off` |
+| `gates.criteria.pattern` | `k1`/`K1` standing on its own | a regular expression whose first group is the criterion's number, for a project that names its tests otherwise — `\[AC-(\d+)\]` |
+
+A Task whose body carries no ids — filed before this, or written by hand — is
+not traced, and its Evidence Package says so.
+
+## Coverage and mutation of the changed lines — `proof.*`
+
+Green does not say the tests *look at* the change: a suite can be green over
+code it never runs, and over code it runs without asserting anything about.
+After the green run the Scheduler measures both, on the implementation commit
+and on **the changed lines only** — the lines the implementation Stage added
+or rewrote in files its Workers' paths name, read from git.
+
+**Coverage.** The Acceptance Command runs once more with a `sitecustomize`
+hook (`sys.settrace`; nothing is installed into the Worker image) that records
+which lines of the changed files execute and which are executable at all, so a
+comment or a docstring is not counted. The result is a percentage and, per
+file, the changed lines no test executed. A changed file no test even loads is
+uncovered.
+
+**Mutation.** For each small change to a changed line — `==` to `!=`, `<` to
+`>=`, `+` to `-`, `and` to `or`, a constant, a returned value — the Acceptance
+Command runs again. A mutant the suite still passes on *survived*: the tests
+did not care what that line does. The mutants come from the file's syntax
+tree, one change each, and run one after another in one Sandbox. The result
+is the score (killed of run) and the survivors by file, line and change. Some
+survivors are equivalent mutants and no fault of the tests; the list is there
+to be read, which is why this is a hint first.
+
+Both are bounded: only the changed lines, at most `proof.mutation.max_mutants`
+mutants (an even sample when there are more — the report says so), each under
+`proof.mutation.timeout`, all inside `proof.mutation.budget`.
+
+| Setting | Default | |
+|---|---|---|
+| `proof.coverage.mode` | `advisory` | `off` |
+| `proof.coverage.min` | empty | a percentage: below it the attempt is refused with the gate `coverage` |
+| `proof.coverage.command` | empty (the Python hook) | another language: a command that reads `$TOMSQUAD_COVER_FILES` (`:`-separated) and appends `{"<file>": {"executed": [...], "executable": [...]}}` lines to `$TOMSQUAD_COVERAGE` |
+| `proof.mutation.mode` | `advisory` | `off` |
+| `proof.mutation.min_score` | empty | a percentage: below it the attempt is refused with the gate `mutation` |
+| `proof.mutation.max_mutants` | 40 | |
+| `proof.mutation.timeout` | 60 | seconds per mutant; a timeout counts as killed |
+| `proof.mutation.budget` | 600 | seconds for the whole measurement |
+| `proof.mutation.command` | empty (the Python mutator) | another language: a command that reads `$TOMSQUAD_MUTATION_LINES` (`file:1,2;file:…`) and writes `{"killed": n, "survivors": [{"file", "line", "mutation"}]}` to `$TOMSQUAD_MUTATION` |
+
+Why an own mutator and not mutmut: it needs nothing in the Worker image and no
+network, it mutates exactly the changed lines without a cache of its own, and
+one file is easier to trust than a tool's configuration. A project that wants
+mutmut, Stryker or cargo-mutants names it as `proof.mutation.command`.
+
+`verify` does not run these two again: they are measurements, not verdicts,
+and the Evidence Package carries their whole result.
+
+## The holdout suite — `proof.holdout.*`
+
+Tests and implementation come from the same briefing, and often from the same
+model: what the test Worker did not think of, the implementation Worker is not
+asked for. The holdout suite is a second set of tests, written **from the
+specification** by a Worker of its own (`profiles/holdout.yaml`,
+`prompts/holdout.md`):
+
+- it starts from the **test commit** — the specification, the project's layout
+  and the existing tests, which show how the code is imported — and never sees
+  the implementation;
+- it writes into `.tomsquad/holdout/`, the exchange directory: nothing of it is
+  ever committed, and the test Worker, the implementation Worker and the
+  Reporter never see it;
+- the Scheduler runs it against the implementation commit in a sealed Sandbox
+  (`proof.holdout.command`, by default pytest on that directory) and reads the
+  JUnit report.
+
+It runs once, after the implementation Stage passed and before the report
+Stage, outside the Task's plan: no retry, no budget. Its attempt has a row of
+its own with no Stage and no Worker position, so its tokens are booked like
+any attempt's. Its result — the suite's files, the report, every hidden test
+and how it ended — is in the Evidence Package and the pull request, and it is
+**a hint**: a failing hidden test refuses nothing. A hidden test can be wrong
+about the specification; a human reads which one it is.
+
+Give it another model than the testwriter's: its Endpoint Settings are its
+own (Settings → `holdout`), and a second opinion from the same model is worth
+less.
+
+| Setting | Default | |
+|---|---|---|
+| `proof.holdout.mode` | `off` | `advisory` switches it on. It is off by default because it spends tokens on every Task and needs an endpoint of its own |
+| `proof.holdout.command` | pytest on `.tomsquad/holdout` | the command for another language; it writes JUnit to `$TOMSQUAD_JUNIT` |
+
+## The merge queue — a proof is for one base commit
+
+Everything above proves a Task's branch **on the commit it started from**.
+When another pull request is merged first, the default branch is no longer
+that commit, and what would actually be merged — this branch on top of the new
+default branch — is something nobody ran. Three Tasks that each change
+`shop/pricing.py` can all be green and still not fit together.
+
+**Prove on main** (the Task's drawer, a reviewing Task; `POST
+/api/tasks/<id>/prove`) asks the merge queue. The builder answers the requests
+one at a time, oldest first, so no two proofs race for the same default
+branch. For one request it
+
+1. takes the Task's last green Evidence Package — the proof being renewed;
+2. replays the Task's commits, in order, onto the default branch's head;
+3. runs every gate again on the replayed commits, **with no model**: paths and
+   protected paths on each position's new diff, the frozen hashes, the base
+   run, red on the test commit with the matrix and the criteria trace, green on
+   the implementation commit with its repetitions;
+4. seals a new Evidence Package beside the old one (`t<task>-e<epoch>-p<n>`)
+   whose `previous` names the root it renews.
+
+| Answer | What happened |
+|---|---|
+| `proven` | the replayed branch was pushed (compare-and-set against the head that was proven before), the pull request's body names the new root beside the old, and the Task stays `reviewing` with its new base and head |
+| `current` | the branch already starts from today's default branch; nothing to do |
+| `needs_rebase` | a commit did not apply, or a gate refused on the new default branch. Nothing was pushed. The Task is in the state **Needs rebase** with the reason (`rebase: conflict in shop/pricing.py`, `green: …`), the pull request says so, and the failed proof's package is kept |
+| `error` | the queue could not ask — the branch moved, the forge or Docker did not answer. The Task is as it was |
+
+From **Needs rebase** the human requeues the Task — a new execution from
+today's default branch, with the model — or cancels it; if the default branch
+moves again, asking once more is allowed too. A pull request merged or closed
+in that state settles the Task as it does from `reviewing`.
+
+The queue **merges nothing**. It shows that the pull request is proven on the
+default branch as it is now, and the panel shows which commit each proof is
+for: merge something else first, and the next pull request wants asking again.
+The two measurements and the holdout suite are not made again — they are hints
+about the change, and the change is the same.

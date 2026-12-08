@@ -285,7 +285,7 @@ def test_the_migration_is_recorded_and_the_version_matches_it():
     version the code requires is the current one.
     """
     assert MIGRATION.name in [path.name for path in db.migration_files()]
-    assert db.EXPECTED_SCHEMA_VERSION == 53
+    assert db.EXPECTED_SCHEMA_VERSION == 54
 
 
 def test_the_component_is_registered():

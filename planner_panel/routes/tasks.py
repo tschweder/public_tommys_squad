@@ -64,11 +64,15 @@ _MODEL_USAGE = "SELECT id, model_usage FROM attempts WHERE task_id = %s"
 
 # The three actions the human performs. Their order here is the order the
 # routes are registered in; nothing else in the panel may offer a fourth.
-HUMAN_ACTIONS = ("release", "requeue", "cancel")
+HUMAN_ACTIONS = ("release", "requeue", "cancel", "prove")
 
 HUMAN_CALLS = {"release": queue.release,
                "requeue": queue.requeue,
-               "cancel": queue.cancel}
+               "cancel": queue.cancel,
+               # Ask the merge queue to prove the Task's branch on today's
+               # default branch. It files a request and merges nothing.
+               "prove": lambda connection, task_id, actor:
+                   queue.request_proof(connection, task_id, actor) is not None}
 
 
 def _ts(value):
@@ -237,6 +241,11 @@ def _view_handler(deps):
                     # the pull request's root is checked against.
                     "evidence": evidence.packages(project=row["project_id"],
                                                   task=task_id),
+                    # What the merge queue was asked about this Task, and
+                    # what it answered.
+                    "proofs": [{**proof, "requested_at": _ts(proof["requested_at"]),
+                                "finished_at": _ts(proof["finished_at"])}
+                               for proof in queue.proofs(connection, task_id)],
                     "plan": queue.plan(connection, task_id),
                     "executions": [_execution(entry, usage) for entry
                                    in history.timeline(connection, task_id)],
@@ -540,7 +549,7 @@ def _edited(connection, task_id, row, data: dict):
     if goal is None:
         new_body = body
     else:
-        new_body = stages.render_body(goal, criteria)
+        new_body = stages.render_body(goal, criteria, previous=body)
 
     # The fields the call names replace what the Task holds, and the fields it
     # does not name keep it — the Planner update's own rule at the human's door.

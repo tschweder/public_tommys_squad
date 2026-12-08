@@ -59,8 +59,8 @@ ORDER_KEY = ("priority DESC", "id")
 # A Task's states, named so a caller talks about them without a string
 # literal. The database's trigger is the lifecycle's authority; this
 # tuple neither restates the edges nor decides anything.
-STATES = ("parked", "queued", "claimed", "building", "reviewing", "done",
-          "failed", "cancelled")
+STATES = ("parked", "queued", "claimed", "building", "reviewing",
+          "needs_rebase", "done", "failed", "cancelled")
 
 # The outcome vocabulary ``finish_attempt`` accepts.
 OUTCOMES = ("pass", "fail", "infra_error")

@@ -611,6 +611,7 @@
     release: { verb: 'Release', done: 'released — it is queued now' },
     requeue: { verb: 'Requeue', done: 'requeued from the default branch' },
     cancel: { verb: 'Cancel', done: 'cancelled' },
+    prove: { verb: 'Prove', done: 'in the merge queue — the builder proves it on the default branch as it is now' },
   };
 
   /** The UI around postAction: confirm a cancel, call, toast, tell the views. */

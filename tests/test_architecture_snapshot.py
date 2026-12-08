@@ -561,7 +561,9 @@ ARCH_STAGES = [
     {"type": "test",
      "workers": [{"profile": "testwriter", "paths": ["tests/"]}]},
     {"type": "implementation",
-     "workers": [{"profile": "implementer-small", "paths": ["docs/**"]}]},
+     # `add.py` is the module the test imports: the red/green matrix stubs
+     # only what an implementation Worker's paths may hold.
+     "workers": [{"profile": "implementer-small", "paths": ["docs/**", "add.py"]}]},
     {"type": "report",
      "workers": [{"profile": "reporter", "paths": []}]},
 ]

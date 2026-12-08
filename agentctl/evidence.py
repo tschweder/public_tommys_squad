@@ -150,9 +150,14 @@ def root() -> Path:
     return Path(os.environ.get(_ROOT_ENV, "/var/lib/tomsquad/evidence"))
 
 
-def package_dir(project, task, epoch) -> Path:
-    """One directory per Task Execution: ``<root>/p<project>/t<task>-e<epoch>``."""
-    return root() / f"p{project}" / f"t{task}-e{epoch}"
+def package_dir(project, task, epoch, proof: int = 0) -> Path:
+    """One directory per Task Execution: ``<root>/p<project>/t<task>-e<epoch>``.
+
+    A proof the merge queue made of that execution's branch on a later default
+    branch is a package of its own beside it: ``…-e<epoch>-p<n>``.
+    """
+    name = f"t{task}-e{epoch}" + (f"-p{proof}" if proof else "")
+    return root() / f"p{project}" / name
 
 
 # --- the recorder ----------------------------------------------------------------
@@ -384,14 +389,16 @@ class Unavailable:
         return None
 
 
-def begin(*, project, task, epoch):
+def begin(*, project, task, epoch, proof: int = 0):
     """Open this Task Execution's package and route its events into it.
 
     Returns a :class:`Recorder`, or an :class:`Unavailable` naming why there is
-    none. The tap is removed when the package is sealed.
+    none. The tap is removed when the package is sealed. ``proof`` opens the
+    package of the merge queue's n-th proof of that execution instead.
     """
     try:
-        recorder = _Tapped(package_dir(project, task, epoch), task=task, epoch=epoch)
+        recorder = _Tapped(package_dir(project, task, epoch, proof),
+                           task=task, epoch=epoch)
     except (OSError, EvidenceError) as error:
         return Unavailable(f"{type(error).__name__}: {error}")
     debuglog.tap(task, epoch, recorder.observe)
@@ -428,7 +435,10 @@ def seal_orphans() -> list:
         try:
             project = int(directory.parent.name[1:])
             task, _, epoch = directory.name[1:].partition("-e")
+            epoch, _, proof = epoch.partition("-p")
             identity = {"project_id": project, "task": int(task), "epoch": int(epoch)}
+            if proof:
+                identity["proof"] = int(proof)
             seals.append(Recorder.resume(directory).seal(
                 {"outcome": "crashed", "package": identity,
                  "sealed_at": time.time()}))
@@ -561,12 +571,14 @@ def packages(*, project, task) -> list:
     parent = root() / f"p{project}"
     prefix = f"t{task}-e"
     for directory in parent.glob(f"{prefix}*"):
+        epoch, _, proof = directory.name[len(prefix):].partition("-p")
         try:
-            epoch = int(directory.name[len(prefix):])
+            item = describe(directory, epoch=int(epoch))
+            item["proof"] = int(proof) if proof else 0
         except ValueError:
             continue
-        found.append(describe(directory, epoch=epoch))
-    return sorted(found, key=lambda item: item["epoch"])
+        found.append(item)
+    return sorted(found, key=lambda item: (item["epoch"], item["proof"]))
 
 
 def describe(directory, *, epoch=None) -> dict:
@@ -582,7 +594,8 @@ def describe(directory, *, epoch=None) -> dict:
     chain = manifest.get("chain") or {}
     item.update(sealed=True, outcome=manifest.get("outcome"),
                 root=chain.get("root"), entries=chain.get("entries"),
-                lost=manifest.get("lost"), sealed_at=manifest.get("sealed_at"))
+                lost=manifest.get("lost"), sealed_at=manifest.get("sealed_at"),
+                base=(manifest.get("commits") or {}).get("base"))
     return item
 
 

@@ -47,6 +47,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.conflicts` | `agentctl/conflicts.py` | open Tasks that change the same file |
 | `agentctl.control` | `agentctl/control.py` | the control plane's own row and its waker |
 | `agentctl.cost` | `agentctl/cost.py` | what the recorded tokens cost |
+| `agentctl.criteria` | `agentctl/criteria.py` | acceptance criteria with stable ids, and their tests |
 | `agentctl.db` | `agentctl/db.py` | connections, the migration runner, the schema-version check |
 | `agentctl.debuglog` | `agentctl/debuglog.py` | the event API |
 | `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |
@@ -64,6 +65,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.lessons` | `agentctl/lessons.py` | the lesson store |
 | `agentctl.lifecycle` | `agentctl/lifecycle.py` | the lifecycle loops |
 | `agentctl.mcp_servers` | `agentctl/mcp_servers.py` | the MCP servers the Planner has |
+| `agentctl.matrix` | `agentctl/matrix.py` | the red/green matrix of one Task, test by test |
 | `agentctl.measures` | `agentctl/measures.py` | read-only counts for the panel's `/api/measures` route and `scripts/measures.py`: how often each Finding rule fired and over how many attempts, and the skill measures (proposals pending, versions injected, hash mismatches, cap warnings), each with its denominator |
 | `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard |
 | `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns |
@@ -76,10 +78,13 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.profiles` | `agentctl/profiles.py` | Agent Profile validation and loader |
 | `agentctl.projector` | `agentctl/projector.py` | the Forgejo projection |
 | `agentctl.projects` | `agentctl/projects.py` | one file per project |
+| `agentctl.proofs` | `agentctl/proofs.py` | two advisory proofs on the lines a Task changed |
 | `agentctl.public_source` | `agentctl/public_source.py` | the pass's Task, its held-back grader, upstream mode's honest grading, and the run's own record |
 | `agentctl.queue` | `agentctl/queue.py` | the queue store; a claim pins a Task's skill versions |
 | `agentctl.replay` | `agentctl/replay.py` | the replay corpus and the candidate registry, which loads a pinned skill version as the live path does |
+| `agentctl.reprove` | `agentctl/reprove.py` | the merge queue: a proof, renewed on today's default branch |
 | `agentctl.repomap` | `agentctl/repomap.py` | the repository map the briefing carries |
+| `agentctl.redstub` | `agentctl/redstub.py` | the stubbed red run: an absent implementation, made importable |
 | `agentctl.release` | `agentctl/release.py` | the release manifest and its pre-flight |
 | `agentctl.reports` | `agentctl/reports.py` | the reports the Scheduler assembles from its own facts |
 | `agentctl.research` | `agentctl/research/__init__.py` | the deployment's one egress |
@@ -159,6 +164,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/release` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/requeue` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/cancel` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/prove` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/edit` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | GET | `/api/builder` | `planner_panel/routes/builder.py` |

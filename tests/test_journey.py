@@ -455,6 +455,11 @@ def seed(conn) -> dict:
         "edit": make_task(conn, project_id, title="a third parked task",
                           acceptance=JOURNEY_ACCEPTANCE),
         "failed": failed,
+        # A Task whose pull request is open: the one the human asks the merge
+        # queue about.
+        "reviewing": make_task(conn, project_id, state="reviewing",
+                               title="a reviewing task", pr_number=7,
+                               pr_url="http://forge.test/pulls/7"),
     }
     file_a_plan(conn, ids["edit"])
 
@@ -738,6 +743,11 @@ def test_the_journey_runs_green_and_really_changed_the_queue(panel, conn):
     assert state_of(conn, ids["release"]) == "queued"
     assert state_of(conn, ids["failed"]) == "queued"
     assert state_of(conn, ids["cancel"]) == "cancelled"
+    # Asking the merge queue moved nothing: it filed one request for the
+    # reviewing Task, which waits for a builder.
+    assert state_of(conn, ids["reviewing"]) == "reviewing"
+    assert conn.execute("SELECT task_id, state FROM proof_requests").fetchall() == [
+        (ids["reviewing"], "queued")]
     # The Builder tab's control is the panel's own write of its own row.
     assert desired_of(conn, ids["project"]) == "paused"
 
@@ -1294,8 +1304,9 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # settings and the two decisions on a Settings Proposal, and the Deploy
     # view's three (ask the runner, the request, its withdrawal) — plus the
     # reads that had nothing to click because the write that would have
-    # supplied their premise was skipped. Together that is 43.
-    assert len(skipped) == 43
+    # supplied their premise was skipped. Together that was 43, and asking the
+    # merge queue about a Task is a forty-fourth write.
+    assert len(skipped) == 44
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New
