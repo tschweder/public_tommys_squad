@@ -80,7 +80,7 @@ def oracle(panel, seeded):
     different routes.
     """
     driver = journey.Journey(panel.base_url, panel.password)
-    report = driver.run(tuple(journey.STEPS[:3]))
+    report = driver.run(journey.OPENING)
     assert report.ok, report.render()
     assert driver.vars.get("project"), report.render()
 

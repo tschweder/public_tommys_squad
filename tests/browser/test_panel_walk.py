@@ -103,7 +103,7 @@ def oracle(panel, seeded):
     # Through "The projects", because that step is what learns the project slug
     # every other query is filtered by — an oracle that asked without it would
     # be asking about a project that does not exist.
-    opening = tuple(step for step in journey.STEPS[:3])
+    opening = journey.OPENING
     report = driver.run(opening)
     assert report.ok, report.render()
     assert driver.vars.get("project"), report.render()
@@ -147,10 +147,16 @@ def test_the_sidebar_lists_every_view_in_the_journeys_order(page, panel, expect,
     with walked("sidebar"):
         for group in GROUPS:
             expect(page.get_by_text(group, exact=True)).to_be_visible()
-        entries = nav.get_by_role("link")
-        assert [entry.inner_text().split("\n")[0] for entry in entries.all()][
-            :len(journey.SURFACES)] \
+        # Every entry, in order — those of a folded group too: a folded group
+        # hides its entries and does not take them out of the sidebar.
+        entries = nav.locator("a.nav-item")
+        assert [entry.locator("span").first.text_content()
+                for entry in entries.all()][:len(journey.SURFACES)] \
             == [titles[name] for name in journey.SURFACES]
+        # Review and Insight start folded, and each still says its name.
+        folded = nav.locator(".nav-group.is-folded button.nav-group-label")
+        assert [label.locator("span").first.text_content()
+                for label in folded.all()] == ["Review", "Insight"]
 
     seen = []
     for name in journey.SURFACES:

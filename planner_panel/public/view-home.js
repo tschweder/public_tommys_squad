@@ -136,7 +136,7 @@
       approvals.total
         ? h('div', { class: 'row-wrap' },
             h('span', { class: 'field-label', text: `Proposals to decide (${approvals.total})` }),
-            approvals.skills ? h('a', { href: '#/proposals', text: `${approvals.skills} skill` }) : null,
+            approvals.skills ? h('a', { href: '#/skills/proposals', text: `${approvals.skills} skill` }) : null,
             approvals.workers ? h('a', { href: '#/workers', text: `${approvals.workers} worker` }) : null,
             approvals.settings ? h('a', { href: '#/settings', text: `${approvals.settings} setting` }) : null)
         : h('div', { class: 'muted', text: 'No proposal is waiting for a decision.' }),

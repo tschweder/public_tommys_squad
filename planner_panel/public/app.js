@@ -389,7 +389,8 @@
     const waiting = needs.to_merge.count + needs.failed.count + needs.blocked.count
       + needs.conflicts.count + needs.approvals.total;
     setCount('home', waiting, waiting > 0);
-    setCount('proposals', needs.approvals.skills, needs.approvals.skills > 0);
+    // A skill proposal is decided on the Skills view's own Proposals tab.
+    setCount('skills', needs.approvals.skills, needs.approvals.skills > 0);
     setCount('workers', needs.approvals.workers, needs.approvals.workers > 0);
     setCount('settings', needs.approvals.settings, needs.approvals.settings > 0);
     TS.bus.dispatchEvent(new CustomEvent('home', { detail: state.home }));

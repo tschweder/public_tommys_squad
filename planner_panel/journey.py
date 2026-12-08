@@ -1671,6 +1671,13 @@ STEPS = (
 )
 
 
+#: The three clicks every visit opens with, whatever it does next: sign in, is
+#: the session good, which projects are there. A caller that needs a project
+#: and nothing else runs these, by name — never "the first three steps".
+OPENING = tuple(step for step in STEPS
+                if step.name in ("Sign in", "Is this session good?", "The projects"))
+
+
 def run_stack(base_url: str, password: str, *,
                timeout: float = 20) -> RunReport:
     """:data:`STEPS` against a deployed panel, with every step that would change
