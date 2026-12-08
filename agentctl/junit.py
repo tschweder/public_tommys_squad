@@ -94,3 +94,36 @@ def cases(xml: bytes) -> dict:
             key = f"{name}#{number}"
         ends[key] = next((end for end in _ENDS if _has_child(case, end)), "passed")
     return ends
+
+
+#: How much of a failure's own words ``details`` keeps.
+MESSAGE_LIMIT = 500
+
+
+def details(xml: bytes) -> dict:
+    """``cases`` with what each failure said: ``{test: {outcome, type, message}}``.
+
+    ``type`` and ``message`` are the attributes of the test's ``<failure>`` or
+    ``<error>`` — the exception a runner names there — or, when it wrote no
+    message, the first line of the element's text. They are the code under
+    judgment's words, cut to :data:`MESSAGE_LIMIT` and never trusted for a
+    count: what they decide is only whether a red test failed *at an assertion*.
+    """
+    found: dict[str, dict] = {}
+    for case in _testcases(xml):
+        name = f"{case.get('classname') or ''}::{case.get('name') or ''}"
+        key, number = name, 1
+        while key in found:
+            number += 1
+            key = f"{name}#{number}"
+        end = next((end for end in _ENDS if _has_child(case, end)), "passed")
+        kind = message = ""
+        if end in ("failure", "error"):
+            child = next(child for child in case if _local(child.tag) == end)
+            kind = child.get("type") or ""
+            message = child.get("message") or ""
+            if not message:
+                message = next(iter((child.text or "").strip().splitlines()), "")
+        found[key] = {"outcome": end, "type": kind[:MESSAGE_LIMIT],
+                      "message": message[:MESSAGE_LIMIT]}
+    return found

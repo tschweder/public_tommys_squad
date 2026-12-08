@@ -215,8 +215,8 @@ from psycopg.types.json import Jsonb
 
 from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                codegraph_store,
-               control, debuglog, endpoints, evidence, findings, gates, pdocs,
-               projects, queue,
+               control, debuglog, endpoints, evidence, findings, gates, junit, matrix,
+               pdocs, projects, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
 from .agent.model import EndpointRefused, InfraError, ModelError
@@ -449,6 +449,10 @@ class _Facts:
     # This execution's Evidence Package and what its manifest is written
     # from. A caller that built its own facts has none, and records nothing.
     proof: object | None = None
+    # The red/green matrix's runs, as `junit.details`: `base` once per
+    # execution, `red` and `stubbed` from the test attempt that passed, and
+    # `rows` once the Task is green.
+    matrix: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -705,14 +709,18 @@ def _record_report(facts: _Facts, run: _Run, acceptance) -> None:
     if proof is None or acceptance.report is None:
         return
     name = f"junit/attempt-{run.attempt_id}.xml"
-    summary = acceptance.junit
     proof.recorder.file(name, acceptance.report, attempt=run.attempt_id)
     proof.reports[run.attempt_id] = {
-        "file": name, "sha256": evidence.sha256(acceptance.report),
-        "attempt": run.attempt_id, "commit": run.head_sha,
-        "exit_code": acceptance.exit_code,
-        "summary": {"tests": summary.tests, "failures": summary.failures,
-                    "errors": summary.errors, "skipped": summary.skipped}}
+        **_report_fact(name, acceptance, run.head_sha), "attempt": run.attempt_id}
+
+
+def _report_fact(name: str, acceptance, commit) -> dict:
+    """One stored JUnit report as the manifest names it."""
+    summary = acceptance.junit
+    return {"file": name, "sha256": evidence.sha256(acceptance.report),
+            "commit": commit, "exit_code": acceptance.exit_code,
+            "summary": {"tests": summary.tests, "failures": summary.failures,
+                        "errors": summary.errors, "skipped": summary.skipped}}
 
 
 def _last_passed(facts: _Facts, stage_type: str):
@@ -760,8 +768,7 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "red": proof.reports.get(test.attempt_id) if test else None,
         "green": (proof.reports.get(implementation.attempt_id)
                   if implementation else None),
-        # The per-test matrix is not computed yet; the two reports are whole.
-        "matrix": None}
+        "matrix": _matrix_fact(facts)}
     resolved = _settings_of(facts)
     try:
         frozen = _frozen(facts)
@@ -1944,6 +1951,11 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
             # The project's own gates for this Stage, after the engine's
             # verdict and on the same commit. They are added, never substituted.
             _project_checks(facts, run, tree, image, labels, limits)
+            # The red run, read test by test. Last, because it may write
+            # the stub hook into this export.
+            _matrix_red(facts, run, checkout, tree, acceptance,
+                        {"image": image, "labels": labels, "timeout": timeout,
+                         **limits})
         queue.freeze(conn, task_id, epoch, run.attempt_id,
                      {path: checkout.file_hash(path) for status, path in changes
                       if status in ("A", "M")})
@@ -1987,6 +1999,7 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                        detail=_tests_detail(run.tests))
                 # The project's own gates, once the Stage is green.
                 _project_checks(facts, run, tree, image, labels, limits)
+                _matrix_green(facts, run, acceptance)
         return attempt.AttemptGate(exit_code=run.exit_code, junit=summary)
 
     if _is_reviewer(run):
@@ -2005,6 +2018,149 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
     # Nothing the Reporter leaves is committed: the note is its whole output.
     checkout.reset_to(run.start)
     return attempt.AttemptGate()
+
+
+# --- the red/green matrix --------------------------------------------------------
+#
+# The red and green verdicts count; the matrix names. It is read after each
+# verdict passed, on the same commit, and what a problem costs is the project's
+# setting: `required` refuses the attempt like any gate, `advisory` records the
+# same sentence and refuses nothing, `off` does not look.
+
+
+def _details(acceptance) -> dict:
+    """``junit.details`` of one acceptance run; ``{}`` for a run with no report."""
+    return junit.details(acceptance.report) if acceptance.report else {}
+
+
+def _assertion(facts: _Facts) -> str:
+    return _settings_of(facts).get("gates.matrix.assertion") or matrix.ASSERTION
+
+
+def _advise(facts: _Facts, run: _Run, name: str, problems, mode: str,
+            *, detail: str = "") -> None:
+    """Judge one switchable proof: refuse when required, report when advisory.
+
+    ``problems`` are sentences. Required, they refuse the attempt through
+    ``_check`` — the gate ``name``, the first of them as its detail, and all of
+    them as the output the next attempt's Failure Report quotes. Advisory, the
+    same sentences are one ``scheduler.advisory`` event and nothing else.
+    """
+    said = "; ".join(problems[:3]) + (
+        f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+    if mode == "required":
+        def judge():
+            if problems:
+                run.output = "\n".join(problems)
+                raise gates.StageFailure(said, {"gate": name, "detail": said})
+        _check(facts, run, name, judge, detail=detail)
+        return
+    debuglog.emit(COMPONENT, "scheduler.advisory", **facts.correlation,
+                  attempt=run.attempt_id, position=run.position, gate=name,
+                  passed=not problems, detail=said or detail,
+                  problems=list(problems))
+
+
+def _base_details(facts: _Facts, checkout, gate: dict) -> dict:
+    """How every test ends on the base commit — one run per execution.
+
+    A test this run has is an *existing* one. The base commit is the same for
+    every attempt, so the run is made once; a base with no report has no
+    existing tests, which is what a new suite's first Task looks like.
+    """
+    if "base" not in facts.matrix:
+        with _tree(checkout, facts.base) as tree:
+            base = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and base.report is not None:
+            proof.recorder.file("junit/base.xml", base.report, commit=facts.base)
+            proof.reports["base"] = _report_fact("junit/base.xml", base, facts.base)
+        facts.matrix["base"] = _details(base)
+    return facts.matrix["base"]
+
+
+def _implementation_paths(facts: _Facts) -> list:
+    return [path for stage in facts.plan["stages"] if stage["type"] == "implementation"
+            for worker in stage["workers"] for path in worker.get("paths") or ()]
+
+
+def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict) -> None:
+    """Read the red run test by test, stubbing the implementation when needed.
+
+    Called after the red verdict passed. A new test whose failure was not an
+    assertion gets a second chance in the stubbed run (``agentctl/redstub.py``)
+    — made only then, in a Sandbox of its own, on the same tree. What the two
+    runs said is kept for the green matrix only when this attempt passes.
+    """
+    mode = _settings_of(facts).get("gates.matrix.mode")
+    if mode == "off":
+        _gate_skipped(facts, run, "matrix", "gates.matrix.mode")
+        return
+    pattern = _assertion(facts)
+    base = _base_details(facts, checkout, gate)
+    red, stubbed = _details(acceptance), None
+    rows = matrix.build(base, red, None, pattern=pattern)
+    paths = _implementation_paths(facts)
+    unreached = any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)
+    if unreached and paths and _settings_of(facts).get("gates.matrix.stub") == "python":
+        redstub.write(tree)
+        again = gates.run_acceptance(
+            tree, redstub.command(facts.plan["acceptance"], paths), **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and again.report is not None:
+            name = f"junit/attempt-{run.attempt_id}-stubbed.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            proof.reports[f"stubbed-{run.attempt_id}"] = _report_fact(
+                name, again, run.head_sha)
+        stubbed = _details(again)
+        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
+    _advise(facts, run, "matrix", matrix.red_problems(rows), mode,
+            detail=f"{len(rows)} tests read")
+    facts.matrix.update(red=red, stubbed=stubbed, red_attempt=run.attempt_id,
+                        stub_paths=paths if stubbed is not None else None)
+
+
+def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
+    """Read the green run test by test, beside the base and the red runs."""
+    mode = _settings_of(facts).get("gates.matrix.mode")
+    if mode == "off" or "red" not in facts.matrix:
+        if mode == "off":
+            _gate_skipped(facts, run, "matrix", "gates.matrix.mode")
+        return
+    rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"],
+                        _details(acceptance), stubbed=facts.matrix.get("stubbed"),
+                        pattern=_assertion(facts))
+    _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
+            detail=f"{len(rows)} tests read")
+    facts.matrix["rows"] = list(rows)
+
+
+def _matrix_fact(facts: _Facts):
+    """The matrix as the manifest holds it, or None when none was built."""
+    rows = facts.matrix.get("rows")
+    if rows is None:
+        return None
+    proof = getattr(facts, "proof", None)
+    reports = proof.reports if proof is not None else {}
+    return {"rows": rows, "summary": matrix.summary(rows),
+            "assertion": _assertion(facts),
+            "mode": _settings_of(facts).get("gates.matrix.mode"),
+            "stub_paths": facts.matrix.get("stub_paths"),
+            "base": reports.get("base"),
+            "stubbed": reports.get(f"stubbed-{facts.matrix.get('red_attempt')}")}
+
+
+def _matrix_section(facts: _Facts) -> str:
+    """The matrix as the pull request shows it; '' when none was built."""
+    rows = facts.matrix.get("rows")
+    if not rows:
+        return ""
+    counted = matrix.summary(rows)
+    line = (f"{counted['new']} new tests, {counted['red_by_assertion']} red at an"
+            f" assertion ({counted['red_by_stub']} of them with the implementation"
+            f" stubbed); {counted['existing']} existing tests;"
+            f" {counted['green']} of {len(rows)} green")
+    return f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
 
 
 # --- the message gate -----------------------------------------------------------
@@ -2880,6 +3036,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body = reports.success_report(_success_facts(facts))
     if stale is not None:
         body += _stale_section(stale)
+    body += _matrix_section(facts)
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
         raise _Abandoned("heartbeat")

@@ -64,6 +64,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.lessons` | `agentctl/lessons.py` | the lesson store |
 | `agentctl.lifecycle` | `agentctl/lifecycle.py` | the lifecycle loops |
 | `agentctl.mcp_servers` | `agentctl/mcp_servers.py` | the MCP servers the Planner has |
+| `agentctl.matrix` | `agentctl/matrix.py` | the red/green matrix of one Task, test by test |
 | `agentctl.measures` | `agentctl/measures.py` | read-only counts for the panel's `/api/measures` route and `scripts/measures.py`: how often each Finding rule fired and over how many attempts, and the skill measures (proposals pending, versions injected, hash mismatches, cap warnings), each with its denominator |
 | `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard |
 | `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns |
@@ -80,6 +81,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.queue` | `agentctl/queue.py` | the queue store; a claim pins a Task's skill versions |
 | `agentctl.replay` | `agentctl/replay.py` | the replay corpus and the candidate registry, which loads a pinned skill version as the live path does |
 | `agentctl.repomap` | `agentctl/repomap.py` | the repository map the briefing carries |
+| `agentctl.redstub` | `agentctl/redstub.py` | the stubbed red run: an absent implementation, made importable |
 | `agentctl.release` | `agentctl/release.py` | the release manifest and its pre-flight |
 | `agentctl.reports` | `agentctl/reports.py` | the reports the Scheduler assembles from its own facts |
 | `agentctl.research` | `agentctl/research/__init__.py` | the deployment's one egress |

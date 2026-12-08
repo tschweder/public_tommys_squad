@@ -220,7 +220,9 @@ def test_the_log_holds_every_request_reply_and_tool_result_in_order(
     assert TEST_PATH in evidence.read_blob(package, call["blob"]).decode()
     outputs = [evidence.read_blob(package, entry["blob"]).decode() for entry in log
                if entry["kind"] == "gate.acceptance" and entry["blob"]]
-    assert "1 failed" in outputs[0] and "1 passed" in outputs[1]
+    # red first and green last; between them the base run and the stubbed one.
+    assert "1 failed" in outputs[0] and "1 passed" in outputs[-1]
+    assert len(outputs) == 4
 
 
 # --- verify: confirmed ----------------------------------------------------------

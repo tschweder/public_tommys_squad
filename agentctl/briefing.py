@@ -85,6 +85,16 @@ IMPORT_NOTE = ("The Acceptance Command runs pytest as a module from the "
                "do not change `sys.path` in a test.")
 _MODULE_PYTEST = "-m pytest"
 
+# What a test Worker is told about the red/green matrix: the
+# Scheduler reads the red run test by test, and a test that only failed to
+# import, or that would pass on an implementation that does nothing, is not
+# red. Said so the Worker writes the proof the gate will ask for.
+ASSERTION_NOTE = ("Every test you add must fail at an assertion while the "
+                  "implementation is missing: assert a value the implementation "
+                  "has to produce. A test that would also pass on an "
+                  "implementation that does nothing — one that only asserts a "
+                  "negative, or is skipped — proves nothing and is refused.")
+
 # The one sentence under "Previous attempt". The Failure
 # Report labels its own blocks — the Scheduler's facts, then the model's words
 # — and this says which is which before the Worker reads a word of it. A fact
@@ -530,6 +540,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
             f"it does not know") from None
     if stage_type == "test" and _MODULE_PYTEST in str(plan.get("acceptance") or ""):
         stage_line = f"{stage_line} {IMPORT_NOTE}"
+    if stage_type == "test":
+        stage_line = f"{stage_line} {ASSERTION_NOTE}"
 
     may_change = _bullets(worker["paths"]) or "(nothing — you may change no file)"
     forbidden = list(dict.fromkeys([*_others(stages, worker), *sorted(frozen),

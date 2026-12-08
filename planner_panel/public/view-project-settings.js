@@ -162,6 +162,13 @@
         });
         return input;
       }
+      if (row.kind === 'choice') {
+        const select = h('select', Object.assign({ class: 'select' }, common),
+          (row.choices || []).map((name) => h('option', { value: name, text: name })));
+        select.value = current || row.default;
+        select.addEventListener('change', () => set(select.value));
+        return select;
+      }
       if (row.kind === 'profile') {
         const select = h('select', Object.assign({ class: 'select' }, common),
           h('option', { value: '', text: 'the size’s own choice' }),

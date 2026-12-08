@@ -61,6 +61,7 @@ def test_the_catalog_carries_the_settings_the_engine_reads():
             "roles.*.max_turns", "roles.*.timeout", "roles.*.model",
             "roles.*.instructions",
             "gates.parse", "gates.green.max_new_skips", "gates.checks",
+            "gates.matrix.mode", "gates.matrix.assertion", "gates.matrix.stub",
             "messages.enabled"} <= declared
 
 
@@ -99,6 +100,10 @@ def test_no_setting_can_name_a_sacred_gate_or_the_seal():
     ("roles.testwriter.instructions", "Use pnpm, never npm.", "Use pnpm, never npm."),
     ("gates.parse", False, False),
     ("gates.green.max_new_skips", 0, 0),
+    ("gates.matrix.mode", "advisory", "advisory"),
+    ("gates.matrix.stub", "off", "off"),
+    ("gates.matrix.assertion", r"expect\(", r"expect\("),
+    ("gates.matrix.assertion", None, None),
 ])
 def test_a_valid_value_is_accepted_and_normalised(key, value, stored):
     assert settings.check(key, value) == stored
@@ -124,6 +129,10 @@ def test_a_valid_value_is_accepted_and_normalised(key, value, stored):
     ("gates.paths", False, "unknown setting"),
     ("sandbox.network", "bridge", "unknown setting"),
     ("nonsense", 1, "unknown setting"),
+    ("gates.matrix.mode", "sometimes", "one of"),
+    ("gates.matrix.mode", True, "one of"),
+    ("gates.matrix.assertion", "(unclosed", "regular expression"),
+    ("gates.matrix.assertion", "", "regular expression"),
 ])
 def test_an_invalid_value_is_refused_by_name(key, value, word):
     with pytest.raises(settings.SettingsError) as refused:
@@ -320,4 +329,5 @@ def test_the_description_lists_every_setting_with_its_value_and_its_source():
     assert rows["roles.testwriter.max_turns"]["source"] == settings.SOURCE_PROFILE
     for row in rows.values():
         assert set(row) == {"key", "group", "kind", "help", "value", "default",
-                            "source", "low", "high", "nullable", "proposable"}
+                            "source", "low", "high", "nullable", "proposable",
+                            "choices"}

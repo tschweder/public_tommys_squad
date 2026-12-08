@@ -87,6 +87,16 @@ def test_the_stage_line_matches_the_stage_type():
         assert STAGE_LINES[stage_type] in _briefing(index)
 
 
+def test_a_test_worker_is_told_what_red_means_test_by_test():
+    """The red run is read per test: one that only failed to import, or that
+    would pass on an implementation that does nothing, is not red. The Worker
+    that writes the tests is told before the gate says it."""
+    assert briefing.ASSERTION_NOTE in _briefing(0)
+    assert "fail at an assertion" in briefing.ASSERTION_NOTE
+    assert briefing.ASSERTION_NOTE not in _briefing(1)
+    assert briefing.ASSERTION_NOTE not in _briefing(2)
+
+
 def test_a_test_worker_is_told_the_repository_root_imports_by_name():
     """Thirteen of seventeen test files of one benchmark opened with a
     `sys.path` change nobody needed: `python3 -m pytest` already puts the

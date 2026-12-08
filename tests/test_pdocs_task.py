@@ -464,8 +464,8 @@ def test_a_task_that_changes_no_covered_path_lists_none(
 
     body = forge.created[0]["body"]
     assert "Stale documentation units:" in body
-    # The list is followed by the Evidence Package's own section.
-    stale = body.split("Stale documentation units:")[1].split("Evidence package:")[0]
+    # The list is followed by the matrix and the Evidence Package's section.
+    stale = body.split("Stale documentation units:")[1].split("Red/green matrix")[0]
     assert stale.strip() == "none"
 
 

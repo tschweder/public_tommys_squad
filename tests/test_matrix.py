@@ -1,0 +1,209 @@
+"""tests/test_matrix.py — the red/green matrix: one line per test, never a count.
+
+A count cannot tell a test that failed at its assertion from a file that could
+not be imported, or a new test from one that was always there. The matrix can:
+from the three reports of a Task — the base commit's, the red run's and the
+green run's — it names every test, whether the Task added it, and how it ended
+each time. These tests are the matrix's own rules, on reports written by hand.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agentctl import junit, matrix  # noqa: E402
+
+
+def report(*cases) -> bytes:
+    """A JUnit report: ``(name, end, message)`` per test, ``end`` as junit names it."""
+    body = []
+    for name, end, *rest in cases:
+        message = rest[0] if rest else ""
+        child = "" if end == "passed" else (
+            f'<{end} message="{message}">trace</{end}>' if end != "skipped"
+            else "<skipped/>")
+        body.append(f'<testcase classname="tests.test_x" name="{name}">{child}</testcase>')
+    return f"<testsuite>{''.join(body)}</testsuite>".encode()
+
+
+def details(*cases) -> dict:
+    return junit.details(report(*cases))
+
+
+ASSERT = "assert 1 == 2"
+IMPORT = "ModuleNotFoundError: No module named 'add'"
+
+
+def by_test(rows) -> dict:
+    return {row["test"].split("::")[1]: row for row in rows}
+
+
+# --- reading how a test ended ---------------------------------------------------
+
+
+def test_details_keeps_what_a_failure_said():
+    found = details(("t", "failure", ASSERT), ("u", "passed"))
+
+    assert found["tests.test_x::t"] == {"outcome": "failure", "message": ASSERT,
+                                        "type": ""}
+    assert found["tests.test_x::u"]["outcome"] == "passed"
+    assert list(found) == list(junit.cases(report(("t", "failure", ASSERT),
+                                                  ("u", "passed"))))
+
+
+@pytest.mark.parametrize("message, kind", [
+    ("assert 1 == 2", "assertion"),
+    ("AssertionError: totals differ", "assertion"),
+    ("Failed: DID NOT RAISE <class 'ValueError'>", "assertion"),
+    ("AssertionError", "assertion"),
+    ("ModuleNotFoundError: No module named 'add'", "error"),
+    ("ImportError: cannot import name 'total'", "error"),
+    ("AttributeError: module 'shop' has no attribute 'tax'", "error"),
+    ("TypeError: unsupported operand", "error"),
+    ("", "error"),
+])
+def test_a_failure_is_an_assertion_only_when_it_says_so(message, kind):
+    assert matrix.red_kind({"outcome": "failure", "message": message, "type": ""}) == kind
+
+
+def test_a_collection_error_is_never_an_assertion():
+    """JUnit's ``<error>`` is a test that never ran: whatever it says."""
+    assert matrix.red_kind({"outcome": "error", "message": ASSERT, "type": ""}) == "error"
+    assert matrix.red_kind({"outcome": "passed", "message": "", "type": ""}) == "passed"
+    assert matrix.red_kind({"outcome": "skipped", "message": "", "type": ""}) == "skipped"
+    assert matrix.red_kind(None) == "missing"
+
+
+def test_a_project_may_spell_its_own_assertions():
+    jest = {"outcome": "failure", "message": "expect(received).toBe(expected)", "type": ""}
+
+    assert matrix.red_kind(jest) == "error"
+    assert matrix.red_kind(jest, pattern=r"expect\(") == "assertion"
+
+
+# --- the matrix -----------------------------------------------------------------
+
+
+def test_the_matrix_names_every_test_new_or_existing_and_each_run():
+    base = details(("old", "passed"))
+    red = details(("old", "passed"), ("new", "failure", ASSERT))
+    green = details(("old", "passed"), ("new", "passed"))
+
+    rows = matrix.build(base, red, green)
+
+    assert rows == [
+        {"test": "tests.test_x::new", "kind": "new", "base": None,
+         "red": "assertion", "stubbed": None, "green": "passed"},
+        {"test": "tests.test_x::old", "kind": "existing", "base": "passed",
+         "red": "passed", "stubbed": None, "green": "passed"},
+    ]
+    assert matrix.red_problems(rows) == []
+    assert matrix.green_problems(rows) == []
+
+
+def test_a_new_test_that_only_failed_to_import_is_not_red():
+    rows = matrix.build({}, details(("new", "failure", IMPORT)), None)
+
+    (problem,) = matrix.red_problems(rows)
+    assert "tests.test_x::new" in problem
+    assert "not at an assertion" in problem and "ModuleNotFoundError" in problem
+
+
+def test_a_new_test_that_passes_before_the_implementation_is_not_red():
+    rows = matrix.build({}, details(("fails", "failure", ASSERT), ("passes", "passed")),
+                        None)
+
+    (problem,) = matrix.red_problems(rows)
+    assert "tests.test_x::passes" in problem and "passed before" in problem
+
+
+def test_a_new_test_that_was_skipped_proves_nothing():
+    rows = matrix.build({}, details(("new", "skipped")), None)
+
+    assert "skipped" in matrix.red_problems(rows)[0]
+
+
+def test_the_stubbed_run_may_prove_what_the_plain_run_could_not():
+    """A test that cannot import the module fails at its assertion once the
+    module is stubbed: that is red, and the matrix says which run showed it."""
+    red = details(("new", "failure", IMPORT), ("still", "error", "collection failure"))
+    stubbed = details(("new", "failure", ASSERT), ("still", "failure", "TypeError: x"))
+
+    rows = matrix.build({}, red, None, stubbed=stubbed)
+
+    assert by_test(rows)["new"]["red"] == "error"
+    assert by_test(rows)["new"]["stubbed"] == "assertion"
+    (problem,) = matrix.red_problems(rows)
+    assert "tests.test_x::still" in problem
+
+
+def test_a_test_the_stub_satisfies_asserts_nothing_the_implementation_must_do():
+    rows = matrix.build({}, details(("new", "failure", IMPORT)), None,
+                        stubbed=details(("new", "passed")))
+
+    (problem,) = matrix.red_problems(rows)
+    assert "passes on an implementation that does nothing" in problem
+
+
+def test_an_existing_test_must_have_been_green_before_the_task():
+    base = details(("old", "failure", ASSERT))
+    rows = matrix.build(base, details(("old", "failure", ASSERT),
+                                      ("new", "failure", ASSERT)), None)
+
+    (problem,) = matrix.red_problems(rows)
+    assert "tests.test_x::old" in problem and "before the Task" in problem
+
+
+def test_green_wants_every_test_to_pass_new_and_existing():
+    base = details(("old", "passed"), ("gone", "passed"), ("was_skipped", "skipped"))
+    red = details(("old", "passed"), ("gone", "passed"), ("was_skipped", "skipped"),
+                  ("new", "failure", ASSERT))
+    green = details(("old", "failure", ASSERT), ("was_skipped", "skipped"),
+                    ("new", "passed"))
+
+    problems = matrix.green_problems(matrix.build(base, red, green))
+
+    assert len(problems) == 2
+    assert any("tests.test_x::old" in problem and "failure" in problem
+               for problem in problems)
+    assert any("tests.test_x::gone" in problem and "missing" in problem
+               for problem in problems)
+
+
+def test_a_test_only_the_green_run_has_is_still_listed():
+    rows = matrix.build({}, details(("new", "failure", ASSERT)),
+                        details(("new", "passed"), ("late", "passed")))
+
+    assert by_test(rows)["late"] == {
+        "test": "tests.test_x::late", "kind": "new", "base": None,
+        "red": "missing", "stubbed": None, "green": "passed"}
+    # It was never red: green alone proves nothing about it.
+    assert "tests.test_x::late" in matrix.green_problems(rows)[0]
+
+
+def test_the_summary_counts_what_a_pull_request_states():
+    base = details(("old", "passed"))
+    red = details(("old", "passed"), ("a", "failure", ASSERT), ("b", "failure", IMPORT))
+    stubbed = details(("old", "passed"), ("a", "failure", ASSERT),
+                      ("b", "failure", ASSERT))
+    green = details(("old", "passed"), ("a", "passed"), ("b", "passed"))
+
+    summary = matrix.summary(matrix.build(base, red, green, stubbed=stubbed))
+
+    assert summary == {"new": 2, "existing": 1, "red_by_assertion": 2,
+                       "red_by_stub": 1, "green": 3, "problems": 0}
+
+
+def test_the_table_for_a_pull_request_is_bounded():
+    red = details(*[(f"t{number}", "failure", ASSERT) for number in range(60)])
+    green = details(*[(f"t{number}", "passed") for number in range(60)])
+
+    text = matrix.table(matrix.build({}, red, green), limit=10)
+
+    assert text.count("\n| `tests.test_x::") == 10
+    assert "50 more" in text

@@ -32,7 +32,9 @@ The manifest names:
   implementation commit, the branch and its head; the specification's hash (its
   `version` is `null` until specifications are versioned);
 - **the test results** — the red and the green report with their counts and the
-  commits they were read on (`matrix` is `null` until the per-test matrix exists);
+  commits they were read on, and the red/green **matrix**: every test, whether
+  the Task added it, and how it ended on the base commit, in the red run, in the
+  stubbed red run and in the green run ([`docs/PROOFS.md`](PROOFS.md));
 - **the gates** — every verdict in the order it was drawn, and the configuration
   that applied: the Acceptance Command and its timeout, the Sandbox limits, the
   protected paths, the frozen files with their hashes, the project's own checks;
@@ -97,6 +99,8 @@ module runs directly.
 | `diff <stage> <position>` | the change each Worker position recorded is the diff git computes | git |
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
+| `matrix` | the matrix, built again from the stored reports, is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
+| `base run`, `stubbed run` | the two runs the matrix adds, made again: every test ends as stored | Docker and the image |
 | `red run`, `green run` | the Acceptance Command run again in the recorded image — red on the test commit, green on the implementation commit — and every single test ends as the stored report says | Docker and the image |
 
 Each point is `CONFIRMED`, `REFUTED` or `NOT CHECKED`, with its reason. The

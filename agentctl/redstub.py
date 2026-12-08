@@ -1,0 +1,253 @@
+"""agentctl/redstub.py — the stubbed red run: an absent implementation, made importable.
+
+A test written before its implementation usually cannot import it. The plain
+red run then reports an import error, and an import error proves only that a
+file is missing. The stubbed red run asks the question that matters: *would
+this test fail at its assertion if the implementation were there and did
+nothing?*
+
+It is the Acceptance Command run once more on the test commit, with one thing
+added: a ``sitecustomize`` module, first on ``PYTHONPATH``, that installs an
+import hook. For what the implementation Workers' paths may hold — and only
+that — the hook makes
+
+- a module that does not exist importable, as a stub, when one of those paths
+  could be its file;
+- a name an existing module does not have yet resolve, to a stub, when the
+  module's file is one of those paths.
+
+The stub absorbs every use — a call, an attribute, an index — and is falsy,
+empty and equal to nothing, so ``assert total(cart) == 3`` runs to its
+assertion and fails there. A name that reads like an exception class resolves
+to a real exception class, so ``pytest.raises(PriceError)`` fails with *did not
+raise* rather than a ``TypeError``. A test that still passes on the stub
+asserts nothing the implementation has to provide.
+
+The run proves red, never green: its report feeds the matrix
+(``agentctl/matrix.py``) and nothing else, and the red verdict is still the
+plain run's. It is Python's adapter; a project in another language switches it
+off (``gates.matrix.stub``) and is read by the plain run alone.
+"""
+
+# debug: exempt — text and pure functions; the gate that runs it emits
+
+from __future__ import annotations
+
+import os
+import shlex
+from pathlib import Path
+
+#: Where the hook is written, inside the exported tree. `.tomsquad/` is the
+#: exchange directory: never imported into the checkout, never committed.
+DIRECTORY = ".tomsquad/redstub"
+
+_PATHS_ENV = "TOMSQUAD_STUB_PATHS"
+
+HOOK = '''\
+"""The stubbed red run's import hook (agentctl/redstub.py). Not project code."""
+import importlib.machinery
+import os
+import sys
+
+import fnmatch
+
+_PATTERNS = [pattern for pattern in
+             os.environ.get("TOMSQUAD_STUB_PATHS", "").split(os.pathsep) if pattern]
+_ROOT = os.getcwd()
+
+
+def _matches(path, pattern):
+    """`agentctl.gates.matches`, restated: the hook runs where agentctl is not."""
+    if pattern.endswith("/"):
+        return path.startswith(pattern)
+    if pattern.startswith("**/"):
+        return (fnmatch.fnmatchcase(path, pattern)
+                or fnmatch.fnmatchcase(path, pattern[3:]))
+    return fnmatch.fnmatchcase(path, pattern)
+
+
+def _may_hold(fullname):
+    """Whether a module that does not exist could be a file the paths name.
+
+    A named file holds the module its own name spells — whatever source root it
+    sits under — and that module's parent packages. A directory (or the
+    directory a wildcard starts in) holds the modules whose names begin where
+    one of its own trailing segments does: ``src/app/`` may hold ``app.tax``.
+    A pattern with no directory at all names nothing here: stubbing every
+    missing module would stub the test runner's own optional imports.
+    """
+    wanted = fullname.split(".")
+    for pattern in _PATTERNS:
+        cut = min((pattern.index(char) for char in "*?[" if char in pattern),
+                  default=None)
+        if cut is not None:
+            pattern = pattern[:cut].rpartition("/")[0] + "/"
+        if pattern.endswith("/"):
+            held = [part for part in pattern.split("/") if part]
+            for start in range(len(held)):
+                tail = held[start:]
+                if wanted[:len(tail)] == tail or tail[:len(wanted)] == wanted:
+                    return True
+            continue
+        if not pattern.endswith(".py"):
+            continue
+        named = pattern[:-3].split("/")
+        if named[-1] == "__init__":
+            named = named[:-1]
+        for start in range(len(named)):
+            if named[start:][:len(wanted)] == wanted:
+                return True
+    return False
+
+
+def _is_ours(origin):
+    """Whether an existing module's file is one the paths name."""
+    if not origin or not os.path.isabs(origin):
+        return False
+    relative = os.path.relpath(origin, _ROOT)
+    if relative.startswith(".."):
+        return False
+    return any(_matches(relative.replace(os.sep, "/"), pattern)
+               for pattern in _PATTERNS)
+
+
+class NotImplementedYet:
+    """Stands where the implementation will be: absorbs every use, equals nothing."""
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return self
+
+    def __getitem__(self, key):
+        return self
+
+    def __setitem__(self, key, value):
+        pass
+
+    def __iter__(self):
+        return iter(())
+
+    def __len__(self):
+        return 0
+
+    def __bool__(self):
+        return False
+
+    def __contains__(self, item):
+        return False
+
+    def __eq__(self, other):
+        return False
+
+    def __ne__(self, other):
+        return True
+
+    def __lt__(self, other):
+        return False
+
+    __le__ = __gt__ = __ge__ = __lt__
+
+    def __hash__(self):
+        return 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def _same(self, *args):
+        return self
+
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _same
+    __truediv__ = __rtruediv__ = __floordiv__ = __mod__ = __neg__ = __abs__ = _same
+
+    def __repr__(self):
+        return "<not implemented yet>"
+
+    __str__ = __repr__
+
+
+_STUB = NotImplementedYet()
+_ERRORS = {}
+
+
+def _missing(name):
+    if name.startswith("__") and name.endswith("__"):
+        raise AttributeError(name)
+    if name[:1].isupper() and name.endswith(("Error", "Exception", "Warning")):
+        return _ERRORS.setdefault(name, type(name, (Exception,), {}))
+    return _STUB
+
+
+class _StubLoader:
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        module.__getattr__ = _missing
+        module.__path__ = []
+
+
+class _Completed:
+    """A real module's loader; the module then answers for the names it lacks."""
+
+    def __init__(self, loader):
+        self._loader = loader
+
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
+
+    def create_module(self, spec):
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module):
+        self._loader.exec_module(module)
+        if "__getattr__" not in vars(module):
+            module.__getattr__ = _missing
+
+
+class _Finder:
+    def find_spec(self, fullname, path=None, target=None):
+        for finder in sys.meta_path:
+            if finder is self or not hasattr(finder, "find_spec"):
+                continue
+            spec = finder.find_spec(fullname, path, target)
+            if spec is not None:
+                if (_is_ours(spec.origin) and spec.loader is not None
+                        and hasattr(spec.loader, "exec_module")):
+                    spec.loader = _Completed(spec.loader)
+                return spec
+        if _may_hold(fullname):
+            return importlib.machinery.ModuleSpec(fullname, _StubLoader(),
+                                                  is_package=True)
+        return None
+
+
+if _PATTERNS:
+    sys.meta_path.insert(0, _Finder())
+'''
+
+
+def write(tree) -> Path:
+    """Write the hook into an exported tree; the directory it lives in."""
+    directory = Path(tree) / DIRECTORY
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "sitecustomize.py").write_text(HOOK, encoding="utf-8")
+    return directory
+
+
+def command(acceptance: str, paths) -> str:
+    """The Acceptance Command with the hook first on the path.
+
+    ``paths`` are the implementation Workers' path patterns: what the hook may
+    stub is what those Workers may write.
+    """
+    joined = os.pathsep.join(str(path) for path in paths)
+    return (f"export {_PATHS_ENV}={shlex.quote(joined)}"
+            f" PYTHONPATH=/workspace/{DIRECTORY}${{PYTHONPATH:+:$PYTHONPATH}}"
+            f" && {acceptance}")

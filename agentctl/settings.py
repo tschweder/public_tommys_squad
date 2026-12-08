@@ -32,7 +32,8 @@ import re
 from dataclasses import dataclass
 
 #: The kinds of value a setting holds. Each has one checker below.
-KINDS = ("int", "bool", "cpus", "size", "profile", "model", "text", "checks")
+KINDS = ("int", "bool", "cpus", "size", "profile", "model", "text", "checks",
+         "choice", "pattern")
 
 #: The groups a surface lists the settings under, in this order.
 GROUPS = ("retries", "limits", "sandbox", "stages", "roles", "gates", "messages")
@@ -63,6 +64,7 @@ MAX_COMMAND_CHARS = 2000
 #: A role's extra instructions are briefing text, so they are bounded like it.
 MAX_INSTRUCTIONS_CHARS = 4000
 MAX_MODEL_CHARS = 200
+MAX_PATTERN_CHARS = 300
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _SIZE = re.compile(r"^(\d+)([mg])$")
@@ -91,6 +93,8 @@ class Setting:
     high: object = None
     nullable: bool = False
     proposable: bool = True
+    #: The values a ``choice`` may take, the first being the strictest.
+    choices: tuple = ()
 
     @property
     def group(self) -> str:
@@ -147,6 +151,15 @@ CATALOG = (
     Setting("gates.green.max_new_skips", "int", None,
             "How many more skipped tests than the red run green tolerates; empty means not checked.",
             low=0, high=100000, nullable=True),
+    Setting("gates.matrix.mode", "choice", "required",
+            "Whether every new test must be red at an assertion and every test green: required refuses the attempt, advisory only reports, off does not look.",
+            choices=("required", "advisory", "off")),
+    Setting("gates.matrix.assertion", "pattern", None,
+            "The regular expression a failure's message matches when it is an assertion; empty means pytest's and unittest's wording.",
+            nullable=True),
+    Setting("gates.matrix.stub", "choice", "python",
+            "How a red run is repeated with the missing implementation stubbed, so a test that cannot import still reaches its assertion: python, or off.",
+            choices=("python", "off")),
     Setting("gates.checks", "checks", [],
             "The project's own gates: commands the Scheduler runs in a fresh Sandbox after a Stage."),
     Setting("messages.enabled", "bool", True,
@@ -255,6 +268,26 @@ def _check_text(key, entry, value):
     return text
 
 
+def _check_choice(key, entry, value):
+    if not isinstance(value, str) or value not in entry.choices:
+        raise SettingsError(
+            f"{key} must be one of {', '.join(entry.choices)}, got {value!r}")
+    return value
+
+
+def _check_pattern(key, entry, value):
+    refusal = SettingsError(
+        f"{key} must be a regular expression of at most {MAX_PATTERN_CHARS}"
+        f" characters, got {value!r}")
+    if not isinstance(value, str) or not value or len(value) > MAX_PATTERN_CHARS:
+        raise refusal
+    try:
+        re.compile(value)
+    except re.error:
+        raise refusal from None
+    return value
+
+
 def _check_checks(key, entry, value):
     if not isinstance(value, list):
         raise SettingsError(f"{key} must be a list of checks, got {type(value).__name__}")
@@ -302,7 +335,8 @@ def _check_checks(key, entry, value):
 
 _CHECKERS = {"int": _check_int, "bool": _check_bool, "cpus": _check_cpus,
              "size": _check_size, "profile": _check_profile, "model": _check_model,
-             "text": _check_text, "checks": _check_checks}
+             "text": _check_text, "checks": _check_checks,
+             "choice": _check_choice, "pattern": _check_pattern}
 
 
 def check(key, value):
@@ -442,7 +476,8 @@ class Resolved:
                     "help": entry.help, "value": self.get(key),
                     "default": entry.default, "source": self.source(key),
                     "low": entry.low, "high": entry.high,
-                    "nullable": entry.nullable, "proposable": entry.proposable})
+                    "nullable": entry.nullable, "proposable": entry.proposable,
+                    "choices": list(entry.choices)})
         return rows
 
 
