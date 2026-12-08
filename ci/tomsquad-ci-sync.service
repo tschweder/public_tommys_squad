@@ -1,7 +1,7 @@
 # Copy to /etc/systemd/system/ (docs/CI.md). One run of the sync; the timer
 # beside it starts it.
 [Unit]
-Description=tommy's squad CI: copy branches and pull requests from GitHub to Forgejo
+Description=tommy's squad CI: copy the branches from GitHub to Forgejo
 After=network-online.target docker.service
 Wants=network-online.target
 
