@@ -143,6 +143,10 @@ docker compose run --rm release release rollback
 
 `agentctl release <task-id>` (through the `cli` service: `docker compose run --rm cli release 42`) is a different command that releases a *Task*.
 
+## Deploying a commit
+
+`scripts/deploy.sh <target> <branch|commit>` moves an environment — `dev`, `test`, `live`, each a Compose project of its own, several on one host — to another commit, step by step: it asks the CI, runs the stack and e2e tiers in a throwaway, drains the builder and waits for running Tasks, dumps the queue's database, checks the commit out, brings the stack up and checks its health. A step that fails after the checkout is rolled back, with the database put back from the dump when the failed commit had migrated it. It prunes nothing and takes no project down. The panel's **Deploy** view asks the host's runner for the same thing and shows it as it happens. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the targets file, the steps and the set-up.
+
 ## Data and backups
 
 This section is the backup and restore procedure. The store names are the ones

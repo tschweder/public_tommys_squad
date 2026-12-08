@@ -1,0 +1,61 @@
+# deploy-targets.example.yaml — where a commit can be deployed to.
+#
+# Copy it to `../tommys_squad.deploy/deploy-targets.yaml` — the deployment's
+# folder, beside the checkout — and make it yours. It is never committed: it
+# names your host and your paths. `scripts/deploy.py` reads it; the panel is
+# told only each target's name, its project, its host names and what a deploy
+# to it may skip.
+#
+# A target is one environment. Several live on one host as separate Compose
+# projects, and the file is refused as a whole when two of them would share a
+# root, a project or a port. See docs/DEPLOY.md.
+
+# Who is asked whether a commit is green before anything else happens.
+# `kind: forgejo` is the Forgejo that runs the CI (docs/CI.md); `kind: github`
+# reads the statuses the CI reported to GitHub, which a host can reach when it
+# cannot reach the machine the CI runs on. Leave `ci` out and every deploy has
+# to skip the step — which only a target that lists `ci` under `may_skip` may.
+ci:
+  kind: github
+  repository: tschweder/public_tommys_squad
+  # token_file: /opt/tommys_squad/tommys_squad.deploy/ci-read-token
+  wait_s: 1800          # how long a pending run is waited for
+
+targets:
+  dev:
+    # Holds `public_tommys_squad` (the checkout), `tommys_squad.deploy` (the
+    # folder of secrets beside it) and `backups`.
+    root: /opt/tommys_squad/dev
+    # Every container, network, volume and image of the target carries this.
+    project: tomsquad-dev
+    # One host port per published service; all bind 127.0.0.1.
+    ports: {forgejo: 3100, panel: 8190, board-mcp: 8191}
+    # The names nginx serves them under (`deploy.py setup dev` renders the vhosts).
+    domains: {panel: dev.tommy.example.org, forgejo: git.dev.tommy.example.org}
+    # The steps a deploy to this target may leave out when asked to.
+    may_skip: [ci, e2e]
+
+  test:
+    root: /opt/tommys_squad/test
+    project: tomsquad-test
+    ports: {forgejo: 3200, panel: 8290, board-mcp: 8291}
+    domains: {panel: test.tommy.example.org, forgejo: git.test.tommy.example.org}
+    may_skip: [e2e]
+
+  live:
+    root: /opt/tommys_squad
+    # `tomsquad` is the Compose file as committed; its ports come from its .env.
+    project: tomsquad
+    domains: {panel: tommy.example.org, forgejo: git.tommy.example.org}
+    # No step is skipped, and a request has to repeat the target's name.
+    protected: true
+    # How long running Tasks are waited for before the deploy gives up (seconds).
+    drain_timeout_s: 1800
+
+  # A target on another host is deployed by that host's own checkout: `ssh` is
+  # where, and this file there names the same target without `ssh`.
+  # live:
+  #   ssh: root@203.0.113.7
+  #   root: /opt/tommys_squad
+  #   project: tomsquad
+  #   protected: true

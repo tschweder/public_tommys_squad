@@ -48,6 +48,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.cost` | `agentctl/cost.py` | what the recorded tokens cost |
 | `agentctl.db` | `agentctl/db.py` | connections, the migration runner, the schema-version check |
 | `agentctl.debuglog` | `agentctl/debuglog.py` | the event API |
+| `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |
 | `agentctl.effects` | `agentctl/effects.py` | the durable effects: the intent a state write commits with itself, and the pump that performs each kind's one handler after that commit |
 | `agentctl.endpoints` | `agentctl/endpoints.py` | the provider catalog and a profile's Endpoint Settings |
 | `agentctl.findings` | `agentctl/findings.py` | advisory Findings from a diff |
