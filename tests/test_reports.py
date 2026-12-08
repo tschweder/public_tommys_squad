@@ -9,6 +9,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentctl import reports  # noqa: E402
@@ -158,3 +160,75 @@ def test_the_failure_report_still_renders_on_a_minimal_facts_dict():
     body = reports.failure_report({"task_id": 7, "task_title": "Add the thing"})
     assert FACT_HEADING in body and NOTE_HEADING in body
     assert "{" not in body.replace("{{", "").replace("}}", "")
+
+
+# ---------------------------------------------------------------------------
+# The Tests cell says an error, because a red that is an error is not a red
+# that is a failed assertion
+# ---------------------------------------------------------------------------
+#
+# A test Stage whose tests cannot be collected — the module they import does not
+# exist yet — reports one test, no failure and one error. Printed as
+# "1 (0 failed)" that reads as a red step that showed nothing, in the pull
+# request's table and in the facts the Reporter is given.
+
+
+@pytest.mark.parametrize("counts, cell", [
+    ((28, 0, 0), "28 (0 failed)"),
+    ((5, 2, 0), "5 (2 failed)"),
+    ((1, 0, 1), "1 (0 failed, 1 error)"),
+    ((5, 2, 3), "5 (2 failed, 3 errors)"),
+    ((7, 0, None), "7 (0 failed)"),
+    ((None, None, None), "—"),
+])
+def test_the_tests_cell_names_errors_beside_failures(counts, cell):
+    assert reports.tests_cell(*counts) == cell
+
+
+def test_the_pull_requests_row_carries_the_errors_of_a_collection_error():
+    from types import SimpleNamespace
+
+    from agentctl import carry
+
+    run = SimpleNamespace(
+        stage={"ordinal": 1, "type": "test", "workers": [{}]},
+        worker={"ordinal": 1}, profile={"name": "testwriter"},
+        tests=(1, 0, 1, 0), tokens_in=10, tokens_out=5, duration="1.0s")
+
+    assert carry._worker_row(run, 1)["tests"] == "1 (0 failed, 1 error)"
+
+
+def test_the_reporters_facts_carry_the_errors_too(tmp_path, monkeypatch):
+    """`.tomsquad/facts.md` is what the Reporter reads the attempts from."""
+    from types import SimpleNamespace
+
+    from agentctl import carry
+
+    class Rows:
+        def __init__(self):
+            self.sql = ""
+
+        def execute(self, sql, params=()):
+            self.sql = sql
+            return self
+
+        def fetchall(self):
+            # stage no, stage, worker, attempt, outcome, reason, total, failed,
+            # errors, tokens in, tokens out
+            return [(1, "test", 1, 1, "pass", None, 1, 0, 1, 10, 5),
+                    (2, "implementation", 1, 1, "pass", None, 28, 0, 0, 20, 9),
+                    (3, "report", 1, 1, "running", None, None, None, None, None, None)]
+
+    connection = Rows()
+    monkeypatch.setattr(carry, "_diff_stat", lambda checkout, base: "")
+    facts = SimpleNamespace(task={"id": 7, "title": "Add a thing"}, base="abc",
+                            plan={"acceptance": "true"}, connection=connection,
+                            correlation={"epoch": 1})
+
+    carry._write_facts(tmp_path, facts, checkout=None)
+
+    table = (tmp_path / ".tomsquad" / "facts.md").read_text(encoding="utf-8")
+    assert "a.tests_errors" in connection.sql
+    assert "| 1 test | 1 | 1 | pass | — | 1 (0 failed, 1 error) | 10 | 5 |" in table
+    assert "| 2 implementation | 1 | 1 | pass | — | 28 (0 failed) | 20 | 9 |" in table
+    assert "| 3 report | 1 | 1 | running | — | — | — | — |" in table

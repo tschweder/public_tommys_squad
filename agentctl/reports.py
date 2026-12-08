@@ -55,6 +55,22 @@ def _text(facts: dict, key: str, default: str = DASH) -> str:
     return str(value)
 
 
+def tests_cell(total, failed, errors=None) -> str:
+    """One attempt's test counts as a table cell: ``28 (0 failed)``.
+
+    Errors are named when there are any — ``1 (0 failed, 1 error)`` — because a
+    report with no failure and one error is a suite that could not be collected,
+    and "0 failed" alone reads as a red step that showed nothing. No count at
+    all (an attempt that ran no Acceptance Command) is the dash.
+    """
+    if total is None:
+        return DASH
+    counts = f"{failed} failed"
+    if errors:
+        counts += f", {errors} error" + ("" if errors == 1 else "s")
+    return f"{total} ({counts})"
+
+
 def _frozen_lines(frozen) -> str:
     if not frozen:
         return ""
