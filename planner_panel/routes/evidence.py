@@ -10,6 +10,9 @@ panel is where a human finds it. Three read-only routes:
 - ``GET /api/evidence/<task>/<epoch>/package.tar.gz`` — the whole package as
   one archive: what a human takes to another machine and runs ``verify`` on.
 
+``?proof=<n>`` on the last two names the package of the merge queue's n-th
+proof of that execution on a later default branch (``agentctl/reprove.py``).
+
 A package is named by its Task and its epoch, never by a path, so nothing
 outside the evidence root can be asked for; the Task's project is read from the
 queue, which is the only thing the database is used for here. The panel
@@ -65,7 +68,14 @@ def _directory(deps, request):
         row = queue.task(connection, task_id)
     if row is None:
         return None
-    directory = evidence.package_dir(row["project_id"], task_id, epoch)
+    # `?proof=<n>` names the merge queue's n-th proof of that execution.
+    try:
+        proof = int(request.query.get("proof") or 0)
+    except ValueError:
+        return None
+    if not 0 <= proof <= 10_000:
+        return None
+    directory = evidence.package_dir(row["project_id"], task_id, epoch, proof)
     return directory if (directory / evidence.MANIFEST).is_file() else None
 
 

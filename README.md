@@ -153,6 +153,10 @@ docker compose run --rm release release rollback
 
 Every Task Execution leaves an **Evidence Package**: every model request and reply, tool result and gate verdict in order and hash-chained, with the specification, the JUnit reports, the image's id and the Task's commits, under one root the pull request repeats. `scripts/verify.sh <package> --repo <repository> --root <root>` checks one with Docker alone — the chain, the commits against git, and the gates run again in the recorded image — and answers confirmed or refuted, point by point. [`docs/EVIDENCE.md`](docs/EVIDENCE.md) has the format, the points and the optional signature.
 
+### What "green" has to mean
+
+Beyond *red, then green*, a Task is held to proofs its project can set ([`docs/PROOFS.md`](docs/PROOFS.md)): every new test must have been red **at an assertion** (a test that only failed to import is run again with the implementation stubbed), every acceptance criterion has an id and needs a test that names it, the green run is repeated and a test that does not repeat itself is flaky, and the coverage and mutation score of the changed lines — and, when switched on, a hidden suite written from the specification — are reported in the pull request. A reviewing Task's proof is for the commit it started from: **Prove on main** has the merge queue replay the branch onto today's default branch and run every gate again, with no model, before the human merges. The queue merges nothing.
+
 ## Measuring a change
 
 `scripts/bench` is the regression benchmark: a fixed set of Tasks on a small package with known faults, filed in a project of its own in a test environment and released one at a time under a budget. It reports how many ended green and how many on the first try, what a hidden check suite per Task — never shown to a Worker — says about each, the cost from the `model.response` events priced with `config/prices.yaml`, and which pull requests could not be merged together. Run it before a release and after a change to prompts, profiles or providers: [`docs/BENCH.md`](docs/BENCH.md).

@@ -31,11 +31,13 @@ COMPONENT = "panel"
 
 # The lifecycle, in the order the board draws its columns.
 STATES = ("parked", "queued", "claimed", "building", "reviewing",
-          "failed", "done", "cancelled")
+          # A reviewing Task whose branch is not proven on today's default
+          # branch: its pull request is open, and it waits for a requeue.
+          "needs_rebase", "failed", "done", "cancelled")
 
 # The states a Task can still move out of, and the two terminal ones: those
 # accumulate forever, so the board shows the newest of them (the contract).
-LIVE_STATES = STATES[:6]
+LIVE_STATES = STATES[:7]
 TERMINAL_STATES = ("done", "cancelled")
 TERMINAL_LIMIT = 50
 
@@ -44,7 +46,7 @@ TERMINAL_LIMIT = 50
 #: Requeue or a Cancel, and ``reviewing`` for the human's merge.
 #: This is the board's own "Needs you" line, kept here so the first section
 #: answers from one place.
-NEEDS_HUMAN = ("parked", "failed", "reviewing")
+NEEDS_HUMAN = ("parked", "failed", "reviewing", "needs_rebase")
 
 #: The closed taxonomy of a problem. A problem is a fact the panel
 #: shows and no control in the panel reaches, so a person must act on it;

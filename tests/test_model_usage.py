@@ -369,7 +369,7 @@ def test_the_migration_applies_on_a_database_at_version_eleven(version_eleven_db
     assert db.schema_version(connection) == 12
     # The constant names the newest migration; this migration still
     # applies to a database that was already at version 11.
-    assert db.EXPECTED_SCHEMA_VERSION == 53
+    assert db.EXPECTED_SCHEMA_VERSION == 54
     assert "model_usage" in columns_of(connection, "attempts")
     # the row written before the migration keeps its meaning: no usage, priced
     # by the model_id it recorded

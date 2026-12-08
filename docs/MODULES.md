@@ -82,6 +82,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.public_source` | `agentctl/public_source.py` | the pass's Task, its held-back grader, upstream mode's honest grading, and the run's own record |
 | `agentctl.queue` | `agentctl/queue.py` | the queue store; a claim pins a Task's skill versions |
 | `agentctl.replay` | `agentctl/replay.py` | the replay corpus and the candidate registry, which loads a pinned skill version as the live path does |
+| `agentctl.reprove` | `agentctl/reprove.py` | the merge queue: a proof, renewed on today's default branch |
 | `agentctl.repomap` | `agentctl/repomap.py` | the repository map the briefing carries |
 | `agentctl.redstub` | `agentctl/redstub.py` | the stubbed red run: an absent implementation, made importable |
 | `agentctl.release` | `agentctl/release.py` | the release manifest and its pre-flight |
@@ -163,6 +164,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/release` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/requeue` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/cancel` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/prove` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/edit` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | GET | `/api/builder` | `planner_panel/routes/builder.py` |

@@ -84,7 +84,10 @@ def _listed(rows: list) -> dict:
 
 def _needs_you(connection, projects) -> dict:
     to_merge, failed = [], []
-    for state, into in (("reviewing", to_merge), ("failed", failed)):
+    # A Task that needs a rebase waits for the same two answers a failed one
+    # does — requeue or cancel — so it is listed with them.
+    for state, into in (("reviewing", to_merge), ("failed", failed),
+                        ("needs_rebase", failed)):
         for (task_id, slug, title, _state, number, url, reason,
              updated) in connection.execute(_WAITING, (state,)).fetchall():
             into.append({"task": task_id, "project": slug, "title": title,

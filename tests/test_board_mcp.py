@@ -1141,7 +1141,7 @@ def test_board_status_reports_counts_and_the_waiting_tasks(conn):
 
     assert board["counts"] == {
         "parked": 2, "queued": 0, "claimed": 0, "building": 0,
-        "reviewing": 1, "done": 0, "failed": 1, "cancelled": 0,
+        "reviewing": 1, "needs_rebase": 0, "done": 0, "failed": 1, "cancelled": 0,
     }
 
     by_id = {task["id"]: task for task in board["blocked"]}

@@ -444,8 +444,8 @@ def test_the_panel_reads_the_messages_and_the_other_grants_are_unchanged(conn):
 
 def test_the_schema_version_moves_with_the_migration(conn):
     """The constant names the newest migration file."""
-    assert db.EXPECTED_SCHEMA_VERSION == 53
-    assert db.schema_version(conn) == 53
+    assert db.EXPECTED_SCHEMA_VERSION == 54
+    assert db.schema_version(conn) == 54
     names = [path.name for path in db.migration_files()]
     # The migration is in the tree, and later migrations follow it without
     # changing the one grant below. Asserting "the newest file" was never this

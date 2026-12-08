@@ -282,11 +282,12 @@ def transition(conn, task_id, to_state, *, claimant, epoch, reason=None) -> bool
 def settle(conn, task_id, to_state, *, reason=None) -> bool:
     """End a Task whose pull request has been decided.
 
-    The reconciler's write: ``reviewing`` → ``done`` or ``cancelled`` only. It
+    The reconciler's write: ``reviewing`` — or ``needs_rebase``, whose pull
+    request is just as open — → ``done`` or ``cancelled`` only. It
     is **not fenced** — the claim is over once a pull request is open, so there
     is no claimant and no epoch to compare against — and the Task's state is the
-    fence instead: the statement matches only a Task in ``reviewing``, so any
-    other state is refused without a write. ``reason`` is stored as
+    fence instead: the statement matches only a Task in one of those two, so
+    any other state is refused without a write. ``reason`` is stored as
     ``failure_reason`` for ``cancelled``, and ignored for ``done``.
     """
     if to_state not in REVIEW_TARGETS:
@@ -295,7 +296,8 @@ def settle(conn, task_id, to_state, *, reason=None) -> bool:
     cur = conn.execute(
         """
         WITH prev AS (
-            SELECT id, state FROM tasks WHERE id = %s AND state = 'reviewing'
+            SELECT id, state FROM tasks
+            WHERE id = %s AND state IN ('reviewing', 'needs_rebase')
         )
         UPDATE tasks t SET state = %s, failure_reason = %s
         FROM prev
@@ -314,6 +316,103 @@ def settle(conn, task_id, to_state, *, reason=None) -> bool:
                   task=row["id"], epoch=row["claim_epoch"],
                   **{"from": row["from_state"], "to": to_state, "reason": reason})
     return True
+
+
+#: The two states a Task's pull request is open in: what the merge queue
+#: moves a Task between, and nothing else.
+PROOF_STATES = ("reviewing", "needs_rebase")
+
+
+def proof_verdict(conn, task_id, to_state, *, reason=None, base_sha=None,
+                  head_sha=None) -> bool:
+    """Record what a proof on the default branch showed, on the Task.
+
+    The merge queue's write. ``needs_rebase`` with its reason when the branch
+    could not be put onto the default branch or a gate refused it there;
+    ``reviewing`` — with the branch's new base and head — when it holds. Like
+    ``settle`` it is unfenced and matches only a Task whose pull request is
+    open, so a Task that was merged or requeued meanwhile is left alone.
+    """
+    if to_state not in PROOF_STATES:
+        raise ValueError(f"no proof verdict {to_state!r}")
+    cur = conn.execute(
+        """
+        WITH prev AS (
+            SELECT id, state FROM tasks
+            WHERE id = %s AND state IN ('reviewing', 'needs_rebase')
+        )
+        UPDATE tasks t SET state = %s, failure_reason = %s,
+            base_sha = COALESCE(%s, t.base_sha), head_sha = COALESCE(%s, t.head_sha)
+        FROM prev
+        WHERE t.id = prev.id
+        RETURNING prev.state AS from_state, t.id, t.project_id, t.claim_epoch
+        """,
+        (task_id, to_state, reason if to_state == "needs_rebase" else None,
+         base_sha, head_sha),
+    )
+    row = _row(cur)
+    conn.commit()
+    if row is None:
+        debuglog.emit(COMPONENT, "task.settle_missed", task=task_id,
+                      attempted_to=to_state)
+        return False
+    if row["from_state"] != to_state:
+        debuglog.emit(COMPONENT, "task.transition", project=row["project_id"],
+                      task=row["id"], epoch=row["claim_epoch"],
+                      **{"from": row["from_state"], "to": to_state, "reason": reason})
+    return True
+
+
+def request_proof(conn, task_id, actor):
+    """File a request to prove a Task on the current default branch.
+
+    The human's act, through ``tomsquad_request_proof``: the id of the request
+    that now stands for the Task — a new one, or the one already waiting — or
+    ``None`` when the Task has no open pull request to prove.
+    """
+    project_id = _task_project(conn, task_id)
+    found = conn.execute("SELECT tomsquad_request_proof(%s, %s)",
+                         (task_id, actor)).fetchone()[0]
+    conn.commit()
+    debuglog.emit(COMPONENT, "human.prove", project=project_id, task=task_id,
+                  actor=actor, result=found is not None, request=found)
+    return found
+
+
+def next_proof(conn) -> dict | None:
+    """Take the oldest waiting proof request, or None. One at a time: a request
+    is taken only while none is running."""
+    cur = conn.execute(
+        """
+        UPDATE proof_requests SET state = 'running'
+        WHERE id = (SELECT id FROM proof_requests WHERE state = 'queued'
+                    AND NOT EXISTS (SELECT 1 FROM proof_requests WHERE state = 'running')
+                    ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING id, task_id, requested_by
+        """)
+    row = _row(cur)
+    conn.commit()
+    return row
+
+
+def finish_proof(conn, request_id, *, result, detail="", base_sha=None,
+                 head_sha=None, package=None, root=None) -> None:
+    conn.execute(
+        "UPDATE proof_requests SET state = 'done', finished_at = now(), result = %s,"
+        " detail = %s, base_sha = %s, head_sha = %s, package = %s, root = %s"
+        " WHERE id = %s",
+        (result, detail, base_sha, head_sha, package, root, request_id))
+    conn.commit()
+
+
+def proofs(conn, task_id) -> list[dict]:
+    """A Task's proof requests, oldest first."""
+    rows = _rows(conn.execute(
+        "SELECT id, state, requested_by, requested_at, finished_at, result, detail,"
+        " base_sha, head_sha, package, root FROM proof_requests"
+        " WHERE task_id = %s ORDER BY id", (task_id,)))
+    conn.commit()
+    return rows
 
 
 def reap_expired(conn, max_reclaims) -> list[tuple[int, str]]:

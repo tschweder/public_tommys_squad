@@ -47,6 +47,11 @@ The manifest names:
   system prompt, the profile, the tool definitions and the briefing;
 - **every attempt**, passed or refused, with its gate and its reason.
 
+A proof the merge queue made of the same execution on a later default branch
+is a package of its own beside it — `t<task>-e<epoch>-p<n>` — whose manifest
+names the root it renews (`previous`) and the commit it was made on (`onto`);
+it is checked like any other ([`docs/PROOFS.md`](PROOFS.md)).
+
 ## What protects it
 
 Each log entry's hash covers everything it says, including the hash of the

@@ -718,6 +718,8 @@ button.nav-group-label .icon { transition: transform .12s var(--ease); }
 .state-claimed   { --c: var(--st-claimed);   --fg: var(--st-claimed-fg); }
 .state-building  { --c: var(--st-building);  --fg: var(--st-building-fg); }
 .state-reviewing { --c: var(--st-reviewing); --fg: var(--st-reviewing-fg); }
+/* Not failed — its pull request is open — and not mergeable as it stands. */
+.state-needs_rebase { --c: var(--st-failed);  --fg: var(--st-failed-fg); }
 .state-failed    { --c: var(--st-failed);    --fg: var(--st-failed-fg); }
 .state-done      { --c: var(--st-done);      --fg: var(--st-done-fg); }
 .state-cancelled { --c: var(--st-cancelled); --fg: var(--st-cancelled-fg); }

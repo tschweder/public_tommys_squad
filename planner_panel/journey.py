@@ -1344,6 +1344,10 @@ STEPS = (
          expect=expects.true("ok"), writes=True),
     Step("Cancel a parked Task", "POST", "/api/tasks/<cancel_task>/cancel",
          expect=expects.true("ok"), writes=True),
+    # The merge queue: is this pull request proven on the default branch as it
+    # is now? The click files a request the builder answers; it merges nothing.
+    Step("Prove a reviewing Task on main", "POST", "/api/tasks/<reviewing>/prove",
+         expect=expects.true("ok"), writes=True, needs="reviewing"),
 
     # planning
     # The panel's own chat over TPH: plain JSON and one SSE

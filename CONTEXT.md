@@ -188,6 +188,26 @@ _Avoid_: blast radius (as a noun), architecture context
 The sealed record of one Task Execution, whatever its end: every model request and reply, tool result, gate verdict and gate output in the order they happened, hash-chained, with the specification, the configuration, the JUnit reports, the image's id and the Task's commits, under one root the Pull Request repeats. Checked by `verify` with Docker and git alone; it decides nothing in the Scheduler.
 _Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
 
+**Red/Green Matrix**:
+One row per test of a Task: whether the Task added it, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by three rules — a new test is red at an assertion, a new test is green, an existing test is green before and after — where the red and green verdicts only count.
+_Avoid_: test report, coverage, results table
+
+**Stubbed Red Run**:
+The red run made once more with the implementation's missing modules and names stubbed, so a test that could not import reaches its assertion. It proves red and never green.
+_Avoid_: mock run, dry run
+
+**Criterion**:
+One acceptance criterion of a Task with its stable id (K1, K2, …), written into the Task's body. A test proves it by carrying the id in its name.
+_Avoid_: requirement, bullet, AC (on its own)
+
+**Holdout Suite**:
+A second set of tests for one Task, written from the specification by a Worker that never saw the implementation and that no other Worker sees; run by the Scheduler after green, as a hint.
+_Avoid_: hidden tests (for the benchmark's), second review, acceptance tests
+
+**Merge Queue**:
+The builder's one-at-a-time renewal of a reviewing Task's proof: its commits replayed onto the default branch as it is now, every gate run again with no model, and a new Evidence Package that names the one it renews — or the state `needs_rebase`. It merges nothing.
+_Avoid_: auto-merge, rebase bot, CI
+
 **Target Project**:
 The repository being worked on. Lives outside the Manager Repo and knows nothing about the manager.
 _Avoid_: project (on its own), repo, codebase

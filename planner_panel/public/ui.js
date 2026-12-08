@@ -276,10 +276,10 @@
 
   /* ------------------------------------------------------------------ small pieces */
 
-  const STATES = ['parked', 'queued', 'claimed', 'building', 'reviewing', 'failed', 'done', 'cancelled'];
+  const STATES = ['parked', 'queued', 'claimed', 'building', 'reviewing', 'needs_rebase', 'failed', 'done', 'cancelled'];
   const STATE_LABEL = {
     parked: 'Parked', queued: 'Queued', claimed: 'Claimed', building: 'Building',
-    reviewing: 'Reviewing', failed: 'Failed', done: 'Done', cancelled: 'Cancelled',
+    reviewing: 'Reviewing', needs_rebase: 'Needs rebase', failed: 'Failed', done: 'Done', cancelled: 'Cancelled',
   };
   const OUTCOME_LABEL = { running: 'running', pass: 'passed', fail: 'failed', infra_error: 'infrastructure error' };
 

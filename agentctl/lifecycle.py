@@ -235,7 +235,9 @@ def _tasks_to_read(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT t.id, t.project_id, t.pr_number, p.owner, p.repo"
         " FROM tasks t JOIN projects p ON p.id = t.project_id"
-        " WHERE t.state = 'reviewing' AND t.pr_number IS NOT NULL"
+        # `needs_rebase` has an open pull request too: the human may merge or
+        # close it all the same, and the queue must hear of it.
+        " WHERE t.state IN ('reviewing', 'needs_rebase') AND t.pr_number IS NOT NULL"
         " ORDER BY t.id"
     ).fetchall()
     conn.commit()

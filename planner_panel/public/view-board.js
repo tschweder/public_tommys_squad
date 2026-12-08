@@ -51,7 +51,10 @@
     queued: ['cancel'],
     claimed: [],
     building: [],
-    reviewing: ['cancel'],
+    reviewing: ['prove', 'cancel'],
+    // Its branch is not proven on today's default branch: build it again from
+    // there, ask once more (the default branch may have moved again), or cancel.
+    needs_rebase: ['requeue', 'prove', 'cancel'],
     failed: ['requeue', 'cancel'],
     done: [],
     cancelled: [],
@@ -60,6 +63,9 @@
     release: { label: 'Release', icon: 'send', kind: 'primary' },
     requeue: { label: 'Requeue', icon: 'requeue' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
+    // Ask the merge queue: is this pull request proven on the default branch
+    // as it is now? It files a request; it merges nothing.
+    prove: { label: 'Prove on main', icon: 'shield' },
     // The human's fourth control, and the only one that opens a dialog
     // rather than calling a function directly. A Task the table admits no
     // transition from — a queued one, a building one — offers it not at all:
@@ -598,6 +604,11 @@
       // What each execution left to be checked: its package's root is the one
       // its pull request names, and the archive is what `verify` is run on.
       body.appendChild(section('Evidence', evidenceView(data.evidence || [], task)));
+      const proofs = (data.proofs || []).filter((p) => p.state !== 'done');
+      if (proofs.length) {
+        body.appendChild(TS.ui.notice('info', 'In the merge queue',
+          'The builder is proving this branch on the default branch as it is now. Nothing is merged.'));
+      }
       // What agents said about this Task through the message gate, and
       // the human's own note for the next execution's Workers.
       const messages = h('div', { class: 'stack-s', id: 'task-messages' }, TS.ui.skeletons('row', 1));
@@ -731,21 +742,24 @@
     }
     const wrap = h('div', { class: 'stack-s' });
     for (const p of packages.slice().sort((a, b) => b.epoch - a.epoch)) {
+      const name = p.proof ? `e${p.epoch} · proof ${p.proof}` : `e${p.epoch}`;
       if (!p.sealed) {
         wrap.appendChild(h('div', { class: 'row-wrap' },
-          h('b', { text: `e${p.epoch}` }),
+          h('b', { text: name }),
           h('span', { class: 'muted', text: 'not sealed — the execution is still running, or the builder stopped under it' })));
         continue;
       }
       const tone = p.outcome === 'green' ? 'success' : p.outcome === 'refused' ? 'danger' : 'warning';
       wrap.appendChild(h('div', { class: 'row-wrap' },
-        h('b', { text: `e${p.epoch}` }),
+        h('b', { text: name }),
         TS.ui.badge(p.outcome || 'unknown', tone),
+        // A proof is for one commit of the default branch: this one.
+        p.base ? h('span', { class: 'mono muted', title: p.base, text: `on ${String(p.base).slice(0, 12)}` }) : null,
         h('span', { class: 'mono', title: p.root, text: `root ${String(p.root).slice(0, 16)}…` }),
         h('span', { class: 'muted', text: `${fmt.plural(p.entries, 'entry', 'entries')} · ${p.signed ? 'signed' : 'unsigned'}${p.lost ? ` · ${p.lost} lost` : ''}` }),
         h('span', { class: 'grow' }),
         TS.ui.button('Copy root', { small: true, icon: 'copy', onClick: () => TS.ui.copyText(p.root) }),
-        h('a', { class: 'btn btn-ghost btn-sm', href: TS.api.evidenceArchive(task.id, p.epoch), download: '' }, icon('file'), 'Package')));
+        h('a', { class: 'btn btn-ghost btn-sm', href: TS.api.evidenceArchive(task.id, p.epoch, p.proof), download: '' }, icon('file'), 'Package')));
     }
     wrap.appendChild(h('div', { class: 'muted', text: 'Check a package with scripts/verify.sh <package> --repo <repository> --root <root>. The panel verifies nothing itself.' }));
     return wrap;

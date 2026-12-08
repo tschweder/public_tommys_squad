@@ -1,0 +1,450 @@
+"""agentctl/reprove.py — the merge queue: a proof, renewed on today's default branch.
+
+A Task's Evidence Package proves its branch on one base commit. When another
+pull request is merged first, the default branch is no longer that commit, and
+what would actually be merged — this branch *on top of the new default branch* —
+is something nobody ran. The merge queue runs it.
+
+The human asks (``queue.request_proof``, the panel's **Prove on main**); the
+builder's ``Prover`` takes the requests one at a time, oldest first, so no two
+proofs race for the same default branch. For one request it:
+
+1. reads the Task's last green Evidence Package — the proof being renewed;
+2. clones the repository and replays the Task's commits, in order, onto the
+   default branch's head (a cherry-pick of the proven range: the same commits,
+   new parents);
+3. runs every gate again on the replayed commits, **with no model**: the path
+   and protected gates on each position's new diff, the frozen hashes, the base
+   run, the red run on the test commit with its matrix and criteria trace, the
+   green run on the implementation commit, its repetitions and the green
+   matrix;
+4. seals a new Evidence Package — ``…-e<epoch>-p<n>`` — whose ``previous``
+   names the root of the one it renews.
+
+If everything holds, the replayed branch is pushed (compare-and-set against the
+head that was proven before), the pull request's body gains the new root, and
+the Task stays ``reviewing`` with its new base and head. If a commit does not
+apply, or a gate refuses, nothing is pushed: the Task moves to
+``needs_rebase`` with the reason, the pull request says why, and the package of
+the failed proof is kept. The human then requeues the Task — a new execution
+from today's default branch — or cancels it.
+
+The queue never merges. It shows the human that the pull request is proven on
+the default branch as it is now; a proof is again only as current as that
+branch, and the panel shows which commit each proof is for.
+
+The two measurements (coverage, mutation) and the holdout suite are not made
+again: they are hints about the change, and the change is the same.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from . import (criteria, debuglog, evidence, gates, junit, matrix, projects, queue,
+               redstub)
+from .forgejo import ApiError
+from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity)
+from .workspace import _COMMIT_IDENTITY, Checkout, CheckoutError, PushRejected
+
+COMPONENT = "scheduler"
+
+PROVER_INTERVAL_S = 5.0
+
+PROVEN, CURRENT, NEEDS_REBASE, ERROR = "proven", "current", "needs_rebase", "error"
+
+
+class Refused(Exception):
+    """The branch is not proven on the default branch: a gate, and why."""
+
+    def __init__(self, gate: str, detail: str):
+        super().__init__(f"{gate}: {detail}")
+        self.gate, self.detail = gate, detail
+
+
+class Prover:
+    """The builder's merge-queue loop: one proof request at a time."""
+
+    interval_s = PROVER_INTERVAL_S
+
+    def __init__(self, conn_factory, deps):
+        self.conn_factory = conn_factory
+        self.deps = deps
+
+    def run_once(self) -> int:
+        """Take and answer the oldest waiting request; how many were answered."""
+        conn = self.conn_factory()
+        try:
+            request = queue.next_proof(conn)
+            if request is None:
+                return 0
+            try:
+                answer = prove(conn, request, self.deps)
+            except Exception as error:  # noqa: BLE001 — a request is always answered
+                answer = {"result": ERROR, "detail": f"{type(error).__name__}: {error}"}
+            queue.finish_proof(conn, request["id"], **answer)
+            debuglog.emit(COMPONENT, "proof.finished", task=request["task_id"],
+                          request=request["id"], result=answer["result"],
+                          detail=answer.get("detail"))
+            return 1
+        finally:
+            conn.close()
+
+    def run(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            try:
+                self.run_once()
+            except Exception as error:  # noqa: BLE001 — a crashed pass is a missed pass
+                debuglog.emit(COMPONENT, "loop.crashed", loop="prover",
+                              error=f"{type(error).__name__}: {error}")
+            if stop.wait(self.interval_s):
+                return
+
+
+def _project(conn, project_id) -> dict:
+    row = conn.execute(
+        "SELECT id, slug, owner, repo, default_branch, worker_image, protected_paths"
+        " FROM projects WHERE id = %s", (project_id,)).fetchone()
+    conn.commit()
+    names = ("id", "slug", "owner", "repo", "default_branch", "worker_image",
+             "protected_paths")
+    return dict(zip(names, row))
+
+
+def _name_status(checkout, start, head) -> list:
+    return [list(pair) for pair in Checkout._name_status(checkout._run(
+        "diff", "--no-renames", "--name-status", "-z", start, head).stdout)]
+
+
+def _replay(checkout, old: dict, default_branch: str) -> dict:
+    """The proven commits, replayed onto the default branch's head.
+
+    ``{old sha: new sha}``, the old base mapped to that head. A commit that
+    does not apply is refused with the files it conflicts in, and the checkout
+    is left as it was.
+    """
+    main = checkout.head()
+    checkout._run("fetch", "origin", f"refs/heads/{old['branch']}", auth=True)
+    picked = checkout._run(*_COMMIT_IDENTITY, "cherry-pick", "--allow-empty",
+                           "--keep-redundant-commits",
+                           f"{old['base']}..{old['head']}", check=False)
+    if picked.returncode != 0:
+        files = checkout._git("diff", "--name-only", "--diff-filter=U").split()
+        checkout._run("cherry-pick", "--abort", check=False)
+        raise Refused("rebase", f"the branch does not apply to {default_branch}"
+                                f" at {main[:12]}: conflict in "
+                                + (", ".join(files) or "its commits"))
+    before = checkout._git("rev-list", "--reverse",
+                           f"{old['base']}..{old['head']}").split()
+    after = checkout._git("rev-list", "--reverse", f"{main}..HEAD").split()
+    if len(before) != len(after):
+        raise Refused("rebase", f"{len(before)} commits were proven and"
+                                f" {len(after)} were replayed")
+    return {old["base"]: main, **dict(zip(before, after))}
+
+
+class _Gates:
+    """The gates of one proof, each verdict an event of the execution."""
+
+    def __init__(self, correlation: dict):
+        self.correlation = correlation
+
+    def check(self, name: str, judge, *, detail: str = "") -> None:
+        try:
+            judge()
+        except gates.StageFailure as failure:
+            said = failure.facts.get("detail") or str(failure)
+            debuglog.emit(COMPONENT, "scheduler.gate", **self.correlation,
+                          position="proof", gate=name, passed=False, detail=said)
+            raise Refused(name, said) from None
+        debuglog.emit(COMPONENT, "scheduler.gate", **self.correlation,
+                      position="proof", gate=name, passed=True, detail=detail)
+
+    def problems(self, name: str, problems: list, mode: str, *, detail: str = "") -> None:
+        """A switchable proof: refused when required, an event when advisory."""
+        said = "; ".join(problems[:3])
+        if mode == "required":
+            def judge():
+                if problems:
+                    raise gates.StageFailure(said, {"gate": name, "detail": said})
+            self.check(name, judge, detail=detail)
+        elif mode != "off":
+            debuglog.emit(COMPONENT, "scheduler.advisory", **self.correlation,
+                          position="proof", gate=name, passed=not problems,
+                          detail=said or detail, problems=list(problems))
+
+
+def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
+               image: str, labels: dict, correlation: dict) -> dict:
+    """Every gate again on the replayed commits; the manifest's ``tests``."""
+    judged = _Gates(correlation)
+    config = previous["gates"]["config"]
+    old = previous["commits"]
+    acceptance = config["acceptance"]
+    limits = Limits(**resolved.sandbox())
+    gate = {"image": image, "labels": labels,
+            "timeout": resolved.get("limits.acceptance_timeout"), "limits": limits}
+    reports: dict = {}
+
+    def keep(name, run, commit):
+        if run.report is not None:
+            recorder.file(f"junit/{name}.xml", run.report, commit=commit)
+            summary = run.junit
+            reports[name] = {
+                "file": f"junit/{name}.xml", "sha256": evidence.sha256(run.report),
+                "commit": commit, "exit_code": run.exit_code,
+                "summary": {"tests": summary.tests, "failures": summary.failures,
+                            "errors": summary.errors, "skipped": summary.skipped}}
+
+    def details(run):
+        return junit.details(run.report) if run.report else {}
+
+    def at(commit, command=acceptance, prepare=None):
+        with tempfile.TemporaryDirectory(prefix="tsq-proof-") as tree:
+            checkout.export_tree(tree, commit)
+            if prepare is not None:
+                prepare(tree)
+            return gates.run_acceptance(tree, command, **gate)
+
+    # The paths and the protected paths, on each position's own new diff.
+    positions = []
+    for position in previous.get("positions") or []:
+        start, head = mapping[position["start"]], mapping[position["head"]]
+        changes = _name_status(checkout, start, head)
+        protected = (config.get("protected") if position["stage"] == "implementation"
+                     else config.get("docs_protected")) or ()
+        if position["stage"] in ("test", "implementation"):
+            judged.check("paths", lambda: gates.check_paths(
+                [tuple(pair) for pair in changes], position.get("paths") or (),
+                protected=protected), detail=f"{position['stage']} {position['position']}")
+        positions.append({**position, "start": start, "head": head, "changes": changes})
+
+    test, implementation = mapping[old["test"]], mapping[old["implementation"]]
+    head = checkout.head()
+    frozen = config.get("frozen") or {}
+
+    def still_frozen(commit):
+        moved = [path for path, digest in sorted(frozen.items())
+                 if checkout.file_hash(path, commit) != digest]
+        if moved:
+            raise gates.StageFailure(
+                "frozen files changed", {"gate": "frozen", "detail": ", ".join(moved)})
+    for commit in (implementation, head):
+        judged.check("frozen", lambda commit=commit: still_frozen(commit),
+                     detail=f"{len(frozen)} files at {commit[:12]}")
+
+    mode = resolved.get("gates.matrix.mode")
+    pattern = resolved.get("gates.matrix.assertion") or matrix.ASSERTION
+    base_run = at(mapping[old["base"]])
+    keep("base", base_run, mapping[old["base"]])
+    red_run = at(test)
+    keep("red", red_run, test)
+    judged.check("red", lambda: gates.verdict_red(red_run))
+    base, red, stubbed = details(base_run), details(red_run), None
+    stub_paths = None
+    rows = matrix.build(base, red, None, pattern=pattern)
+    paths = [path for position in positions if position["stage"] == "implementation"
+             for path in position.get("paths") or ()]
+    if (mode != "off" and paths and resolved.get("gates.matrix.stub") == "python"
+            and any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)):
+        stub_run = at(test, redstub.command(acceptance, paths), redstub.write)
+        keep("stubbed", stub_run, test)
+        stubbed, stub_paths = details(stub_run), paths
+        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
+    judged.problems("matrix", matrix.red_problems(rows), mode)
+
+    traced = None
+    known = criteria.of_body((previous.get("spec_body") or ""))
+    if known and resolved.get("gates.criteria.mode") != "off":
+        wanted = resolved.get("gates.criteria.pattern")
+        traced = {**criteria.trace(known, red, pattern=wanted), "pattern": wanted,
+                  "mode": resolved.get("gates.criteria.mode")}
+        judged.problems("criteria", criteria.problems(traced), traced["mode"])
+
+    green_run = at(implementation)
+    keep("green", green_run, implementation)
+    judged.check("green", lambda: gates.verdict_green(
+        green_run, red_run.junit.tests, red_skipped=red_run.junit.skipped,
+        max_new_skips=resolved.get("gates.green.max_new_skips")))
+    repeats = None
+    wanted = resolved.get("gates.green.repeat")
+    if wanted > 1:
+        runs, kept = [junit.cases(green_run.report)], []
+        for number in range(2, wanted + 1):
+            again = at(implementation)
+            keep(f"green-{number}", again, implementation)
+            runs.append(junit.cases(again.report) if again.report else {})
+            if f"green-{number}" in reports:
+                kept.append(reports[f"green-{number}"])
+        judged.problems("flaky", matrix.flaky(runs), "required",
+                        detail=f"{wanted} runs end the same")
+        repeats = {"runs": wanted, "reports": kept}
+    held = None
+    if mode != "off":
+        rows = matrix.build(base, red, details(green_run), stubbed=stubbed,
+                            pattern=pattern)
+        judged.problems("matrix", matrix.green_problems(rows), mode)
+        held = {"rows": list(rows), "summary": matrix.summary(rows),
+                "assertion": pattern, "mode": mode, "stub_paths": stub_paths,
+                "base": reports.get("base"), "stubbed": reports.get("stubbed")}
+    return {"positions": positions,
+            "tests": {"red": reports.get("red"), "green": reports.get("green"),
+                      "matrix": held, "repeats": repeats, "criteria": traced,
+                      "coverage": None, "mutation": None, "holdout": None},
+            "commits": {"base": mapping[old["base"]], "branch": old["branch"],
+                        "head": head, "test": test, "implementation": implementation}}
+
+
+def prove(conn, request: dict, deps) -> dict:
+    """Answer one proof request; the fields ``queue.finish_proof`` records."""
+    task = queue.task(conn, request["task_id"])
+    if task is None or task["state"] not in queue.PROOF_STATES or not task["pr_number"]:
+        return {"result": ERROR, "detail": "the Task has no open pull request to prove"}
+    task_id, epoch = task["id"], task["claim_epoch"]
+    project = _project(conn, task["project_id"])
+    correlation = {"project": project["id"], "task": task_id, "epoch": epoch}
+    packages = evidence.packages(project=project["id"], task=task_id)
+    green = [item for item in packages if item["sealed"] and item["outcome"] == "green"]
+    if not green:
+        return {"result": ERROR, "detail": "the Task has no green Evidence Package to renew"}
+    last = green[-1]
+    previous_dir = evidence.package_dir(project["id"], task_id, last["epoch"], last["proof"])
+    previous = evidence.read_manifest(previous_dir)
+    old = previous["commits"]
+    number = max(item["proof"] for item in packages if item["epoch"] == last["epoch"]) + 1
+
+    root = Path(deps.root) / f"p{project['id']}" / f"proof-{request['id']}"
+    shutil.rmtree(root, ignore_errors=True)
+    clone_url = f"{str(deps.forge_url).rstrip('/')}/{project['owner']}/{project['repo']}.git"
+    try:
+        checkout = Checkout.create(root, clone_url=clone_url, username=deps.git_user,
+                                   token=deps.git_token,
+                                   default_branch=project["default_branch"],
+                                   branch=old["branch"], correlation=correlation)
+        main = checkout.head()
+        if checkout._remote_head != old["head"]:
+            return {"result": ERROR, "base_sha": main,
+                    "detail": f"the branch is at {checkout._remote_head[:12] or 'nothing'},"
+                              f" not at the proven head {old['head'][:12]}"}
+        if main == old["base"]:
+            return {"result": CURRENT, "base_sha": main, "head_sha": old["head"],
+                    "root": last["root"], "package": previous_dir.name,
+                    "detail": f"already proven on {project['default_branch']}"
+                              f" at {main[:12]}"}
+        return _prove(conn, deps, task, project, checkout, previous, last, number,
+                      main, correlation)
+    except (CheckoutError, SandboxError, ApiError) as error:
+        return {"result": ERROR, "detail": f"{type(error).__name__}: {error}"}
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _prove(conn, deps, task, project, checkout, previous, last, number, main,
+           correlation) -> dict:
+    task_id, epoch = task["id"], task["claim_epoch"]
+    old = previous["commits"]
+    previous_dir = evidence.package_dir(project["id"], task_id, last["epoch"], last["proof"])
+    recorder = evidence.begin(project=project["id"], task=task_id,
+                              epoch=last["epoch"], proof=number)
+    resolved = projects.settings_for(project["slug"])[0]
+    identity = image_identity(image_for({"slug": project["slug"],
+                                         "worker_image": project["worker_image"]}))
+    image = identity.get("id") or identity["ref"]
+    labels = {"tomsquad.role": "gate", "tomsquad.db": conn.info.dbname,
+              "tomsquad.task": str(task_id), "tomsquad.epoch": str(epoch)}
+    spec = (previous.get("spec") or {})
+    try:
+        spec_text = (previous_dir / evidence.FILES / spec["file"]).read_text(encoding="utf-8")
+        recorder.file("spec.json", spec_text)
+        previous = {**previous, "spec_body": json.loads(spec_text).get("body")}
+    except (OSError, KeyError, ValueError):
+        pass
+    manifest = {
+        "package": {**(previous.get("package") or {}), "proof": number},
+        "sealed_at": None, "spec": spec or None,
+        "environment": {"image": identity, "sandbox": create_argv(
+            "<image>", "<name>", {}, Limits(**resolved.sandbox()))},
+        "previous": {"root": last["root"], "package": previous_dir.name,
+                     "commits": {key: old.get(key) for key in
+                                 ("base", "test", "implementation", "head")}},
+        "onto": {"branch": project["default_branch"], "commit": main},
+        "gates": {"config": {**previous["gates"]["config"],
+                             "acceptance_timeout": resolved.get("limits.acceptance_timeout"),
+                             "limits": resolved.sandbox(),
+                             "max_new_skips": resolved.get("gates.green.max_new_skips")}},
+        "attempts": [], "models": [], "instructions": []}
+    refusal = None
+    try:
+        mapping = _replay(checkout, old, project["default_branch"])
+        manifest.update(_run_gates(recorder, checkout, previous, mapping, resolved,
+                                   image=image, labels=labels, correlation=correlation))
+    except Refused as refused:
+        refusal = refused
+        debuglog.emit(COMPONENT, "proof.refused", **correlation, gate=refused.gate,
+                      detail=refused.detail)
+    manifest.setdefault("commits", {"base": main, "branch": old["branch"], "head": None,
+                                    "test": None, "implementation": None})
+    manifest.setdefault("positions", [])
+    manifest.setdefault("tests", {"red": None, "green": None, "matrix": None,
+                                  "repeats": None, "criteria": None, "coverage": None,
+                                  "mutation": None, "holdout": None})
+    manifest["outcome"] = "green" if refusal is None else NEEDS_REBASE
+    if refusal is not None:
+        manifest["refusal"] = {"gate": refusal.gate, "detail": refusal.detail}
+    manifest["sealed_at"] = time.time()
+    seal = None
+    if recorder.available:
+        if refusal is None:
+            recorder.bundle(lambda target: checkout._run(
+                "bundle", "create", str(target), f"{main}..HEAD"))
+        manifest["gates"]["verdicts"] = evidence.derived(recorder.directory)["verdicts"]
+        seal = recorder.seal(manifest)
+        debuglog.emit(COMPONENT, "evidence.sealed", **correlation,
+                      outcome=manifest["outcome"], root=seal.root, entries=seal.entries,
+                      lost=seal.lost, signed=seal.signed, package=str(seal.directory))
+    answer = {"base_sha": main, "root": seal.root if seal else None,
+              "package": seal.directory.name if seal else None}
+    where = f"`{project['default_branch']}` at `{main[:12]}`"
+    link = evidence.panel_link(task_id)
+    if refusal is not None:
+        reason = f"{refusal.gate}: {refusal.detail}"
+        _say(deps, project, task, f"\n\nNot proven on {where} — proof {number}:\n\n"
+             f"- {reason}\n"
+             + (f"- the failed proof's package: root `{seal.root}`\n" if seal else "")
+             + "- requeue the Task to build it again from that commit, or cancel it\n")
+        queue.proof_verdict(conn, task_id, NEEDS_REBASE, reason=f"needs rebase — {reason}")
+        return {**answer, "result": NEEDS_REBASE, "detail": reason}
+    try:
+        checkout.push()
+    except PushRejected as rejected:
+        return {**answer, "result": ERROR,
+                "detail": f"the branch moved while it was proven: {rejected}"}
+    head = checkout.head()
+    section = evidence.pull_section(seal, link=link, reason=recorder.reason).replace(
+        "Evidence package:", f"Proven on {where} — proof {number}, renewing root"
+                             f" `{last['root']}`:", 1)
+    _say(deps, project, task, section)
+    queue.proof_verdict(conn, task_id, "reviewing", base_sha=main, head_sha=head)
+    return {**answer, "result": PROVEN, "head_sha": head,
+            "detail": f"proven on {project['default_branch']} at {main[:12]}"}
+
+
+def _say(deps, project, task, section: str) -> None:
+    """Add what a proof showed to the Task's pull request body.
+
+    A forge that cannot be reached costs the proof nothing: the package and the
+    queue hold the answer, and the event says the body was not updated.
+    """
+    try:
+        pull = deps.forge.get_pull(project["owner"], project["repo"], task["pr_number"])
+        deps.forge.edit_pull(project["owner"], project["repo"], task["pr_number"],
+                             title=pull.get("title"),
+                             body=(pull.get("body") or "") + section)
+    except (ApiError, KeyError) as error:
+        debuglog.emit(COMPONENT, "proof.pull_not_updated", task=task["id"],
+                      error=f"{type(error).__name__}: {error}")

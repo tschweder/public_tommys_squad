@@ -284,7 +284,7 @@ DOCS_STAGE_TYPES = ("docs", "report")
 ACTOR = "planner"
 
 BOARD_STATES = ("parked", "queued", "claimed", "building",
-                "reviewing", "done", "failed", "cancelled")
+                "reviewing", "needs_rebase", "done", "failed", "cancelled")
 TERMINAL_STATES = ("done", "cancelled")
 
 # Where the Agent Profiles live, relative to the working directory (the

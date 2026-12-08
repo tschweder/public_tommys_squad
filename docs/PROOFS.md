@@ -194,3 +194,43 @@ less.
 |---|---|---|
 | `proof.holdout.mode` | `off` | `advisory` switches it on. It is off by default because it spends tokens on every Task and needs an endpoint of its own |
 | `proof.holdout.command` | pytest on `.tomsquad/holdout` | the command for another language; it writes JUnit to `$TOMSQUAD_JUNIT` |
+
+## The merge queue — a proof is for one base commit
+
+Everything above proves a Task's branch **on the commit it started from**.
+When another pull request is merged first, the default branch is no longer
+that commit, and what would actually be merged — this branch on top of the new
+default branch — is something nobody ran. Three Tasks that each change
+`shop/pricing.py` can all be green and still not fit together.
+
+**Prove on main** (the Task's drawer, a reviewing Task; `POST
+/api/tasks/<id>/prove`) asks the merge queue. The builder answers the requests
+one at a time, oldest first, so no two proofs race for the same default
+branch. For one request it
+
+1. takes the Task's last green Evidence Package — the proof being renewed;
+2. replays the Task's commits, in order, onto the default branch's head;
+3. runs every gate again on the replayed commits, **with no model**: paths and
+   protected paths on each position's new diff, the frozen hashes, the base
+   run, red on the test commit with the matrix and the criteria trace, green on
+   the implementation commit with its repetitions;
+4. seals a new Evidence Package beside the old one (`t<task>-e<epoch>-p<n>`)
+   whose `previous` names the root it renews.
+
+| Answer | What happened |
+|---|---|
+| `proven` | the replayed branch was pushed (compare-and-set against the head that was proven before), the pull request's body names the new root beside the old, and the Task stays `reviewing` with its new base and head |
+| `current` | the branch already starts from today's default branch; nothing to do |
+| `needs_rebase` | a commit did not apply, or a gate refused on the new default branch. Nothing was pushed. The Task is in the state **Needs rebase** with the reason (`rebase: conflict in shop/pricing.py`, `green: …`), the pull request says so, and the failed proof's package is kept |
+| `error` | the queue could not ask — the branch moved, the forge or Docker did not answer. The Task is as it was |
+
+From **Needs rebase** the human requeues the Task — a new execution from
+today's default branch, with the model — or cancels it; if the default branch
+moves again, asking once more is allowed too. A pull request merged or closed
+in that state settles the Task as it does from `reviewing`.
+
+The queue **merges nothing**. It shows that the pull request is proven on the
+default branch as it is now, and the panel shows which commit each proof is
+for: merge something else first, and the next pull request wants asking again.
+The two measurements and the holdout suite are not made again — they are hints
+about the change, and the change is the same.

@@ -476,8 +476,23 @@ def test_the_packages_of_a_task_are_listed_by_epoch(tmp_path, monkeypatch):
 
     assert [(item["epoch"], item["sealed"], item["outcome"]) for item in listed] == [
         (1, True, "refused"), (2, True, "green"), (3, False, None)]
+    assert [item["proof"] for item in listed] == [0, 0, 0]
     assert all(len(item["root"]) == 64 for item in listed[:2])
     open_one.seal({})
+
+
+def test_a_proof_on_a_later_default_branch_is_a_package_beside_its_execution_s(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTCTL_EVIDENCE_ROOT", str(tmp_path))
+    evidence.begin(project=3, task=7, epoch=2).seal({"outcome": "green"})
+    evidence.begin(project=3, task=7, epoch=2, proof=1).seal({"outcome": "needs_rebase"})
+    evidence.begin(project=3, task=7, epoch=2, proof=2).seal({"outcome": "green"})
+
+    listed = evidence.packages(project=3, task=7)
+
+    assert [(item["epoch"], item["proof"], item["outcome"]) for item in listed] == [
+        (2, 0, "green"), (2, 1, "needs_rebase"), (2, 2, "green")]
+    assert evidence.package_dir(3, 7, 2, 2).name == "t7-e2-p2"
 
 
 def test_the_summary_for_a_pull_request_names_the_root_and_the_command(tmp_path):
