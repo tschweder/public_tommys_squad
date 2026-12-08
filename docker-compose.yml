@@ -272,6 +272,11 @@ services:
       # The Manager Repo's own skills, read-only, for the reserved names a
       # proposal is validated against.
       - ./.agents/skills:/srv/skills/manager:ro
+      # The deploy record. The panel files a request here and reads what the
+      # runner on the host wrote; it runs no deploy itself, because a deploy
+      # restarts it. The owner's targets file lies beside this directory and
+      # is not mounted: the panel is told a target's name and never its path.
+      - ../tommys_squad.deploy/deploys:/srv/deploys
     depends_on:
       postgres: {condition: service_healthy}
       bootstrap: {condition: service_completed_successfully}

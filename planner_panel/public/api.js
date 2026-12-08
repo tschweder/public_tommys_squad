@@ -47,6 +47,7 @@
     /^\/api\/docs\/(page|search)$/,
     /^\/api\/docs\//,
     /^\/api\/release(\/|$)/,
+    /^\/api\/deploy(\/|$)/,
     /^\/api\/projects\/[^/]+\/architecture$/,
     /^\/api\/projects\/[^/]+\/codegraph$/,
     /^\/api\/projects\/[^/]+\/settings$/,
@@ -320,6 +321,13 @@
     // command.
     release: () => call('GET', '/api/release'),
     rollback: (to) => call('POST', '/api/release/rollback', null, { to }),
+    // The Deploy view: a request is a file the runner on the host takes; the
+    // panel never deploys, and reads the runner's record back.
+    deploy: () => call('GET', '/api/deploy'),
+    deployStart: (body) => call('POST', '/api/deploy', null, body),
+    deployRefresh: () => call('POST', '/api/deploy/refresh', null, {}),
+    deployJob: (id) => call('GET', `/api/deploy/jobs/${enc(id)}`),
+    deployCancel: (id) => call('POST', `/api/deploy/jobs/${enc(id)}/cancel`, null, {}),
     // A project is a file: New writes config/projects/<slug>.yaml and
     // Delete removes it. Neither touches the queue; the answer says which
     // order (bootstrap, and stopping the loop) comes next.

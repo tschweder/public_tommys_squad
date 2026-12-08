@@ -125,6 +125,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.board_messages` | `planner_panel/routes/board_messages.py` | the exchange's route |
 | `planner_panel.routes.builder` | `planner_panel/routes/builder.py` | the control plane's panel side |
 | `planner_panel.routes.debug` | `planner_panel/routes/debug.py` | the debug view's routes |
+| `planner_panel.routes.deploy` | `planner_panel/routes/deploy.py` | the Deploy view's routes: a request filed for the host's runner, and its record read back; nothing here deploys |
 | `planner_panel.routes.docs` | `planner_panel/routes/docs.py` | stale documentation in the panel |
 | `planner_panel.routes.endpoints` | `planner_panel/routes/endpoints.py` | the Settings tab's routes |
 | `planner_panel.routes.events` | `planner_panel/routes/events.py` | the live event stream |
@@ -159,6 +160,11 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |
 | GET | `/api/release` | `planner_panel/routes/release.py` |
 | POST | `/api/release/rollback` | `planner_panel/routes/release.py` |
+| GET | `/api/deploy` | `planner_panel/routes/deploy.py` |
+| POST | `/api/deploy` | `planner_panel/routes/deploy.py` |
+| POST | `/api/deploy/refresh` | `planner_panel/routes/deploy.py` |
+| GET | `/api/deploy/jobs/<id>` | `planner_panel/routes/deploy.py` |
+| POST | `/api/deploy/jobs/<id>/cancel` | `planner_panel/routes/deploy.py` |
 | GET | `/api/projects` | `planner_panel/routes/board.py` |
 | POST | `/api/projects` | `planner_panel/routes/projects.py` |
 | DELETE | `/api/projects/<slug>` | `planner_panel/routes/projects.py` |

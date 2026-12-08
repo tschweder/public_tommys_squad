@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, ContextManager
 
-from . import (board, board_messages, builder, debug, docs, endpoints,
+from . import (board, board_messages, builder, debug, deploy, docs, endpoints,
                events, health, lessons, mcp, metrics, profiles, project_settings,
                projects, release, replay, skills, task_messages, tasks,
                worker_proposals)
@@ -41,6 +41,7 @@ def register_all(router, deps: Deps) -> None:
     endpoints.register(router, deps)  # the Settings tab
     mcp.register(router, deps)  # the MCP servers the Planner has
     release.register(router, deps)  # the Release view
+    deploy.register(router, deps)  # the Deploy view: asks the host's runner, shows its record
     board_messages.register(router, deps)  # the exchange, and the reach
     projects.register(router, deps)  # new and archived projects, as files
     project_settings.register(router, deps)  # a project's settings and their proposals
