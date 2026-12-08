@@ -6,8 +6,10 @@
 # profiles/endpoints/providers.yaml, which is never committed.
 #
 # The keys, exactly:
-#   api              the wire protocol — always "openai-chat", because the
-#                    builder speaks OpenAI Chat Completions only
+#   api              the wire protocol: "openai-chat" (OpenAI Chat Completions)
+#                    for every provider but one, and "anthropic-messages" for
+#                    Anthropic's own Messages API, which is sent with
+#                    Anthropic's SDK
 #   base_url         the public https address, or null for a self-hosted server
 #                    whose address a profile's Endpoint Settings must give
 #   api_key_env      the variable in providers.env that holds the key: a name
@@ -157,4 +159,38 @@ ollama:
   temperature: always
   # Verified: Ollama's OpenAI-compatible API does not support tool_choice.
   tool_choice: false
+  passback: none
+
+# Anthropic's Messages API, natively (agentctl/agent/anthropic_native.py), and
+# not through its OpenAI-compatible layer: the system prompt, the tools and the
+# conversation so far are read from the prompt cache on every turn after the
+# first, the reasoning level is sent as output_config.effort, and a refusal is
+# read as one. The name is not `anthropic`: a deployment may hold a custom
+# provider of that name for the compatible layer, and a catalog name may not
+# be shadowed.
+anthropic-native:
+  api: anthropic-messages
+  base_url: https://api.anthropic.com
+  api_key_env: ANTHROPIC_API_KEY
+  thinking_format: anthropic-effort
+  # Verified against Anthropic's API reference (2026-10-06): effort takes low,
+  # medium, high, xhigh and max. Thinking cannot be switched off on the current
+  # models, so "off" and "minimal" have no wire value and are refused. With no
+  # level named nothing is sent and the model's own default applies — medium
+  # on claude-opus-5-5 and claude-haiku-5-5, high on claude-sonnet-5-5.
+  levels:
+    "off": null
+    minimal: null
+    low: low
+    medium: medium
+    high: high
+    xhigh: xhigh
+    max: max
+  # Verified: a non-default temperature is a 400 on the current models.
+  temperature: never
+  # Verified: a forced tool_choice is a 400 on claude-opus-5-5 and
+  # claude-sonnet-5-5, and `auto` is what omitting it means.
+  tool_choice: false
+  # A thinking block is bound to the exact conversation that produced it, and
+  # the loop keeps its own provider-neutral history: none is sent back.
   passback: none

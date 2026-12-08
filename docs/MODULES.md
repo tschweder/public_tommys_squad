@@ -23,6 +23,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl` | `agentctl/__init__.py` | the Scheduler: the package that holds the builder, the queue, the Sandbox, the gates and the command line |
 | `agentctl.__main__` | `agentctl/__main__.py` | the CLI's entry point, which dispatches to `agentctl.cli` |
 | `agentctl.agent` | `agentctl/agent/__init__.py` | the agent loop that runs in the builder |
+| `agentctl.agent.anthropic_native` | `agentctl/agent/anthropic_native.py` | Anthropic's Messages API for a provider that speaks it: the conversation translated, the cache breakpoints, effort, and the reply read back |
 | `agentctl.agent.history` | `agentctl/agent/history.py` | the provider-neutral conversation |
 | `agentctl.agent.loop` | `agentctl/agent/loop.py` | run_worker, the loop that drives a Worker |
 | `agentctl.agent.model` | `agentctl/agent/model.py` | the model client |

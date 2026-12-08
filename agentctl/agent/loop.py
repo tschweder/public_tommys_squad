@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import debuglog
-from . import tools
+from . import anthropic_native, tools
 from .history import estimate_tokens, identity, render
 from .model import EndpointRefused, InfraError, ModelError
 
@@ -245,6 +245,12 @@ def _cap_result(result: str) -> str:
     return f"{result[:RESULT_HEAD]}\n{marker}\n{result[-RESULT_TAIL:]}"
 
 
+def _caches_prompt(endpoint) -> bool:
+    """Whether this endpoint's provider reads the conversation from a cache."""
+    return (endpoint is not None
+            and endpoint.provider.api == anthropic_native.API)
+
+
 def _age_tools(messages: list, history: list, turn: int) -> None:
     """Stub the tool messages older than the last ``AGE_KEEP_TURNS`` turns.
 
@@ -378,14 +384,19 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             return WorkerResult(turns, tokens_in, tokens_out, False, "deadline",
                                 models, usage=usage)
         turns += 1
-        if turns >= AGE_FROM_TURN:
-            _age_tools(messages, history, turns)
         started = time.monotonic()
         # The profile's Endpoint Settings are resolved before *every*
         # request, so a save from the panel reaches this attempt's next turn.
         # The snapshot is the one this request uses, start to
         # finish: nothing re-resolves under a request already in flight.
         endpoint = endpoint_for() if endpoint_for is not None else None
+        # Old tool results are stubbed to keep the prompt small — except for
+        # an endpoint that caches the prompt. There the conversation so far is
+        # read from the cache at a fraction of the price as long as it is
+        # byte for byte what the last request sent, and a stub written into
+        # its middle would make every turn pay for the rest again.
+        if turns >= AGE_FROM_TURN and not _caches_prompt(endpoint):
+            _age_tools(messages, history, turns)
         model = _served_model(endpoint, client)
         if model and model not in models:
             models.append(model)
@@ -437,6 +448,8 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
         tokens_out += reply.tokens_out
         # The same tokens, counted under the model that served this
         # request — the endpoint's own model id.
+        cache_read = getattr(reply, "cache_read", 0) or 0
+        cache_write = getattr(reply, "cache_write", 0) or 0
         if model:
             counted = usage.setdefault(model, [0, 0])
             counted[0] += reply.tokens_in
@@ -445,14 +458,27 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             # prompt, and only the loop sees one request at a time: ``tiers``
             # is ``{model: prompt tokens}`` from the deployment's prices.
             threshold = (tiers or {}).get(model)
-            if threshold is not None and reply.tokens_in > threshold:
+            above = threshold is not None and reply.tokens_in > threshold
+            if above:
                 counted.extend([0, 0][len(counted) - 2:])
                 counted[2] += reply.tokens_in
                 counted[3] += reply.tokens_out
+            # The part of this prompt the provider's cache served or stored,
+            # counted apart because it is priced apart — and, like the totals,
+            # once more when the request was over the tier.
+            if cache_read or cache_write:
+                counted.extend([0] * (8 - len(counted)))
+                counted[4] += cache_read
+                counted[5] += cache_write
+                if above:
+                    counted[6] += cache_read
+                    counted[7] += cache_write
+        cached = ({"tokens_cache_read": cache_read, "tokens_cache_write": cache_write}
+                  if cache_read or cache_write else {})
         debuglog.emit(COMPONENT, "model.response", turn=turns,
                       tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
                       finish_reason=reply.finish_reason, duration_ms=duration_ms,
-                      **named, **correlation)
+                      **cached, **named, **correlation)
         debuglog.emit_blob(COMPONENT, "model.response", "reply",
                            json.dumps({"content": reply.content,
                                        "tool_calls": reply.tool_calls},

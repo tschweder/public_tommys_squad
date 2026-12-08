@@ -6,18 +6,30 @@
 # of the prompt names a second tier: a request whose prompt is over
 # `above_prompt_tokens` is priced by the two `_above` amounts.
 #
+# A provider that caches the prompt (`anthropic-native`) reports the part of
+# each prompt it read from and wrote to its cache. Those tokens are priced by
+# `cache_read_per_million` and `cache_write_per_million` — both or neither —
+# and the rest of the prompt by the input price. Over the threshold they scale
+# as the input price does. A model that cached and names no cache price is
+# unpriced, never priced as if nothing had been cached.
+#
 # Source: Anthropic's published list prices, as read on 2026-10-06 and entered
-# at the owner's request. Prompt caching and batch discounts are not modelled:
-# the OpenAI-compatible endpoint this deployment uses offers neither. Check the
+# at the owner's request. The cache-write price is the 5-minute one, the only
+# lifetime the client asks for. Batch discounts are not modelled. Check the
 # source before relying on a figure after that date.
 models:
   claude-opus-5-5:
     input_per_million: 4
     output_per_million: 20
+    cache_read_per_million: 0.20
+    cache_write_per_million: 5
     currency: USD
   claude-sonnet-5-5:
     input_per_million: 2
     output_per_million: 10
+    cache_read_per_million: 0.20
+    # 1.25 x the input price, Anthropic's rule for a 5-minute cache write.
+    cache_write_per_million: 2.50
     currency: USD
   claude-haiku-5-5:
     input_per_million: 0.10
@@ -25,6 +37,10 @@ models:
     above_prompt_tokens: 100000
     input_per_million_above: 0.50
     output_per_million_above: 2.50
+    # UNVERIFIED for this model: Anthropic's general rule, 0.1 x the input
+    # price for a read and 1.25 x for a 5-minute write.
+    cache_read_per_million: 0.01
+    cache_write_per_million: 0.125
     currency: USD
 # models:
 #   some-provider/some-model:

@@ -226,6 +226,20 @@ def http_status(url: str) -> int:
         return 0
 
 
+def compose_for(target, *args) -> list:
+    """One Compose command on this target, and on nothing else.
+
+    The project `tomsquad` is the committed file, run where it lies. Any
+    other project is the renamed model beside the checkout, addressed by
+    its own name — the same shape a throwaway uses.
+    """
+    if not target.isolated:
+        return ["docker", "compose", "-f", target.checkout / "docker-compose.yml",
+                "--project-directory", target.checkout, *args]
+    return ["docker", "compose", "-f", target.compose_file, "-p", target.project,
+            "--project-directory", target.checkout, *args]
+
+
 # --- one deploy -----------------------------------------------------------------------
 
 
@@ -264,19 +278,7 @@ class Deploy:
         return self.run(["git", "-C", self.target.checkout, *args], capture=capture)
 
     def compose(self, *args) -> list:
-        """One Compose command on this target, and on nothing else.
-
-        The project `tomsquad` is the committed file, run where it lies. Any
-        other project is the renamed model beside the checkout, addressed by
-        its own name — the same shape a throwaway uses.
-        """
-        if not self.target.isolated:
-            return ["docker", "compose", "-f",
-                    self.target.checkout / "docker-compose.yml",
-                    "--project-directory", self.target.checkout, *args]
-        return ["docker", "compose", "-f", self.target.compose_file,
-                "-p", self.target.project, "--project-directory",
-                self.target.checkout, *args]
+        return compose_for(self.target, *args)
 
     def sql(self, statement: str) -> str:
         ran = self.run(self.compose("exec", "-T", "postgres", "sh", "-c",
@@ -551,8 +553,27 @@ class Deploy:
         self.bring_up()
         return "bootstrap exited 0"
 
+    def build_targets(self) -> list:
+        """One service to build for every image the stack builds.
+
+        Several services run the application's one image. `compose build`
+        with no service builds each of them, at once, and on a daemon that
+        does not hold the image yet they race to write one tag: all but the
+        first fail with "already exists". So each image is built once, through
+        the first service that names it.
+        """
+        resolved = self.run(self.compose("config", "--format", "json"), capture=True)
+        if resolved.code != 0:
+            raise Failed("the Compose model could not be read for the build")
+        chosen: dict = {}
+        for name, service in sorted((json.loads(resolved.out).get("services")
+                                     or {}).items()):
+            if service.get("build") and not service.get("profiles"):
+                chosen.setdefault(service.get("image") or f"service:{name}", name)
+        return sorted(chosen.values())
+
     def bring_up(self) -> None:
-        if self.run(self.compose("build")).code != 0:
+        if self.run(self.compose("build", *self.build_targets())).code != 0:
             raise Failed("`docker compose build` failed")
         if self.run(self.compose("up", "-d")).code != 0:
             raise Failed("`docker compose up -d` failed")

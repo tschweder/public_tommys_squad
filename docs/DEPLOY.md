@@ -26,6 +26,12 @@ is the template):
 | `may_skip` | The steps a deploy may leave out when asked: `ci`, `e2e` |
 | `drain_timeout_s` | How long running Tasks are waited for (default 1800) |
 
+A project of its own runs from the *resolved* model in `<root>/compose.json`,
+and resolving reads the target's `.env` and `providers.env` into it. A change
+to either — a new provider key, a new password — therefore reaches the
+services with the next deploy to that target (the same commit will do), not
+with a restart.
+
 The file is refused as a whole when two targets on one host would share a
 root, a project or a port. One more name is checked at deploy time: a project
 of its own must set `POSTGRES_DB` to its project name with underscores

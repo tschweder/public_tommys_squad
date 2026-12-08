@@ -1,0 +1,181 @@
+# The `shop` suite: seven Tasks on one small package that already exists.
+#
+# `seed/` is the repository the Tasks start from — a shop library with known
+# faults. Three Tasks fix a fault in a module, two harden one (the CSV import,
+# the command line), and two add a module and change an existing one to use it.
+# Every Task starts from the seed: none is merged before the next, so the
+# merge simulation at the end is where two Tasks that touched the same file meet
+# (`money-format` and `vat-rounding`/`discount-codes` all change shop/pricing.py).
+#
+# The texts are the ones the reference run used, word for word: a benchmark
+# whose Tasks are reworded between two runs compares two different things.
+#
+# `hidden/<task>.py` is the Task's hidden check suite. It is derived from the
+# acceptance criteria below, it lies here in the Manager Repo and never in the
+# project's repository, and no Worker is shown it: it is copied into an export
+# of the Task's branch only when the run is graded.
+name: shop
+description: 'Seven Tasks on an existing shop package: bug fixes, hardening, two new modules.'
+acceptance: python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT tests
+reference:
+  note: 'bench3-legacy, 2026-12-08, the default configuration B: test Stage claude-opus-5-5, implementation
+    claude-sonnet-5-5, report claude-haiku-5-5'
+  tasks: 7
+  green_first_try: 7
+  green: 7
+  usd_per_green_task: 0.15
+  seconds_per_task: 38
+  test_stage_cost_share: 0.72
+  merge_conflicts:
+  - money-format
+tasks:
+- key: vat-rounding
+  title: 'Bugfix: MwSt. kaufmännisch runden'
+  kind: change
+  size: small
+  goal: 'Fix shop.pricing.line_vat_cents: it uses float division and Python''s round(), which rounds half
+    to even. VAT per line must be rounded half up to whole cents with integer arithmetic only. Keep every
+    other function''s behaviour.'
+  acceptance_criteria:
+  - 'line VAT is rounded half up with integer arithmetic: net 150 cents at 19% gives 29 (28.5), net 1250
+    at 1% gives 13 (12.5), net 50 at 19% gives 10 (9.5), net 1 at 19% gives 0 (0.19), net 1005 at 7% gives
+    70 (70.35)'
+  - order_vat_cents stays the sum of the line VATs and order_gross_cents stays net plus VAT
+  - a vat_rate that is not an int, or is outside 0..100, raises ValueError when the VAT is computed
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_vat_rounding.py
+  impl_paths:
+  - shop/pricing.py
+  hidden: hidden/vat_rounding.py
+- key: inventory-rules
+  title: 'Bugfix: Lager darf nicht überbucht werden'
+  kind: change
+  size: small
+  goal: 'Fix shop.inventory.Inventory: reserve() only checks for negative availability, so it oversells,
+    and release() can drive the reserved count negative. Enforce the stock rules below without changing
+    the public method names.'
+  acceptance_criteria:
+  - 'reserve(sku, q) raises ValueError when q is greater than available(sku) and leaves the state unchanged:
+    add_stock("P1", 5), reserve("P1", 6) raises and available("P1") is still 5'
+  - 'reserving exactly the available quantity works: add_stock("P1", 5), reserve("P1", 5) gives available("P1")
+    == 0'
+  - 'release(sku, q) raises ValueError when q is greater than the reserved quantity and leaves the state
+    unchanged: add 5, reserve 2, release 3 raises'
+  - 'the quantity in add_stock, reserve and release must be a positive int: 0, -1, 1.5 and True raise
+    ValueError'
+  - available() of an unknown sku is 0
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_inventory_rules.py
+  impl_paths:
+  - shop/inventory.py
+  hidden: hidden/inventory_rules.py
+- key: csv-import
+  title: CSV-Import robust machen
+  kind: change
+  size: normal
+  goal: 'Make shop.csvio.load_products robust against real-world product files: encoding, whitespace,
+    an optional vat_rate column and clear errors. The return type stays a list of shop.models.Product
+    in file order.'
+  acceptance_criteria:
+  - the file is read as UTF-8 and a leading byte-order mark is accepted
+  - 'whitespace around header names and cell values is stripped: a header " sku , name ,price_cents" and
+    a row " P1 , Stift , 150 " give Product("P1", "Stift", 150)'
+  - an optional column vat_rate is read as int; when the column is missing or the cell is empty the rate
+    is 19
+  - blank lines are skipped
+  - a missing required column (sku, name or price_cents) raises ValueError naming the column
+  - a non-integer or negative price_cents, or a vat_rate outside 0..100, raises ValueError whose message
+    contains the 1-based line number in the file (the header is line 1)
+  - a duplicate sku raises ValueError whose message contains the line number of the second occurrence
+  - path may be a str or a pathlib.Path
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_csvio_robust.py
+  impl_paths:
+  - shop/csvio.py
+  hidden: hidden/csv_import.py
+- key: discount-codes
+  title: 'Feature: Rabattcodes'
+  kind: new-module
+  size: normal
+  goal: Add discount codes. Create shop/discounts.py with discount_cents(code, gross_cents) and add order_total_cents(order,
+    code=None) to shop/pricing.py, which returns the gross total minus the discount. Existing functions
+    keep their behaviour.
+  acceptance_criteria:
+  - order_total_cents(order) without a code equals order_gross_cents(order)
+  - code "SAVE10" gives 10 percent of the gross total, rounded half up to whole cents; code "MINUS5" gives
+    500 cents
+  - 'the discount is never larger than the gross total, so the total never drops below 0: gross 300 with
+    MINUS5 gives a total of 0'
+  - 'codes are case-insensitive and surrounding whitespace is ignored: " save10 " works like "SAVE10"'
+  - an unknown or empty code raises ValueError whose message names the code
+  - 'example: an order of 2 x Product("B1", "Buch", 1000, vat_rate=7) and 1 x Product("C1", "Kabel", 500)
+    has gross 2735; with SAVE10 the total is 2461 (discount 274 from 273.5), with MINUS5 it is 2235'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_discounts.py
+  impl_paths:
+  - shop/discounts.py
+  - shop/pricing.py
+  hidden: hidden/discount_codes.py
+- key: money-format
+  title: 'Refactoring: format_eur nach shop/money.py, negative Beträge und Tausenderpunkte'
+  kind: new-module
+  size: normal
+  goal: 'Move format_eur from shop/pricing.py into a new module shop/money.py and fix it: negative amounts
+    are formatted wrongly today and large amounts have no thousands separators. shop.pricing.format_eur
+    must stay importable for existing callers (shop/cli.py and the tests).'
+  acceptance_criteria:
+  - shop.money.format_eur exists and shop.pricing.format_eur is the same function object
+  - format_eur(2735) == "27,35 €", format_eur(5) == "0,05 €", format_eur(0) == "0,00 €"
+  - 'negative amounts: format_eur(-150) == "-1,50 €" and format_eur(-5) == "-0,05 €"'
+  - 'thousands separators are dots: format_eur(100000) == "1.000,00 €" and format_eur(123456789) == "1.234.567,89
+    €"'
+  - a non-int argument, including bool and float, raises TypeError
+  - the CLI output for the existing test is unchanged and all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_money_format.py
+  impl_paths:
+  - shop/money.py
+  - shop/pricing.py
+  hidden: hidden/money_format.py
+- key: cli-errors
+  title: 'CLI: Fehlerbehandlung und --json'
+  kind: change
+  size: normal
+  goal: Make the report command in shop/cli.py robust against bad order files and add a --json output.
+    Today an unknown SKU raises KeyError and a blank line crashes the program.
+  acceptance_criteria:
+  - blank lines and lines starting with "#" in the order file are skipped
+  - an unknown SKU makes main return 2 and print to stderr a message containing "unbekannte Artikelnummer",
+    the SKU and the 1-based line number; nothing is printed to stdout
+  - a line that is not "SKU QUANTITY" or whose quantity is not a positive integer makes main return 2
+    with a stderr message containing the line number
+  - 'a new flag --json on report prints exactly one JSON object with the keys net_cents, vat_cents and
+    gross_cents instead of the text lines and returns 0: products "sku,name,price_cents\nB1,Buch,1000"
+    and order "B1 2" give {"net_cents": 2000, "vat_cents": 380, "gross_cents": 2380}'
+  - the existing text output and all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_cli_robust.py
+  impl_paths:
+  - shop/cli.py
+  hidden: hidden/cli_errors.py
+- key: order-quantity
+  title: 'Bugfix: Order.add prüft die Menge'
+  kind: change
+  size: small
+  goal: Order.add in shop/models.py silently accepts zero, negative and non-integer quantities. Validate
+    the quantity; everything else in the module keeps its behaviour.
+  acceptance_criteria:
+  - Order.add raises ValueError for quantity 0, -1, 1.5, "2" and True, and the order is unchanged after
+    the error (also when the sku is already in the order)
+  - the default quantity 1 still works and adding the same sku again still merges into one line item
+  - Product and LineItem keep their behaviour
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_order_validation.py
+  impl_paths:
+  - shop/models.py
+  hidden: hidden/order_quantity.py

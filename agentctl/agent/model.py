@@ -8,6 +8,12 @@ provider's own wire spelling, ``tool_choice`` omitted where the provider does
 not take it — and the model's reasoning is read back from
 ``reasoning_content`` or ``reasoning``. No model id or URL is committed.
 
+A provider whose ``api`` is ``anthropic-messages`` is the one exception to the
+wire format: its request is built by ``agent/anthropic_native`` and sent with
+Anthropic's own SDK, for prompt caching, ``output_config.effort`` and the
+refusal stop reason. What comes back is the same :class:`Reply`, and what goes
+wrong is raised as the same four errors.
+
 Every request and its reply are recorded by the loop. The client raises
 ``InfraError`` when the endpoint stayed unreachable or kept answering 5xx or 429
 after its own retries, ``EndpointError`` — an ``InfraError`` — when it answered
@@ -37,6 +43,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from .. import debuglog
+from . import anthropic_native
 
 COMPONENT = "agent"
 
@@ -125,6 +132,10 @@ class Reply:
     tokens_out: int
     finish_reason: str
     reasoning: str = ""  # the model's own reasoning, when it returns any
+    # The part of ``tokens_in`` read from, and written to, the provider's
+    # prompt cache — priced apart from the rest. Zero where nothing is cached.
+    cache_read: int = 0
+    cache_write: int = 0
 
 
 def _request_json(url: str, body: bytes, headers: dict, timeout: float):
@@ -404,11 +415,82 @@ def _redacted_payload(body: dict) -> bytes:
     return json.dumps(_redacted(body)).encode("utf-8")
 
 
+def _native_failure(error, *, model_id: str) -> Exception:
+    """Classify what Anthropic's SDK raised, in this client's own four errors.
+
+    The SDK has already retried what can be retried — a connection error, 408,
+    409, 429 and every 5xx — so what arrives here stayed that way. The rest is
+    read like any endpoint's answer: 401 and 403 are the key, 404 the model, a
+    400 about the prompt's size the context window and one naming the model or
+    a parameter the configuration; any other status is the endpoint answering
+    without a model reply.
+    """
+    import anthropic
+
+    words = anthropic_native.said(error)
+    detail = words[:DETAIL_LIMIT]
+    if isinstance(error, anthropic.APIStatusError):
+        code = error.status_code
+        if code in (401, 403):
+            return EndpointRefused("auth", detail)
+        if code == 404:
+            return EndpointRefused("model", _not_found(detail, model_id))
+        if code == 400:
+            lowered = words.lower()
+            if "prompt is too long" in lowered or (
+                    "context" in lowered
+                    and any(word in lowered for word in _CONTEXT_WORDS)):
+                return EndpointRefused("context", detail)
+            if _mentions_parameter(lowered, model_id, ("output_config", "effort",
+                                                       "max_tokens", "tools")):
+                return EndpointRefused("parameter", detail)
+        if code >= 500 or code in (408, 409, 429):
+            return InfraError(f"the model endpoint did not answer: HTTP {code}"
+                              + (f": {detail}" if detail else ""))
+        return EndpointError(f"HTTP {code}" + (f": {detail}" if detail else ""))
+    return InfraError(f"the model endpoint did not answer: {detail}")
+
+
 class ModelClient:
     def __init__(self, settings, timeout: float = 300, sleep=_sleep_real):
         self.settings = settings
         self.timeout = timeout
         self._sleep = sleep
+        self._native_clients: dict = {}
+
+    def _native(self, messages, tools, endpoint) -> Reply:
+        """One request to a provider that speaks Anthropic's Messages API."""
+        import anthropic
+
+        key = anthropic_native.key_for(endpoint)
+        if key is None:
+            raise EndpointRefused("key", f"key {endpoint.api_key_env} is unset or empty")
+        # Redacted string by string before it is sent, like every request.
+        body = _redacted(anthropic_native.request(endpoint, messages, tools))
+        shape = request_shape({"model": endpoint.model, "messages": messages,
+                               "tools": tools,
+                               **{name: True for name in body
+                                  if name not in ("model", "messages", "tools")}})
+        base = endpoint.base_url or endpoint.provider.base_url
+        # One SDK client per address and key variable: it holds the connection.
+        cached = (base, endpoint.api_key_env)
+        if cached not in self._native_clients:
+            self._native_clients[cached] = anthropic_native.make_client(
+                api_key=key, base_url=base, timeout=self.timeout)
+        try:
+            message = anthropic_native.send(self._native_clients[cached], body)
+        except anthropic.APIError as error:
+            raise _described(
+                _native_failure(error, model_id=endpoint.model),
+                status=getattr(error, "status_code", None),
+                said=anthropic_native.said(error)[:BODY_LIMIT], shape=shape) from None
+        refused = anthropic_native.refusal_of(message)
+        if refused is not None:
+            # A 200 whose turn is a refusal. It is the model's answer to this
+            # prompt, so it is the model's failure and is never read as an
+            # empty turn the loop would answer with another request.
+            raise ModelError(f"the model refused the request: {refused}")
+        return Reply(**anthropic_native.reply_fields(message))
 
     def chat(self, messages, tools, *, endpoint=None) -> Reply:
         """One request, built for ``endpoint`` or for the deployment default.
@@ -417,6 +499,8 @@ class ModelClient:
         sent, so an existing caller keeps working; with one, the provider's rules
         decide the body.
         """
+        if endpoint is not None and endpoint.provider.api == anthropic_native.API:
+            return self._native(messages, tools, endpoint)
         if endpoint is None:
             url = self.settings.base_url.rstrip("/") + "/chat/completions"
             body = {"model": self.settings.model_id, "messages": messages,

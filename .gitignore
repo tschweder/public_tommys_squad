@@ -78,3 +78,6 @@ llama-swap.log
 # A screenshot captured by hand while a session looks at a view; evidence of a
 # run, never a committed file (the browser pass's own artefacts are .browser-shots/)
 /screenshots/
+
+# What a benchmark run wrote (scripts/bench): reports, per run.
+/bench-results/

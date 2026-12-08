@@ -130,6 +130,8 @@ Three things hold whatever a project sets. The built-in gates — allowed paths,
 
 Which model a Worker uses is set per **Agent Profile** (the files in `profiles/`: role, prompt, tools, limits) in the panel's Endpoints view; a profile without its own endpoint uses `WORKER_BASE_URL` and `WORKER_MODEL_ID`.
 
+Models are reached over OpenAI Chat Completions, with one exception: the catalog's `anthropic-native` provider sends a request with Anthropic's own SDK. A Worker's loop resends its whole conversation on every turn; with this provider the system prompt, the tools and the conversation so far are read from Anthropic's prompt cache at a fraction of the input price, the reasoning level is sent as `output_config.effort`, and a refusal is read as one. It needs `ANTHROPIC_API_KEY` in `providers.env`, and `config/prices.yaml` prices cached tokens apart.
+
 ## Releasing the stack
 
 `docker compose up -d` is enough to run it. For a deployment you want to be able to roll back, the `release` service records what it deploys:
@@ -146,6 +148,10 @@ docker compose run --rm release release rollback
 ## Deploying a commit
 
 `scripts/deploy.sh <target> <branch|commit>` moves an environment — `dev`, `test`, `live`, each a Compose project of its own, several on one host — to another commit, step by step: it asks the CI, runs the stack and e2e tiers in a throwaway, drains the builder and waits for running Tasks, dumps the queue's database, checks the commit out, brings the stack up and checks its health. A step that fails after the checkout is rolled back, with the database put back from the dump when the failed commit had migrated it. It prunes nothing and takes no project down. The panel's **Deploy** view asks the host's runner for the same thing and shows it as it happens. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the targets file, the steps and the set-up.
+
+## Measuring a change
+
+`scripts/bench` is the regression benchmark: a fixed set of Tasks on a small package with known faults, filed in a project of its own in a test environment and released one at a time under a budget. It reports how many ended green and how many on the first try, what a hidden check suite per Task — never shown to a Worker — says about each, the cost from the `model.response` events priced with `config/prices.yaml`, and which pull requests could not be merged together. Run it before a release and after a change to prompts, profiles or providers: [`docs/BENCH.md`](docs/BENCH.md).
 
 ## Data and backups
 
