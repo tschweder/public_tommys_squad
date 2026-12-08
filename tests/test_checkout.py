@@ -26,7 +26,7 @@ from _support import _git, image, requires_docker  # noqa: E402,F401
 
 REPO = Path(__file__).resolve().parent.parent
 
-TOKEN = "s3cr3t-bot-token-9f3a"
+TOKEN = "s3cr3t-bot-token-9f3a"  # secret-scan: allow — a fixture
 USER = "tomsquad-bot"
 CORRELATION = {"project": 1, "task": 7, "epoch": 2}
 

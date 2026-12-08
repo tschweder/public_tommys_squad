@@ -130,7 +130,7 @@ UNKNOWN_METHOD = '{"jsonrpc":"2.0","id":9,"method":"not/a/method","params":{}}'
 
 #: The credential header shape the board's HTTP door uses: one header, never a query string.
 TOKEN_HEADER = "X-Board-Token"
-TOKEN = "c160-measurement-token"
+TOKEN = "c160-measurement-token"  # secret-scan: allow — a fixture
 
 #: The client the facts were measured with, named in the failure messages. It
 #: was the deleted harness's bridge; the name is kept as history.

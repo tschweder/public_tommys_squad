@@ -514,7 +514,7 @@ def test_an_unmigrated_database_is_a_skip_and_a_broken_one_is_a_failure(fresh_db
         assert "Traceback" not in skipped.stderr
 
         broken = run_checker(_blank_env(**{
-            ENV_DSN: "postgresql://nobody:nobody@127.0.0.1:1/none",
+            ENV_DSN: "postgresql://nobody:nobody@127.0.0.1:1/none",  # secret-scan: allow — a fixture
             "PGCONNECT_TIMEOUT": "3"}))
         assert broken.returncode == 1, broken.stdout + broken.stderr
         assert "FAIL  check_agent_messages:" in broken.stdout
@@ -540,7 +540,7 @@ def _database_dsn(fresh_db: str, name: str) -> str:
 
 def test_a_database_it_cannot_reach_fails_the_gate(seeded):
     """The override is set, the database is not there: a line and exit 1."""
-    env = _blank_env(**{ENV_DSN: "postgresql://nobody:nobody@127.0.0.1:1/none",
+    env = _blank_env(**{ENV_DSN: "postgresql://nobody:nobody@127.0.0.1:1/none",  # secret-scan: allow — a fixture
                         "PGCONNECT_TIMEOUT": "3"})
     done = run_checker(env)
     assert done.returncode == 1, done.stdout + done.stderr
