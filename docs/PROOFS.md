@@ -59,7 +59,7 @@ execution) and the stubbed one (only when needed).
 | Setting | Default | |
 |---|---|---|
 | `gates.matrix.mode` | `required` | `advisory` reports the same sentences and refuses nothing; `off` builds no matrix |
-| `gates.matrix.assertion` | pytest's and unittest's wording | the regular expression a failure's message matches when it is an assertion — for another runner, e.g. `expect\\(` |
+| `gates.matrix.assertion` | pytest's and unittest's wording | the regular expression a failure's message matches when it is an assertion — for another runner, e.g. `expect\(` |
 | `gates.matrix.stub` | `python` | `off` for a project in another language: its tests are read by the plain red run alone, so they must reach their assertions without help |
 
 What the stub cannot do: it knows Python imports only; a directory pattern
@@ -107,7 +107,7 @@ told so.
 | Setting | Default | |
 |---|---|---|
 | `gates.criteria.mode` | `required` | `advisory`, `off` |
-| `gates.criteria.pattern` | `k1`/`K1` standing on its own | a regular expression whose first group is the criterion's number, for a project that names its tests otherwise — `\\[AC-(\\d+)\\]` |
+| `gates.criteria.pattern` | `k1`/`K1` standing on its own | a regular expression whose first group is the criterion's number, for a project that names its tests otherwise — `\[AC-(\d+)\]` |
 
 A Task whose body carries no ids — filed before this, or written by hand — is
 not traced, and its Evidence Package says so.
