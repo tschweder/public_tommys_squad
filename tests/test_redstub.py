@@ -82,11 +82,15 @@ def test_raises():
 def test_container():
     assert "tea" in add.names()
     assert len(add.names()) == 1
+
+
+def test_docstring():
+    assert add.add.__doc__
 """, paths=["add.py"])
 
     assert ends == {"test_value": "assertion", "test_from_import": "assertion",
                     "test_object": "assertion", "test_raises": "assertion",
-                    "test_container": "assertion"}
+                    "test_container": "assertion", "test_docstring": "assertion"}
 
 
 def test_a_missing_name_of_an_existing_module_is_stubbed_too(tmp_path):

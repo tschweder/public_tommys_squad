@@ -181,7 +181,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: its `open` list is for, or the Planner has no reason to read it. → 38,218:
 #: the three filing tools say an `impl_paths` overlap with an unmerged Task is a
 #: warning, so the Planner reads the answer for one and blocks on the Task.
-BOARD_TOOLS_RECORDED = 38218
+#: → 38,395: `create_task` says each criterion gets an id a test's name must
+#: carry, which is the one thing the criteria gate will ask of the test Worker.
+BOARD_TOOLS_RECORDED = 38395
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

@@ -169,6 +169,7 @@ from psycopg.types.json import Jsonb
 from . import (architecture, board_messages, codegraph, codegraph_store, config,
                conflicts, debuglog, gates, outline, planner_requests, setting_proposals,
                skills, stages, textscan, worker_proposals, worker_registry)
+from . import criteria as criteria_ids
 from . import profiles as profiles_module
 from . import projects as projects_module
 
@@ -686,7 +687,8 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "type": "array",
             "items": {"type": "string"},
             "description": "the criteria the change must meet, one"
-                           " \"- \" line each in the Task's body",
+                           " \"- \" line each in the Task's body; each gets"
+                           " an id (K1, K2, …) a test's name must carry",
         },
         "test_paths": {
             "type": "array",
@@ -2130,10 +2132,14 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         "body": None,
         "units": None,
         "skills": None,
+        "criteria": None,
     }
     if data is not None and not problems:
         answer["title"] = data["title"]
         answer["body"] = data["body"]
+        # The ids the criteria would get: what a test's name must carry.
+        answer["criteria"] = [{"id": key, "text": text} for key, text
+                              in criteria_ids.of_body(data["body"]).items()]
         answer["plan"] = data.get("plan")
         answer["acceptance"] = data.get("acceptance")
         answer["units"] = data.get("units")
@@ -2457,7 +2463,8 @@ def _body_for_update(args: dict, body: str) -> str:
             " rendered from the two together, so give both or neither")
     if goal is None:
         return body
-    return stages.render_body(_string(args, "goal"), _acceptance_criteria(args))
+    return stages.render_body(_string(args, "goal"), _acceptance_criteria(args),
+                              previous=body)
 
 
 def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:

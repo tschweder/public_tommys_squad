@@ -33,12 +33,13 @@ goal: >-
   stack; it is the smallest change that cannot pass unless every moving part
   between a model and a pull request moved.
 
-# Each criterion becomes one `- ` line of the Task's body.
+# Each criterion becomes one `- K<n>: ` line of the Task's body, and each needs
+# a test that carries its id in its name — so each one is something a test can
+# assert. What no test can assert (which files changed, whether the command
+# passes) is the gates' own business and is not a criterion.
 acceptance_criteria:
-  - "The module exposes one pure function whose docstring states what it does."
-  - "The test imports it inside the test function and asserts its result, so the red run is one failing test rather than a collection error."
-  - "The test passes when run by the Acceptance Command below."
-  - "No file outside the two paths this Task names is changed."
+  - "The function returns 1."
+  - "The function has a docstring that states what it does."
 
 # The paths each Worker owns. The test Worker runs first and its file is frozen
 # when the test gate passes; the implementation Worker may not touch it

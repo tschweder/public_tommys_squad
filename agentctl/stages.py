@@ -853,19 +853,27 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
     return validated, acceptance
 
 
-def render_body(goal, acceptance_criteria) -> str:
+def render_body(goal, acceptance_criteria, *, previous=None) -> str:
     """The Task body the Workers read, in one fixed layout.
 
     The Planner writes what the Task is for and the criteria it must meet, and
     the server renders the body, so every Planner Task reads the same way: the
-    goal under ``## Goal``, then each criterion as one ``- `` line under
+    goal under ``## Goal``, then each criterion as one ``- K<n>: `` line under
     ``## Acceptance criteria``. It is deterministic — no heading, bullet or byte
-    depends on anything but its two arguments.
+    depends on anything but its arguments.
+
+    Every criterion carries its id (``agentctl/criteria.py``): one given with
+    its id keeps it, one that ``previous`` — the body this one replaces — already
+    had word for word keeps the id it had there, and a new one is numbered past
+    every id ``previous`` used.
     """
+    from . import criteria as criteria_ids
+
     text = (goal or "").strip()
-    criteria = [str(criterion).strip() for criterion in (acceptance_criteria or [])]
+    numbered = criteria_ids.number(acceptance_criteria or [],
+                                   taken=criteria_ids.of_body(previous))
     lines = ["## Goal", "", text, "", "## Acceptance criteria", ""]
-    lines.extend(f"- {criterion}" for criterion in criteria)
+    lines.extend(f"- {key}: {criterion}" for key, criterion in numbered)
     return "\n".join(lines) + "\n"
 
 

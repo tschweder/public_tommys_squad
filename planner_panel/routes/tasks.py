@@ -540,7 +540,7 @@ def _edited(connection, task_id, row, data: dict):
     if goal is None:
         new_body = body
     else:
-        new_body = stages.render_body(goal, criteria)
+        new_body = stages.render_body(goal, criteria, previous=body)
 
     # The fields the call names replace what the Task holds, and the fields it
     # does not name keep it — the Planner update's own rule at the human's door.

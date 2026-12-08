@@ -47,6 +47,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.conflicts` | `agentctl/conflicts.py` | open Tasks that change the same file |
 | `agentctl.control` | `agentctl/control.py` | the control plane's own row and its waker |
 | `agentctl.cost` | `agentctl/cost.py` | what the recorded tokens cost |
+| `agentctl.criteria` | `agentctl/criteria.py` | acceptance criteria with stable ids, and their tests |
 | `agentctl.db` | `agentctl/db.py` | connections, the migration runner, the schema-version check |
 | `agentctl.debuglog` | `agentctl/debuglog.py` | the event API |
 | `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |

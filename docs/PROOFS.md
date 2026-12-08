@@ -79,3 +79,35 @@ implementation. Every run's report is in the Evidence Package. `1` is the one
 green run there always was.
 
 It multiplies the green run's time by the number of repetitions.
+
+## Criteria and their tests — `gates.criteria.*`
+
+Every acceptance criterion of a Task has an id — `K1`, `K2`, … — given when
+the Task is filed and written into its body (`- K1: …`). `preview_task` shows
+the ids a Task would get; an update keeps the id of a criterion that is sent
+back with it or word for word, and numbers a new one past every id the Task
+ever had, so a removed criterion's id is never handed to another.
+
+A test says which criterion it proves by carrying the id in its name —
+`test_k1_adds_two_numbers`, `TestK2`, `it("K3 rounds half up")` — because a
+name is what every runner writes into its JUnit report. After the red run the
+Scheduler reads the names:
+
+1. **every criterion has at least one test**;
+2. **no test names a criterion the Task does not have**.
+
+A test that names none is listed (`untraced`) and is no problem. The trace is
+in the pull request, criterion by criterion, and in the Evidence Package;
+`verify` makes it again from the stored specification and the red report.
+
+So a criterion has to be something a test can assert. "No file outside the two
+paths is changed" is not one — that is the path gate's — and the Planner is
+told so.
+
+| Setting | Default | |
+|---|---|---|
+| `gates.criteria.mode` | `required` | `advisory`, `off` |
+| `gates.criteria.pattern` | `k1`/`K1` standing on its own | a regular expression whose first group is the criterion's number, for a project that names its tests otherwise — `\\[AC-(\\d+)\\]` |
+
+A Task whose body carries no ids — filed before this, or written by hand — is
+not traced, and its Evidence Package says so.

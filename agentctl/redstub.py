@@ -172,6 +172,10 @@ class NotImplementedYet:
     __str__ = __repr__
 
 
+# Nothing is documented yet either: `assert f.__doc__` is a test of the
+# implementation, and the stub must not satisfy it with its own docstring.
+NotImplementedYet.__doc__ = None
+
 _STUB = NotImplementedYet()
 _ERRORS = {}
 

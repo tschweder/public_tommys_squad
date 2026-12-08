@@ -391,7 +391,8 @@ def test_the_tool_replaces_what_it_is_given_and_keeps_the_rest(conn):
     as_owner(conn)
     body = row_of(conn, task)["body"]
     assert "Ship the other thing" in body
-    assert "- the other thing works" in body
+    # A new criterion: the one it replaced was K1, and K1 is not handed on.
+    assert "- K2: the other thing works" in body
     assert "the thing works" not in body.split("## Acceptance criteria")[-1]
 
 

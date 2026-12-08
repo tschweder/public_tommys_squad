@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import carry, evidence, projects, settings, verify  # noqa: E402
+from agentctl import carry, evidence, projects, settings, stages, verify  # noqa: E402
 from _support import (  # noqa: E402,F401
     _claim,
     _git,
@@ -231,3 +231,79 @@ def test_a_test_that_does_not_repeat_itself_is_refused_as_flaky(
             in refused[0]["reason"])
     assert "test_add ended passed, failure, passed" in refused[0]["failure_report"]
     assert outcome == "reviewing"
+
+
+# --- criteria: a test per acceptance criterion ------------------------------------
+
+BODY = stages.render_body("Add a function.", ["adds two numbers",
+                                              "adds negative numbers"])
+TRACED = ("def test_k1_adds():\n"
+          "    import add\n"
+          "    assert add.add(1, 2) == 3\n"
+          "\n\ndef test_k2_adds_negative():\n"
+          "    import add\n"
+          "    assert add.add(-1, -2) == -3\n")
+
+
+def _with_criteria(conn, task_id=1) -> None:
+    conn.execute("UPDATE tasks SET body = %s WHERE id = %s", (BODY, task_id))
+    conn.commit()
+
+
+def _run_with_body(conn, forge_root, tmp_path, model_server, files):
+    project_id = _project(conn)
+    task_id = _task(conn)
+    _with_criteria(conn, task_id)
+    project = _project_row(conn, project_id)
+    _, url = model_server(files)
+    forge = FakeForgejo()
+    claim = _claim(conn, project_id)
+    outcome = carry.carry(conn, claim, project, _deps(forge_root, tmp_path, url, forge))
+    return (outcome, evidence.package_dir(project_id, task_id, claim.epoch), forge,
+            _attempts(conn, task_id, claim.epoch))
+
+
+def test_every_criterion_is_traced_to_the_tests_that_name_it(
+        conn, forge_root, tmp_path, image, model_server):
+    outcome, package, forge, _ = _run_with_body(conn, forge_root, tmp_path,
+                                                model_server, _files(TRACED))
+
+    assert outcome == "reviewing"
+    manifest = evidence.read_manifest(package)
+    traced = manifest["tests"]["criteria"]
+    assert traced["criteria"] == {
+        "K1": {"text": "adds two numbers", "tests": ["tests.test_add::test_k1_adds"]},
+        "K2": {"text": "adds negative numbers",
+               "tests": ["tests.test_add::test_k2_adds_negative"]}}
+    body = forge.created[0]["body"]
+    assert "Acceptance criteria — 2 of 2 with a test" in body
+    assert "| K2 | adds negative numbers | `tests.test_add::test_k2_adds_negative` |" in body
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+    points = {point.name: point for point in verify.verify(
+        package, repo=remote, root=manifest["chain"]["root"], rerun=False)}
+    assert points["criteria"].verdict == verify.CONFIRMED
+
+
+def test_a_criterion_without_a_test_refuses_the_test_attempt(
+        conn, forge_root, tmp_path, image, model_server):
+    """The Worker tested K1 and something the Task never asked for."""
+    tests = TRACED.replace("test_k2_adds_negative", "test_k7_adds_negative")
+    outcome, _, _, attempts = _run_with_body(conn, forge_root, tmp_path,
+                                             model_server, _files(tests))
+
+    assert outcome == "failed"
+    assert attempts[0]["reason"].startswith("criteria: ")
+    assert "criterion K2 (adds negative numbers) has no test" in attempts[0]["reason"]
+    assert "test_k7_adds_negative names K7" in attempts[0]["failure_report"]
+
+
+def test_a_task_whose_criteria_carry_no_ids_is_not_traced(
+        conn, forge_root, tmp_path, image, model_server, events):
+    outcome, package, _, _ = _run(conn, forge_root, tmp_path, model_server,
+                                  _files(PROVEN))
+
+    assert outcome == "reviewing"
+    assert evidence.read_manifest(package)["tests"]["criteria"] is None
+    assert ("criteria", "(the Task's criteria carry no ids)") in [
+        (fields["gate"], fields["setting"]) for _component, kind, fields in events
+        if kind == "scheduler.gate_skipped"]

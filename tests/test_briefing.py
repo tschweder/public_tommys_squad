@@ -97,6 +97,20 @@ def test_a_test_worker_is_told_what_red_means_test_by_test():
     assert briefing.ASSERTION_NOTE not in _briefing(2)
 
 
+def test_a_test_worker_is_told_to_name_its_tests_after_the_criteria():
+    """Only when the Task's criteria carry ids: a body written without them is
+    briefed as it always was."""
+    assert briefing.CRITERIA_NOTE not in _briefing(0)
+    task = {**TASK, "body": "## Goal\n\ng\n\n## Acceptance criteria\n\n- K1: adds\n"}
+    stage = PLAN["stages"][0]
+    text = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0])
+    assert briefing.CRITERIA_NOTE in text
+    assert "- K1: adds" in text
+    stage = PLAN["stages"][1]
+    assert briefing.CRITERIA_NOTE not in briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0])
+
+
 def test_a_test_worker_is_told_the_repository_root_imports_by_name():
     """Thirteen of seventeen test files of one benchmark opened with a
     `sys.path` change nobody needed: `python3 -m pytest` already puts the

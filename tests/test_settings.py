@@ -62,6 +62,7 @@ def test_the_catalog_carries_the_settings_the_engine_reads():
             "roles.*.instructions",
             "gates.parse", "gates.green.max_new_skips", "gates.checks",
             "gates.matrix.mode", "gates.matrix.assertion", "gates.matrix.stub",
+            "gates.criteria.mode", "gates.criteria.pattern",
             "messages.enabled"} <= declared
 
 

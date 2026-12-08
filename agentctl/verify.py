@@ -46,7 +46,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import evidence, gates, junit, matrix, redstub
+from . import criteria, evidence, gates, junit, matrix, redstub
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -533,7 +533,33 @@ def record_points(package, manifest) -> list:
     held = (manifest.get("tests") or {}).get("matrix")
     if held:
         points.append(_matrix(package, manifest, held))
+    traced = (manifest.get("tests") or {}).get("criteria")
+    if traced:
+        points.append(_criteria(package, manifest, traced))
     return points
+
+
+def _criteria(package, manifest, traced) -> Point:
+    """The trace, made again from the stored specification and the red report."""
+    spec = manifest.get("spec") or {}
+    try:
+        body = json.loads((Path(package) / evidence.FILES / spec["file"])
+                          .read_text(encoding="utf-8")).get("body")
+        tests = _stored(package, (manifest.get("tests") or {}).get("red"))
+    except (OSError, ValueError, KeyError) as error:
+        return Point("criteria", REFUTED, f"cannot be read: {error}")
+    again = criteria.trace(criteria.of_body(body), tests,
+                           pattern=traced.get("pattern"))
+    if any(again[key] != traced.get(key) for key in again):
+        return Point("criteria", REFUTED,
+                     "the trace is not the one the specification and the red"
+                     " report give")
+    problems = criteria.problems(again)
+    if problems and traced.get("mode") == "required" and manifest.get("outcome") == "green":
+        return Point("criteria", REFUTED, f"recorded as green, but: {problems[0]}")
+    return Point("criteria", CONFIRMED,
+                 f"{len(again['criteria'])} criteria, each traced to its tests"
+                 + (f"; {len(problems)} problems, advisory" if problems else ""))
 
 
 def _stored(package, run):

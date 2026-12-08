@@ -244,7 +244,7 @@ def test_render_body_is_the_goal_then_the_acceptance_criteria():
     body = stages.render_body("Make it work.\n", ["first criterion", "second criterion"])
 
     assert body == ("## Goal\n\nMake it work.\n\n## Acceptance criteria\n\n"
-                    "- first criterion\n- second criterion\n")
+                    "- K1: first criterion\n- K2: second criterion\n")
 
 
 def test_render_body_is_deterministic_and_keeps_an_empty_criteria_list():

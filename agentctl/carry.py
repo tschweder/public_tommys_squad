@@ -214,7 +214,7 @@ from typing import Callable
 from psycopg.types.json import Jsonb
 
 from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
-               codegraph_store,
+               codegraph_store, criteria,
                control, debuglog, endpoints, evidence, findings, gates, junit, matrix,
                pdocs, projects, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
@@ -770,7 +770,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
                   if implementation else None),
         "matrix": _matrix_fact(facts),
         # The green run's repetitions, when the project asked for any.
-        "repeats": facts.matrix.get("repeats")}
+        "repeats": facts.matrix.get("repeats"),
+        # Which test proves which acceptance criterion.
+        "criteria": facts.matrix.get("criteria")}
     resolved = _settings_of(facts)
     try:
         frozen = _frozen(facts)
@@ -1953,6 +1955,8 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
             # The project's own gates for this Stage, after the engine's
             # verdict and on the same commit. They are added, never substituted.
             _project_checks(facts, run, tree, image, labels, limits)
+            # The red run, read for a test per acceptance criterion.
+            _criteria_red(facts, run, acceptance)
             # The red run, read test by test. Last, because it may write
             # the stub hook into this export.
             _matrix_red(facts, run, checkout, tree, acceptance,
@@ -2140,6 +2144,39 @@ def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
     _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
             detail=f"{len(rows)} tests read")
     facts.matrix["rows"] = list(rows)
+
+
+def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
+    """Read the red run for a test per acceptance criterion.
+
+    The criteria are the Task's own body's (``- K1: …``); a test names the one
+    it proves in its name. Two rules: every criterion has a test, and no test
+    names a criterion the Task does not have. A Task whose criteria carry no
+    ids — filed before they had any, or by hand — is not traced, and says so.
+    """
+    resolved = _settings_of(facts)
+    mode = resolved.get("gates.criteria.mode")
+    known = criteria.of_body(facts.task.get("body"))
+    if mode == "off" or not known:
+        _gate_skipped(facts, run, "criteria",
+                      "gates.criteria.mode" if mode == "off"
+                      else "(the Task's criteria carry no ids)")
+        return
+    pattern = resolved.get("gates.criteria.pattern")
+    traced = criteria.trace(known, _details(acceptance), pattern=pattern)
+    _advise(facts, run, "criteria", criteria.problems(traced), mode,
+            detail=f"{len(known)} criteria, each with a test")
+    facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}
+
+
+def _criteria_section(facts: _Facts) -> str:
+    """Which test proves which criterion, as the pull request shows it."""
+    traced = facts.matrix.get("criteria")
+    if not traced:
+        return ""
+    proven = sum(1 for entry in traced["criteria"].values() if entry["tests"])
+    return (f"\n\nAcceptance criteria — {proven} of {len(traced['criteria'])}"
+            f" with a test:\n\n{criteria.table(traced)}\n")
 
 
 def _green_again(facts: _Facts, run: _Run, tree, first, gate: dict) -> None:
@@ -3075,6 +3112,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body = reports.success_report(_success_facts(facts))
     if stale is not None:
         body += _stale_section(stale)
+    body += _criteria_section(facts)
     body += _matrix_section(facts)
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):

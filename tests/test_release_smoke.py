@@ -1199,9 +1199,12 @@ def test_a_real_smoke_is_deployed_only_once_its_task_is_reviewing(
     impl_path = smoke_intent_file()["impl_paths"][0]
     fake = FakeModel(_worker({
         "test": [(test_path,
-                  "def test_probe():\n"
+                  "def test_k1_probe():\n"
                   "    import smoke_probe\n"
-                  "    assert smoke_probe.probe() == 1\n")],
+                  "    assert smoke_probe.probe() == 1\n"
+                  "\n\ndef test_k2_docstring():\n"
+                  "    import smoke_probe\n"
+                  "    assert smoke_probe.probe.__doc__\n")],
         "implementation": [(impl_path,
                             "def probe():\n"
                             "    \"\"\"Return 1, which is the whole smoke.\"\"\"\n"
