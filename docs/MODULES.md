@@ -43,6 +43,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.codegraph` | `agentctl/codegraph.py` | the code graph: the pre-screen, the extraction and the path-keyed walk |
 | `agentctl.codegraph_store` | `agentctl/codegraph_store.py` | the Code-Graph Snapshot: the one insert-only row a claim records, its status mapping and the one read of its bytes |
 | `agentctl.config` | `agentctl/config.py` | one place resolves every knob |
+| `agentctl.conflicts` | `agentctl/conflicts.py` | open Tasks that change the same file |
 | `agentctl.control` | `agentctl/control.py` | the control plane's own row and its waker |
 | `agentctl.cost` | `agentctl/cost.py` | what the recorded tokens cost |
 | `agentctl.db` | `agentctl/db.py` | connections, the migration runner, the schema-version check |

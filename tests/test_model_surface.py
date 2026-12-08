@@ -178,8 +178,10 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: Growth past it fails until this number is raised the same way.
 #: 36,591 → 37,665: every `impl_paths` names the Protected Paths, so a Planner
 #: does not plan an entry the filing refuses. → 37,873: `board_status` says what
-#: its `open` list is for, or the Planner has no reason to read it.
-BOARD_TOOLS_RECORDED = 37873
+#: its `open` list is for, or the Planner has no reason to read it. → 38,218:
+#: the three filing tools say an `impl_paths` overlap with an unmerged Task is a
+#: warning, so the Planner reads the answer for one and blocks on the Task.
+BOARD_TOOLS_RECORDED = 38218
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
