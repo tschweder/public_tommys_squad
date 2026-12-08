@@ -1047,6 +1047,13 @@ def _learn_execution_events(answer: dict) -> dict:
     return {}
 
 
+def _learn_evidence(answer: dict) -> dict:
+    """The package the human downloads: the newest one that is sealed."""
+    sealed = [item.get("epoch") for item in answer.get("packages") or []
+              if item.get("sealed")]
+    return {"evidence_epoch": sealed[-1]} if sealed else {}
+
+
 def _learn_profiles(answer: dict) -> dict:
     """The profile the Settings tabs open: the first the list shows."""
     return {"profile": _first(answer.get("profiles") or [], "name")}
@@ -1238,6 +1245,7 @@ LEARNS = {
     ("GET", "/api/debug/executions"): _learn_executions,
     ("GET", "/api/debug/executions/<debug_task>/<debug_epoch>"):
         _learn_execution_events,
+    ("GET", "/api/evidence/<debug_task>"): _learn_evidence,
     ("GET", "/api/profiles"): _learn_profiles,
     ("GET", "/api/profiles/<profile>"): _learn_profile_body,
     ("GET", "/api/endpoints"): _learn_endpoints,
@@ -1541,6 +1549,17 @@ STEPS = (
          expect=expects.has_keys("task", "attempt")),
     Step("Read a blob", "GET", "/api/debug/blob", query={"path": "<blob>"},
          text=True, expect=expects.is_text()),
+    # What that execution left to be checked. The list is a shape — an
+    # execution older than the packages has none — and the two reads of one
+    # package are made only when the list named a sealed one.
+    Step("The evidence of a Task", "GET", "/api/evidence/<debug_task>",
+         expect=expects.has_keys("packages", "verify")),
+    Step("One package's manifest", "GET",
+         "/api/evidence/<debug_task>/<evidence_epoch>/manifest",
+         expect=expects.has_keys("chain", "outcome"), needs="evidence_epoch"),
+    Step("Download the package", "GET",
+         "/api/evidence/<debug_task>/<evidence_epoch>/package.tar.gz",
+         text=True, expect=expects.is_text(), needs="evidence_epoch"),
 
     # lessons
     # The public-source pass's own records with their evidence. The

@@ -593,6 +593,9 @@
       body.appendChild(section('Skills', skillsView(task)));
       body.appendChild(section('Plan', planView(data.plan || {}, task)));
       body.appendChild(section('Executions', executionsView(this.executions, task)));
+      // What each execution left to be checked: its package's root is the one
+      // its pull request names, and the archive is what `verify` is run on.
+      body.appendChild(section('Evidence', evidenceView(data.evidence || [], task)));
       // What agents said about this Task through the message gate, and
       // the human's own note for the next execution's Workers.
       const messages = h('div', { class: 'stack-s', id: 'task-messages' }, TS.ui.skeletons('row', 1));
@@ -717,6 +720,32 @@
             (w.paths || []).length ? (w.paths || []).map((p) => TS.ui.chip(p, 'mono')) : h('span', { class: 'muted', text: 'no paths' }))))));
     }
     wrap.appendChild(list);
+    return wrap;
+  }
+
+  function evidenceView(packages, task) {
+    if (!packages.length) {
+      return h('span', { class: 'muted', text: 'No evidence package yet.' });
+    }
+    const wrap = h('div', { class: 'stack-s' });
+    for (const p of packages.slice().sort((a, b) => b.epoch - a.epoch)) {
+      if (!p.sealed) {
+        wrap.appendChild(h('div', { class: 'row-wrap' },
+          h('b', { text: `e${p.epoch}` }),
+          h('span', { class: 'muted', text: 'not sealed — the execution is still running, or the builder stopped under it' })));
+        continue;
+      }
+      const tone = p.outcome === 'green' ? 'success' : p.outcome === 'refused' ? 'danger' : 'warning';
+      wrap.appendChild(h('div', { class: 'row-wrap' },
+        h('b', { text: `e${p.epoch}` }),
+        TS.ui.badge(p.outcome || 'unknown', tone),
+        h('span', { class: 'mono', title: p.root, text: `root ${String(p.root).slice(0, 16)}…` }),
+        h('span', { class: 'muted', text: `${fmt.plural(p.entries, 'entry', 'entries')} · ${p.signed ? 'signed' : 'unsigned'}${p.lost ? ` · ${p.lost} lost` : ''}` }),
+        h('span', { class: 'grow' }),
+        TS.ui.button('Copy root', { small: true, icon: 'copy', onClick: () => TS.ui.copyText(p.root) }),
+        h('a', { class: 'btn btn-ghost btn-sm', href: TS.api.evidenceArchive(task.id, p.epoch), download: '' }, icon('file'), 'Package')));
+    }
+    wrap.appendChild(h('div', { class: 'muted', text: 'Check a package with scripts/verify.sh <package> --repo <repository> --root <root>. The panel verifies nothing itself.' }));
     return wrap;
   }
 

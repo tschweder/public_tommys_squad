@@ -132,6 +132,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.docs` | `planner_panel/routes/docs.py` | stale documentation in the panel |
 | `planner_panel.routes.endpoints` | `planner_panel/routes/endpoints.py` | the Settings tab's routes |
 | `planner_panel.routes.events` | `planner_panel/routes/events.py` | the live event stream |
+| `planner_panel.routes.evidence` | `planner_panel/routes/evidence.py` | a Task's Evidence Packages, read |
 | `planner_panel.routes.health` | `planner_panel/routes/health.py` | the first-party health board's read |
 | `planner_panel.routes.lessons` | `planner_panel/routes/lessons.py` | the Lessons tab's route |
 | `planner_panel.routes.mcp` | `planner_panel/routes/mcp.py` | the MCP view's route |
@@ -188,6 +189,9 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | GET | `/api/debug/executions/<task>/<epoch>` | `planner_panel/routes/debug.py` |
 | GET | `/api/debug/blob` | `planner_panel/routes/debug.py` |
 | GET | `/api/debug/why/<task>` | `planner_panel/routes/debug.py` |
+| GET | `/api/evidence/<task>` | `planner_panel/routes/evidence.py` |
+| GET | `/api/evidence/<task>/<epoch>/manifest` | `planner_panel/routes/evidence.py` |
+| GET | `/api/evidence/<task>/<epoch>/package.tar.gz` | `planner_panel/routes/evidence.py` |
 | GET | `/api/skills/suggestions` | `planner_panel/routes/skills.py` |
 | GET | `/api/skills/proposals` | `planner_panel/routes/skills.py` |
 | GET | `/api/skills/proposals/<id>` | `planner_panel/routes/skills.py` |

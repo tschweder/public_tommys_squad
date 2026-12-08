@@ -46,7 +46,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agentctl import config, debuglog  # noqa: E402
+from agentctl import config, debuglog, evidence  # noqa: E402
 from agentctl import endpoints as endpoint_spec  # noqa: E402
 from agentctl import profiles as profile_spec  # noqa: E402
 from agentctl.agent.model import ModelClient  # noqa: E402
@@ -612,6 +612,10 @@ def seed_execution(conn, project_id, task_id, epoch=1) -> str:
         (project_id, task_id, epoch,
          json.dumps({"blob_path": blob, "gate": "paths"})))
     conn.commit()
+    # And what the execution left to be checked: a sealed Evidence Package, so
+    # the Task's evidence is a list with something to open and download.
+    evidence.begin(project=project_id, task=task_id, epoch=epoch).seal(
+        {"outcome": "refused"})
     return blob
 
 
