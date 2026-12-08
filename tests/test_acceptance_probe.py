@@ -685,7 +685,8 @@ def test_the_probes_sandbox_is_sealed_exactly_as_the_gates(
     assert mounts == ["type=volume,dst=/workspace"], mounts
     assert "-v" not in argv and "--volume" not in argv
     env = [argv[index + 1] for index, item in enumerate(argv) if item == "-e"]
-    assert env == ["HOME=/tmp/home", "PYTHONDONTWRITEBYTECODE=1"], env
+    assert env == ["HOME=/tmp/home", "PYTHONDONTWRITEBYTECODE=1",
+                   "PYTEST_ADDOPTS=-p no:cacheprovider"], env
     assert not [value for value in env
                 if any(word in value.upper() for word in FORBIDDEN_ENV)], env
     assert "--cap-drop" in argv and "ALL" in argv

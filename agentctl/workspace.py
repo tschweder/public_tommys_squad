@@ -36,6 +36,24 @@ _GIT_PREFIX = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 _COMMIT_IDENTITY = ("-c", "user.name=tomsquad", "-c", "user.email=tomsquad@localhost")
 
 
+# What a run leaves behind and nobody wrote: the interpreter's bytecode and
+# pytest's cache. A Worker is invited to run the project's gates, and running
+# them creates these; they are dropped where its output is imported, so no
+# change list, no path, frozen or size gate and no commit ever holds one. A
+# directory name matches any path component, a suffix the file's own name. The
+# list is fixed here and extended here — one more tool's cache is one more
+# entry, never a project's setting.
+ARTIFACT_DIRECTORIES = ("__pycache__", ".pytest_cache")
+ARTIFACT_SUFFIXES = (".pyc", ".pyo")
+
+
+def is_artifact(path: str) -> bool:
+    """Whether a repository-relative path is a build artifact of the list."""
+    parts = path.split("/")
+    return (any(part in ARTIFACT_DIRECTORIES for part in parts)
+            or parts[-1].endswith(ARTIFACT_SUFFIXES))
+
+
 class CheckoutError(RuntimeError):
     """The Scheduler's checkout could not do what it was asked."""
 
@@ -200,9 +218,16 @@ class Checkout:
         with a `.git` component anywhere, a link, or anything that is not a
         regular file is hostile data and is refused before a single
         file of the checkout is changed.
+
+        A build artifact (:func:`is_artifact`) is checked like everything else
+        and then not imported. One the repository tracks stays exactly as the
+        head has it, so the list can neither add a change nor delete a file.
         """
         src = Path(src)
+        tracked = [path for _mode, _sha, path in self._tree("HEAD")
+                   if is_artifact(path)]
         entries = []
+        dropped = 0
         for path in sorted(src.rglob("*")):
             relative = path.relative_to(src)
             name = relative.as_posix()
@@ -215,6 +240,9 @@ class Checkout:
             if not path.is_dir() and not path.is_file():
                 self._emit("checkout.import_refused", path=name)
                 raise UnsafeOutput(f"not a regular file in the Worker's output: {name}")
+            if is_artifact(name):
+                dropped += path.is_file()
+                continue
             entries.append((path, relative))
 
         for child in sorted(self.path.iterdir()):
@@ -235,6 +263,10 @@ class Checkout:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, target)
                 os.chmod(target, 0o755 if path.stat().st_mode & 0o111 else 0o644)
+        if tracked:
+            self._run("checkout", "HEAD", "--", *tracked)
+        if dropped:
+            self._emit("checkout.artifacts_dropped", files=dropped)
 
     def changes(self, base_sha: str) -> list:
         """`(status, path)` pairs against a commit — `A`, `M` or `D`.

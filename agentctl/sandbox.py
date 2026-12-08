@@ -120,6 +120,11 @@ def create_argv(image, name, labels, limits: Limits) -> list[str]:
         # builder serves — the Worker's Sandbox and the gate's — are sealed and
         # ephemeral, and neither should leave bytecode behind.
         "-e", "PYTHONDONTWRITEBYTECODE=1",
+        # The same for pytest's own cache directory, for the same reason. An
+        # explicit compile still writes bytecode whatever the environment says,
+        # so the Checkout also drops both where it imports a Worker's output
+        # (`workspace.is_artifact`).
+        "-e", "PYTEST_ADDOPTS=-p no:cacheprovider",
     ]
     for key, value in sorted((labels or {}).items()):
         argv += ["--label", f"{key}={value}"]
