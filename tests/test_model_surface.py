@@ -176,7 +176,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: ``planner_tools.definitions()``'s answer in bytes, as measured. Each
 #: increase was raised deliberately, which is what the ratchet asks for.
 #: Growth past it fails until this number is raised the same way.
-BOARD_TOOLS_RECORDED = 36591
+#: 36,591 → 37,665: every `impl_paths` names the Protected Paths, so a Planner
+#: does not plan an entry the filing refuses.
+BOARD_TOOLS_RECORDED = 37665
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

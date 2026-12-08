@@ -475,6 +475,24 @@ def protected_paths(project: dict) -> list[str]:
     return merged
 
 
+def protected_for(slug, directory=None) -> list[str]:
+    """One project's Protected Paths, read from its file.
+
+    What :func:`protected_paths` answers for the project the file declares. A
+    project with no file, or one the loader refuses, has the defaults alone —
+    as :func:`settings_for` runs such a project under the catalog's.
+    """
+    directory = PROJECTS_DIR if directory is None else Path(directory)
+    path = project_file(directory, slug)
+    project: dict = {}
+    if path is not None:
+        try:
+            project = load_project(path)
+        except (OSError, ValueError):
+            project = {}
+    return protected_paths(project)
+
+
 def sync_projects(conn, projects: list[dict]) -> list[str]:
     """Copy the project files into the queue's ``projects`` table by slug
     (a cache nothing else writes), retire the rows whose file is

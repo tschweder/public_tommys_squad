@@ -104,12 +104,14 @@ SURFACES: dict[str, dict] = {
         "template": None,
         # The Research, Specialists and Settings sections each raised this
         # surface deliberately (6,914 → 9,553 → 10,146 → 10,883): a tool the
-        # briefing never names is a tool the model is not told it may use. Both
+        # briefing never names is a tool the model is not told it may use. The
+        # Protected Paths line raised it again (→ 11,174): a Planner that is not
+        # told them plans an `impl_paths` entry the filing now refuses. Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 10883 + HEADROOM,
-        "recorded": 10883,
+        "ceiling": 11174 + HEADROOM,
+        "recorded": 11174,
     },
 }
 
