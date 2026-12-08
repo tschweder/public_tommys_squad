@@ -118,6 +118,28 @@ set -a; . $DEPLOY/ci.env; set +a
 python3 scripts/ci/status.py "$(git rev-parse origin/main)" --wait 1800
 ```
 
+## On a machine that runs no deployment
+
+A developer's PC has no Forgejo to register the runner with. The overlay
+`ci/docker-compose.forge.yml` adds a small one to the CI's own project — it
+holds nothing but the copy of this repository — and keeps the runner on the
+CI's own network:
+
+```sh
+C="docker compose -f ci/docker-compose.yml -f ci/docker-compose.forge.yml --env-file $DEPLOY/ci.env"
+$C up -d forge                      # http://127.0.0.1:3300 (CI_FORGE_PORT)
+docker exec -u git tomsquad-ci-forge-1 forgejo admin user create --admin \
+    --username ci-owner --password '…' --email you@example.org --must-change-password=false
+```
+
+Then steps 1 to 6 above, with that forge: sign in at `http://127.0.0.1:3300`,
+create the repository and the three tokens, and in `ci.env` set `FORGEJO_URL`
+and the host part of `CI_PUSH_URL` to `http://127.0.0.1:3300` (the runner's own
+address for the forge is set by the overlay). `$C up -d --build` starts the
+rest. In the two systemd units, replace the `/opt/tommys_squad/…` paths with
+this machine's. Removing it is the same, with the overlay named and one more
+volume, `tomsquad-ci-forge`.
+
 ## Use it
 
 - A run's log: the repository's *Actions* tab in Forgejo.
