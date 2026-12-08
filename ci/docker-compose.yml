@@ -1,0 +1,111 @@
+# The CI of tommy's squad: one Forgejo Actions runner and the Docker daemon its
+# jobs use. A Compose project of its own — `tomsquad-ci` — beside the
+# deployment, started and stopped on its own:
+#
+#   docker compose -f ci/docker-compose.yml --env-file ../tommys_squad.deploy/ci.env up -d --build
+#
+# **What a job can reach.** A job never talks to the host's Docker daemon. It
+# talks to `dind`, a daemon of its own with its own storage volume: the images
+# it builds, the containers, networks and volumes it creates and the ones it
+# removes all live in there. A job that prunes prunes that daemon. The host's
+# daemon — the deployment, and every other application on the machine — is not
+# mounted into either service, so there is no socket to reach it through.
+#
+# The price is `privileged: true` on `dind`: a Docker daemon in a container
+# needs it. It is the one accepted risk of this file; the daemon has no host
+# mount and no published port, and both services carry CPU, memory and process
+# limits so a job that runs away is stopped by the kernel and not by the
+# machine falling over.
+#
+# **The one bridge.** The runner must reach Forgejo to fetch jobs and to clone.
+# Forgejo publishes on the loopback only, so the runner joins the deployment's
+# network (`FORGEJO_NETWORK`, default `tomsquad`) beside its own. `dind` does
+# not join it.
+#
+# See docs/CI.md for the set-up, the token the owner creates and how to remove
+# all of it again.
+name: tomsquad-ci
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  dind:
+    logging: *default-logging
+    # The same major version as the host's daemon, and so the same image store
+    # (containerd): an image's id is its manifest digest there, which is what
+    # the gate's digest pins compare.
+    image: docker:29-dind
+    restart: unless-stopped
+    privileged: true
+    # No TLS: the daemon listens on the project's own internal network only,
+    # which no port publishes and only the runner joins.
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    command: ["--host=tcp://0.0.0.0:2375", "--host=unix:///var/run/docker.sock"]
+    volumes:
+      - docker:/var/lib/docker
+      # A job's files, at the same path in both services: a job's `docker
+      # compose` names host paths, and the host of this daemon is this container.
+      - work:/ci-work
+    networks: [ci]
+    cpus: ${CI_CPUS:-6}
+    mem_limit: ${CI_MEMORY:-12g}
+    pids_limit: 8192
+    labels: {tomsquad.ci: "1"}
+    healthcheck:
+      test: ["CMD", "docker", "-H", "tcp://127.0.0.1:2375", "info"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  runner:
+    logging: *default-logging
+    build: {context: ., dockerfile: runner.Dockerfile}
+    image: tomsquad-ci-runner:13.3.0
+    restart: unless-stopped
+    depends_on:
+      dind: {condition: service_healthy}
+    environment:
+      DOCKER_HOST: tcp://dind:2375
+      # Where the runner finds Forgejo, and the one-time registration token the
+      # owner created for it. The token is read once, on the first start; the
+      # registration it buys is kept in the `runner` volume.
+      FORGEJO_URL: ${FORGEJO_URL:-http://forgejo:3000}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      RUNNER_NAME: ${RUNNER_NAME:-tomsquad-ci}
+      # Where a job's throwaway environments live: on the volume both services
+      # mount, so the daemon finds the paths a job's Compose file names.
+      TOMSQUAD_THROWAWAY_DIR: /ci-work/throwaway
+    volumes:
+      - runner:/data
+      - work:/ci-work
+    networks: [ci, forgejo]
+    cpus: 1
+    mem_limit: 1g
+    pids_limit: 1024
+    labels: {tomsquad.ci: "1"}
+
+networks:
+  ci:
+    name: tomsquad-ci
+    labels: {tomsquad.ci: "1"}
+  # The deployment's own network, joined by the runner alone and never created
+  # or removed from here.
+  forgejo:
+    name: ${FORGEJO_NETWORK:-tomsquad}
+    external: true
+
+volumes:
+  docker:
+    name: tomsquad-ci-docker
+    labels: {tomsquad.ci: "1"}
+  runner:
+    name: tomsquad-ci-runner
+    labels: {tomsquad.ci: "1"}
+  work:
+    name: tomsquad-ci-work
+    labels: {tomsquad.ci: "1"}

@@ -1,0 +1,11 @@
+# Copy to /etc/systemd/system/ and `systemctl enable --now tomsquad-ci-sync.timer`.
+[Unit]
+Description=tommy's squad CI: look at GitHub every two minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
