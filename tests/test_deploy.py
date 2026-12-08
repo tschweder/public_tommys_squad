@@ -82,6 +82,7 @@ class World:
         self.database = target.database
         self.on_poll = None
         self.restarts = 0
+        self.built: list = []
 
     # -- the seam ------------------------------------------------------------------
 
@@ -156,6 +157,7 @@ class World:
         if verb == "exec":
             return self.database_command(rest, stdout_to, stdin_from)
         if verb == "build":
+            self.built.append(rest[1:])
             return (1 if "build" in self.broken and self.head == NEW else 0), ""
         if verb == "up" and rest[-1] == "postgres":
             return 0, ""
@@ -184,12 +186,14 @@ class World:
                                    "target": 3000}]},
             "postgres": {"image": "postgres:17-alpine",
                          "environment": {"POSTGRES_DB": self.database}},
-            "panel": {"image": "tomsquad-app:latest",
+            "panel": {"image": "tomsquad-app:latest", "build": {"context": "/x"},
                       "ports": [{"host_ip": "127.0.0.1", "published": "8090",
                                  "target": 8090}]},
-            "board-mcp": {"image": "tomsquad-app:latest",
+            "board-mcp": {"image": "tomsquad-app:latest", "build": {"context": "/x"},
                           "ports": [{"host_ip": "127.0.0.1", "published": "8091",
                                      "target": 8091}]},
+            "builder": {"image": "tomsquad-app:latest", "build": {"context": "/x"}},
+            "searxng": {"build": {"context": "/x/docker/searxng"}},
         }, "networks": {"tomsquad": {"name": "tomsquad"}},
             "volumes": {"pgdata": {"name": "tomsquad-pgdata"}}}
 
@@ -333,7 +337,7 @@ def test_a_deploy_runs_every_step_in_order_and_ends_on_the_commit(tmp_path):
     assert job["commit"] == NEW and job["previous"]["commit"] == OLD
     order = [position(world, needle) for needle in (
         "status.py", "throwaway.py run", deploy.DRAIN, "pg_dump",
-        f"checkout --quiet --detach {NEW}", "squad build", " up -d", deploy.RESUME)]
+        f"checkout --quiet --detach {NEW}", "squad build board-mcp", " up -d", deploy.RESUME)]
     assert order == sorted(order), world.lines()
     assert store.load(job["id"])["state"] == "succeeded"
 
@@ -565,7 +569,7 @@ def test_a_migrated_database_is_put_back_from_the_backup(tmp_path):
     assert world.restored and world.schema == 52
     assert job["rollback"]["restored_database"] is True
     order = [last_position(world, needle) for needle in (
-        "checkout --quiet main", " stop ", "gunzip -c", "squad build")]
+        "checkout --quiet main", " stop ", "gunzip -c", "squad build board-mcp")]
     assert order == sorted(order), world.lines()
     assert "postgres" not in world.stopped[0].split(), \
         "the database was stopped for its own restore"
@@ -640,6 +644,18 @@ def a_dev(tmp_path) -> deploys.Target:
                     ports={"forgejo": 3100, "panel": 8190, "board-mcp": 8191})
 
 
+def test_an_image_several_services_share_is_built_once(tmp_path):
+    """Six services run one image. Built in one `compose build` they are six
+    builds racing to write one tag, and on a daemon that has never built it
+    all but the first fail with "already exists" — the first deploy to a new
+    host. One service per image is named instead."""
+    runner, world, _store, job = a_deploy(tmp_path)
+
+    assert runner.execute() == "succeeded"
+
+    assert world.built == [["board-mcp", "searxng"]]
+
+
 def test_the_committed_project_is_run_from_its_own_file(tmp_path):
     """Wherever the runner was started: the file and its directory are named,
     so no Compose command of a deploy depends on the current directory."""
@@ -696,7 +712,7 @@ def test_a_database_name_another_environment_may_have_is_refused(tmp_path):
 
     assert runner.execute() == "rolled_back"
     assert "POSTGRES_DB=tomsquad_dev" in job["error"]
-    assert not ran(world, "squad build")
+    assert not ran(world, "squad build board-mcp")
 
 
 def test_a_target_without_its_env_is_the_owners_to_fill(tmp_path):
@@ -979,7 +995,7 @@ def test_a_runner_told_to_stop_fails_the_step_it_is_in_and_rolls_back(folder, tm
         real = world.compose
 
         def stop_at_the_build(argv, **kw):
-            if argv[-1] == "build" and world.head == NEW:
+            if "build" in argv[2:] and world.head == NEW:
                 os.kill(os.getpid(), signal.SIGTERM)
             return real(argv, **kw)
 
