@@ -130,6 +130,8 @@ Three things hold whatever a project sets. The built-in gates — allowed paths,
 
 Which model a Worker uses is set per **Agent Profile** (the files in `profiles/`: role, prompt, tools, limits) in the panel's Endpoints view; a profile without its own endpoint uses `WORKER_BASE_URL` and `WORKER_MODEL_ID`.
 
+Models are reached over OpenAI Chat Completions, with one exception: the catalog's `anthropic-native` provider sends a request with Anthropic's own SDK. A Worker's loop resends its whole conversation on every turn; with this provider the system prompt, the tools and the conversation so far are read from Anthropic's prompt cache at a fraction of the input price, the reasoning level is sent as `output_config.effort`, and a refusal is read as one. It needs `ANTHROPIC_API_KEY` in `providers.env`, and `config/prices.yaml` prices cached tokens apart.
+
 ## Releasing the stack
 
 `docker compose up -d` is enough to run it. For a deployment you want to be able to roll back, the `release` service records what it deploys:

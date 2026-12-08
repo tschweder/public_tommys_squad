@@ -61,7 +61,9 @@ COMPONENT = "endpoints"
 LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
 # How a provider spells a level on the wire. "none" sends no reasoning field.
-THINKING_FORMATS = ("none", "openai", "openrouter", "deepseek", "qwen-chat-template")
+THINKING_FORMATS = ("none", "openai", "openrouter", "deepseek", "qwen-chat-template",
+                    # Anthropic's Messages API: the level is `output_config.effort`.
+                    "anthropic-effort")
 
 # Whether a provider honours `temperature` at all, or only while it is not
 # reasoning.
@@ -91,10 +93,14 @@ LOCALITY_REMOTE = "remote"
 ENDPOINT_KEYS = ("provider", "model", "base_url", "api_key_env", "temperature",
                  "reasoning", "context_window", "locality")
 
-# The one wire protocol the builder's client speaks: a provider whose
-# protocol is anything else is refused where it is written, never at the first
-# request.
+# The wire protocols the builder's client speaks: a provider whose protocol is
+# anything else is refused where it is written, never at the first request.
+# `openai-chat` is OpenAI Chat Completions, which every provider but one is
+# reached by; `anthropic-messages` is Anthropic's own Messages API, sent with
+# Anthropic's SDK (`agent/anthropic_native`).
 API = "openai-chat"
+ANTHROPIC_API = "anthropic-messages"
+APIS = (API, ANTHROPIC_API)
 
 # A key is a variable's name, never its value, and it is always one
 # `agentctl/config.py` redacts.
@@ -225,9 +231,27 @@ def validate_provider(name, data, *, catalog) -> Provider:
         errors.append(f"name {clean!r} must match {NAME_RE.pattern} (a safe file name)")
 
     api = data.get("api")
-    if api != API:
-        errors.append(f"api {api!r} must be {API!r}: the builder speaks OpenAI Chat "
-                      f"Completions only")
+    if api not in APIS:
+        errors.append(f"api {api!r} must be one of {', '.join(APIS)}: the builder"
+                      f" speaks OpenAI Chat Completions and Anthropic's Messages API")
+    elif api == ANTHROPIC_API:
+        # What that API does not take is refused here, where the provider is
+        # written, instead of as a 400 on a Worker's first request.
+        if data.get("thinking_format") not in ("none", "anthropic-effort"):
+            errors.append(f"an {ANTHROPIC_API} provider spells a reasoning level as"
+                          f" `anthropic-effort`, or names `none`")
+        if data.get("temperature") != "never":
+            errors.append(f"an {ANTHROPIC_API} provider takes no temperature:"
+                          f" `temperature` must be `never`")
+        if data.get("tool_choice") is not False:
+            errors.append(f"an {ANTHROPIC_API} provider is never sent a tool_choice:"
+                          f" `tool_choice` must be false")
+        if data.get("passback") != "none":
+            errors.append(f"an {ANTHROPIC_API} provider is sent no earlier"
+                          f" reasoning back: `passback` must be `none`")
+    elif data.get("thinking_format") == "anthropic-effort":
+        errors.append(f"thinking_format `anthropic-effort` belongs to an"
+                      f" {ANTHROPIC_API} provider")
 
     base_url = data.get("base_url")
     if base_url is not None and not _is_url(base_url):

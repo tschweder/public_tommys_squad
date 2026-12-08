@@ -28,7 +28,9 @@ EXAMPLE_PATH = REPO / "profiles" / "endpoints" / "_example.yaml"
 PROVIDERS_ENV_EXAMPLE = REPO / "providers.env.example"
 
 # The predefined providers, in the order the catalog lists them.
-CATALOG = ("openai", "deepseek", "openrouter", "vllm", "llama-cpp", "ollama")
+CATALOG = ("openai", "deepseek", "openrouter", "vllm", "llama-cpp", "ollama",
+           # Anthropic's own Messages API, sent with Anthropic's SDK.
+           "anthropic-native")
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +77,8 @@ def test_the_committed_catalog_validates(catalog):
     assert tuple(catalog) == CATALOG
     for name, provider in catalog.items():
         assert provider.name == name
-        assert provider.api == "openai-chat"
+        assert provider.api == ("anthropic-messages" if name == "anthropic-native"
+                                else "openai-chat")
         assert endpoints.KEY_ENV_RE.match(provider.api_key_env)
 
 
@@ -135,9 +138,12 @@ def test_validate_provider_refuses_a_missing_key(catalog):
     refused(endpoints.validate_provider, "custom", data, catalog=catalog, key="passback")
 
 
-def test_validate_provider_refuses_an_api_other_than_openai_chat(catalog):
+def test_validate_provider_refuses_an_api_the_client_does_not_speak(catalog):
+    """Two are spoken: OpenAI Chat Completions, and Anthropic's Messages API
+    (tests/test_anthropic_native.py). Anything else is refused where it is
+    written."""
     refused(endpoints.validate_provider, "custom",
-            provider_data(api="anthropic-messages"), catalog=catalog, key="api")
+            provider_data(api="openai-responses"), catalog=catalog, key="api")
 
 
 def test_validate_provider_refuses_a_thinking_format_outside_the_tuple(catalog):

@@ -77,6 +77,11 @@ class Price:
     above_prompt_tokens: int | None = None
     input_per_million_above: Decimal | None = None
     output_per_million_above: Decimal | None = None
+    # What a million prompt tokens cost when they are read from, and written
+    # to, the provider's prompt cache — both or neither. Over the threshold
+    # they scale as the input price does.
+    cache_read_per_million: Decimal | None = None
+    cache_write_per_million: Decimal | None = None
 
 
 # The same attempts, each with the Task and the project it belongs to, in the
@@ -172,8 +177,29 @@ def load_prices(path=DEFAULT_PRICES_PATH) -> dict[str, Price]:
                                        "output_per_million", model_id, path),
             currency=currency.strip(),
             **_second_tier(entry, model_id, path),
+            **_cache_prices(entry, model_id, path),
         )
     return prices
+
+
+_CACHE_FIELDS = ("cache_read_per_million", "cache_write_per_million")
+
+
+def _cache_prices(entry, model_id, path) -> dict:
+    """The entry's two cache prices, both or none.
+
+    One without the other would leave half of a cached prompt with no price,
+    and that must never quietly become the input price.
+    """
+    given = [field for field in _CACHE_FIELDS if field in entry]
+    if not given:
+        return {}
+    if len(given) != len(_CACHE_FIELDS):
+        missing = ", ".join(sorted(set(_CACHE_FIELDS) - set(given)))
+        raise ValueError(
+            f"{path}: model {model_id!r}: a cache price needs {missing} too")
+    return {field: _amount(entry[field], field, model_id, path)
+            for field in _CACHE_FIELDS}
 
 
 _TIER_FIELDS = ("above_prompt_tokens", "input_per_million_above",
@@ -232,26 +258,32 @@ def _tokens(attempt) -> tuple[int, int]:
     return _count(attempt.get("tokens_in")), _count(attempt.get("tokens_out"))
 
 
-def _pair(counts) -> tuple[int, int, int, int]:
-    """One model's counts as four integers: in, out, and the part of each
-    spent in requests over the model's price tier.
+#: How many counts one model of one attempt has: the two totals, the part of
+#: each in requests over the price tier, and the part of the prompt read from
+#: and written to the cache — in all requests, then in those over the tier.
+COUNTS = 8
+_COUNT_KEYS = ("tokens_in", "tokens_out", "tokens_in_above", "tokens_out_above",
+               "tokens_cache_read", "tokens_cache_write",
+               "tokens_cache_read_above", "tokens_cache_write_above")
+
+
+def _pair(counts) -> tuple:
+    """One model's counts as :data:`COUNTS` integers, in ``_COUNT_KEYS``' order.
 
     The column holds the named mapping ``queue.usage_fact`` writes; the bare
     list an older row holds, and the one the loop counts in, are accepted too.
     A part that is missing or NULL counts as no tokens, never as a guess.
     """
     if isinstance(counts, dict):
-        return (_count(counts.get("tokens_in")), _count(counts.get("tokens_out")),
-                _count(counts.get("tokens_in_above")),
-                _count(counts.get("tokens_out_above")))
+        return tuple(_count(counts.get(key)) for key in _COUNT_KEYS)
     if isinstance(counts, (list, tuple)):
-        values = [*counts, 0, 0, 0, 0]
-        return tuple(_count(value) for value in values[:4])
-    return 0, 0, 0, 0
+        values = [*counts, *([0] * COUNTS)]
+        return tuple(_count(value) for value in values[:COUNTS])
+    return (0,) * COUNTS
 
 
 def _usage(attempt) -> dict:
-    """``{model: (tokens_in, tokens_out, in_above, out_above)}`` for one attempt.
+    """``{model: counts}`` for one attempt, each as :func:`_pair` answers it.
 
     The models that served the attempt, each with what its own requests spent.
     An attempt whose ``model_usage`` is empty or absent — every row written
@@ -262,24 +294,45 @@ def _usage(attempt) -> dict:
     usage = attempt.get("model_usage")
     if isinstance(usage, dict) and usage:
         return {model: _pair(counts) for model, counts in usage.items()}
-    return {_model_id(attempt): (*_tokens(attempt), 0, 0)}
+    return {_model_id(attempt): _pair(_tokens(attempt))}
 
 
 def _cost_of(tokens_in: int, tokens_out: int, price: Price,
-             in_above: int = 0, out_above: int = 0) -> Decimal:
+             in_above: int = 0, out_above: int = 0, cache=(0, 0, 0, 0)) -> Decimal | None:
     """Tokens × the model's price per million, in exact ``Decimal``.
 
     ``in_above`` and ``out_above`` are the part of the two totals spent in
     requests over the price's threshold: that part is priced by the second
     tier and the rest by the first. A price with no second tier prices all of
     it alike.
+
+    ``cache`` is the part of ``tokens_in`` read from and written to the
+    provider's prompt cache, and the part of those two in requests over the
+    threshold. It is priced by the two cache prices and the rest of the prompt
+    by the input price. ``None`` when a prompt was cached and the price names
+    no cache price: a cached token priced as an uncached one is a guess.
     """
+    read, written, read_above, written_above = cache
     if price.above_prompt_tokens is None:
-        in_above = out_above = 0
-    amount = (Decimal(tokens_in - in_above) * price.input_per_million
+        in_above = out_above = read_above = written_above = 0
+    if (read or written) and price.cache_read_per_million is None:
+        return None
+    read_price = price.cache_read_per_million or Decimal(0)
+    write_price = price.cache_write_per_million or Decimal(0)
+    plain = tokens_in - in_above - (read - read_above) - (written - written_above)
+    amount = (Decimal(plain) * price.input_per_million
+              + Decimal(read - read_above) * read_price
+              + Decimal(written - written_above) * write_price
               + Decimal(tokens_out - out_above) * price.output_per_million)
     if in_above or out_above:
-        amount += (Decimal(in_above) * price.input_per_million_above
+        # Over the threshold a cached token costs more in the proportion an
+        # uncached one does.
+        scale = (price.input_per_million_above / price.input_per_million
+                 if price.input_per_million else Decimal(1))
+        amount += (Decimal(in_above - read_above - written_above)
+                   * price.input_per_million_above
+                   + Decimal(read_above) * read_price * scale
+                   + Decimal(written_above) * write_price * scale
                    + Decimal(out_above) * price.output_per_million_above)
     return amount / TOKENS_PER_MILLION
 
@@ -288,20 +341,21 @@ def _priced(attempt, prices) -> tuple[dict, int]:
     """One attempt's cost per currency, and the tokens of it with no price.
 
     Each model is priced by its own price; a model the file does not
-    price contributes nothing to the totals and every token of it to the
-    unpriced count.
+    price — or whose cached prompt it does not price — contributes nothing to
+    the totals and every token of it to the unpriced count.
     """
     totals: dict[str, Decimal] = {}
     unpriced = 0
-    for model, (tokens_in, tokens_out, in_above, out_above) in \
-            _usage(attempt).items():
+    for model, counts in _usage(attempt).items():
+        tokens_in, tokens_out, in_above, out_above = counts[:4]
         price = prices.get(model)
-        if price is None:
+        amount = (None if price is None else
+                  _cost_of(tokens_in, tokens_out, price, in_above, out_above,
+                           counts[4:]))
+        if amount is None:
             unpriced += tokens_in + tokens_out
             continue
-        totals[price.currency] = (totals.get(price.currency, Decimal(0))
-                                  + _cost_of(tokens_in, tokens_out, price,
-                                             in_above, out_above))
+        totals[price.currency] = totals.get(price.currency, Decimal(0)) + amount
     return totals, unpriced
 
 
@@ -366,9 +420,9 @@ def _add(total: dict, attempt, prices) -> None:
     attempt recorded them, the row's totals otherwise — so a total's tokens and
     its unpriced tokens are counts of the same thing.
     """
-    for tokens_in, tokens_out, _in_above, _out_above in _usage(attempt).values():
-        total["tokens_in"] += tokens_in
-        total["tokens_out"] += tokens_out
+    for counts in _usage(attempt).values():
+        total["tokens_in"] += counts[0]
+        total["tokens_out"] += counts[1]
     counted, missing = _priced(attempt, prices)
     total["unpriced_tokens"] += missing
     for currency, amount in counted.items():

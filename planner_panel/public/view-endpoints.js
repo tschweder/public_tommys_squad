@@ -587,7 +587,7 @@
             TS.ui.button('New custom provider', { small: true, icon: 'plus', onClick: () => TS.app.go(`#/endpoints/${PROVIDERS_ROUTE}/${NEW_PROVIDER}`) })),
           h('div', { class: 'panel-body stack' },
             tbl.el,
-            TS.ui.notice('neutral', null, 'Every provider speaks OpenAI Chat Completions. The catalog is committed and names no model; custom providers live in profiles/endpoints/providers.yaml, which is never committed.', 'info'))),
+            TS.ui.notice('neutral', null, 'Every provider speaks OpenAI Chat Completions, except anthropic-native, which is sent with Anthropic’s own SDK: prompt caching, effort and refusals. The catalog is committed and names no model; custom providers live in profiles/endpoints/providers.yaml, which is never committed.', 'info'))),
         formHost));
     },
 

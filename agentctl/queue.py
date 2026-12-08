@@ -444,14 +444,20 @@ def start_attempt(conn, *, task_id, epoch, stage_id, worker_id, attempt_no,
 #: The names one model's counts carry in ``attempts.model_usage``, in the
 #: order the loop counts them: the totals, then the part of them spent in
 #: requests whose prompt was over the model's price tier.
-USAGE_KEYS = ("tokens_in", "tokens_out", "tokens_in_above", "tokens_out_above")
+USAGE_KEYS = ("tokens_in", "tokens_out", "tokens_in_above", "tokens_out_above",
+              # The part of the prompt read from and written to the provider's
+              # prompt cache: in every request, then in those over the tier.
+              "tokens_cache_read", "tokens_cache_write",
+              "tokens_cache_read_above", "tokens_cache_write_above")
 
 
 def usage_fact(model_usage) -> dict:
     """``model_usage`` in the one shape the column holds.
 
     ``{model: {"tokens_in", "tokens_out"}}``, plus ``tokens_in_above`` and
-    ``tokens_out_above`` when a request crossed the model's price tier — the
+    ``tokens_out_above`` when a request crossed the model's price tier, and
+    the ``tokens_cache_*`` pairs when a prompt was read from or written to the
+    provider's cache — the
     shape the Task view always answered, so the column, the route and the cost
     breakdown say the same thing. The loop counts in lists (``[tokens_in,
     tokens_out, …]``); a mapping that already carries the names is kept. Rows
@@ -462,11 +468,15 @@ def usage_fact(model_usage) -> dict:
         if isinstance(counts, dict):
             named = {key: int(counts.get(key) or 0) for key in USAGE_KEYS}
         else:
-            values = [*counts, 0, 0, 0, 0]
+            values = [*counts, *([0] * len(USAGE_KEYS))]
             named = {key: int(values[index] or 0)
                      for index, key in enumerate(USAGE_KEYS)}
-        if not (named["tokens_in_above"] or named["tokens_out_above"]):
-            del named["tokens_in_above"], named["tokens_out_above"]
+        # The two totals are always there; what a request never did is left out.
+        for first, second in (("tokens_in_above", "tokens_out_above"),
+                              ("tokens_cache_read", "tokens_cache_write"),
+                              ("tokens_cache_read_above", "tokens_cache_write_above")):
+            if not (named[first] or named[second]):
+                del named[first], named[second]
         shaped[str(model)] = named
     return shaped
 

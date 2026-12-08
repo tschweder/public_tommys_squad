@@ -17,6 +17,10 @@ def _money(value) -> float:
     return round(float(value), 4)
 
 
+def _share(part: int, whole: int) -> float | None:
+    return round(part / whole, 2) if whole else None
+
+
 def task_entry(task, *, row, attempts, priced, hidden, merged) -> dict:
     """One Task of the run, from the queue's own facts and the grader's.
 
@@ -29,7 +33,8 @@ def task_entry(task, *, row, attempts, priced, hidden, merged) -> dict:
              "task": None, "state": "not released", "green": False,
              "green_first_try": False, "attempts": 0, "seconds": 0.0,
              "usd": 0.0, "by_stage": {}, "by_model": {}, "tokens_in": 0,
-             "tokens_out": 0, "hidden": hidden, "failure": "", "pr": "",
+             "tokens_out": 0, "cache_read": 0, "hidden": hidden, "failure": "",
+             "pr": "",
              "merge": merged or {"state": "not merged", "files": []}}
     if row is None:
         return entry
@@ -50,6 +55,7 @@ def task_entry(task, *, row, attempts, priced, hidden, merged) -> dict:
     if priced:
         entry.update(usd=_money(priced["usd"]), tokens_in=priced["tokens_in"],
                      tokens_out=priced["tokens_out"],
+                     cache_read=priced.get("cache_read", 0),
                      by_stage={k: _money(v) for k, v in sorted(priced["by_stage"].items())},
                      by_model={k: _money(v) for k, v in sorted(priced["by_model"].items())})
     return entry
@@ -76,6 +82,10 @@ def totals(entries) -> dict:
                                    / len(released), 1) if released else None),
         "test_stage_cost_share": (round(float(by_stage.get("test", 0) / usd), 2)
                                   if usd else None),
+        # How much of all prompt tokens the provider's cache served: 0 for a
+        # provider that caches nothing.
+        "cache_read_share": _share(sum(entry["cache_read"] for entry in released),
+                                   sum(entry["tokens_in"] for entry in released)),
         "by_stage": {stage: _money(amount) for stage, amount in sorted(by_stage.items())},
     }
 
@@ -146,7 +156,9 @@ def markdown(doc: dict, baseline: dict | None = None) -> str:
             ("Seconds per Task", total["seconds_per_task"],
              against.get("seconds_per_task"), "s"),
             ("Share of the cost in the test Stage", total["test_stage_cost_share"],
-             against.get("test_stage_cost_share"), "share"))
+             against.get("test_stage_cost_share"), "share"),
+            ("Share of the prompt read from the cache", total.get("cache_read_share"),
+             against.get("cache_read_share"), "share"))
     lines += ["## Totals", "", f"| | this run | {label} |", "|---|---|---|"]
     lines += [f"| {name} | {_cell(now, unit)} | {_cell(then, unit)} |"
               for name, now, then, unit in rows]
