@@ -44,7 +44,7 @@ PASSWORD = "panel-pass-123"
 TASK_KEYS = {"id", "project", "title", "body", "state", "kind", "priority",
              "created_by", "created_at", "released_at", "updated_at", "branch",
              "pr_number", "pr_url", "failure_reason", "blockers", "blocking",
-             "skills"}
+             "skills", "conflicts"}
 
 # One execution: its epoch, its bounds, its attempts and its transitions.
 EXECUTION_KEYS = {"epoch", "started_at", "finished_at", "attempts", "transitions"}
@@ -466,3 +466,36 @@ def test_the_task_view_opens_no_file_under_the_debug_root(panel, conn,
 
     assert status == 200
     assert data["task"]["title"] == "no debug read"
+
+
+# --- the open Tasks that change the same file -----------------------------------
+
+
+def _with_impl(conn, project_id, title, paths, state="reviewing") -> int:
+    task_id = make_task(conn, project_id, state=state, title=title)
+    make_worker(conn, make_stage(conn, task_id, ordinal=2,
+                                 stage_type="implementation"),
+                profile="implementer", paths=paths)
+    return task_id
+
+
+def test_the_task_view_names_the_open_tasks_that_change_the_same_file(panel, conn):
+    """Two pull requests that both change one file cannot both merge cleanly:
+    the human who merges them reads it on the Task, before the merge. A Task a
+    Blocking Relation orders it with, and one that is done, are not listed."""
+    project_id = make_project(conn)
+    first = _with_impl(conn, project_id, "Round prices", ["shop/pricing.py"])
+    second = _with_impl(conn, project_id, "Add a discount", ["shop/"])
+    ordered = _with_impl(conn, project_id, "Add tax", ["shop/pricing.py"],
+                         state="parked")
+    _with_impl(conn, project_id, "Old work", ["shop/pricing.py"], state="done")
+    link(conn, blocked=ordered, blocker=first)
+    port = panel.server_address[1]
+
+    _, data = _task_view(port, _login(port), first)
+
+    (conflict,) = data["task"]["conflicts"]
+    assert (conflict["task"], conflict["title"], conflict["state"]) == (
+        second, "Add a discount", "reviewing")
+    assert (conflict["path"], conflict["their_path"]) == ("shop/pricing.py", "shop/")
+    assert f"#{second}" in conflict["message"]

@@ -167,7 +167,7 @@ import yaml
 from psycopg.types.json import Jsonb
 
 from . import (architecture, board_messages, codegraph, codegraph_store, config,
-               debuglog, gates, outline, planner_requests, setting_proposals,
+               conflicts, debuglog, gates, outline, planner_requests, setting_proposals,
                skills, stages, textscan, worker_proposals, worker_registry)
 from . import profiles as profiles_module
 from . import projects as projects_module
@@ -530,7 +530,7 @@ def _create_task_description(profiles_by_stage: dict[str, list[str]],
         " A docs Task — `kind` \"docs\" — takes `body` and `units` instead: the"
         " Markdown files under the project's docs directory to rewrite, each with"
         " the globs it covers. It has no test Stage and no Acceptance Command, and"
-        " it may change only those unit files.")
+        " it may change only those unit files." + conflicts.TOOL_NOTE)
     example = _worked_intent(profiles_by_stage, records)
     if example is not None:
         text += " Example: " + json.dumps(example, separators=(",", ":"))
@@ -655,7 +655,7 @@ def _create_plan_description(profiles_by_stage: dict[str, list[str]]) -> str:
         " Every Task is created parked. One Task's refusal — an invalid intent,"
         " a ref used twice, a link naming a ref this plan does not hold, a Task"
         " of another project, or a link that would close a cycle — creates"
-        " nothing at all."
+        " nothing at all." + conflicts.TOOL_NOTE +
         f" The profiles that exist: {_profiles_listed(profiles_by_stage)}.")
 
 
@@ -893,7 +893,8 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 " filing. It creates no Task, no Stage, no Worker and no Blocking"
                 " Relation, and it claims no `planner_key`. Its arguments are"
                 " `create_task`'s own, `skills` included, so a name outside the"
-                " approved library is refused in the same words here as there."),
+                " approved library is refused in the same words here as there."
+                + conflicts.TOOL_NOTE),
             "inputSchema": {
                 "type": "object",
                 "properties": _task_arguments(profiles_by_stage),
@@ -1699,6 +1700,7 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     project_id = conn.execute(
         "SELECT project_id FROM tasks WHERE id = %s", (task_id,)
     ).fetchone()[0]
+    warnings = _conflicts(conn, project_id, data, slug=project, exclude={task_id})
     conn.commit()
 
     debuglog.emit(COMPONENT, "mcp.task_created", project=project_id, task=task_id,
@@ -1712,7 +1714,81 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     else:
         line += (" It names no skills, so it takes every active skill for its"
                  " project and Stage types.")
-    return _text(line)
+    return _text(line + _warning_lines(warnings))
+
+
+def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[dict]:
+    """The open Tasks a code Task's ``impl_paths`` overlap — warnings only.
+
+    ``conflicts.for_paths`` over the plan the server built, so what is compared
+    is what the path gate will be given. It refuses nothing and changes
+    nothing: the caller files the Task and says what was found. A docs Task
+    owns its units alone and is not compared.
+    """
+    if project_id is None or data.get("kind") != "code":
+        return []
+    found = conflicts.for_paths(conn, project_id,
+                                conflicts.impl_paths(data.get("plan")),
+                                exclude=exclude)
+    if found:
+        debuglog.emit(COMPONENT, "mcp.task_conflicts", project=project_id,
+                      slug=slug, with_tasks=[warning["task"] for warning in found])
+    return found
+
+
+def _warning_lines(warnings) -> str:
+    """The warnings as the lines a text answer ends with, or nothing."""
+    return "".join(f"\nWarning: {warning['message']}" for warning in warnings)
+
+
+def _plan_conflicts(conn, project_id, project, entries, built, links) -> list[dict]:
+    """Every overlap a plan's code Tasks have — with the board and each other.
+
+    Each warning carries the ``ref`` of the plan's Task it is about. One that
+    names another Task *of the plan* carries ``other_ref`` and is listed once,
+    under the later of the two; two refs the plan's own Blocking Relations
+    order, directly or through a chain, are not listed at all.
+    """
+    ordered: dict[str, set] = {}
+    for blocked, blocker in links:
+        ordered.setdefault(blocked, set()).add(blocker)
+        ordered.setdefault(blocker, set()).add(blocked)
+
+    def chained(ref: str) -> set:
+        seen, stack = set(), [ref]
+        while stack:
+            for other in ordered.get(stack.pop(), ()):
+                if other not in seen:
+                    seen.add(other)
+                    stack.append(other)
+        return seen
+
+    warnings = []
+    earlier: list[tuple[str, dict]] = []
+    for ref, _entry in entries:
+        data = built[ref]
+        if data.get("kind") != "code":
+            continue
+        paths = conflicts.impl_paths(data.get("plan"))
+        for warning in _conflicts(conn, project_id, data, slug=project):
+            warnings.append({"ref": ref, **warning})
+        linked = chained(ref)
+        for other_ref, other in earlier:
+            pairs = conflicts.overlap(paths, conflicts.impl_paths(other.get("plan")))
+            if not pairs or other_ref in linked:
+                continue
+            mine, theirs = pairs[0]
+            warnings.append({
+                "ref": ref, "other_ref": other_ref, "title": other["title"],
+                "path": mine, "their_path": theirs,
+                "message": (
+                    f"task {ref!r}: `impl_paths` {mine} is also changed by task"
+                    f" {other_ref!r} of this plan — the two pull requests would"
+                    f" conflict. To avoid it, add a `blocking` entry so one"
+                    f" starts from the other's merged result."),
+            })
+        earlier.append((ref, data))
+    return warnings
 
 
 def parse_skill_list(value) -> list[str]:
@@ -2036,6 +2112,8 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                         conn=conn))
         except (stages.StagesError, ToolError) as error:
             problems.extend(_problems_of(error))
+    warnings = ([] if data is None or problems
+                else _conflicts(conn, project_id, data, slug=project))
     conn.commit()
 
     answer = {
@@ -2043,6 +2121,9 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         "kind": kind,
         "valid": not problems,
         "problems": problems,
+        # Open Tasks whose `impl_paths` overlap this one's. A warning is not
+        # a problem: the intent is valid and `create_task` would file it.
+        "warnings": warnings,
         "title": None,
         "plan": None,
         "acceptance": None,
@@ -2212,6 +2293,11 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
         conn.rollback()
         raise ToolError("\n".join(problems))
 
+    # The overlaps, read before a row of this plan exists: each Task against
+    # the board as it stands, then against the plan's own Tasks that no
+    # Blocking Relation of the plan orders it with.
+    warnings = _plan_conflicts(conn, project_id, project, entries, built, links)
+
     ids: dict[str, int] = {}
     try:
         for ref, _entry in entries:
@@ -2240,6 +2326,11 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
         "created": {ref: ids[ref] for ref, _entry in entries},
         "blocking": [{"blocked": ids[blocked], "blocker": ids[blocker]}
                      for blocked, blocker in links],
+        # A warning about another Task of this plan names it by the id the
+        # queue just gave it.
+        "warnings": [{**warning, "task": ids[warning["other_ref"]]}
+                     if warning.get("other_ref") else warning
+                     for warning in warnings],
     }, indent=2))
 
 
@@ -2450,6 +2541,9 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     # The plan is rewritten before the names are; the function reads the
     # Task's new Stages, and a refusal here rolls the whole update back.
     _write_task_skills(conn, task, skill_names, ctx.actor)
+    # Only a change of the paths can newly overlap; the Task itself and the
+    # ones a Blocking Relation orders it with are not compared.
+    warnings = conflicts.for_task(conn, task) if "impl_paths" in named else []
     conn.commit()
 
     debuglog.emit(COMPONENT, "mcp.task_updated", project=current["project_id"],
@@ -2457,7 +2551,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                   skills=len(skill_names))
     return _text(
         f"Task {task} updated in project {current['slug']} — it stays parked until"
-        f" the human releases it.")
+        f" the human releases it." + _warning_lines(warnings))
 
 
 def tool_withdraw_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:

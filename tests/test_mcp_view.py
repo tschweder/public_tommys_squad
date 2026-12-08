@@ -266,6 +266,8 @@ CONNECTION_CALLS = {
     "codegraph_store.latest": "read",
     "codegraph_store.document": "read",
     "board_messages.since": "read",
+    "conflicts.for_paths": "read",
+    "conflicts.for_task": "read",
     "planner_requests.wait": "read",
     "planner_requests.request_read": "request",
     "planner_requests.request_probe": "request",

@@ -28,7 +28,7 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from agentctl import debuglog, history, queue, stages
+from agentctl import conflicts, debuglog, history, queue, stages
 
 from ..app import Response
 
@@ -226,6 +226,10 @@ def _view_handler(deps):
                 task = _task(row, slug)
                 task["blockers"] = _relations(connection, _BLOCKERS, task_id)
                 task["blocking"] = _relations(connection, _BLOCKING, task_id)
+                # The open Tasks that change a file this one changes too, and
+                # that no Blocking Relation orders it with: a warning for the
+                # human who will merge both, and nothing the queue acts on.
+                task["conflicts"] = conflicts.for_task(connection, task_id)
                 usage = _usage_by_attempt(connection, task_id)
                 response = Response.json({
                     "task": task,

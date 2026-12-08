@@ -573,6 +573,19 @@
           blocking.length ? relationList('Blocks', blocking) : null)));
       }
 
+      // Open Tasks that change a file this one changes too. Their pull requests
+      // cannot both merge cleanly, so the human reads it here, before the merge.
+      // A Task's title is text a Planner wrote: drawn as text, like every value.
+      const conflicts = task.conflicts || [];
+      if (conflicts.length) {
+        body.appendChild(TS.ui.notice('warning', 'Changes the same files as another open Task',
+          'Merge one, then requeue the other so it starts from the merged result — or block one on the other.'));
+        body.appendChild(section('Conflicts', h('div', { class: 'stack-s' },
+          conflicts.map((c) => h('div', { class: 'row-wrap' },
+            TS.ui.taskLink(c.task), h('span', { text: c.title }), TS.ui.stateBadge(c.state, true),
+            h('span', { class: 'muted', text: c.path === c.their_path ? c.path : `${c.path} ↔ ${c.their_path}` }))))));
+      }
+
       if (task.body) {
         body.appendChild(section('Description', h('pre', { class: 'code', text: task.body })));
       }
