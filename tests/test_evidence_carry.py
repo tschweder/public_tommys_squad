@@ -97,6 +97,14 @@ def test_a_green_task_leaves_a_sealed_package_its_pull_request_names(
     body = forge.created[0]["body"]
     assert "Evidence package:" in body
     assert manifest["chain"]["root"] in body
+    # The short form: what was proven on which commits, in which image.
+    section = body.split("Evidence package:")[1]
+    commits = manifest["commits"]
+    assert (f"base `{commits['base'][:12]}` → tests `{commits['test'][:12]}`"
+            " (red: 1 of 1 failing) → implementation"
+            f" `{commits['implementation'][:12]}` (green: 1 of 1 passing)") in section
+    assert f"image `{manifest['environment']['image']['id'][:19]}" in section
+    assert "scripts/verify.sh" in section
     # …and so does the event stream, beside it.
     (sealed,) = [fields for _component, kind, fields in events
                  if kind == "evidence.sealed"]

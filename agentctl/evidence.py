@@ -604,16 +604,51 @@ def panel_link(task) -> str:
     return f"{base}/#/tasks/{task}" if base else ""
 
 
+def _proven(manifest: dict) -> list:
+    """The manifest in two lines: which commits, what the two runs said, where."""
+    lines = []
+    commits = manifest.get("commits") or {}
+    tests = manifest.get("tests") or {}
+    steps = []
+    if commits.get("base"):
+        steps.append(f"base `{commits['base'][:12]}`")
+    for role, label, run in (("test", "tests", "red"),
+                             ("implementation", "implementation", "green")):
+        if not commits.get(role):
+            continue
+        step = f"{label} `{commits[role][:12]}`"
+        summary = (tests.get(run) or {}).get("summary")
+        if summary:
+            failing = summary["failures"] + summary["errors"]
+            step += (f" ({run}: {failing} of {summary['tests']} failing)" if run == "red"
+                     else f" ({run}: {summary['tests'] - failing} of"
+                          f" {summary['tests']} passing)")
+        steps.append(step)
+    if steps:
+        lines.append("- " + " → ".join(steps))
+    image = ((manifest.get("environment") or {}).get("image") or {}).get("id")
+    if image:
+        lines.append(f"- image `{image[:19]}…`")
+    return lines
+
+
 def pull_section(seal, *, link: str = "", reason: str = "") -> str:
-    """The short form a pull request carries: the root, and how to check it."""
+    """The short form a pull request carries: the root, what was proven on
+    which commits, and how to check it."""
     if seal is None:
         return ("\n\nEvidence package:\n\n"
                 f"- none — {reason or 'the package could not be written'}\n")
+    try:
+        proven = _proven(read_manifest(seal.directory))
+    except EvidenceError:
+        proven = []
     lines = ["", "", "Evidence package:", "",
              f"- root `{seal.root}` ({seal.entries} entries"
              + (", signed" if seal.signed else ", unsigned")
              + (f", {seal.lost} lost" if seal.lost else "") + ")",
+             *proven,
              f"- package `{seal.directory.parent.name}/{seal.directory.name}`"
              + (f" — {link}" if link else ""),
-             f"- check it: `scripts/verify.sh <package> --root {seal.root}`"]
+             "- check it: `scripts/verify.sh <package> --repo <repository>"
+             f" --root {seal.root}`"]
     return "\n".join(lines) + "\n"
