@@ -9,11 +9,15 @@ not take it — and the model's reasoning is read back from
 ``reasoning_content`` or ``reasoning``. No model id or URL is committed.
 
 Every request and its reply are recorded by the loop. The client raises
-``InfraError`` when the endpoint stayed unreachable or kept answering 5xx after
-its own retries, ``ModelError`` when the model or its reply is at fault, and
-``EndpointRefused`` when the endpoint refused the request as configuration: an
-unset key variable, a 401, 403 or 404, a 400 naming the model or a parameter, or
-an exceeded context window. A refused endpoint is never a model failure — the
+``InfraError`` when the endpoint stayed unreachable or kept answering 5xx or 429
+after its own retries, ``EndpointError`` — an ``InfraError`` — when it answered
+any other error status without a model reply, ``ModelError`` when the reply
+itself is at fault (it cannot be decoded or read), and ``EndpointRefused`` when
+the endpoint refused the request as configuration: an unset key variable, a 401,
+403 or 404, a 400 naming the model or a parameter, or an exceeded context window.
+Every one of them that came from an HTTP status carries ``status``, ``body`` —
+what the endpoint said, redacted and bounded — and ``request``, the *shape* of
+what was sent (:func:`request_shape`), so the loop can record why. A refused endpoint is never a model failure — the
 Scheduler spends it from the infrastructure budget with the gate ``config``
 — so a typo in the panel costs a bounded number of attempts
 and never a burned model budget or a false verdict.
@@ -41,6 +45,14 @@ _BACKOFF = (2.0, 4.0, 8.0)  # seconds before retry 2, 3 and 4
 # How much of a refused endpoint's own words an exception carries.
 DETAIL_LIMIT = 300
 
+# How much of an error status's body is kept for the record: enough for a
+# provider's whole error object, bounded so a gateway's HTML page cannot grow an
+# event or a Failure Report.
+BODY_LIMIT = 4000
+
+# The statuses the client retries itself: the endpoint is there and busy.
+_RETRIED = (429,)
+
 # Why an endpoint refused a request: one of these, and nothing else.
 REASONS = ("key", "auth", "model", "parameter", "context")
 
@@ -60,9 +72,29 @@ _CONTEXT_WORDS = ("length", "window", "maximum")
 class InfraError(RuntimeError):
     """The endpoint stayed unreachable or kept answering 5xx."""
 
+    # What the endpoint answered, when it answered a status at all: set by
+    # ``_described`` and read by the loop's ``model.error`` event.
+    status = None
+    body = ""
+    request = None
+
+
+class EndpointError(InfraError):
+    """The endpoint answered an error status and no model reply.
+
+    A 4xx that is not configuration: nothing a model wrote was judged, so it
+    spends the infrastructure budget like every other :class:`InfraError`. It
+    is not retried by the client — the same bytes would be refused the same way
+    — and it names the status and what the endpoint said.
+    """
+
 
 class ModelError(RuntimeError):
-    """Any other HTTP error or a malformed reply — a model failure."""
+    """A malformed reply — a model failure."""
+
+    status = None
+    body = ""
+    request = None
 
 
 class EndpointRefused(RuntimeError):
@@ -74,6 +106,10 @@ class EndpointRefused(RuntimeError):
     :data:`REASONS` and ``detail`` carries at most :data:`DETAIL_LIMIT`
     characters of what the endpoint said — a key's *name*, never its value.
     """
+
+    status = None
+    body = ""
+    request = None
 
     def __init__(self, reason: str, detail: str = ""):
         super().__init__(f"{reason}: {detail}" if detail else reason)
@@ -202,13 +238,57 @@ def _endpoint_headers(endpoint) -> dict:
 
 
 def _error_body(error) -> str:
-    """What the endpoint said, at most :data:`DETAIL_LIMIT` characters of it."""
+    """What the endpoint said, at most :data:`BODY_LIMIT` characters of it.
+
+    Redacted by the one redaction function before anything keeps it: a gateway
+    that echoes a request header must not put a key into an event.
+    """
     try:
         raw = error.read()
     except Exception:
         return ""
     text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw or "")
-    return text.strip()[:DETAIL_LIMIT]
+    return debuglog._redact(text.strip())[:BODY_LIMIT]
+
+
+def request_shape(body: dict) -> dict:
+    """The shape of one request, with nothing a message says.
+
+    What a refused request is diagnosed from: the model, the parameters sent,
+    how many tools were offered, and for every message its role, its size, the
+    ids of the calls it makes and the id of the call it answers. No content, no
+    arguments and no tool schema — a Target Project's source never enters it.
+    """
+    messages = []
+    for message in body.get("messages") or []:
+        content = message.get("content")
+        entry = {"role": message.get("role"),
+                 "chars": len(content) if isinstance(content, str)
+                 else len(json.dumps(content))}
+        calls = message.get("tool_calls")
+        if calls:
+            entry["tool_calls"] = [call.get("id") for call in calls]
+            entry["argument_chars"] = sum(
+                len((call.get("function") or {}).get("arguments") or "")
+                for call in calls)
+        if "tool_call_id" in message:
+            entry["tool_call_id"] = message.get("tool_call_id")
+        messages.append(entry)
+    return {"model": body.get("model"),
+            "parameters": sorted(key for key in body
+                                 if key not in ("model", "messages", "tools")),
+            "tools": len(body.get("tools") or []),
+            "roles": [entry["role"] for entry in messages],
+            "chars": sum(entry["chars"] for entry in messages),
+            "messages": messages}
+
+
+def _described(failure: Exception, *, status, said: str, shape) -> Exception:
+    """``failure`` with what the endpoint answered and what it was sent."""
+    failure.status = status
+    failure.body = said
+    failure.request = shape
+    return failure
 
 
 def _mentions_parameter(body: str, model_id: str, sent) -> bool:
@@ -247,11 +327,12 @@ def _not_found(detail: str, model_id: str) -> str:
 
 
 def _http_failure(error, *, model_id: str, sent) -> Exception:
-    """Classify a non-5xx HTTP error.
+    """Classify a non-5xx HTTP error; the second value is the body it read.
 
     A 401, 403 or 404, a 400 about the model, a parameter or the context window
     is a *refused endpoint*: configuration, never the model's fault. Every other
-    4xx stays a model failure, as it always was.
+    4xx is an :class:`EndpointError`: the endpoint answered without a model
+    reply, so no work was judged and the model budget is not what it costs.
 
     A 404 is the one status that says nothing about who answered it, so its
     detail carries the provenance :func:`_not_found` reads from the body:
@@ -260,31 +341,67 @@ def _http_failure(error, *, model_id: str, sent) -> Exception:
     had said its model was gone.
     """
     code = error.code
-    detail = _error_body(error)
+    said = _error_body(error)
+    detail = said[:DETAIL_LIMIT]
     if code in (401, 403):
-        return EndpointRefused("auth", detail)
+        return EndpointRefused("auth", detail), said
     if code == 404:
-        return EndpointRefused("model", _not_found(detail, model_id))
+        return EndpointRefused("model", _not_found(detail, model_id)), said
     if code == 400:
-        body = detail.lower()
+        body = said.lower()
         if _mentions_parameter(body, model_id, sent):
-            return EndpointRefused("parameter", detail)
+            return EndpointRefused("parameter", detail), said
         if "context" in body and any(word in body for word in _CONTEXT_WORDS):
-            return EndpointRefused("context", detail)
-    return ModelError(f"HTTP {code}: {error.reason}")
+            return EndpointRefused("context", detail), said
+    words = f"HTTP {code}: {error.reason}"
+    return EndpointError(f"{words}: {detail}" if detail else words), said
+
+
+def _redacted(value):
+    """``value`` with the one redaction function applied to every string in it.
+
+    The redaction is applied to each string *before* it is serialised, never to
+    the serialised text: its patterns stop at a quote or a newline, and in JSON
+    text both are escapes — so a rule that consumed the backslash of ``\\"`` ended
+    the string early and the request left the host as broken JSON, which the
+    endpoint answered with a bare ``400 Bad Request``. A tool call's
+    ``arguments`` is itself JSON in a string, so it is decoded, redacted value
+    by value, and encoded again for the same reason.
+    """
+    if isinstance(value, str):
+        return debuglog._redact(value)
+    if isinstance(value, list):
+        return [_redacted(item) for item in value]
+    if isinstance(value, dict):
+        clean = {}
+        for key, item in value.items():
+            if key == "arguments" and isinstance(item, str):
+                clean[key] = _redacted_arguments(item)
+            else:
+                clean[key] = _redacted(item)
+        return clean
+    return value
+
+
+def _redacted_arguments(arguments: str) -> str:
+    """A tool call's ``arguments`` string, redacted inside its own JSON."""
+    try:
+        decoded = json.loads(arguments)
+    except (TypeError, ValueError):
+        return debuglog._redact(arguments)
+    return json.dumps(_redacted(decoded))
 
 
 def _redacted_payload(body: dict) -> bytes:
     """The body's bytes with the one redaction function applied.
 
     ``debuglog._redact`` is the repository's one redaction: the sink uses it,
-    the panel's endpoint route uses it, and this is the same function on the
-    request body. Replacing a configured secret value or a credential-shaped
-    string with ``<redacted>`` keeps the JSON well formed, because every
-    replacement is plain text. A body without credentials is byte for byte the
-    body the client always sent.
+    the panel's endpoint route uses it, and this is the same function on every
+    string of the request body (:func:`_redacted`), so the JSON that leaves is
+    well formed whatever a message contains. A body without credentials says
+    exactly what the client always sent.
     """
-    return debuglog._redact(json.dumps(body)).encode("utf-8")
+    return json.dumps(_redacted(body)).encode("utf-8")
 
 
 class ModelClient:
@@ -331,23 +448,31 @@ class ModelClient:
         # is rendered once, redacted once, and then sent; a retry re-sends the
         # redacted payload, never the raw one.
         payload = _redacted_payload(body)
+        shape = request_shape(body)
 
         last_error: Exception | None = None
+        status, said = None, ""
         for attempt in range(4):  # one call plus three retries
             try:
                 answer = _request_json(url, payload, headers, self.timeout)
                 return self._parse(answer)
             except urllib.error.HTTPError as error:
-                if 500 <= error.code < 600:
+                if 500 <= error.code < 600 or error.code in _RETRIED:
                     last_error = error
+                    status, said = error.code, _error_body(error)
                 else:
-                    raise _http_failure(error, model_id=model_id,
-                                        sent=sent) from None
+                    failure, said = _http_failure(error, model_id=model_id,
+                                                  sent=sent)
+                    raise _described(failure, status=error.code, said=said,
+                                     shape=shape) from None
             except (urllib.error.URLError, TimeoutError, OSError) as error:
                 last_error = error
+                status, said = None, ""
             if attempt < 3:
                 self._sleep(_BACKOFF[attempt])
-        raise InfraError(f"the model endpoint did not answer: {last_error}")
+        raise _described(
+            InfraError(f"the model endpoint did not answer: {last_error}"),
+            status=status, said=said, shape=shape)
 
     def _parse(self, payload) -> Reply:
         try:

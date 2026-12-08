@@ -12,6 +12,7 @@ Profile: {profile}
 Attempt: {attempt}
 Gate: {gate}
 Detail: {detail}
+Model endpoint: {endpoint}
 Exit code: {exit_code}
 Tests: {tests_total} total, {tests_failed} failed, {tests_errors} errors
 Duration: {duration}

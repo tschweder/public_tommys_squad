@@ -215,6 +215,7 @@ COMPONENT = "scheduler"
 FACTS_LIMIT = 64 * 1024   # `.tomsquad/facts.md` is capped, like any briefing
 NOTE_LIMIT = 2000         # the Worker's note, its first characters only
 OUTPUT_LIMIT = 8 * 1024   # the acceptance output kept as attempt evidence
+SHAPE_TAIL = 6            # the last messages a refused request's shape names
 _PARSED_SUFFIXES = (".py", ".js", ".mjs", ".cjs")
 
 # The outcome words carry() returns, and the lifecycle states they name.
@@ -352,6 +353,11 @@ class _Run:
     # name what the gate saw — the size gate's limit, its count and the ten
     # paths it recorded. Empty for every error that is not a StageFailure.
     gate_facts: dict = field(default_factory=dict)
+    # What the model endpoint answered when a request of this attempt ended
+    # in an error status — ``status``, ``body`` and the request's ``shape`` —
+    # or empty. The endpoint's words and the Scheduler's own counts, never a
+    # message's content.
+    endpoint: dict = field(default_factory=dict)
     infra: bool = False
     tokens_in: int = 0
     tokens_out: int = 0
@@ -1017,11 +1023,13 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
             raise
         except (gates.StageFailure, UnsafeOutput, ModelError) as error:
             failure = "model"
+            _spent(run, error)
             _classify(run, error)
             run.head_sha = checkout.head()
         except (InfraError, EndpointRefused, SandboxError, CheckoutError) as error:
             failure = "infra"
             run.infra = True
+            _spent(run, error)
             if isinstance(error, EndpointRefused):
                 # A refused endpoint is configuration, never a model
                 # failure. It spends the infrastructure budget, and
@@ -1234,6 +1242,57 @@ def _wait_for_running(conn, project, deps, facts, stage, worker) -> None:
         time.sleep(control.POLL_SECONDS)
         _check_lost_lease(deps, facts, "pause")
         paused = deps.paused(project.id)
+
+
+def _spent(run: _Run, error: Exception) -> None:
+    """Keep what an attempt that raised had spent, and what its endpoint said.
+
+    The loop leaves ``partial`` on an exception a request ended in: the turns
+    and the tokens of the requests answered before it. They are written on the
+    attempt row like any other attempt's, so the row, the cost and the Task
+    view add up to the ``model.response`` events. An exception that came from
+    an HTTP status also names it, the body and the request's shape.
+    """
+    partial = getattr(error, "partial", None)
+    if partial is not None:
+        run.turns = partial.turns
+        run.tokens_in = partial.tokens_in
+        run.tokens_out = partial.tokens_out
+        run.usage = dict(partial.usage or {})
+    status = getattr(error, "status", None)
+    if status is not None:
+        run.endpoint = {"status": status,
+                        "body": getattr(error, "body", "") or "",
+                        "shape": getattr(error, "request", None) or {}}
+
+
+def _endpoint_lines(run: _Run) -> list:
+    """What the endpoint answered, as the Failure Report's own lines."""
+    if not run.endpoint:
+        return []
+    return [f"endpoint status: {run.endpoint['status']}",
+            f"endpoint body: {run.endpoint['body'] or '(empty)'}",
+            f"request: {_shape_line(run.endpoint['shape'])}"]
+
+
+def _shape_line(shape: dict) -> str:
+    """One request's shape in a sentence: counts, the roles, the last calls."""
+    if not shape:
+        return "(not recorded)"
+    messages = shape.get("messages") or []
+    line = (f"model {shape.get('model')}, {len(messages)} messages,"
+            f" {shape.get('chars')} chars, {shape.get('tools')} tools,"
+            f" parameters {', '.join(shape.get('parameters') or ()) or 'none'};"
+            f" roles: {' '.join(str(role) for role in shape.get('roles') or ())}")
+    tail = []
+    for entry in messages[-SHAPE_TAIL:]:
+        words = f"{entry.get('role')}({entry.get('chars')}"
+        if entry.get("tool_calls"):
+            words += f", calls {' '.join(map(str, entry['tool_calls']))}"
+        if entry.get("tool_call_id"):
+            words += f", answers {entry['tool_call_id']}"
+        tail.append(words + ")")
+    return f"{line}; last: {' '.join(tail)}" if tail else line
 
 
 def _classify(run: _Run, error: Exception) -> None:
@@ -2637,6 +2696,8 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str) -> 
     report, flags = _scan_report(run, correlation)
     evidence = {"changes": [f"{status} {path}" for status, path in run.changes],
                 "diff": _diff(checkout, run.start)[:FACTS_LIMIT]}
+    if run.endpoint:
+        evidence["endpoint"] = run.endpoint
     if flags:
         # An attempt the scan found nothing in keeps the evidence it always had:
         # an empty list would read like a scan that was never run.
@@ -2709,6 +2770,7 @@ def _failure_text(run: _Run) -> str:
     and this function renders the text that scan is applied to.
     """
     lines = [f"gate: {run.gate}", f"detail: {run.detail}",
+             *_endpoint_lines(run),
              f"stage: {run.stage['type']}", f"worker: {run.worker['ordinal']}",
              f"attempt: {_budget_status(run)}", f"note: {run.note or '(none)'}",
              f"output:\n{run.output[-OUTPUT_LIMIT:]}"]
@@ -2786,6 +2848,7 @@ def _failure_facts(facts: _Facts, run: _Run) -> dict:
             "profile": run.profile["name"], "attempt": _budget_status(run),
             "attempt_no": run.attempt_no,
             "gate": run.gate, "detail": run.detail, "exit_code": run.exit_code,
+            "endpoint": "\n".join(_endpoint_lines(run)),
             "tests_total": tests[0], "tests_failed": tests[1],
             "tests_errors": tests[2], "duration": run.duration,
             "acceptance": facts.plan["acceptance"], "output": run.output,

@@ -50,7 +50,7 @@ from dataclasses import dataclass
 
 from .. import debuglog, planner_tools
 from ..agent.history import estimate_tokens, render
-from ..agent.model import EndpointRefused, ModelError
+from ..agent.model import EndpointError, EndpointRefused, ModelError
 from . import compact as tph_compact
 from . import prune
 from . import sessions
@@ -168,7 +168,7 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                       step=steps, model=model)
         try:
             reply = client.chat(rendered, tools, endpoint=endpoint)
-        except (ModelError, EndpointRefused) as error:
+        except (ModelError, EndpointError, EndpointRefused) as error:
             # Only the endpoint's own *context* refusal is recovered
             # from; any other model failure is the turn's own error and ends it.
             context_refusal = (isinstance(error, EndpointRefused)
@@ -192,7 +192,7 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
             rendered = _rendered(conn, session, prompt, endpoint)
             try:
                 reply = client.chat(rendered, tools, endpoint=endpoint)
-            except (ModelError, EndpointRefused) as again:
+            except (ModelError, EndpointError, EndpointRefused) as again:
                 _notice(conn, session, "the retried request failed again;"
                                        " this turn ends")
                 sessions.append(conn, session, "error", {"content": str(again)})

@@ -32,7 +32,7 @@ import math
 
 from .. import debuglog
 from ..agent.history import estimate_tokens
-from ..agent.model import EndpointRefused, ModelError
+from ..agent.model import EndpointError, EndpointRefused, ModelError
 from . import sessions
 
 COMPONENT = "tph.compact"
@@ -146,7 +146,7 @@ def _summarise(conn, session, client, endpoint, source) -> str | None:
     messages = list(source) + [{"role": "user", "content": SUMMARISE_INSTRUCTION}]
     try:
         reply = client.chat(messages, [], endpoint=endpoint)
-    except (ModelError, EndpointRefused) as error:
+    except (ModelError, EndpointError, EndpointRefused) as error:
         debuglog.emit(COMPONENT, "compact.model_error", session=str(session),
                       error=" ".join(str(error).split()))
         return None
