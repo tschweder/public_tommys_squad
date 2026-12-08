@@ -516,6 +516,13 @@ def open_view():
         heading = (headings or view_titles())[name]
         entry = page.get_by_role("navigation", name="Views").get_by_role(
             "link", name=re.compile(rf"^{re.escape(heading)}"))
+        # The Review and Insight groups are folded until a person opens them,
+        # and a folded group's entries are not there to click: the walk opens
+        # the group by its own label first, as a person does.
+        group = page.locator(".nav-group.is-folded").filter(
+            has=page.locator(f'a.nav-item[data-view="{name}"]'))
+        if group.count():
+            group.locator("button.nav-group-label").click()
         expect(entry).to_be_visible(timeout=15_000)
         entry.click()
         expect(page.get_by_role("heading", name=heading, exact=True).first

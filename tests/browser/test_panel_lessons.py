@@ -46,7 +46,7 @@ def seed_lessons(conn, task_id: int) -> None:
 def oracle(panel, seeded):
     """A signed-in ``journey.Journey`` whose ``request`` hands its body back."""
     driver = journey.Journey(panel.base_url, panel.password)
-    report = driver.run(tuple(journey.STEPS[:3]))
+    report = driver.run(journey.OPENING)
     assert report.ok, report.render()
     assert driver.vars.get("project"), report.render()
 

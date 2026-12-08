@@ -935,12 +935,38 @@ def test_publishing_reads_the_refs_and_what_each_target_runs(tmp_path):
 
     refs = deploy.publish(targets, store, run=run, clock=lambda: 10)
 
-    assert refs["default"] == "main"
+    assert refs["default"] == "main" and refs["ci"] is None
     assert [branch["name"] for branch in refs["branches"]] == ["main", "feat/x"]
     assert refs["commits"] == [{"commit": NEW, "at": "2026-12-08T10:00:00+00:00",
                                 "subject": "the newest"}]
     assert refs["deployed"] == {"dev": OLD}
     assert store.refs() == refs and sorted(store.targets()["targets"]) == ["dev", "live"]
+
+
+@pytest.mark.parametrize("code, state", [(0, "success"), (1, "failure"),
+                                         (3, "pending"), (4, "not tested")])
+def test_publishing_records_what_the_ci_says_about_the_default_branch(
+        tmp_path, code, state):
+    """For the home page, which asks nobody itself. Asked once, not waited
+    for; a CI that could not be asked is recorded as nothing, not as red."""
+    targets, _ci = deploys.parse_targets(__import__("yaml").safe_load(TARGETS))
+    store = deploys.Store(tmp_path / "deploys")
+    asked = []
+
+    def run(argv, *, capture=False, env=None, **kw):
+        argv = [str(part) for part in argv]
+        if "for-each-ref" in argv:
+            return deploy.Ran(0, f"origin/main\t{NEW}\t2026-12-08T10:00:00+00:00\tx\n")
+        if argv[1].endswith("status.py"):
+            asked.append((argv[2:], env["CI_KIND"]))
+            return deploy.Ran(code, "")
+        return deploy.Ran(0, "")
+
+    refs = deploy.publish(targets, store, ci=CI, run=run)
+
+    assert asked == [([NEW], "forgejo")]
+    assert refs["ci"] == {"commit": NEW, "state": state}
+    assert deploy.ci_verdict(CI, NEW, lambda *a, **k: deploy.Ran(2, "")) is None
 
 
 def test_one_deploy_at_a_time(folder):

@@ -43,7 +43,9 @@ BOARD_STATES = ("parked", "queued", "claimed", "building", "reviewing",
 # The shape of one card on the board.
 CARD_KEYS = {"id", "title", "priority", "updated_at", "kind", "blockers",
              "workable", "latest_attempt", "pr_number", "pr_url",
-             "failure_reason"}
+             "failure_reason",
+             # How many other open Tasks would collide with it at the merge.
+             "conflicts"}
 
 PR_URL = "http://forgejo.local/tommy/boardproj-repo/pulls/42"
 FAILURE_REASON = "green: tests 2 < red 5"

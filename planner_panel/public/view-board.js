@@ -439,6 +439,8 @@
       h('div', { class: 'tc-title', text: t.title }),
       unfinished.length ? h('div', { class: 'tc-line is-blocked' }, icon('ban'),
         h('span', {}, 'Blocked by ', unfinished.map((b, i) => [i ? ', ' : '', TS.ui.taskLink(b.id), ` ${b.title} (${STATE_LABEL[b.state] || b.state})`]))) : null,
+      t.conflicts ? h('div', { class: 'tc-line is-blocked', title: 'Another open Task changes a file this one changes, and nothing orders them: the second pull request to merge will conflict. Open the Task for which.' },
+        icon('alert'), h('span', { text: `Would collide with ${fmt.plural(t.conflicts, 'open Task')}` })) : null,
       state === 'queued' && t.workable ? h('div', { class: 'tc-line' }, icon('check'), h('span', { class: 'outcome-pass', text: 'Workable — next when a slot frees' })) : null,
       attemptLine(t.latest_attempt),
       state === 'failed' && t.failure_reason ? h('div', { class: 'tc-line is-failed' }, icon('alert'), h('span', { text: t.failure_reason })) : null,

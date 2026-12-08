@@ -149,3 +149,39 @@ def for_task(conn, task_id) -> list[dict]:
                 if task["id"] == task_id), [])
     return for_paths(conn, project_id, own,
                      exclude={task_id, *_ordered_with(conn, project_id, task_id)})
+
+
+def pairs(conn, project_id) -> list[dict]:
+    """Every two open Tasks of the project that collide, each pair once.
+
+    ``{"tasks": [lower id, higher id], "titles", "states", "path",
+    "their_path"}``, in id order. Two Tasks a Blocking Relation orders are no
+    pair: the blocked one starts from the merged result of the other.
+    """
+    tasks = open_tasks(conn, project_id)
+    found = []
+    for index, first in enumerate(tasks):
+        ordered = None
+        for second in tasks[index + 1:]:
+            overlapping = overlap(first["impl_paths"], second["impl_paths"])
+            if not overlapping:
+                continue
+            if ordered is None:
+                ordered = _ordered_with(conn, project_id, first["id"])
+            if second["id"] in ordered:
+                continue
+            found.append({"tasks": [first["id"], second["id"]],
+                          "titles": [first["title"], second["title"]],
+                          "states": [first["state"], second["state"]],
+                          "path": overlapping[0][0],
+                          "their_path": overlapping[0][1]})
+    return sorted(found, key=lambda pair: pair["tasks"])
+
+
+def colliding(conn, project_id) -> dict:
+    """``{task id: how many open Tasks it collides with}`` for one project."""
+    counted: dict = {}
+    for pair in pairs(conn, project_id):
+        for task_id in pair["tasks"]:
+            counted[task_id] = counted.get(task_id, 0) + 1
+    return counted
