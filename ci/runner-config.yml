@@ -1,0 +1,23 @@
+# The runner's own settings (ci/runner.Dockerfile copies this into the image).
+log:
+  level: info
+  job_level: info
+
+runner:
+  file: /data/.runner
+  # One job at a time: the gate uses every core the daemon was given, and two
+  # gates side by side would share one Postgres.
+  capacity: 1
+  timeout: 2h
+  shutdown_timeout: 5m
+  fetch_interval: 5s
+  # `host`: a job's steps run in this container, which is the image above. No
+  # job container is created, so a workflow needs no image and no `uses:`.
+  labels: ["tomsquad:host"]
+
+cache:
+  enabled: false
+
+host:
+  # On the volume the daemon mounts at the same path.
+  workdir_parent: /ci-work/jobs

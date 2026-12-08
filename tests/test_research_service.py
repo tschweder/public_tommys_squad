@@ -495,7 +495,7 @@ def test_a_content_type_outside_the_three_is_refused(reader, web):
 @pytest.mark.parametrize("url", [
     "file:///etc/passwd",
     "ftp://page.test/page",
-    "http://user:secret@page.test/page",
+    "http://user:secret@page.test/page",  # secret-scan: allow — a fixture
     "http://page.test/path?token=abc123",
 ])
 def test_a_url_a_scheme_or_the_url_rule_refuses_is_refused(reader, url):

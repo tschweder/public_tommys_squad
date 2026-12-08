@@ -436,7 +436,7 @@ def test_an_old_candidate_record_reads_as_no_endpoints_with_its_original_hash(co
 def test_a_stored_candidate_carries_the_key_variable_and_never_its_value(conn,
                                                                        monkeypatch):
     """A candidate names where a key lives; the key itself stays outside it."""
-    secret = "sk-c83-a-value-that-must-never-be-stored"
+    secret = "sk-c83-a-value-that-must-never-be-stored"  # secret-scan: allow — a fixture
     monkeypatch.setenv("REPLAY_WORKER_API_KEY", secret)
     settings = _endpointed()["endpoints"]
 

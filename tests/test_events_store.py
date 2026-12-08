@@ -362,7 +362,7 @@ def test_every_configured_secret_and_credential_shape_is_redacted(conn, fresh_db
     debuglog.configure_db(fresh_db)
     debuglog.emit(
         "panel", "test.secrets", project=project, task=5, epoch=1,
-        dsn="postgresql://tomsquad:pg-secret-77@db:5432/tomsquad",
+        dsn="postgresql://tomsquad:pg-secret-77@db:5432/tomsquad",  # secret-scan: allow — a fixture
         panel="PANEL_PASSWORD is panel-secret-88",
         worker="WORKER_API_KEY is worker-key-99",
         bot="the bot token is bot-token-55",

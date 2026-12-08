@@ -261,7 +261,7 @@ def test_a_custom_provider_endpoint_must_declare_its_locality(tmp_path, catalog)
 
 def test_the_outgoing_body_is_the_sinks_redaction_of_the_same_text(
         monkeypatch, catalog):
-    secret = "sk-live-not-a-real-secret-0123456789"
+    secret = "sk-live-not-a-real-secret-0123456789"  # secret-scan: allow — a fixture
     monkeypatch.setenv("DEEPSEEK_API_KEY", secret)
     messages = [{"role": "user",
                  "content": f"a committed key: {secret} and Bearer abc.def "

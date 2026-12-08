@@ -1,0 +1,17 @@
+# Copy to /etc/systemd/system/ (docs/CI.md). One run of the sync; the timer
+# beside it starts it.
+[Unit]
+Description=tommy's squad CI: copy branches and pull requests from GitHub to Forgejo
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/tommys_squad/tommys_squad.deploy/ci.env
+ExecStart=/opt/tommys_squad/public_tommys_squad/ci/sync-from-github.sh
+# It needs the network, git and one directory; nothing else of the machine.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tomsquad-ci
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true

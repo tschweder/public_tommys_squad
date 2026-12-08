@@ -55,7 +55,7 @@ REACH_KEYS = {"published", "address", "token_set"}
 
 #: A credential nothing else in the payload resembles, so "the token's value
 #: appears nowhere, and no fragment of it either" is a check that can fail.
-TOKEN = "zqxjk-board-token-9f3c7a21"
+TOKEN = "zqxjk-board-token-9f3c7a21"  # secret-scan: allow — a fixture
 TOKEN_FRAGMENT = 4
 
 #: A body that carries markup, and the same text as the store returns it.

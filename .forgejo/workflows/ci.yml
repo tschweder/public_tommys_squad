@@ -1,0 +1,81 @@
+# The CI of tommy's squad, on the deployment's own Forgejo (docs/CI.md).
+#
+# Every push runs three jobs, each a status of its own on the commit:
+#
+#   quick — everything parses, and the change adds no credential;
+#   gate  — the full gate (`run_checks.py --full`), in a throwaway environment;
+#   live  — the stack, e2e and browser tiers, in a throwaway environment:
+#           on `main`, and on demand for any branch.
+#
+# The jobs run in the runner itself (label `tomsquad`, the `host` backend of
+# ci/runner-config.yml), which talks to a Docker daemon of its own. They use no
+# action and no job image: the checkout is three git commands, so that a job
+# needs nothing but the repository.
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+# The checkout fetches from `FORGEJO_URL` — the address the runner itself was
+# given, on the deployment's own network — because the public URL sits behind
+# the reverse proxy's login.
+
+jobs:
+  quick:
+    runs-on: tomsquad
+    steps:
+      - name: checkout
+        run: |
+          git init -q .
+          git -c "http.extraHeader=Authorization: token ${{ github.token }}" \
+              fetch -q --depth 200 "${FORGEJO_URL:-${{ github.server_url }}}/${{ github.repository }}.git" \
+              "${{ github.sha }}" "+refs/heads/main:refs/remotes/origin/main"
+          git checkout -q --detach "${{ github.sha }}"
+      - name: everything parses
+        run: python3 scripts/ci/lint.py
+      - name: the change adds no credential
+        run: |
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            python3 scripts/check_no_secrets.py
+          else
+            python3 scripts/check_no_secrets.py --diff origin/main
+          fi
+
+  gate:
+    needs: quick
+    runs-on: tomsquad
+    timeout-minutes: 60
+    steps:
+      - name: checkout
+        run: |
+          git init -q .
+          git -c "http.extraHeader=Authorization: token ${{ github.token }}" \
+              fetch -q --depth 200 "${FORGEJO_URL:-${{ github.server_url }}}/${{ github.repository }}.git" \
+              "${{ github.sha }}"
+          git checkout -q --detach "${{ github.sha }}"
+      - name: the full gate, in a throwaway
+        run: python3 scripts/throwaway.py gate --ref "${{ github.sha }}"
+      - name: remove the throwaway, whatever happened
+        if: always()
+        run: python3 scripts/throwaway.py down --name "tomsquad-e2e-gate-$(echo "${{ github.sha }}" | cut -c1-12)"
+
+  live:
+    needs: gate
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: tomsquad
+    timeout-minutes: 60
+    steps:
+      - name: checkout
+        run: |
+          git init -q .
+          git -c "http.extraHeader=Authorization: token ${{ github.token }}" \
+              fetch -q --depth 200 "${FORGEJO_URL:-${{ github.server_url }}}/${{ github.repository }}.git" \
+              "${{ github.sha }}"
+          git checkout -q --detach "${{ github.sha }}"
+      - name: the stack, e2e and browser tiers, in a throwaway
+        run: python3 scripts/throwaway.py run --ref "${{ github.sha }}" --browser
+      - name: remove the throwaway, whatever happened
+        if: always()
+        run: python3 scripts/throwaway.py down --name "tomsquad-e2e-$(echo "${{ github.sha }}" | cut -c1-12)"
