@@ -1513,6 +1513,11 @@ STEPS = (
     Step("One execution's events", "GET",
          "/api/debug/executions/<debug_task>/<debug_epoch>",
          expect=expects.non_empty_list("events")),
+    # Why an attempt failed, in one answer. A shape check: the execution the
+    # journey read may have failed nothing, and the route says so with the
+    # same two keys.
+    Step("Why it failed", "GET", "/api/debug/why/<debug_task>",
+         expect=expects.has_keys("task", "attempt")),
     Step("Read a blob", "GET", "/api/debug/blob", query={"path": "<blob>"},
          text=True, expect=expects.is_text()),
 

@@ -2963,6 +2963,16 @@ def _diff_stat(checkout, base: str) -> str:
                          check=False).stdout.decode("utf-8", "replace")
 
 
+#: What the report Stage is told about a test Stage that passed with errors.
+#: The test gate wants a red run, and a test that imports code the
+#: implementation Stage has not written yet cannot even be collected: that is
+#: an error, and it is the expected one. Reporters kept flagging it.
+RED_ERRORS_NOTE = (
+    "Note: the test Stage passed with errors. That is the expected red run — "
+    "its tests import code the implementation Stage had not written yet, so "
+    "they could not be collected. It is not an anomaly and needs no remark.")
+
+
 def _write_facts(tree: Path, facts: _Facts, checkout, *,
                  diff_text: bool = False) -> None:
     """`.tomsquad/facts.md` — the report Stage's facts, from the Scheduler alone.
@@ -2995,6 +3005,9 @@ def _write_facts(tree: Path, facts: _Facts, checkout, *,
                 **{key: (row[key] if row[key] is not None else "—")
                    for key in ("stage_no", "stage", "worker", "attempt_no",
                                "outcome", "tokens_in", "tokens_out")}))
+    if any(row["stage"] == "test" and row["outcome"] == "pass"
+           and (row["tests_errors"] or 0) > 0 for row in _attempt_rows(facts)):
+        lines.extend(["", RED_ERRORS_NOTE])
     directory = tree / ".tomsquad"
     directory.mkdir(parents=True, exist_ok=True)
     text = ("\n".join(lines) + "\n")[:FACTS_LIMIT]

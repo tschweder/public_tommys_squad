@@ -75,6 +75,16 @@ STAGE_LINES = {
               ".tomsquad/note.md, change no file.",
 }
 
+# What a test Worker is told when the Acceptance Command runs pytest as a
+# module: the repository root is then on the import path, so a test imports the
+# project's own modules by name. Said because Workers kept opening their test
+# files with a `sys.path` change — which is noise at best, and at worst hides
+# that a module does not import the way the project's users import it.
+IMPORT_NOTE = ("The Acceptance Command runs pytest as a module from the "
+               "repository root, so the project's own modules import by name: "
+               "do not change `sys.path` in a test.")
+_MODULE_PYTEST = "-m pytest"
+
 # The one sentence under "Previous attempt". The Failure
 # Report labels its own blocks — the Scheduler's facts, then the model's words
 # — and this says which is which before the Worker reads a word of it. A fact
@@ -518,6 +528,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
             f"task {task['id']}: no briefing line for a Stage of type "
             f"{stage_type!r} — the Scheduler will not brief a Worker on a Stage "
             f"it does not know") from None
+    if stage_type == "test" and _MODULE_PYTEST in str(plan.get("acceptance") or ""):
+        stage_line = f"{stage_line} {IMPORT_NOTE}"
 
     may_change = _bullets(worker["paths"]) or "(nothing — you may change no file)"
     forbidden = list(dict.fromkeys([*_others(stages, worker), *sorted(frozen),

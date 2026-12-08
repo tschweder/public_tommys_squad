@@ -169,6 +169,104 @@ def test_a_save_writes_the_file_and_answers_with_the_new_state(root, deps):
     assert "next Task" in data["applies"]
 
 
+# --- a role's model id is probed like an endpoint's ------------------------------
+#
+# `roles.<profile>.model` changes which model the profile's endpoint is asked
+# for. The Endpoint Settings tab probes a model before it saves one; this
+# setting used to be stored on trust, so a typo surfaced as a failed Task.
+
+MODEL_KEY = "roles.implementer-small.model"
+
+
+def _endpoint_file(root, name="implementer-small"):
+    directory = root / "profiles" / "endpoints"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{name}.yaml").write_text(
+        "provider: some-provider\nmodel: the-profiles-model\n", encoding="utf-8")
+
+
+def _probe(monkeypatch, state, detail=""):
+    asked = []
+
+    def request_probe(connection, profile, settings, actor, **kwargs):
+        asked.append((profile, dict(settings)))
+        return {"state": state, "detail": detail, "models": []}
+
+    monkeypatch.setattr(project_settings.probes, "request_probe", request_probe)
+    return asked
+
+
+def _save_model(deps, value="another-model"):
+    _, before = call(deps, "GET", "/api/projects/demo/settings")
+    return call(deps, "PUT", "/api/projects/demo/settings",
+                {"revision": before["revision"], "changes": {MODEL_KEY: value}})
+
+
+def test_a_roles_model_is_probed_through_the_profiles_own_endpoint(root, deps,
+                                                                   monkeypatch):
+    _endpoint_file(root)
+    asked = _probe(monkeypatch, "passed", "answered by another-model")
+
+    status, data = _save_model(deps)
+
+    assert status == 200, data
+    assert asked == [("implementer-small",
+                      {"provider": "some-provider", "model": "another-model"})]
+    assert projects.load_project(_file(root))["settings"] == {
+        MODEL_KEY: "another-model"}
+    assert data.get("warnings") == []
+
+
+def test_a_model_the_endpoint_refuses_is_not_saved(root, deps, monkeypatch):
+    _endpoint_file(root)
+    _probe(monkeypatch, "failed", "model: no such model another-model")
+    before = _file(root).read_text(encoding="utf-8")
+
+    status, data = _save_model(deps)
+
+    assert status == 422
+    assert MODEL_KEY in data["error"] and "no such model" in data["error"]
+    assert _file(root).read_text(encoding="utf-8") == before
+
+
+def test_a_builder_that_does_not_answer_is_a_warning_not_a_refusal(root, deps,
+                                                                   monkeypatch):
+    """The setting is a project's own file and the builder may be stopped for
+    a reason: the save goes through and says the model was not checked."""
+    _endpoint_file(root)
+    _probe(monkeypatch, "timeout", "the builder did not answer — is it running?")
+
+    status, data = _save_model(deps)
+
+    assert status == 200, data
+    assert projects.load_project(_file(root))["settings"] == {
+        MODEL_KEY: "another-model"}
+    (warning,) = data["warnings"]
+    assert MODEL_KEY in warning and "not checked" in warning
+
+
+def test_a_profile_on_the_deployment_default_is_saved_with_a_warning(root, deps,
+                                                                     monkeypatch):
+    asked = _probe(monkeypatch, "passed")
+
+    status, data = _save_model(deps)
+
+    assert status == 200 and asked == []
+    assert "not checked" in data["warnings"][0]
+
+
+def test_clearing_a_roles_model_asks_nobody(root, deps, monkeypatch):
+    _endpoint_file(root)
+    _probe(monkeypatch, "passed")
+    _save_model(deps)
+    asked = _probe(monkeypatch, "failed", "must not be asked")
+
+    status, data = _save_model(deps, None)
+
+    assert status == 200 and asked == []
+    assert projects.load_project(_file(root))["settings"] == {}
+
+
 def test_a_stale_save_is_a_conflict_by_name_and_writes_nothing(root, deps):
     _, before = call(deps, "GET", "/api/projects/demo/settings")
     call(deps, "PUT", "/api/projects/demo/settings",

@@ -454,7 +454,7 @@ def test_a_task_with_a_remote_unconsented_endpoint_records_the_config_gate(
     )
 
     def first_request(*, sandbox, briefing, profile, client, correlation,
-                      deadline_s, endpoint_for=None):
+                      deadline_s, endpoint_for=None, tiers=None):
         # The loop's own first act, without a model: the real loop resolves its
         # endpoint before it builds or sends a request.
         endpoint_for()

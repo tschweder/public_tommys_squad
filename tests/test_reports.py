@@ -232,3 +232,32 @@ def test_the_reporters_facts_carry_the_errors_too(tmp_path, monkeypatch):
     assert "| 1 test | 1 | 1 | pass | — | 1 (0 failed, 1 error) | 10 | 5 |" in table
     assert "| 2 implementation | 1 | 1 | pass | — | 28 (0 failed) | 20 | 9 |" in table
     assert "| 3 report | 1 | 1 | running | — | — | — | — |" in table
+    # The red run's collection error is expected, and the Reporter is told:
+    # seven Reporters of one benchmark reported it as an anomaly.
+    assert carry.RED_ERRORS_NOTE in table
+
+
+def test_the_red_run_note_is_only_written_where_a_red_run_had_errors(tmp_path,
+                                                                     monkeypatch):
+    from types import SimpleNamespace
+
+    from agentctl import carry
+
+    class Rows:
+        def execute(self, sql, params=()):
+            return self
+
+        def fetchall(self):
+            return [(1, "test", 1, 1, "pass", None, 3, 3, 0, 10, 5),
+                    (2, "implementation", 1, 1, "fail", "green: 1 error", 3, 0, 1,
+                     20, 9)]
+
+    monkeypatch.setattr(carry, "_diff_stat", lambda checkout, base: "")
+    facts = SimpleNamespace(task={"id": 7, "title": "Add a thing"}, base="abc",
+                            plan={"acceptance": "true"}, connection=Rows(),
+                            correlation={"epoch": 1})
+
+    carry._write_facts(tmp_path, facts, checkout=None)
+
+    table = (tmp_path / ".tomsquad" / "facts.md").read_text(encoding="utf-8")
+    assert carry.RED_ERRORS_NOTE not in table
