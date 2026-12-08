@@ -167,10 +167,14 @@ def test_panel_service():
     # Read-write for `config/projects/<slug>.yaml` alone — the
     # New and Delete project controls. Every other service reads `config/`.
     assert "./config:/srv/config" in mounts
+    assert "./config/projects:/srv/shipped/projects:ro" in mounts
     for mount in mounts:  # no Docker socket, no other host bind
         assert "docker.sock" not in mount
         assert mount.split(":")[0] in ("builder-data", "./profiles", "./prompts",
                                        "./config",
+                                       # The shipped project files, read-only:
+                                       # New project reads its template there.
+                                       "./config/projects",
                                        # The deployment's own projects
                                        # and Endpoint Settings, which the panel
                                        # writes beside the checkout.

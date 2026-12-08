@@ -262,6 +262,9 @@ services:
       # This deployment's own project files, mounted
       # over the repository's `config/projects/`, which ships a template and two rigs.
       - ../tommys_squad.deploy/projects:/srv/config/projects
+      # The shipped project files, at a path of their own: New project reads
+      # its template here, because the deployment's folder above holds none.
+      - ./config/projects:/srv/shipped/projects:ro
       # The approved Planner skills: the panel is their only writer
       # and rebuilds this volume from the queue, while TPH mounts it
       # read-only.

@@ -140,14 +140,21 @@ def test_every_service_that_reads_config_reads_the_deployments_projects():
             assert any(m.startswith(PROJECTS_MOUNT) for m in mounts), name
 
 
-def test_only_the_bootstrap_sees_the_rigs_the_repository_ships():
+def test_only_the_bootstrap_and_the_panel_see_what_the_repository_ships():
+    """The bootstrap reads the rigs it installs there, and the panel reads the
+    template New project is created from — a deployment's own folder holds no
+    template, because a template is not a rig. Both read-only, and nobody else."""
     assert SHIPPED_MOUNT in _volumes("bootstrap")
+    assert SHIPPED_MOUNT in _volumes("panel")
     compose = yaml.safe_load(
         (REPO / "docker-compose.yml").read_text(encoding="utf-8"))
     others = [name for name, service in compose["services"].items()
-              if name != "bootstrap"
+              if name not in ("bootstrap", "panel")
               and any("/srv/shipped" in str(m) for m in service.get("volumes", []))]
     assert others == []
+    for name in ("bootstrap", "panel"):
+        shipped = [m for m in _volumes(name) if "/srv/shipped" in str(m)]
+        assert shipped == [SHIPPED_MOUNT], name
 
 
 @pytest.mark.parametrize("name", ENDPOINT_WRITERS)

@@ -558,7 +558,8 @@ class ProjectFileError(ValueError):
     """A project file the panel refused to write or remove.
 
     ``status`` is what the route answers: 400 for a body the loader itself
-    would refuse, 409 for a name already taken, 404 for one that is not there.
+    would refuse, 409 for a name already taken, 404 for one that is not there,
+    503 for a deployment that holds no template to create a project from.
     ``problems`` lists every refused field, so a form can mark each of them.
     """
 
@@ -1017,21 +1018,50 @@ def writable_project(raw) -> dict:
     return body
 
 
-def _document(directory: Path, body: dict) -> dict:
-    """The template's document with the form's four keys replaced."""
-    template = directory / TEMPLATE_NAME
-    document = {}
-    if template.is_file():
-        loaded = yaml.safe_load(template.read_text(encoding="utf-8")) or {}
-        if isinstance(loaded, dict):
-            document = loaded
-    document = dict(document)
+def _template(directory: Path, shipped: Path | None) -> Path | None:
+    """The template a create reads: the deployment's own, else the shipped one.
+
+    A deployment's project directory holds no template — ``install_rigs`` copies
+    the rigs into it and never ``_example.yaml`` — so the directory a create
+    writes into is asked first and the directory the repository ships the
+    template in second. A deployment that keeps a template of its own wins.
+    """
+    for candidate in (directory, shipped):
+        if candidate is not None and (Path(candidate) / TEMPLATE_NAME).is_file():
+            return Path(candidate) / TEMPLATE_NAME
+    return None
+
+
+def _document(directory: Path, body: dict, shipped: Path | None = None) -> dict:
+    """The template's document with the form's four keys replaced.
+
+    No template is a refusal that names it: a document of the four keys alone
+    is one the loader refuses for the first key the template would have set,
+    which says nothing about what is missing.
+    """
+    template = _template(directory, shipped)
+    if template is None:
+        places = " or ".join(str(place) for place in (directory, shipped)
+                             if place is not None)
+        raise ProjectFileError(
+            f"no project template: {TEMPLATE_NAME} is not in {places} — a project"
+            f" is created from it, so this deployment cannot create one",
+            status=503)
+    loaded = yaml.safe_load(template.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ProjectFileError(
+            f"the project template {template} is not a mapping of keys",
+            status=503)
+    document = dict(loaded)
     document.update(body)
     return document
 
 
-def create_project_file(directory, raw) -> dict:
+def create_project_file(directory, raw, *, shipped=None) -> dict:
     """Write ``<directory>/<slug>.yaml`` from a form, validated by the loader.
+
+    ``shipped`` is the directory the repository ships its template in, read
+    when ``directory`` — a deployment's own folder — holds none.
 
     The bytes go to a temporary file in the same directory, are flushed, and
     ``os.replace`` puts the file in place — a crash leaves no half-written
@@ -1050,7 +1080,7 @@ def create_project_file(directory, raw) -> dict:
             f"a project with the slug {body['slug']!r} already exists"
             f" ({path.name})", status=409, problems=["slug"])
 
-    text = yaml.safe_dump(_document(directory, body), sort_keys=False,
+    text = yaml.safe_dump(_document(directory, body, shipped), sort_keys=False,
                           allow_unicode=True, default_flow_style=False)
     directory.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=directory,
