@@ -178,6 +178,24 @@ class ForgejoClient:
         """Update a pull request's title and/or body, and nothing else."""
         return self.patch(f"/repos/{owner}/{repo}/pulls/{number}", dict(fields))
 
+    def close_pull(self, owner: str, repo: str, number: int) -> dict:
+        """Close one pull request: its ``state``, and nothing else.
+
+        Closed is not deleted — the pull request, its branch and its history
+        stay — and it is not merged: this client has no merge method.
+        """
+        return self.edit_pull(owner, repo, number, state="closed")
+
+    def comment_pull(self, owner: str, repo: str, number: int, body: str) -> dict:
+        """One comment on a pull request.
+
+        The forge keeps a pull request's conversation under its issue index, so
+        the path says ``issues``. It is a write like every issue method here,
+        and no method reads a comment back.
+        """
+        return self.post(f"/repos/{owner}/{repo}/issues/{number}/comments",
+                         {"body": body})
+
     def get_pull(self, owner: str, repo: str, number: int) -> dict:
         """The pull request itself (its own state: open, merged or closed)."""
         return self.get(f"/repos/{owner}/{repo}/pulls/{number}")
