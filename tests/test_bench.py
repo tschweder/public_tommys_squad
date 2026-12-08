@@ -335,6 +335,11 @@ class World:
                              "tokens_out": 0})))
                 # The queue's own guard allows a Task one step at a time, and
                 # only to the builder: the stand-in walks the same steps.
+                # The reply's blob record: the same kind, and no model in it.
+                owner.execute(
+                    "INSERT INTO events (component, kind, task_id, attempt_id,"
+                    " payload) VALUES ('agent', 'model.response', %s, %s, %s)",
+                    (task_id, attempt, json.dumps({"blob_written": True})))
                 owner.execute("SET ROLE tomsquad_builder")
                 for state in ("claimed", "building"):
                     owner.execute("UPDATE tasks SET state = %s WHERE id = %s",

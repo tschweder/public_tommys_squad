@@ -337,8 +337,9 @@ def _configuration(conn, task_ids) -> dict:
         "SELECT DISTINCT COALESCE(s.type, 'other'), e.payload->>'model'"
         " FROM events e LEFT JOIN attempts a ON a.id = e.attempt_id"
         " LEFT JOIN task_stages s ON s.id = a.stage_id"
-        " WHERE e.kind = 'model.response' AND e.task_id = ANY(%s)"
-        " ORDER BY 1, 2", (list(task_ids),)).fetchall()
+        # The same kind names the reply's blob record, which carries no model.
+        " WHERE e.kind = 'model.response' AND e.payload ? 'tokens_in'"
+        " AND e.task_id = ANY(%s) ORDER BY 1, 2", (list(task_ids),)).fetchall()
     conn.commit()
     found: dict = {}
     for stage, model in rows:
