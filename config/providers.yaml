@@ -23,6 +23,10 @@
 #   temperature      "always", "never", or "when_reasoning_off"
 #   tool_choice      whether the provider honours tool_choice
 #   passback         what a tool loop must send back from an earlier turn
+#   prefix_cache     optional, `none` when absent: how the server reuses a prompt
+#                    it has read — `automatic` on its own while the start of the
+#                    conversation stays the same, `cache_prompt` only when the
+#                    request asks; either way the loop leaves old turns alone
 #
 # Where a value is unverified, the entry takes the value that sends less — no level, or no
 # passback — and says so beside it.
@@ -124,6 +128,8 @@ vllm:
   # UNVERIFIED: whether a tool loop must send an earlier turn's reasoning back,
   # so nothing is sent back.
   passback: none
+  # Automatic prefix caching is on by default in vLLM's current engine.
+  prefix_cache: automatic
 
 llama-cpp:
   api: openai-chat
@@ -138,6 +144,9 @@ llama-cpp:
   # UNVERIFIED: whether the server honours tool_choice, so it is not sent.
   tool_choice: false
   passback: none
+  # The server keeps the last prompt's KV cache per slot and reuses the common
+  # prefix when a request carries cache_prompt; it is asked every time.
+  prefix_cache: cache_prompt
 
 ollama:
   api: openai-chat
@@ -160,6 +169,26 @@ ollama:
   # Verified: Ollama's OpenAI-compatible API does not support tool_choice.
   tool_choice: false
   passback: none
+  # Ollama keeps the loaded model's context and reuses the common prefix.
+  prefix_cache: automatic
+
+# Any other server that speaks Chat Completions on this host or the next one —
+# llama.cpp's server, vLLM or Ollama included, when a profile wants none of
+# their particular rules. It sends nothing a server might not take: no
+# reasoning field, no tool_choice and no earlier reasoning. Its address, its
+# locality, its context window and its maximum output are the profile's
+# Endpoint Settings. A keyless server still needs the variable to hold a
+# placeholder in providers.env.
+local:
+  api: openai-chat
+  base_url: null
+  api_key_env: LOCAL_API_KEY
+  thinking_format: none
+  levels: null
+  temperature: always
+  tool_choice: false
+  passback: none
+  prefix_cache: automatic
 
 # Anthropic's Messages API, natively (agentctl/agent/anthropic_native.py), and
 # not through its OpenAI-compatible layer: the system prompt, the tools and the
@@ -194,3 +223,5 @@ anthropic-native:
   # A thinking block is bound to the exact conversation that produced it, and
   # the loop keeps its own provider-neutral history: none is sent back.
   passback: none
+  # The request sets its own cache breakpoints (agentctl/agent/anthropic_native.py).
+  prefix_cache: automatic

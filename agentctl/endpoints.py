@@ -76,6 +76,16 @@ PASSBACK = ("none", "reasoning_content", "reasoning")
 PROVIDER_KEYS = ("api", "base_url", "api_key_env", "thinking_format", "levels",
                  "temperature", "tool_choice", "passback")
 
+# The keys a provider may add, each with the value an absent one means. A
+# provider written before a key existed keeps the meaning it had.
+OPTIONAL_PROVIDER_KEYS = {"prefix_cache": "none"}
+
+# How a server reuses a prompt it has already read: `none` not at all, so the
+# loop may shorten old tool results freely; `automatic` on its own, as long as
+# the conversation's start stays byte for byte the same; `cache_prompt` only
+# when the request asks for it (llama.cpp's server).
+PREFIX_CACHE = ("none", "automatic", "cache_prompt")
+
 # An endpoint's *declared* locality: whether a request
 # leaves this host. It is declared, never inferred, and an undeclared one is
 # refused rather than taken as `local`. A committed-catalog provider is
@@ -91,7 +101,13 @@ LOCALITY_REMOTE = "remote"
 # custom provider or the deployment provider and is not a declaration the
 # committed catalog needs.
 ENDPOINT_KEYS = ("provider", "model", "base_url", "api_key_env", "temperature",
-                 "reasoning", "context_window", "locality")
+                 "reasoning", "context_window", "locality", "max_output",
+                 "request_timeout", "briefing")
+
+# How much of the briefing a Worker is given: all of it, or the compact form
+# for a model with a small context window (`agentctl/budget.py`).
+BRIEFINGS = ("full", "compact")
+BRIEFING_FULL = "full"
 
 # The wire protocols the builder's client speaks: a provider whose protocol is
 # anything else is refused where it is written, never at the first request.
@@ -126,6 +142,10 @@ ENDPOINTS_DIR = ("profiles", "endpoints")
 CUSTOM_PROVIDERS_FILE = "providers.yaml"
 
 MIN_CONTEXT_WINDOW = 1024
+MIN_OUTPUT = 16
+# Seconds one request may take: a CPU-served model reads a long prompt slowly,
+# so the ceiling is the night a slow run may last.
+TIMEOUT_RANGE = (10, 43200)
 TEMPERATURE_RANGE = (0.0, 2.0)
 
 _URL_RE = re.compile(r"^https?://[^\s/]+")
@@ -155,6 +175,7 @@ class Provider:
     tool_choice: bool
     passback: str
     locality: str | None = None
+    prefix_cache: str = "none"
 
 
 @dataclass(frozen=True)
@@ -171,6 +192,9 @@ class Endpoint:
     context_window: int | None
     version: str
     locality: str | None = None
+    max_output: int | None = None
+    request_timeout: int | None = None
+    briefing: str = BRIEFING_FULL
 
 
 def _text(value) -> str:
@@ -213,9 +237,10 @@ def validate_provider(name, data, *, catalog) -> Provider:
     errors: list[str] = []
 
     for key in data:
-        if key not in PROVIDER_KEYS:
+        if key not in PROVIDER_KEYS and key not in OPTIONAL_PROVIDER_KEYS:
             errors.append(f"unknown key {key!r}: a provider names exactly "
-                          f"{', '.join(PROVIDER_KEYS)}")
+                          f"{', '.join(PROVIDER_KEYS)}, and may add "
+                          f"{', '.join(OPTIONAL_PROVIDER_KEYS)}")
     missing = [key for key in PROVIDER_KEYS if key not in data]
     if missing:
         errors.append(f"missing {missing}")
@@ -283,6 +308,11 @@ def validate_provider(name, data, *, catalog) -> Provider:
     levels, level_errors = _levels(data.get("levels"))
     errors += level_errors
 
+    prefix_cache = data.get("prefix_cache", OPTIONAL_PROVIDER_KEYS["prefix_cache"])
+    if prefix_cache not in PREFIX_CACHE:
+        errors.append(f"prefix_cache {prefix_cache!r} must be one of "
+                      f"{', '.join(PREFIX_CACHE)}")
+
     if errors:
         raise EndpointError(f"provider {clean!r}: " + "; ".join(errors))
 
@@ -296,6 +326,7 @@ def validate_provider(name, data, *, catalog) -> Provider:
         temperature=temperature,
         tool_choice=tool_choice,
         passback=passback,
+        prefix_cache=prefix_cache,
     )
 
 
@@ -361,10 +392,15 @@ def validate_endpoint(profile, data, *, providers) -> Endpoint:
         errors.append(f"provider {name!r} is neither in the catalog nor a custom "
                       f"provider")
     else:
-        # The committed catalog is remote by
-        # construction and says so; anything else declares its own locality
-        # here, and silence is not an assumption of `local`.
-        if provider.locality == LOCALITY_REMOTE:
+        # A committed-catalog provider with a public address is remote by
+        # construction and says so. A self-hosted one from the catalog — a
+        # server whose address the profile gives — may declare `local`, and
+        # silence leaves it remote. A custom provider declares its own locality
+        # here. Silence is never an assumption of `local`.
+        if (provider.locality == LOCALITY_REMOTE and provider.base_url is None
+                and declared in LOCALITIES):
+            locality = declared
+        elif provider.locality == LOCALITY_REMOTE:
             locality = LOCALITY_REMOTE
             if declared is not None and declared != LOCALITY_REMOTE:
                 errors.append(
@@ -431,6 +467,27 @@ def validate_endpoint(profile, data, *, providers) -> Endpoint:
             errors.append(f"context_window {context_window!r} must be a whole number "
                           f"of at least {MIN_CONTEXT_WINDOW} tokens")
 
+    max_output = data.get("max_output")
+    if max_output is not None:
+        if (isinstance(max_output, bool) or not isinstance(max_output, int)
+                or max_output < MIN_OUTPUT):
+            errors.append(f"max_output {max_output!r} must be a whole number of at"
+                          f" least {MIN_OUTPUT} tokens")
+        elif isinstance(context_window, int) and max_output >= context_window:
+            errors.append(f"max_output {max_output} must leave room for the"
+                          f" prompt in the context window of {context_window}")
+
+    request_timeout = data.get("request_timeout")
+    if request_timeout is not None and (
+            isinstance(request_timeout, bool) or not isinstance(request_timeout, int)
+            or not TIMEOUT_RANGE[0] <= request_timeout <= TIMEOUT_RANGE[1]):
+        errors.append(f"request_timeout {request_timeout!r} must be a whole number of seconds"
+                      f" between {TIMEOUT_RANGE[0]} and {TIMEOUT_RANGE[1]}")
+
+    briefing = data.get("briefing", BRIEFING_FULL)
+    if briefing not in BRIEFINGS:
+        errors.append(f"briefing {briefing!r} must be one of {', '.join(BRIEFINGS)}")
+
     if errors:
         raise EndpointError(f"Endpoint Settings for {profile!r}: " + "; ".join(errors))
 
@@ -445,6 +502,9 @@ def validate_endpoint(profile, data, *, providers) -> Endpoint:
         context_window=context_window,
         version="",
         locality=locality,
+        max_output=max_output,
+        request_timeout=request_timeout,
+        briefing=briefing,
     )
     return replace(endpoint, version=_sha256(canonical(endpoint)))
 
@@ -468,6 +528,11 @@ def canonical(endpoint: Endpoint) -> dict:
             "temperature": provider.temperature,
             "tool_choice": provider.tool_choice,
             "passback": provider.passback,
+            # Only where it says something, so a provider written before the
+            # key existed keeps its version.
+            **({"prefix_cache": provider.prefix_cache}
+               if provider.prefix_cache != OPTIONAL_PROVIDER_KEYS["prefix_cache"]
+               else {}),
         },
         "base_url": endpoint.base_url,
         "model": endpoint.model,
@@ -478,6 +543,14 @@ def canonical(endpoint: Endpoint) -> dict:
         # The declared egress is part of what a version covers, so a
         # declaration change is a new endpoint and is re-resolved with it.
         "locality": endpoint.locality,
+        # The settings added for a local server, only where one is set, so an
+        # endpoint that names none keeps the version it had.
+        **{key: value for key, value in (("max_output", endpoint.max_output),
+                                         ("request_timeout",
+                                          endpoint.request_timeout))
+           if value is not None},
+        **({"briefing": endpoint.briefing}
+           if endpoint.briefing != BRIEFING_FULL else {}),
     }
 
 

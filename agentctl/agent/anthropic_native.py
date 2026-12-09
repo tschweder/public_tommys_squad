@@ -148,7 +148,8 @@ def request(endpoint, messages, tools) -> dict:
     conversation, so the next request reads this one's whole prefix.
     """
     system, converted = conversation(messages)
-    body = {"model": endpoint.model, "max_tokens": MAX_TOKENS, "messages": converted}
+    limit = getattr(endpoint, "max_output", None) or MAX_TOKENS
+    body = {"model": endpoint.model, "max_tokens": limit, "messages": converted}
     if system:
         system[-1] = {**system[-1], "cache_control": dict(CACHE)}
         body["system"] = system

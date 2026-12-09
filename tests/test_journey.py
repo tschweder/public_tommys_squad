@@ -1773,9 +1773,11 @@ def test_the_endpoint_writes_reuse_what_the_list_returned(panel, conn):
                 named("The endpoints")))
 
     # The provider saved is the list's own row with its two bookkeeping keys
-    # dropped — the eight of ``PROVIDER_KEYS`` and nothing else.
+    # dropped — the eight of ``PROVIDER_KEYS``, the optional ones, and nothing
+    # else.
     provider = driver.vars["provider_fields"]
-    assert set(provider) == set(endpoint_spec.PROVIDER_KEYS)
+    assert set(provider) == {*endpoint_spec.PROVIDER_KEYS,
+                             *endpoint_spec.OPTIONAL_PROVIDER_KEYS}
     assert provider == {key: value for key, value
                         in driver.vars["provider_row"].items()
                         if key not in ("name", "source")}

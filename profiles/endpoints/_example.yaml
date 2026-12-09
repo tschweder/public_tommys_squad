@@ -16,6 +16,15 @@
 # temperature     optional, 0 to 2; sent only where the provider honours it
 # reasoning       optional; off, minimal, low, medium, high, xhigh or max
 # context_window  optional; at least 1024 tokens
+# locality        not shown: local or remote, required for a custom provider;
+#                 a self-hosted catalog provider (vllm, llama-cpp, ollama,
+#                 local) may declare local — undeclared it counts as remote
+# max_output      optional; the most tokens one answer may have, sent as
+#                 max_tokens — leave room for the prompt in the context window
+# request_timeout optional; seconds one request may take (10 to 43200) — a model
+#                 served on a CPU needs minutes, not the default five
+# briefing        optional; full, or compact for a small context window
+#                 (8k to 32k tokens): the Worker is told only what it must know
 provider: openai
 model: your-model-id
 base_url: null
@@ -23,3 +32,6 @@ api_key_env: EXAMPLE_API_KEY
 temperature: 0.2
 reasoning: null
 context_window: null
+max_output: null
+request_timeout: null
+briefing: full

@@ -306,7 +306,8 @@ def test_the_providers_carry_their_source_and_every_provider_key(root, conn,
 
     found = {entry["name"]: entry for entry in data["providers"]}
     assert "vllm" in found, "the committed catalog is listed"
-    assert set(found["vllm"]) == {"name", "source", *endpoints.PROVIDER_KEYS}
+    assert set(found["vllm"]) == {"name", "source", *endpoints.PROVIDER_KEYS,
+                                  *endpoints.OPTIONAL_PROVIDER_KEYS}
     assert found["vllm"]["source"] == "catalog"
     assert found["vllm"]["api"] == "openai-chat"
 

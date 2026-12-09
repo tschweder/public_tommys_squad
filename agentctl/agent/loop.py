@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import debuglog
-from . import anthropic_native, tools
+from . import tools
 from .history import estimate_tokens, identity, render
 from .model import EndpointRefused, InfraError, ModelError
 
@@ -190,7 +190,7 @@ def _call_id(turn: int, index: int) -> str:
     """A tool call's canonical id: ``call_<turn>_<index>``.
 
     One provider's ids are 450 characters long (OpenAI's Responses API) and
-    another accepts at most 64 characters of its own alphabet (Anthropic), so
+    another accepts at most 64 characters of its own alphabet, so
     the loop records its own form when the reply is recorded and never stores or
     resends the provider's.
     """
@@ -262,9 +262,13 @@ def _cap_result(result: str) -> str:
 
 
 def _caches_prompt(endpoint) -> bool:
-    """Whether this endpoint's provider reads the conversation from a cache."""
+    """Whether this endpoint's provider reads the conversation from a cache.
+
+    The catalog says so (``prefix_cache``), never the provider's name: a local
+    server that reuses its prefix loses it to a stubbed result just the same.
+    """
     return (endpoint is not None
-            and endpoint.provider.api == anthropic_native.API)
+            and getattr(endpoint.provider, "prefix_cache", "none") != "none")
 
 
 def _age_tools(messages: list, history: list, turn: int) -> None:
