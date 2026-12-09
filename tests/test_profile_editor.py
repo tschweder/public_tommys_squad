@@ -228,6 +228,11 @@ def test_a_system_prompt_that_escapes_the_root_is_refused(root):
         profiles.validate(data, root=root)
 
 
+def test_a_worker_may_run_as_long_as_a_night_on_a_slow_model(root):
+    """A model served on a CPU takes minutes a turn: twelve hours is the ceiling."""
+    assert profiles.validate(dict(valid(), timeout=43200), root=root)["timeout"] == 43200
+
+
 @pytest.mark.parametrize("turns", [0, 201, -1, 1000])
 def test_max_turns_outside_1_to_200_is_refused(root, turns):
     data = dict(valid(), max_turns=turns)
@@ -236,8 +241,8 @@ def test_max_turns_outside_1_to_200_is_refused(root, turns):
         profiles.validate(data, root=root)
 
 
-@pytest.mark.parametrize("timeout", [9, 7201, 0])
-def test_timeout_outside_10_to_7200_is_refused(root, timeout):
+@pytest.mark.parametrize("timeout", [9, 43201, 0])
+def test_timeout_outside_10_to_43200_is_refused(root, timeout):
     data = dict(valid(), timeout=timeout)
 
     with pytest.raises(profiles.ProfileError):

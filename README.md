@@ -159,6 +159,10 @@ Beyond *red, then green*, a Task is held to proofs its project can set ([`docs/P
 
 A Task has a **type**. A `feature` is the above. A `refactor` writes no test: no test file may change, the whole suite is green before and after, the public interface of the changed files stays the same and the mutation score does not fall. A `protected` Task changes a Protected Path, which only the owner's approval of that Task allows, and its pull request shows that diff on its own.
 
+### Any model, on one machine
+
+The core presupposes no vendor and no large model: a local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps.
+
 ## Measuring a change
 
 `scripts/bench` is the regression benchmark: a fixed set of Tasks on a small package with known faults, filed in a project of its own in a test environment and released one at a time under a budget. It reports how many ended green and how many on the first try, what a hidden check suite per Task — never shown to a Worker — says about each, the cost from the `model.response` events priced with `config/prices.yaml`, and which pull requests could not be merged together. Run it before a release and after a change to prompts, profiles or providers: [`docs/BENCH.md`](docs/BENCH.md).

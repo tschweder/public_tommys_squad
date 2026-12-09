@@ -145,7 +145,7 @@ CATALOG = (
             low=1, high=200, nullable=True),
     Setting("roles.*.timeout", "int", None,
             "Seconds this Worker may run in this project; empty means its profile's.",
-            low=10, high=7200, nullable=True),
+            low=10, high=43200, nullable=True),
     Setting("roles.*.model", "model", None,
             "The model id this Worker uses in this project; empty means its endpoint's.",
             nullable=True),

@@ -87,7 +87,8 @@ STAGES = ("test", "implementation", "report", "docs",
 TOOLS = ("read_file", "write_file", "list_dir", "run")
 
 MAX_TURNS = (1, 200)
-TIMEOUT_SECONDS = (10, 7200)
+# A model served on a CPU takes minutes a turn, so a Worker may run a night.
+TIMEOUT_SECONDS = (10, 43200)
 
 # A profile's name is the stem of profiles/<name>.yaml, so it is a safe file
 # name: lower-case letters, digits and hyphens, starting with a letter or
