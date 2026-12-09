@@ -62,6 +62,11 @@
     done: [],
     cancelled: [],
   };
+  /* What each Task type must prove, as the card's chip says it on hover. */
+  const TYPE_TITLE = {
+    refactor: 'A refactor: no test file changes, the whole suite stays green, the public interface stays the same',
+    protected: 'It changes a protected path, which the owner allows for this Task alone',
+  };
   const ACTION_LOOK = {
     // The owner reads the specification and approves exactly that text.
     approve: { label: 'Approve', icon: 'shield', kind: 'primary' },
@@ -460,6 +465,9 @@
         h('span', { class: 'id', text: `#${t.id}` }),
         TS.ui.prio(t.priority),
         t.kind === 'docs' ? TS.ui.chip('docs', 'chip-accent', { title: 'A docs Task: it rewrites documentation units only' }) : null,
+        // A feature is what a Task is unless it says otherwise.
+        t.type && t.type !== 'feature' ? TS.ui.chip(t.type, t.type === 'protected' ? 'chip-warn' : '', { title: TYPE_TITLE[t.type] || '' }) : null,
+        state === 'parked' && !t.spec_approved ? TS.ui.chip('draft', '', { title: 'Its specification is not approved yet' }) : null,
         h('span', { class: 'tc-time', title: fmt.dateTime(t.updated_at), text: fmt.ago(t.updated_at) })),
       h('div', { class: 'tc-title', text: t.title }),
       unfinished.length ? h('div', { class: 'tc-line is-blocked' }, icon('ban'),
@@ -859,9 +867,10 @@
     const row = h('div', { class: 'attempt' },
       h('div', { class: 'attempt-top' },
         TS.ui.badge(OUTCOME_LABEL[a.outcome] || a.outcome, tone, a.outcome === 'running' ? 'pulse' : ''),
-        // An attempt with no Stage and no Worker position is the holdout
-        // Worker's: it runs outside the Task's plan.
-        a.stage === null && a.worker === null
+        // The holdout Worker's attempt runs outside the Task's plan and says
+        // so; any other attempt with no Stage is one that failed before it had
+        // one, and reads "no stage".
+        a.holdout
           ? h('b', { text: 'holdout suite — outside the plan, advisory' })
           : h('b', {}, noValue('stage', a.stage), ' · worker ', noValue('worker', a.worker),
               ' · attempt ', noValue('attempt', a.attempt_no)),

@@ -48,9 +48,9 @@ from planner_panel import journey  # noqa: E402
 #: these as the headings of the sidebar.
 GROUPS = ("Work", "Review", "Insight", "Settings")
 
-#: The board's eight groups, in the order the board draws them.
+#: The board's nine groups, in the order the board draws them.
 BOARD_GROUPS = ("Parked", "Queued", "Claimed", "Building", "Reviewing",
-                "Failed", "Done", "Cancelled")
+                "Needs rebase", "Failed", "Done", "Cancelled")
 
 #: The console errors a signed-in panel's own frontend is allowed to log: the
 #: refused ``/api/whoami`` that *is* the login. It arrives as a
@@ -216,7 +216,7 @@ def test_the_board_shows_every_seeded_task_in_its_own_group(page, panel, expect,
         # The board draws after its route answers, so the wait is a card.
         expect(page.get_by_role("article", name=parked)).to_be_visible()
         expect(page.get_by_text("Needs you:", exact=True)).to_be_visible()
-        # The eight groups, in the order the board draws them. The control is an
+        # The nine groups, in the order the board draws them. The control is an
         # icon whose accessible name is "Collapse Parked", so the name is what is
         # read — the text a person hears, and the only thing there is.
         toggles = _visible(page.get_by_role("button", name=re.compile(

@@ -640,17 +640,19 @@
         h('span', { class: 'mono', text: stage.workers.map((w) => (w.paths || []).join(', ')).filter(Boolean).join(' · ') || '—' })));
     const body = h('div', { class: 'stack-s' },
       h('p', {}, h('b', { text: data.task.title }), ' ', TS.ui.chip(data.task.type || 'feature')),
-      h('pre', { class: 'code', text: data.task.body || '' }),
+      data.task.body ? h('pre', { class: 'code', text: data.task.body }) : null,
       h('div', { class: 'stack-s' }, workers),
       h('p', {}, 'Acceptance: ', h('span', { class: 'mono', text: (data.plan && data.plan.acceptance) || '' })),
       h('p', { class: 'muted' }, `sha256 ${spec.sha256 || ''}`,
         spec.versions && spec.versions.length ? ` — this would be version ${spec.versions.length + (spec.approved ? 0 : 1)}` : ' — this would be version 1'),
       open.length ? TS.ui.notice('warning', 'The Planner has open questions',
         h('ul', {}, open.map((q) => h('li', { text: q })))) : null,
-      isProtected ? TS.ui.notice('danger', 'This Task changes protected paths',
+      isProtected && named.length ? TS.ui.notice('danger', 'This Task changes protected paths',
         h('div', {}, 'Approving it allows exactly these paths for this Task: ',
-          h('span', { class: 'mono', text: named.join(', ') || '(none named)' }))) : null);
-    if (open.length) {
+          h('span', { class: 'mono', text: named.join(', ') }))) : null,
+      isProtected && !named.length ? TS.ui.notice('warning', 'A protected Task that names no protected path',
+        'Its implementation paths name none of this project\u2019s protected paths. Edit the Task: name the path, or make it a feature.') : null);
+    if (open.length || (isProtected && !named.length)) {
       await TS.ui.confirm({
         title: `Task #${task.id} cannot be approved yet`, icon: 'bulb', body,
         confirm: { label: 'Close' }, cancel: 'Back',

@@ -58,7 +58,7 @@ EXECUTION_KEYS = {"epoch", "started_at", "finished_at", "attempts", "transitions
 ATTEMPT_KEYS = {"id", "stage", "worker", "attempt_no", "outcome", "reason",
                 "tests_total", "tests_failed", "tests_errors", "tokens_in",
                 "tokens_out", "model_id", "started_at", "finished_at",
-                "duration_ms", "failure_report", "flags", "skills",
+                "duration_ms", "failure_report", "flags", "holdout", "skills",
                 "model_usage"}
 
 TRANSITION_KEYS = {"ts", "from", "to", "actor"}

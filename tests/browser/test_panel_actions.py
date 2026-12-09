@@ -65,6 +65,7 @@ from __future__ import annotations
 import re
 
 from _support import requires_browser, requires_stack  # noqa: F401
+from agentctl import queue  # noqa: E402
 from test_journey import (ROOT as REPO, TREE, desired_of, make_project,
                           make_task, seed_execution, state_of)  # noqa: E402
 from test_panel_walk import _tree_digest, _visible, oracle  # noqa: F401,E402
@@ -93,6 +94,13 @@ def column(page, label: str):
 
 def card_named(page, task_id: int, title: str):
     return page.get_by_role("article", name=f"Task {task_id}: {title}")
+
+
+def approved(conn, task_id: int) -> int:
+    """The Task, its specification approved as the owner approves it: a parked
+    Task is a draft until then, and a draft's card offers Approve, not Release."""
+    queue.approve(conn, task_id, "panel")
+    return task_id
 
 
 def toast_saying(page, kind: str, text: str):
@@ -144,6 +152,21 @@ def test_releasing_a_parked_task_moves_it_in_the_queue_and_on_the_board(
             "article", name=f"Task {seeded['release']}: {title}")).to_be_visible()
         expect(column(page, "Queued").get_by_role(
             "article", name=f"Task {seeded['release']}: {title}")).to_have_count(0)
+
+    # A parked Task is a draft: the card offers Approve and no Release. The
+    # owner reads the specification in the dialog and approves exactly that.
+    with walked("approve", view="board", control="Approve"):
+        expect(parked.get_by_role("button", name="Release", exact=True)).to_have_count(0)
+        parked.get_by_role("button", name="Approve", exact=True).click()
+        dialog = confirm_dialog(
+            page, f"Approve the specification of Task #{seeded['release']}?")
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_text("sha256", exact=False)).to_be_visible()
+        dialog.get_by_role("button", name="Approve this specification",
+                           exact=True).click()
+        expect(toast_saying(page, "success",
+                            f"Task #{seeded['release']} approved")).to_be_visible()
+        expect(parked.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
 
     with walked("release", view="board", control="Release", text="Queued"):
         parked.get_by_role("button", name="Release", exact=True).click()
@@ -266,14 +289,23 @@ def test_cancelling_a_queued_task_confirms_first_and_then_moves_it(
 # (``planner_panel/routes/tasks.py``'s ``HUMAN_ACTIONS``). Read off the table,
 # from the state each row starts in:
 #
-#     parked    → queued     the human — release
-#     parked    → cancelled  the human — cancel
-#     parked    → parked     the human — edit   (the fields change, the
-#                                                state does not)
-#     queued    → cancelled  the human — cancel
-#     failed    → queued     the human — requeue
-#     failed    → cancelled  the human — cancel
-#     reviewing → cancelled  the human — cancel
+#     parked       → parked     the human — approve (the specification's
+#                                                     version, not the state)
+#     parked       → queued     the human — release (an approved one only)
+#     parked       → cancelled  the human — cancel
+#     parked       → parked     the human — edit    (the fields change, the
+#                                                     state does not)
+#     queued       → parked     the human — revise
+#     queued       → cancelled  the human — cancel
+#     failed       → queued     the human — requeue
+#     failed       → parked     the human — revise
+#     failed       → cancelled  the human — cancel
+#     reviewing    → reviewing  the human — prove   (a request to the merge
+#                                                     queue, not a transition)
+#     reviewing    → cancelled  the human — cancel
+#     needs_rebase → queued     the human — requeue
+#     needs_rebase → parked     the human — revise
+#     needs_rebase → cancelled  the human — cancel   (and prove, as above)
 #
 # Every other row is the builder's, the reaper's or the reconciler's, and
 # ``done`` and ``cancelled`` are terminal: a state with no human row offers no
@@ -282,27 +314,37 @@ def test_cancelling_a_queued_task_confirms_first_and_then_moves_it(
 # is the one human act that is not a transition of the table — it writes a
 # parked Task's own fields and leaves its state alone.
 HUMAN_CONTROLS = {
-    "parked": ("release", "edit", "cancel"),
-    "queued": ("cancel",),
+    "parked": ("approve", "release", "edit", "cancel"),
+    "queued": ("revise", "cancel"),
     "claimed": (),
     "building": (),
-    "reviewing": ("cancel",),
-    "failed": ("requeue", "cancel"),
+    "reviewing": ("prove", "cancel"),
+    "needs_rebase": ("requeue", "prove", "revise", "cancel"),
+    "failed": ("requeue", "revise", "cancel"),
     "done": (),
     "cancelled": (),
 }
+
+#: Of a parked Task's two, the card draws the one that can work: Approve for a
+#: draft, Release once its specification is approved. A seeded Task is a draft.
+NOT_FOR_A_DRAFT = ("release",)
+
+#: What the board calls each state's column.
+COLUMN_LABEL = {"needs_rebase": "Needs rebase"}
 
 #: The actions the human performs, in the order the routes register them —
 #: ``routes/tasks.py``'s ``HUMAN_ACTIONS``, plus ``edit``, whose own route
 #: is ``POST /api/tasks/<id>/edit``. A map that offers a fifth name is a map
 #: offering a control no route answers, so this is the closed set every control
 #: has to be drawn from.
-HUMAN_ACTIONS = ("release", "requeue", "edit", "cancel")
+HUMAN_ACTIONS = ("approve", "release", "requeue", "prove", "revise", "edit",
+                 "cancel")
 
 #: What each action is called on screen, read from the view: the accessible name
 #: of the button a person presses. Asserted against, because a control whose
 #: label is a different word is a control the person cannot find.
-ACTION_LABEL = {"release": "Release", "requeue": "Requeue", "edit": "Edit",
+ACTION_LABEL = {"approve": "Approve", "release": "Release", "requeue": "Requeue",
+                "prove": "Prove on main", "revise": "Revise", "edit": "Edit",
                 "cancel": "Cancel"}
 
 #: The view's own map, parsed out of the frontend's source on the host. The
@@ -380,7 +422,10 @@ def test_every_state_the_table_gives_a_human_offers_exactly_its_controls(
     open_view(page, "board", expect=expect, headings=titles)
 
     for state, controls in HUMAN_CONTROLS.items():
-        label = state.capitalize()
+        label = COLUMN_LABEL.get(state, state.capitalize())
+        if state == "parked":
+            controls = tuple(action for action in controls
+                             if action not in NOT_FOR_A_DRAFT)
         _expand(page, expect, label)
         card = column(page, label).get_by_role(
             "article", name=f"Task {ids[state]}: a {state} task")
@@ -1188,7 +1233,7 @@ def test_the_actions_touched_the_throwaway_and_nothing_else(
 
     sign_in(page, panel, expect=expect)
     open_view(page, "board", expect=expect, headings=titles)
-    card = card_named(page, seeded["release"], "a parked task")
+    card = card_named(page, approved(conn, seeded["release"]), "a parked task")
     card.get_by_role("button", name="Release", exact=True).click()
     expect(toast_saying(page, "success",
                         f"Task #{seeded['release']} released")).to_be_visible()

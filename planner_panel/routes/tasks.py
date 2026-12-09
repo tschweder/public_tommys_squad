@@ -193,6 +193,8 @@ def _attempt(entry, usage) -> dict:
         "duration_ms": entry["duration_ms"],
         "failure_report": entry["failure_report"],
         "flags": list((entry.get("evidence") or {}).get("flags") or []),
+        # The holdout Worker's attempt: outside the plan, so it has no Stage.
+        "holdout": bool((entry.get("evidence") or {}).get("holdout")),
         "skills": list(entry["skills"]),  # empty until the column exists
         "model_usage": usage,             # {} before the column existed
     }

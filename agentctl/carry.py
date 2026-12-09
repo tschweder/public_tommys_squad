@@ -2849,7 +2849,9 @@ def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
     queue.finish_attempt(conn, attempt_id, outcome=outcome,
                          reason=f"holdout: {reason}" if reason else None,
                          head_sha=head, model_usage=getattr(spent, "usage", None) or {},
-                         skills=[], **tokens, **tests)
+                         # What tells this attempt from one that failed before it
+                         # had a Stage: it has none because it is outside the plan.
+                         skills=[], evidence={"holdout": True}, **tokens, **tests)
     failing = sorted(name for name, end in (result.get("cases") or {}).items()
                      if end in ("failure", "error"))
     debuglog.emit(COMPONENT, "scheduler.advisory", **correlation, position="holdout",
