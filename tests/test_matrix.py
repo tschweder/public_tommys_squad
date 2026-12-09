@@ -319,3 +319,23 @@ def test_a_collection_error_of_another_module_is_not_hidden():
     rows = matrix.build({}, plain, None, stubbed=stubbed)
 
     assert "::tests.test_y" in [row["test"] for row in rows]
+
+
+def test_the_tests_of_a_red_attempt_are_read_from_both_runs():
+    """What the criteria trace reads: every test the plain or the stubbed run
+    held, without the pseudo-test of a file the stubbed run collected."""
+    plain = {"::tests.test_x": COLLECTION, **details(("test_k3_old", "passed"))}
+    stubbed = details(("test_k1_adds", "failure", ASSERT))
+
+    tests = matrix.collected(plain, stubbed)
+
+    assert sorted(tests) == ["tests.test_x::test_k1_adds", "tests.test_x::test_k3_old"]
+    assert matrix.collected(plain, None) == plain
+
+
+def test_pytest_fail_in_an_except_is_red_at_an_assertion():
+    """What the briefing tells a Worker whose test calls existing code that
+    raises before the fix: catch it, call pytest.fail — red at an assertion."""
+    failed = {"outcome": "failure", "message": "Failed: load raised KeyError: 'sku'",
+              "type": ""}
+    assert matrix.red_kind(failed) == "assertion"

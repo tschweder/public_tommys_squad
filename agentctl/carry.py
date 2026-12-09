@@ -2070,13 +2070,14 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
             # The project's own gates for this Stage, after the engine's
             # verdict and on the same commit. They are added, never substituted.
             _project_checks(facts, run, tree, image, labels, limits)
-            # The red run, read for a test per acceptance criterion.
-            _criteria_red(facts, run, acceptance)
-            # The red run, read test by test. Last, because it may write
-            # the stub hook into this export.
+            # The red run, read test by test. It may write the stub hook into
+            # this export and run once more with it.
             _matrix_red(facts, run, checkout, tree, acceptance,
                         {"image": image, "labels": labels, "timeout": timeout,
                          **limits})
+            # The red run, read for a test per acceptance criterion — with the
+            # stubbed run's tests, where a file only that run could collect.
+            _criteria_red(facts, run, acceptance)
         queue.freeze(conn, task_id, epoch, run.attempt_id,
                      {path: checkout.file_hash(path) for status, path in changes
                       if status in ("A", "M")})
@@ -2589,7 +2590,10 @@ def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
                       else "(the Task's criteria carry no ids)")
         return
     pattern = resolved.get("gates.criteria.pattern")
-    traced = criteria.trace(known, _details(acceptance), pattern=pattern)
+    stubbed = (facts.matrix.get("stubbed")
+               if facts.matrix.get("red_attempt") == run.attempt_id else None)
+    traced = criteria.trace(known, matrix.collected(_details(acceptance), stubbed),
+                            pattern=pattern)
     _advise(facts, run, "criteria", criteria.problems(traced), mode,
             detail=f"{len(known)} criteria, each with a test")
     facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}

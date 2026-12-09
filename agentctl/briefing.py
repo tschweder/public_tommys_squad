@@ -102,15 +102,18 @@ _MODULE_PYTEST = "-m pytest"
 # python`): the gate reads a top-level import of a missing module and a
 # `pytest.raises` that does not raise as red at an assertion, so the Worker is
 # told to write plain pytest. Without it, Workers wrapped their imports and
-# built raise-to-bool helpers (the comparison of 2026-12-09).
+# built raise-to-bool helpers (the comparison of 2026-12-09). An error raised
+# by code that already exists is still no red — the first wording forbade
+# catching it, and two of seven Tasks lost an attempt to that — so the note
+# names the one short way: `pytest.fail` ("Failed: …" is an assertion).
 ASSERTION_NOTE_STUBBED = (
     "Every test you add must fail at an assertion while the implementation is "
-    "missing; `pytest.raises` counts as one. Write plain pytest: import what you "
-    "test at the top of the file, even what does not exist yet — the Scheduler "
-    "stubs it to prove red, so a collection error in your own run is expected. "
-    "Do not wrap imports (importlib, try/except) or turn errors into booleans. "
-    "A test that would also pass on an implementation that does nothing is "
-    "refused.")
+    "missing; `pytest.raises` counts as one. Import what you test at the top of "
+    "the file, even what does not exist yet — the Scheduler stubs it to prove "
+    "red, so a collection error in your own run is expected; do not wrap imports "
+    "(importlib, try/except). Where existing code raises before the fix, catch "
+    "that error and call `pytest.fail(...)`: an error is not red. A test that "
+    "would also pass on an implementation that does nothing is refused.")
 
 # What a test Worker is told when the Task's criteria carry ids: a
 # test says which criterion it proves in its own name, and the Scheduler reads

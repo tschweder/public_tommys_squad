@@ -261,3 +261,24 @@ def test_unknown_code_is_refused():
     assert matrix.red_problems(rows) == []
     assert [row["test"].split("::")[1] for row in rows] == [
         "test_ten_percent", "test_unknown_code_is_refused"]
+
+
+def test_existing_code_that_raises_before_the_fix_is_red_through_pytest_fail(tmp_path):
+    """The case the first idiomatic wording missed: the code exists and raises
+    before the fix. Caught and turned into pytest.fail, it is red at an
+    assertion in the plain run — no stub, no helper."""
+    details = _plain(tmp_path, """
+import pytest
+from shop.pricing import total
+
+
+def test_a_string_amount_is_read():
+    try:
+        result = total("12")
+    except TypeError as error:
+        pytest.fail(f"total raised {error!r}")
+    assert result == 12
+""", {"shop/__init__.py": "",
+      "shop/pricing.py": "def total(cents):\n    return cents + 0\n"})
+    (detail,) = details.values()
+    assert matrix.red_kind(detail) == "assertion", detail
