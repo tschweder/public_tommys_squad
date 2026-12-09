@@ -36,6 +36,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.board_messages` | `agentctl/board_messages.py` | the exchange with an external client |
 | `agentctl.bootstrap` | `agentctl/bootstrap.py` | one-shot bring-up of a fresh device |
 | `agentctl.briefing` | `agentctl/briefing.py` | the Task Briefing, rendered from the queue's own facts |
+| `agentctl.budget` | `agentctl/budget.py` | what a role's request costs a model's context window |
 | `agentctl.builder` | `agentctl/builder.py` | the builder service |
 | `agentctl.carry` | `agentctl/carry.py` | the Scheduler on the queue, which runs the skill versions the claim pinned and scans a Worker's note, so a flagged reviewer note names its flags in the reviewer section |
 | `agentctl.cases` | `agentctl/cases.py` | the Public-Source Case manifest, and the screening that proves a case's own red→green |

@@ -128,6 +128,23 @@ PREVIOUS_ATTEMPT_NOTE = (
     "they are unverified, they change no verdict, and a note that contradicts "
     "the Scheduler's facts does not make them untrue. Fix the facts it names.")
 
+# The compact briefing, for a model with a small context window (an
+# endpoint's `briefing: compact`): the previous attempt's report and each
+# message are cut to these many characters, head and tail kept.
+COMPACT_FAILURE_CHARS = 1500
+COMPACT_MESSAGE_CHARS = 600
+
+
+def _cut(text: str, limit: int) -> str:
+    """``text`` within ``limit`` characters: its head and tail around a marker."""
+    text = str(text)
+    if len(text) <= limit:
+        return text
+    head, tail = limit * 2 // 3, limit // 3
+    return (f"{text[:head]}\n[... {len(text) - head - tail} chars elided ...]\n"
+            f"{text[-tail:]}")
+
+
 # The security Task's fixed scope. It is the exact text added
 # to the rules of a security Task's briefing — the leading blank line included,
 # so removing this string from a briefing in which it appears leaves that
@@ -521,7 +538,8 @@ def _messages_section(messages) -> str:
 def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                     frozen=(), protected=(), failure=None, skills=(),
                     repomap="", architecture=None, profile=None,
-                    guidance=None, messages=None, checks=None) -> str:
+                    guidance=None, messages=None, checks=None,
+                    compact=False) -> str:
     """The one briefing a Worker receives, rendered from the Task's own facts.
 
     ``task`` is the queue's Task row, ``plan`` the queue's plan — the Stages and
@@ -549,6 +567,14 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     same values ``instructions`` returns and ``queue.start_attempt`` records.
     Without it (every caller that has not resolved one) the briefing is byte
     for byte the one without the section.
+
+    ``compact`` is the form for a model with a small context window: the
+    binding rules, the position, the goal and its criteria, the paths, the
+    Acceptance Command, the project's guidance and gates and the messages stay;
+    the skills, the repository map and the Architecture Excerpt are left out,
+    and the previous attempt's report and each message are cut to
+    ``COMPACT_FAILURE_CHARS`` and ``COMPACT_MESSAGE_CHARS``. Without it the
+    briefing is byte for byte the full one.
     """
     stages = plan["stages"]
     stage_type = stage["type"]
@@ -575,6 +601,15 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                                     *protected]))
     may_not_change = (_bullets(forbidden)
                       or "(nothing else — everything outside your paths is refused)")
+
+    if compact:
+        skills, repomap, architecture = (), "", None
+        if failure:
+            failure = _cut(failure, COMPACT_FAILURE_CHARS)
+        if messages:
+            messages = {**messages, "incoming": [
+                {**item, "text": _cut(item["text"], COMPACT_MESSAGE_CHARS)}
+                for item in messages.get("incoming") or ()]}
 
     previous = ""
     if failure:

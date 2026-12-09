@@ -246,7 +246,24 @@ def lost_lease_cancellation(signal, task, epoch) -> Callable[[str], None]:
     return check
 
 
-def render_briefing(request: AttemptRequest) -> str:
+def briefing_form(endpoint_for) -> bool:
+    """Whether this attempt's Worker is briefed in the compact form.
+
+    The endpoint the loop's first request will use says so
+    (``briefing: compact``). An endpoint that cannot be resolved — no settings,
+    or one the loop will refuse on its first turn — is briefed in full: the
+    refusal is the loop's to raise, where it is recorded.
+    """
+    if endpoint_for is None:
+        return False
+    try:
+        endpoint = endpoint_for()
+    except Exception:
+        return False
+    return getattr(endpoint, "briefing", None) == "compact"
+
+
+def render_briefing(request: AttemptRequest, *, compact: bool = False) -> str:
     """The Task Briefing, rendered from the request's own inputs.
 
     The four Task facts are positional, exactly as ``worker_briefing`` takes
@@ -268,6 +285,7 @@ def render_briefing(request: AttemptRequest) -> str:
         guidance=inputs.get("guidance"),
         messages=inputs.get("messages"),
         checks=inputs.get("checks"),
+        compact=compact,
         # The briefing names the values this attempt runs under, from
         # the one profile the request already carries — the same resolution
         # ``queue.start_attempt`` pins on the row it writes.
@@ -302,7 +320,8 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
         if hooks.prepare is not None:
             hooks.prepare(tree_in)
         text = (hooks.brief(request) if hooks.brief is not None
-                else render_briefing(request))
+                else render_briefing(
+                    request, compact=briefing_form(hooks.endpoint_for)))
         # The briefing as this attempt received it, whole: the one text a
         # Worker is given, so an Evidence Package holds it under its own name.
         debuglog.emit_blob(COMPONENT, "attempt.briefing", "briefing", text,
