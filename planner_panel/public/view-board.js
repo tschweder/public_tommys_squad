@@ -813,6 +813,8 @@
       wrap.appendChild(h('div', { class: 'row-wrap' },
         h('b', { text: name }),
         TS.ui.badge(p.outcome || 'unknown', tone),
+        // The execution ran against one version of the specification: this one.
+        p.spec_version ? TS.ui.chip(`spec v${p.spec_version}`, '', { title: 'The approved version of the specification this execution ran against' }) : null,
         // A proof is for one commit of the default branch: this one.
         p.base ? h('span', { class: 'mono muted', title: p.base, text: `on ${String(p.base).slice(0, 12)}` }) : null,
         h('span', { class: 'mono', title: p.root, text: `root ${String(p.root).slice(0, 16)}…` }),

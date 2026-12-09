@@ -595,7 +595,9 @@ def describe(directory, *, epoch=None) -> dict:
     item.update(sealed=True, outcome=manifest.get("outcome"),
                 root=chain.get("root"), entries=chain.get("entries"),
                 lost=manifest.get("lost"), sealed_at=manifest.get("sealed_at"),
-                base=(manifest.get("commits") or {}).get("base"))
+                base=(manifest.get("commits") or {}).get("base"),
+                # The version of the specification this execution ran against.
+                spec_version=(manifest.get("spec") or {}).get("version"))
     return item
 
 

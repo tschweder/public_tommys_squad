@@ -1724,7 +1724,7 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                   slug=project, priority=data["priority"], task_kind="code",
                   skills=len(data.get("skills") or ()))
     line = (f"Task {task_id} created in project {project} — it stays parked until"
-            f" the human releases it.")
+            f" the human approves its specification and releases it.")
     if data.get("skills"):
         line += (f" It carries the skills you named:"
                  f" {', '.join(data['skills'])}.")
@@ -2599,8 +2599,9 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                   task=task, slug=current["slug"], actor=ctx.actor, changed=named,
                   skills=len(skill_names))
     return _text(
-        f"Task {task} updated in project {current['slug']} — it stays parked until"
-        f" the human releases it." + _warning_lines(warnings))
+        f"Task {task} updated in project {current['slug']} — it stays parked, and"
+        f" a specification the human had approved is a draft again."
+        + _warning_lines(warnings))
 
 
 def tool_withdraw_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:

@@ -297,6 +297,57 @@ def test_a_protected_task_changes_the_paths_its_approval_names(
     assert points["protected"].verdict == verify.CONFIRMED
 
 
+def test_a_protected_task_with_tests_of_its_own_is_red_then_green_too(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """With ``test_paths`` a protected Task keeps its test Stage: the new test
+    is red at an assertion and then green, and the suite rule holds beside it."""
+    remote = _seed(forge_root, tmp_path)
+    project_id = _project(conn)
+    stages = [
+        {"type": "test", "workers": [{"profile": "testwriter",
+                                      "paths": ["tests/test_version.py"]}]},
+        {"type": "implementation", "workers": [{"profile": "implementer-small",
+                                                "paths": ["pyproject.toml"]}]},
+        {"type": "report", "workers": [{"profile": "reporter", "paths": []}]},
+    ]
+    task_id = conn.execute(
+        "SELECT tomsquad_create_parked_task('demo', 'bump the version', 'a goal', %s,"
+        " %s::jsonb, 0, 'planner')", (SUITE, json.dumps(stages))).fetchone()[0]
+    conn.execute("SELECT tomsquad_set_task_type(%s, 'protected', 'planner')", (task_id,))
+    queue.approve(conn, task_id, "panel", protected=["pyproject.toml"])
+    assert queue.release(conn, task_id, "panel")
+    resolved = settings.resolve({"retries.model": 1})
+    monkeypatch.setattr(projects, "settings_for",
+                        lambda slug, directory=None, *, deployment=None:
+                        (resolved, {"found": True, "refused": ""}))
+    version_test = ("from pathlib import Path\n\n\n"
+                    "def test_the_version_is_two():\n"
+                    "    assert 'version = \"2\"' in Path('pyproject.toml').read_text()\n")
+    fake = FakeModel(_worker({"test": [("tests/test_version.py", version_test)],
+                              "implementation": [("pyproject.toml", BUMPED)],
+                              "report": [(".tomsquad/note.md", NOTE)]}))
+    url = fake.start()
+    forge = FakeForgejo()
+    try:
+        claim = _claim(conn, project_id)
+        outcome = carry.carry(conn, claim, _project_row(conn, project_id),
+                              _deps(forge_root, tmp_path / "work", url, forge))
+    finally:
+        fake.stop()
+
+    attempts = _attempts(conn, task_id, claim.epoch)
+    assert outcome == "reviewing", attempts[-1]["reason"]
+    assert [attempt["stage"] for attempt in attempts] == [
+        "test", "implementation", "report"]
+    tests = evidence.read_manifest(
+        evidence.package_dir(project_id, task_id, claim.epoch))["tests"]
+    assert tests["red"]["summary"]["failures"] == 1
+    assert tests["suite"]["before"]["tests"] == 3 and tests["suite"]["after"]["tests"] == 4
+    assert tests["suite"]["problems"] == []
+    assert tests["protected"]["changed"] == ["pyproject.toml"]
+    assert "Protected paths changed" in forge.created[0]["body"]
+
+
 def test_a_protected_task_may_not_change_a_protected_path_nobody_named(
         conn, forge_root, tmp_path, image, monkeypatch):
     ran = _run(conn, forge_root, tmp_path, monkeypatch, task_type="protected",
