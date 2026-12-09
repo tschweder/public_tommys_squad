@@ -98,6 +98,20 @@ IMPORT_NOTE = ("The Acceptance Command runs pytest as a module from the "
                "do not change `sys.path` in a test.")
 _MODULE_PYTEST = "-m pytest"
 
+# The same rule where the stubbed red run proves red (`gates.matrix.stub:
+# python`): the gate reads a top-level import of a missing module and a
+# `pytest.raises` that does not raise as red at an assertion, so the Worker is
+# told to write plain pytest. Without it, Workers wrapped their imports and
+# built raise-to-bool helpers (the comparison of 2026-12-09).
+ASSERTION_NOTE_STUBBED = (
+    "Every test you add must fail at an assertion while the implementation is "
+    "missing; `pytest.raises` counts as one. Write plain pytest: import what you "
+    "test at the top of the file, even what does not exist yet — the Scheduler "
+    "stubs it to prove red, so a collection error in your own run is expected. "
+    "Do not wrap imports (importlib, try/except) or turn errors into booleans. "
+    "A test that would also pass on an implementation that does nothing is "
+    "refused.")
+
 # What a test Worker is told when the Task's criteria carry ids: a
 # test says which criterion it proves in its own name, and the Scheduler reads
 # the red run for a test per criterion.
@@ -539,7 +553,7 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                     frozen=(), protected=(), failure=None, skills=(),
                     repomap="", architecture=None, profile=None,
                     guidance=None, messages=None, checks=None,
-                    compact=False) -> str:
+                    compact=False, red_proof=None) -> str:
     """The one briefing a Worker receives, rendered from the Task's own facts.
 
     ``task`` is the queue's Task row, ``plan`` the queue's plan — the Stages and
@@ -592,7 +606,10 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     if stage_type == "test" and _MODULE_PYTEST in str(plan.get("acceptance") or ""):
         stage_line = f"{stage_line} {IMPORT_NOTE}"
     if stage_type == "test":
-        stage_line = f"{stage_line} {ASSERTION_NOTE}"
+        # `red_proof` is how the red run is proven beyond the plain run:
+        # "python-stub" where the stubbed red run reads a missing module.
+        note = ASSERTION_NOTE_STUBBED if red_proof == "python-stub" else ASSERTION_NOTE
+        stage_line = f"{stage_line} {note}"
         if criteria.of_body(task.get("body")):
             stage_line = f"{stage_line} {CRITERIA_NOTE}"
 

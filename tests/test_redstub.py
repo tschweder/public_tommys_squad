@@ -169,3 +169,95 @@ def test_other():
                 files={"shop/__init__.py": "", "shop/pricing.py": "def net(x):\n    return x\n"})
 
     assert ends == {"test_other": "error"}
+
+
+# --- what an idiomatic test meets: the comparison of 2026-12-09 -----------------
+#
+# The squad's test Workers wrapped imports in importlib and built
+# `_raises_value_error(...) -> bool` helpers so a missing implementation would
+# "fail at an assertion, not at an import error". The gate never needed that:
+# these three prove what plain pytest idiom already gets.
+
+
+def _plain(tmp_path, tests: str, files: dict) -> dict:
+    """The tests with no hook: the plain red run."""
+    tree = tmp_path / "plain"
+    (tree / "tests").mkdir(parents=True)
+    (tree / "tests" / "test_it.py").write_text(tests)
+    for name, content in files.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(content)
+    report = tmp_path / "plain.xml"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"--junitxml={report}", "tests"], cwd=tree, capture_output=True, timeout=120,
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin", "PYTHONPATH": str(tree),
+             "PYTHONDONTWRITEBYTECODE": "1"})
+    return junit.details(report.read_bytes())
+
+
+SHOP = {"shop/__init__.py": "", "shop/pricing.py": "def total(cents):\n    return cents\n"}
+
+
+def test_pytest_raises_against_a_function_that_does_not_raise_is_red_at_an_assertion(
+        tmp_path):
+    details = _plain(tmp_path, """
+import pytest
+from shop.pricing import total
+
+
+def test_negative_total_is_refused():
+    with pytest.raises(ValueError):
+        total(-1)
+""", SHOP)
+    (detail,) = details.values()
+    assert matrix.red_kind(detail) == "assertion", detail
+
+
+def test_a_top_level_import_of_a_missing_module_is_proven_red_by_the_stubbed_run(
+        tmp_path):
+    tests = """
+import pytest
+from shop.discounts import discount_cents
+
+
+def test_ten_percent():
+    assert discount_cents(1000, "TEN") == 100
+
+
+def test_unknown_code_is_refused():
+    with pytest.raises(ValueError):
+        discount_cents(1000, "NOPE")
+"""
+    plain = _plain(tmp_path, tests, SHOP)
+    stubbed = _run(tmp_path, tests, paths=["shop/discounts.py"], files=SHOP)
+
+    assert {matrix.red_kind(d) for d in plain.values()} <= {"error", "missing"}
+    assert stubbed == {"test_ten_percent": "assertion",
+                       "test_unknown_code_is_refused": "assertion"}
+
+
+def test_the_gate_accepts_idiomatic_tests_of_a_missing_module(tmp_path):
+    """The matrix the gate reads, built from the two runs: no red problem."""
+    tests = """
+import pytest
+from shop.discounts import discount_cents
+
+
+def test_ten_percent():
+    assert discount_cents(1000, "TEN") == 100
+
+
+def test_unknown_code_is_refused():
+    with pytest.raises(ValueError):
+        discount_cents(1000, "NOPE")
+"""
+    plain = _plain(tmp_path, tests, SHOP)
+    _run(tmp_path, tests, paths=["shop/discounts.py"], files=SHOP)
+    report = tmp_path / "junit.xml"
+    stubbed = junit.details(report.read_bytes())
+    rows = matrix.build({}, plain, None, stubbed=stubbed)
+
+    assert matrix.red_problems(rows) == []
+    assert [row["test"].split("::")[1] for row in rows] == [
+        "test_ten_percent", "test_unknown_code_is_refused"]

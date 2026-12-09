@@ -149,6 +149,23 @@ still passes on the stub asserts nothing the implementation has to provide —
 The stubbed run proves red and never green: the red verdict is the plain
 run's, and the green run has no hook.
 
+**A file that could not be collected.** A test file whose top-level import
+names a module that does not exist yet is not collected by the plain red run;
+pytest reports the file as one pseudo-test, `::tests.test_x`. When another run
+— the stubbed run, the green run — holds the real tests of that module, the
+pseudo-test is no row of the matrix: those tests are read one by one there. A
+file no run could collect keeps its row and is refused.
+
+**What the test Worker is told.** With `gates.matrix.stub: python` and a
+pytest Acceptance Command, the test Worker's briefing says what the gate
+accepts: plain pytest, imports at the top of the file, `pytest.raises` for an
+error case, and that a collection error in its own run before the
+implementation is expected — no `importlib` wrappers, no helpers that turn an
+exception into a boolean. Told only "fail at an assertion", 12 of 21 test
+Workers in the comparison of 2026-12-09 built exactly those
+(`bench-results/compare-2026-12-09/REPORT.md`). Without the stub the briefing
+keeps the plain rule, since there a test must reach its assertion on its own.
+
 It costs two more Sandbox runs per Task: the base commit's (once per
 execution) and the stubbed one (only when needed).
 

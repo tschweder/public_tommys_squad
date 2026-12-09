@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import carry, evidence, projects, settings, stages, verify  # noqa: E402
+from agentctl import briefing, carry, evidence, projects, settings, stages, verify  # noqa: E402
 from _support import (  # noqa: E402,F401
     _claim,
     _git,
@@ -95,6 +95,38 @@ def test_a_test_that_cannot_import_is_proven_red_by_the_stubbed_run(
     body = forge.created[0]["body"]
     assert "Red/green matrix — 1 new tests, 1 red at an assertion" in body
     assert "| `tests.test_add::test_add` | new | — | error → assertion (stubbed) | passed |" in body
+
+
+IDIOMATIC = ("import pytest\n"
+             "from add import add\n"
+             "\n\ndef test_add():\n"
+             "    assert add(1, 2) == 3\n"
+             "\n\ndef test_a_string_is_refused():\n"
+             "    with pytest.raises(TypeError):\n"
+             "        add(\"1\", 2)\n")
+
+
+def test_an_idiomatic_test_file_with_a_top_level_import_is_accepted(
+        conn, forge_root, tmp_path, image, model_server, events):
+    """The import at the top of the file, pytest.raises for the error case —
+    the plain red run cannot collect the file, the stubbed run reads both
+    tests to their assertions, and the gate takes it at the first attempt."""
+    outcome, package, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                             _files(IDIOMATIC))
+
+    assert outcome == "reviewing"
+    assert [(row["stage"], row["outcome"]) for row in attempts][0] == ("test", "pass")
+    held = evidence.read_manifest(package)["tests"]["matrix"]
+    assert [(row["test"], row["red"], row["stubbed"]) for row in held["rows"]] == [
+        ("tests.test_add::test_a_string_is_refused", "missing", "assertion"),
+        ("tests.test_add::test_add", "missing", "assertion")]
+    assert held["summary"]["problems"] == 0
+    # The test Worker was told so: the default settings stub in Python.
+    briefings = [evidence.read_blob(package, entry["blob"]).decode()
+                 for entry in evidence.entries(package)
+                 if entry["kind"] == "attempt.briefing"]
+    assert briefing.ASSERTION_NOTE_STUBBED in briefings[0]
+    assert briefing.ASSERTION_NOTE not in briefings[0]
 
 
 def test_a_test_that_would_pass_on_nothing_refuses_the_test_attempt(

@@ -268,3 +268,54 @@ def test_a_test_that_is_gone_fails_or_is_newly_skipped_is_named_after():
 def test_the_suite_s_counts_are_what_a_reader_compares():
     assert matrix.suite_summary(_ends(a="passed", b="failure", c="skipped")) == {
         "tests": 3, "passed": 1, "failed": 1, "skipped": 1}
+
+
+# --- a module that could not be collected ---------------------------------------
+#
+# A test file whose top-level import names a module the implementation has not
+# written yet cannot be collected in the plain red run; pytest reports the file
+# as one pseudo-test, "::tests.test_x". The stubbed run collects it and runs
+# its real tests. Found with the comparison of 2026-12-09: the pseudo-test
+# stayed in the matrix as "failed, but not at an assertion", so an idiomatic
+# test file was refused and the Workers wrapped their imports instead.
+
+COLLECTION = {"outcome": "error", "message": "collection failure", "type": ""}
+
+
+def test_a_module_the_stubbed_run_collected_is_no_test_of_its_own():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("test_adds", "failure", ASSERT),
+                      ("test_refuses", "failure", "Failed: DID NOT RAISE"))
+
+    rows = matrix.build({}, plain, None, stubbed=stubbed)
+
+    assert [row["test"] for row in rows] == ["tests.test_x::test_adds",
+                                             "tests.test_x::test_refuses"]
+    assert matrix.red_problems(rows) == []
+
+
+def test_the_green_run_reads_the_same_tests_without_the_pseudo_test():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("test_adds", "failure", ASSERT))
+    green = details(("test_adds", "passed"))
+
+    rows = matrix.build({}, plain, green, stubbed=stubbed)
+
+    assert matrix.green_problems(rows) == []
+
+
+def test_a_module_no_run_collected_stays_a_problem():
+    """The stubbed run could not collect it either: the file is broken."""
+    rows = matrix.build({}, {"::tests.test_x": COLLECTION}, None, stubbed={})
+
+    assert [row["test"] for row in rows] == ["::tests.test_x"]
+    assert "not at an assertion" in matrix.red_problems(rows)[0]
+
+
+def test_a_collection_error_of_another_module_is_not_hidden():
+    plain = {"::tests.test_y": COLLECTION}
+    stubbed = details(("test_adds", "failure", ASSERT))     # tests.test_x only
+
+    rows = matrix.build({}, plain, None, stubbed=stubbed)
+
+    assert "::tests.test_y" in [row["test"] for row in rows]
