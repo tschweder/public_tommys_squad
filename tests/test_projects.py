@@ -152,8 +152,8 @@ def test_the_migration_adds_a_nullable_int_column(conn):
 
 def test_the_schema_is_at_version_twenty_six_with_the_convention(conn):
     # The constant moves with every migration; this test pins the current one.
-    assert db.EXPECTED_SCHEMA_VERSION == 55
-    assert db.schema_version(conn) == 55
+    assert db.EXPECTED_SCHEMA_VERSION == 56
+    assert db.schema_version(conn) == 56
 
 
 def test_the_migration_adds_no_lifecycle_state_and_touches_no_sql_function():

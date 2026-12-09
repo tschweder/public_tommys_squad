@@ -67,7 +67,7 @@ def edit(conn, task, title) -> None:
 
 
 def test_the_schema_version():
-    assert db.EXPECTED_SCHEMA_VERSION == 55
+    assert db.EXPECTED_SCHEMA_VERSION == 56
 
 
 def test_the_python_specification_is_the_one_the_queue_builds(conn):

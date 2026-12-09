@@ -323,7 +323,7 @@ def test_load_project_refuses_an_unknown_docs_key(tmp_path):
 def test_the_schema_is_at_version_nineteen_with_the_unit_text():
     # Later migrations raised the constant and touch none of these; every migration
     # below it is still the one this test was written for.
-    assert db.EXPECTED_SCHEMA_VERSION == 55
+    assert db.EXPECTED_SCHEMA_VERSION == 56
     names = [path.name for path in db.migration_files()]
     assert "0006_docs.sql" in names
     assert "0007_docs_tasks.sql" in names

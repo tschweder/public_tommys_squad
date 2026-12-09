@@ -650,6 +650,6 @@ def test_no_tool_grants_a_release_a_merge_or_a_path_from_a_message():
 def test_the_schema_version_is_thirty_six(conn):
     # ``0033_agent_messages.sql`` adds the
     # Agent Message table and touches no other table.
-    assert db.EXPECTED_SCHEMA_VERSION == 55
-    assert db.schema_version(conn) == 55
+    assert db.EXPECTED_SCHEMA_VERSION == 56
+    assert db.schema_version(conn) == 56
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]

@@ -176,7 +176,7 @@ def test_the_migration_adds_each_column_and_says_what_it_covers():
 
 
 def test_the_expected_schema_version_is_thirty_three():
-    assert db.EXPECTED_SCHEMA_VERSION == 55
+    assert db.EXPECTED_SCHEMA_VERSION == 56
 
 
 def test_the_runner_sorts_0031_after_0030_and_a_later_card_took_the_version():

@@ -317,7 +317,7 @@ def test_the_migration_is_the_one_that_raised_the_schema_version():
     The snapshot's own file is in the series under its
     own number and the constant is the newest file's.
     """
-    assert db.EXPECTED_SCHEMA_VERSION == 55
+    assert db.EXPECTED_SCHEMA_VERSION == 56
     names = [path.name for path in db.migration_files()]
     assert "0051_code_graph.sql" in names
     assert db.EXPECTED_SCHEMA_VERSION == int(names[-1].split("_")[0])

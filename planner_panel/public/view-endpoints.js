@@ -47,6 +47,17 @@
 
   const short = (v) => (v ? String(v).slice(0, 10) : '—');
   const isUrl = (v) => /^https?:\/\/[^\s/]+/i.test(v);
+  // What the probe learned, in one sentence; empty when it learned nothing.
+  const capabilityLine = (c) => {
+    if (!c || !c.answered) return '';
+    const parts = [`Tool call: ${c.tool_call}.`];
+    const ctx = c.context || {};
+    const window = ctx.declared || ctx.served;
+    if (window) parts.push(`Context: ${window} tokens${ctx.served ? ` (the server serves ${ctx.served})` : ''}.`);
+    if (c.floor) parts.push(`The profile needs about ${c.floor} before any Task text.`);
+    if (typeof c.seconds === 'number') parts.push(`Answered in ${c.seconds.toFixed(1)} s.`);
+    return parts.join(' ');
+  };
   // Whether a provider's endpoint declares its locality: a custom one must, a
   // self-hosted catalog one may, one with a public address never does.
   const declares = (prov) => prov.source === 'custom' || (Boolean(prov.name) && !prov.base_url);
@@ -511,7 +522,8 @@
           const res = await TS.api.saveEndpoint(entry.name, body);
           if (res && res.probe && res.probe.models) this.models[entry.name] = res.probe.models;
           replace(result, null);
-          TS.ui.toast('success', `${entry.name === 'planner' ? 'Planner' : entry.name}: saved as version ${short(res && res.version)}. It is used from the next request.`);
+          const found = capabilityLine(res && res.probe && res.probe.capabilities);
+          TS.ui.toast('success', `${entry.name === 'planner' ? 'Planner' : entry.name}: saved as version ${short(res && res.version)}. It is used from the next request.${found ? ` ${found}` : ''}`);
           // Focus returns to the block this save bar belongs to.
           this.focusNext = entry.name;
           await this.load({ reselect: this.routed()[0] === entry.name });
@@ -521,7 +533,11 @@
           if (err.noRoute) {
             replace(result, TS.ui.notice('neutral', `Saving is not available in this build`, 'The form is ready; the route that probes and writes the settings is not built yet.'));
           } else if (err.status === 422) {
-            replace(result, TS.ui.notice('danger', 'The probe failed — nothing was saved', (probe && probe.detail) || err.message));
+            const detail = (probe && probe.detail) || err.message;
+            const warned = detail.startsWith('warning:');
+            replace(result, TS.ui.notice(warned ? 'warning' : 'danger',
+              warned ? 'This model cannot serve this profile — nothing was saved' : 'The probe failed — nothing was saved',
+              [warned ? detail.slice('warning:'.length).trim() : detail, capabilityLine(probe && probe.capabilities)].filter(Boolean).join(' ')));
           } else if (err.status === 503) {
             replace(result, TS.ui.notice('warning', 'The builder did not answer — nothing was saved', (probe && probe.detail) || 'Is the builder running? The probe needs it, because only the builder holds the keys.'));
           } else if (err.status === 409 && err.data && err.data.conflict) {

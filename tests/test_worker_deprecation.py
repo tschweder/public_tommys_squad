@@ -943,8 +943,8 @@ def test_the_frontend_names_both_routes_and_the_census_card_is_this_one():
 def test_the_deprecation_migration_is_this_cards_and_the_constant_matches_it(conn):
     names = [path.name for path in db.migration_files()]
     assert "0046_worker_deprecation.sql" in names, names[-3:]
-    assert db.EXPECTED_SCHEMA_VERSION == 55
-    assert db.schema_version(conn) == 55
+    assert db.EXPECTED_SCHEMA_VERSION == 56
+    assert db.schema_version(conn) == 56
     columns = [row[0] for row in conn.execute(
         "SELECT column_name FROM information_schema.columns"
         " WHERE table_name = 'worker_deprecations'").fetchall()]

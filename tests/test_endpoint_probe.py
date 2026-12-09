@@ -112,7 +112,7 @@ def test_a_good_endpoint_passes_and_lists_the_fakes_models(fake, providers,
                                                            monkeypatch):
     monkeypatch.setenv("VLLM_API_KEY", FAKE_KEY)
 
-    ok, detail, models = probe.run_probe(
+    ok, detail, models, _ = probe.run_probe(
         PROFILE, settings_for(fake.base_url), providers=providers)
 
     assert ok is True
@@ -135,15 +135,19 @@ def test_a_good_endpoint_passes_and_lists_the_fakes_models(fake, providers,
     ]
 
 
-def test_a_content_only_reply_passes(fake, providers, monkeypatch):
-    """A reply with content and no tool call is still a well-formed answer."""
+def test_a_content_only_reply_is_refused_with_a_warning(fake, providers,
+                                                       monkeypatch):
+    """A reply with content and no tool call is an answer, and a Worker cannot
+    act on it: the probe says so instead of passing it
+    (tests/test_probe_capabilities.py)."""
     monkeypatch.setenv("VLLM_API_KEY", FAKE_KEY)
     fake.responder = lambda request: {"content": "pong"}
 
-    ok, detail, models = probe.run_probe(
+    ok, detail, models, _ = probe.run_probe(
         PROFILE, settings_for(fake.base_url), providers=providers)
 
-    assert ok is True
+    assert ok is False
+    assert detail.startswith(probe.WARNING)
     assert models == ["fake-model"]
 
 
@@ -151,7 +155,7 @@ def test_a_401_fails_with_auth(fake, providers, monkeypatch):
     monkeypatch.setenv("VLLM_API_KEY", FAKE_KEY)
     fake.responder = lambda request: 401
 
-    ok, detail, models = probe.run_probe(
+    ok, detail, models, _ = probe.run_probe(
         PROFILE, settings_for(fake.base_url), providers=providers)
 
     assert ok is False
@@ -171,7 +175,7 @@ def test_an_unset_key_variable_fails_without_a_request(providers, monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
 
-    ok, detail, models = probe.run_probe(
+    ok, detail, models, _ = probe.run_probe(
         PROFILE, settings_for("http://127.0.0.1:1/v1", api_key_env=UNSET_KEY),
         providers=providers)
 
@@ -183,7 +187,7 @@ def test_an_unset_key_variable_fails_without_a_request(providers, monkeypatch):
 
 def test_invalid_settings_are_refused_by_name(providers):
     """Validation is the same one the panel uses, and it names the problem."""
-    ok, detail, models = probe.run_probe(
+    ok, detail, models, _ = probe.run_probe(
         PROFILE, {"provider": "no-such-provider", "model": "fake-model"},
         providers=providers)
 
@@ -398,7 +402,7 @@ def test_request_probe_returns_timeout_with_no_builder(conn):
 
     assert answer == {"state": "timeout",
                       "detail": "the builder did not answer — is it running?",
-                      "models": []}
+                      "models": [], "capabilities": {}}
     row = conn.execute("SELECT profile, requested_by, state, settings"
                        " FROM endpoint_probes").fetchall()
     assert len(row) == 1
