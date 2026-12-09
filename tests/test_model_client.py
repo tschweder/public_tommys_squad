@@ -809,3 +809,29 @@ def test_the_parameters_of_a_request_are_the_ones_it_sends(monkeypatch):
 def test_the_deployment_default_names_its_own_parameters():
     assert client().parameters(None) == {
         "api": "openai-chat", "model": "deployment-model", "tool_choice": "auto"}
+
+
+def test_a_servers_own_prefix_cache_is_counted_and_not_priced(monkeypatch):
+    """llama.cpp, vLLM and others answer how much of the prompt their prefix
+    cache served (`usage.prompt_tokens_details.cached_tokens`). It is counted
+    so a run can say what the cache did, and kept apart from `cache_read`,
+    which is priced: a provider's cache price is the catalog's to name."""
+    payload = reply_payload()
+    payload["usage"] = {"prompt_tokens": 5240, "completion_tokens": 57,
+                        "prompt_tokens_details": {"cached_tokens": 5172}}
+    captured(monkeypatch, payload)
+
+    reply = client().chat(MESSAGES, TOOLS,
+                          endpoint=endpoint_of(provider("openai", levels=None)))
+
+    assert reply.cached == 5172
+    assert reply.cache_read == 0 and reply.tokens_in == 5240
+
+
+def test_a_reply_without_cache_details_counts_none(monkeypatch):
+    captured(monkeypatch, reply_payload())
+
+    reply = client().chat(MESSAGES, TOOLS,
+                          endpoint=endpoint_of(provider("openai", levels=None)))
+
+    assert reply.cached == 0

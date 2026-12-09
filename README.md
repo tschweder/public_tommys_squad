@@ -161,7 +161,7 @@ A Task has a **type**. A `feature` is the above. A `refactor` writes no test: no
 
 ### Any model, on one machine
 
-The core presupposes no vendor and no large model: a local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps.
+The core presupposes no vendor and no large model: a local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps. [`docs/NIGHT.md`](docs/NIGHT.md) is the night trial that ran the whole chain with a 4B model on a CPU: every failure put where it belongs, every Evidence Package confirmed by `verify`, and what it takes later.
 
 ## Measuring a change
 

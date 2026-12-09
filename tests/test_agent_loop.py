@@ -353,6 +353,48 @@ def test_deadline_stops(tmp_path):
     assert result.turns == 0
 
 
+def test_a_sandbox_the_watchdog_destroyed_ends_the_attempt_at_its_deadline(
+        tmp_path, monkeypatch):
+    """Found in the night trial: a model request on a CPU outlived the
+    attempt's deadline, the watchdog destroyed the Sandbox, and the Worker's
+    next tool call failed with `docker cp … No such container` — recorded as
+    an infrastructure failure. Past the deadline that failure is the deadline's:
+    the attempt ends with `stop_reason` `deadline`, as the watchdog intends."""
+    def gone(sandbox, name, arguments):
+        raise sandbox_mod_error("docker cp failed: No such container: tsq-worker-x")
+
+    monkeypatch.setattr("agentctl.agent.tools.execute", gone)
+
+    def responder(request):
+        time.sleep(0.3)                     # the slow request that overran
+        return _reply(tool_calls=[{"name": "run",
+                                   "arguments": {"command": "echo hi"}}])
+
+    result, _ = _run(tmp_path, responder, deadline_s=0.1)
+
+    assert result.stop_reason == "deadline" and result.finished is False
+    assert result.turns == 1
+
+
+def test_a_sandbox_failure_before_the_deadline_is_still_the_infrastructures(
+        tmp_path, monkeypatch):
+    def gone(sandbox, name, arguments):
+        raise sandbox_mod_error("docker cp failed: No such container: tsq-worker-x")
+
+    monkeypatch.setattr("agentctl.agent.tools.execute", gone)
+
+    def responder(request):
+        return _reply(tool_calls=[{"name": "run",
+                                   "arguments": {"command": "echo hi"}}])
+
+    with pytest.raises(sandbox.SandboxError):
+        _run(tmp_path, responder, deadline_s=30)
+
+
+def sandbox_mod_error(text):
+    return sandbox.SandboxError(text)
+
+
 def test_tokens_are_summed(tmp_path):
     def responder(request):
         state = responder.n = getattr(responder, "n", 0) + 1
@@ -466,6 +508,25 @@ def test_events_are_emitted(tmp_path, monkeypatch):
     blob_kinds = [kind for _c, kind, _n in blobs]
     for kind in ("model.request", "model.response", "tool.call", "tool.result"):
         assert kind in blob_kinds
+
+
+def test_a_turn_records_what_the_servers_prefix_cache_served(tmp_path, monkeypatch):
+    """The night trial measures what a local server's prefix cache does: the
+    count it answers is kept on the turn's event, beside the prompt's size."""
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((kind, fields)))
+    monkeypatch.setattr(debuglog, "emit_blob", lambda *a, **k: None)
+
+    _run(tmp_path, lambda request: _reply(content="done", usage={
+        "prompt_tokens": 5240, "completion_tokens": 57,
+        "prompt_tokens_details": {"cached_tokens": 5172}}))
+
+    responses = [fields for kind, fields in emitted
+                 if kind == "model.response" and "tokens_in" in fields]
+    assert responses[0]["tokens_in"] == 5240
+    assert responses[0]["tokens_cached"] == 5172
 
 
 # --- the seal ----------------------------------------------------------------------

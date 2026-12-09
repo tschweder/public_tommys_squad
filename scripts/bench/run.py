@@ -3,6 +3,7 @@
     python3 -m scripts.bench setup --project bench-shop [--suite shop] [--reseed]
     python3 -m scripts.bench run   --project bench-shop --budget 2.00
                                    [--suite shop] [--baseline report.json] [--keep]
+                                   [--only key,key] [--until <epoch seconds>]
 
 **`setup`** puts the suite's seed on the project's default branch — one commit
 on top of whatever is there, pushed as the forge's admin, never forced. The
@@ -211,14 +212,21 @@ def _attempts(conn, task_id: int) -> list[dict]:
 
 
 def carry_out(deps: Deps, conn, suite, filed: dict, budget: Decimal, *,
-              timeout: float = TASK_TIMEOUT_S) -> tuple[list, bool, str]:
+              timeout: float = TASK_TIMEOUT_S,
+              until: float | None = None) -> tuple[list, bool, str]:
     """Release the Tasks one at a time under the budget.
 
     ``(the keys released, whether the budget ended it, why it stopped early)``.
+    ``until`` is the run's hard end: past it nothing more is released and a
+    Task still running is no longer waited for.
     """
     released = []
     for task in suite.tasks:
         task_id = filed[task.key]
+        if until is not None and deps.clock() >= until:
+            return released, False, (
+                f"the run's deadline {_stamp(until)} passed before {task.key}"
+                f" was released")
         spent = costs.spent(conn, [filed[key] for key in released], deps.prices)["usd"]
         if spent >= budget:
             deps.say(f"bench: {spent:.4f} $ spent of {budget:.2f} $ — the budget"
@@ -245,6 +253,10 @@ def carry_out(deps: Deps, conn, suite, filed: dict, budget: Decimal, *,
             if state in ENDED:
                 deps.say(f"bench: {task.key} is {state}")
                 break
+            if until is not None and deps.clock() >= until:
+                return released, False, (
+                    f"the run's deadline {_stamp(until)} passed while Task"
+                    f" {task_id} ({task.key}) was {state}")
             if deps.clock() >= deadline:
                 return released, False, (
                     f"Task {task_id} ({task.key}) was still {state} after"
@@ -354,7 +366,8 @@ def _configuration(conn, task_ids) -> dict:
 
 
 def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
-        keep: bool = False, timeout: float = TASK_TIMEOUT_S) -> dict:
+        keep: bool = False, timeout: float = TASK_TIMEOUT_S,
+        until: float | None = None) -> dict:
     """One whole run; its report document."""
     if budget <= 0:
         raise Refused("the budget is an amount above 0")
@@ -372,7 +385,7 @@ def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
         deps.say(f"bench: {len(filed)} Tasks filed in {slug}, parked")
         try:
             released, over_budget, stopped = carry_out(
-                deps, conn, suite, filed, budget, timeout=timeout)
+                deps, conn, suite, filed, budget, timeout=timeout, until=until)
             ids = [filed[key] for key in released]
             rows = {key: _task(conn, filed[key]) for key in released}
             heads = {key: rows[key]["head_sha"] for key in released
@@ -467,9 +480,15 @@ def main(argv=None) -> int:
                         help="leave the Tasks and their pull requests open")
     runner.add_argument("--timeout", type=float, default=TASK_TIMEOUT_S,
                         help="seconds to wait for one Task")
+    runner.add_argument("--only", default="",
+                        help="the keys of the Tasks to run, comma-separated")
+    runner.add_argument("--until", type=float,
+                        help="the run's hard end, seconds since the epoch")
     args = parser.parse_args(argv)
     try:
         suite = suites.load(args.suite)
+        if getattr(args, "only", ""):
+            suite = suites.subset(suite, [key for key in args.only.split(",") if key])
         probe = db.connect_dsn(config.db_dsn("panel"))
         try:
             project = project_row(probe, args.project)
@@ -484,7 +503,7 @@ def main(argv=None) -> int:
             baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
         run_id = args.run or time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         doc = run(deps, suite, args.project, budget=args.budget, run_id=run_id,
-                  keep=args.keep, timeout=args.timeout)
+                  keep=args.keep, timeout=args.timeout, until=args.until)
         directory = write(doc, baseline)
         print(report.markdown(doc, baseline))
         print(f"written to {directory}")

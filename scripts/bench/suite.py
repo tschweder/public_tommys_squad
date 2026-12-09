@@ -12,7 +12,7 @@ change and names no file the seed has, is refused with the Task's key.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -155,6 +155,11 @@ def load(name: str, *, root: Path = SUITES) -> Suite:
     return Suite(name=name, description=str(document.get("description") or ""),
                  acceptance=acceptance.strip(), seed=seed, tasks=tasks,
                  reference=reference)
+
+
+def subset(suite: Suite, keys) -> Suite:
+    """The suite with only the Tasks ``keys`` names, in that order."""
+    return replace(suite, tasks=tuple(suite.task(key) for key in keys))
 
 
 def seed_files(suite: Suite) -> dict:

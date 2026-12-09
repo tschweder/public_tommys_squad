@@ -707,6 +707,37 @@ def test_a_worker_that_stops_early_comes_back_as_facts(conn, fresh_db,
 
 
 @docker
+def test_a_sandbox_the_watchdog_destroyed_ends_at_the_deadline_not_in_the_infra(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """Found in the night trial: the watchdog destroyed the Sandbox of an
+    attempt past its deadline, the loop ended with `deadline` — and copying
+    the Worker's tree out of the Sandbox that was gone raised, so the attempt
+    was recorded as an infrastructure failure. A Worker that did not finish
+    is imported nowhere: its tree is not needed, and the stop is the loop's."""
+    from agentctl.agent.loop import WorkerResult
+
+    root, base_sha = forge_root
+    checkout = workspace.Checkout.create(
+        tmp_path / "deadline-checkout",
+        clone_url=str(root / OWNER / f"{REPO_NAME}.git"), username="tester",
+        token="not-a-credential", default_branch=DEFAULT_BRANCH,
+        branch="attempt/3", correlation={"task": 7, "epoch": 1})
+
+    def past_its_deadline(*, sandbox, **kwargs):
+        sandbox.destroy()                      # what the watchdog did
+        return WorkerResult(3, 300, 30, False, "deadline", ["m"], usage={})
+
+    monkeypatch.setattr(attempt, "run_worker", past_its_deadline)
+    result = attempt.run_attempt(_direct_request(checkout, base_sha),
+                                 hooks=attempt.AttemptHooks(checkout=checkout,
+                                                            client=None))
+
+    assert result.stop_reason == "deadline" and result.verdict == "budget"
+    assert result.turns == 3 and result.changed_paths == ()
+    assert checkout.head() == base_sha
+
+
+@docker
 def test_both_callers_refuse_the_same_gate(conn, fresh_db, forge_root, tmp_path,
                                            image, seam):
     """The same refused diff draws the same verdict from both gate policies.

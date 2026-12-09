@@ -297,6 +297,35 @@ def test_a_criterion_without_a_test_refuses_the_test_attempt(
     assert "test_k7_adds_negative names K7" in attempts[0]["failure_report"]
 
 
+def test_a_package_refused_at_the_matrix_names_the_red_report_its_trace_came_from(
+        conn, forge_root, tmp_path, image, model_server):
+    """Found in the night trial: every criterion had its test, the matrix
+    refused the attempt, and the package held the criteria trace but no red
+    report — so `verify`, building the trace again from nothing, refuted it.
+    The red report of the refused attempt is named beside its trace."""
+    tests = TRACED + ("\n\ndef test_k2_nothing_is_negative():\n"
+                      "    import add\n"
+                      "    assert not add.is_negative(1)\n")
+    outcome, package, _, attempts = _run_with_body(
+        conn, forge_root, tmp_path, model_server,
+        _files(tests, IMPL_BOTH))
+
+    assert outcome == "failed"
+    assert attempts[-1]["reason"].startswith("matrix: ")
+    manifest = evidence.read_manifest(package)
+    assert manifest["tests"]["criteria"] is not None
+    assert manifest["tests"]["red"] is not None
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+    points = {point.name: point for point in verify.verify(
+        package, repo=remote, root=manifest["chain"]["root"], rerun=False)}
+    assert points["criteria"].verdict == verify.CONFIRMED
+    assert points["red report"].verdict == verify.CONFIRMED
+    # `_with_criteria` rewrites the body after the fixture's approval, which
+    # `approval` rightly refutes; every other point holds.
+    assert not [point for point in points.values()
+                if point.verdict == verify.REFUTED and point.name != "approval"]
+
+
 def test_a_task_whose_criteria_carry_no_ids_is_not_traced(
         conn, forge_root, tmp_path, image, model_server, events):
     outcome, package, _, _ = _run(conn, forge_root, tmp_path, model_server,

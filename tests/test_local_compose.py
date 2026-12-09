@@ -83,3 +83,12 @@ def test_the_guide_says_how_without_starting_anything():
                  "sandbox.offline", "scripts/wheelhouse.py",
                  "scripts/briefing_budget.py"):
         assert name in text, name
+
+
+def test_the_models_thinking_is_a_setting_and_left_on_by_default():
+    """A reasoning model on a CPU spends minutes thinking before each tool
+    call. `MODEL_REASONING_BUDGET=0` turns that off; unset, the server's own
+    default (-1, unrestricted) stands."""
+    command = [str(part) for part in model()["command"]]
+    at = command.index("--reasoning-budget")
+    assert command[at + 1] == "${MODEL_REASONING_BUDGET:--1}"
