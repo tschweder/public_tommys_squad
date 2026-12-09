@@ -141,7 +141,13 @@ attempt's reason reads like a `404 Not Found` from the endpoint "for profile
 404 from the endpoint into a refused endpoint (a configuration failure, not the
 model's fault), and the message names the profile the Worker was running as.
 Check that profile's Endpoint Settings, or the deployment default, in the
-panel's Endpoints view. Such a run spends no Worker tokens.
+panel's Endpoints view. Such a run spends no Worker tokens, and it is not
+tried again: a refused key, model, parameter or locality — or a first request
+too large for the window — ends the Task after its first attempt, because the
+next attempt would meet it unchanged. Fix the setting and requeue the Task;
+every attempt reads the Endpoint Settings afresh. A history that grew too
+large on a later turn, a rate limit or a 5xx is still tried again from the
+infrastructure budget.
 
 ## What this suite is not allowed to do
 

@@ -459,6 +459,9 @@ def test_a_history_larger_than_the_context_window_is_refused(tmp_path):
         plain.stop()
 
     assert refused.value.reason == "context"
+    # The first request did not fit: the Scheduler reads the turn to know that
+    # no second attempt can (carry._refusal_is_final).
+    assert refused.value.turn == 1
     assert plain.seen == [], "a refused history is never sent"
 
     rendered = history.render([{"role": "system", "content": SYSTEM},

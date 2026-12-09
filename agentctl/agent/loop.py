@@ -498,6 +498,7 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             if estimated + answer > endpoint.context_window:
                 refusal = EndpointRefused("context", _too_large(
                     turns, estimated, answer, endpoint))
+                refusal.turn = turns
                 _interrupted(refusal, turns=turns, tokens_in=tokens_in,
                              tokens_out=tokens_out, models=models, usage=usage,
                              named=named, correlation=correlation)

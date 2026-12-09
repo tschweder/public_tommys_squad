@@ -1438,6 +1438,9 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
                 # infrastructure exhaustion.
                 run.gate = "config"
                 run.detail = _config_reason(error, run.profile["name"])
+                # What the next attempt would meet unchanged ends the
+                # position now; a fixed endpoint is a human's requeue away.
+                run.final = run.final or _refusal_is_final(error)
                 debuglog.emit(COMPONENT, "scheduler.endpoint_refused",
                               **correlation, profile=run.profile["name"],
                               reason=error.reason)
@@ -1711,6 +1714,26 @@ def _classify(run: _Run, error: Exception) -> None:
         run.gate, run.detail = "unsafe", str(error)
     else:
         run.gate, run.detail = "model", str(error)
+
+
+#: The refusals no second attempt can change: the next one resolves the same
+#: endpoint and meets the same key, model, parameter and locality.
+FINAL_REFUSALS = ("key", "auth", "model", "parameter", "locality")
+
+
+def _refusal_is_final(error) -> bool:
+    """Whether a refused endpoint ends the position at its first attempt.
+
+    A window too small for the *first* request is final too: that request is
+    the system prompt, the briefing and the tools, and the next attempt sends
+    them again with a Failure Report on top. A history that grew on a later
+    turn is that attempt's path, and a provider's own "prompt is too long"
+    names no turn — both are tried again from the infrastructure budget.
+    """
+    reason = getattr(error, "reason", "")
+    if reason in FINAL_REFUSALS:
+        return True
+    return reason == "context" and getattr(error, "turn", None) == 1
 
 
 def _config_reason(error: EndpointRefused, profile: str) -> str:
