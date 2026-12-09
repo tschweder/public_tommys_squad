@@ -78,3 +78,83 @@ python3 scripts/bench/host.py localpoc run --project bench-shop --budget 1 \
 `--keep` leaves the Tasks and their pull requests to be read and verified.
 The project runs with `sandbox.offline: true` and needs no
 `allow_remote_source`: nothing leaves the host.
+
+## The first trial, 9 December 2026
+
+On the stragas server (AMD Ryzen 5 3600, 6 cores / 12 threads, 62 GB RAM),
+beside the live deployment, in the owner's window 04:00–16:00. The model:
+**Qwen3.5-4B, Q4_K_M** (2.7 GB, sha256 `00fe7986…69ef11a4`) on
+`ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1…dcb1a`, 32,768 tokens of
+context, 5 threads, `--reasoning-budget 0`. Chosen over Qwen3-4B-Instruct-2507
+after both were tried on the same prompt: both answered a tool call in the
+structured field, Qwen3.5-4B was faster (55 against 45 prompt tokens per
+second, 10.4 against 8.0 output tokens per second). Every profile's probe
+passed: native tool calls, the served window read from the server.
+
+Three runs of the same three Tasks, each run on the fixes the one before
+found:
+
+| Run | Failures (model / infra / config / unclear) | verify | Verdict |
+|---|---|---|---|
+| 1 (04:12–05:28) | 6 / 2 / 0 / 0 | 3 of 3 confirmed | the 2 infrastructure failures were wrong — found 1 |
+| 2 (05:33–07:05) | 6 / 2 / 0 / 0 | 2 confirmed, 1 **refuted** | found 2 and 3 |
+| 3 (07:15–08:20) | 6 / 0 / 0 / 0 | 3 of 3 confirmed | **success** |
+
+What the trial found, each fixed with a test:
+
+1. **A Sandbox the watchdog destroyed was the infrastructure's.** A model
+   request on a CPU outlived the attempt's deadline; the watchdog destroyed
+   the Sandbox as designed, and the Worker's next tool call — then the copy of
+   its tree out of the Sandbox — failed with `No such container`, recorded as
+   `infra`. Past the deadline it is the deadline's now (`budget: deadline`).
+2. **A package refused at the matrix was refuted by `verify`.** The criteria
+   trace was recorded, the red report it came from was not, because no test
+   attempt passed. The manifest names that report now.
+3. **The report gave `verify` no repository.** A package's bundle is thin; the
+   project's clone is passed with `--repo`.
+4. **`night.sh` killed itself.** `pkill -f "scripts.bench"` matched its own
+   command line; the timers would have stopped nothing.
+
+What was measured (run 3; runs 1 and 2 within a few per cent):
+
+| Measure | Value |
+|---|---|
+| prompt tokens per second (llama.cpp's own timings) | 50.8 |
+| output tokens per second | 10.3 |
+| prompt tokens served by the prefix cache | 80 % (480,186 of 600,010) |
+| largest prompt against the window | 7,554 of 32,768 (23 %) |
+| time per turn, mean and longest | 23 s, 259 s |
+| time per attempt | 40 s – 1,119 s |
+| time per Task (2–3 attempts) | 19 – 36 min |
+| the trial's peak memory, all containers | 9.5 GB of the slice's 20 GB |
+| CPU used | 4.9 cores on average over the three runs |
+
+**No Task turned green**, and none was expected to. The 4B model lost every
+attempt at the test Stage in three ways: `stalled` (the same call three times
+over — listing a directory, reading one file, `cat conftest.py`), `max_turns`
+(40 turns without a test the gates accept) and `deadline` (the profile's 900 s).
+Once, in run 2, a test attempt reached the red run and was refused by the
+matrix: two of its tests passed before the implementation existed. The chain
+ran every time from the approved specification through the test Stage's gates
+to a draft pull request with its Failure Report and a sealed package; the
+implementation Stage and the green run were never reached by this model.
+
+## What it takes later
+
+- **Which roles a small model loses** (the audit's row 12): with 4B, the test
+  Worker already — it does not keep to a plan over 40 tool calls and repeats
+  itself. The implementation and report Stages were not reached. The Planner
+  needs about 14,000 tokens before its first word (LOCAL.md) and stays on a
+  large model.
+- **Time on a CPU.** At 10 output tokens per second a test attempt needs
+  10–20 minutes: the profiles' 900 s deadline ended several. A CPU deployment
+  sets `timeout` to 1,800–3,600 s per role.
+- **Hardware, an estimate, not measured here.** A Worker that writes tests a
+  matrix accepts is a model of the 30B class. A mixture-of-experts coder with
+  about 3B active parameters (the Qwen3-Coder-30B-A3B kind) reads and writes at
+  roughly the speed measured here on the same CPU and needs about 20 GB of RAM
+  at Q4; a dense 30B model on a CPU is about ten times slower and not worth
+  it. For the test and implementation Workers in parallel and an acceptable
+  wait: one GPU with 24 GB (a model of that class at Q4 with a 32k window), or
+  a CPU machine with 8+ cores and 64 GB for the MoE model at night. The
+  reporter is the one role a 4B model may serve. The Planner stays remote.
