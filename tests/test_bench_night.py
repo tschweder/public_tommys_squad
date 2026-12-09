@@ -18,6 +18,7 @@ hold the report's rules with no database, no model and no Docker:
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -192,3 +193,20 @@ def test_verify_is_given_the_projects_repository_beside_the_bundle():
     assert argv[1:] == ["-m", "agentctl.verify", "/var/lib/tomsquad/evidence/p/1/1",
                         "--root", "ab", "--json", "--repo", "/tmp/shop"]
     assert "--repo" not in night.verify_argv({"package": "p", "root": "ab"}, repo=None)
+
+
+def test_the_script_never_matches_its_own_command_line():
+    """Found when the trial was stopped: `pkill -f "scripts.bench"` is a
+    pattern whose dot matches the slash of `scripts/bench/night.sh`, so the
+    script killed itself before it stopped anything. Every pattern it kills
+    by is written so that its own command line cannot match it."""
+    code = _code(SCRIPT.read_text(encoding="utf-8"))
+    patterns = re.findall(r'pkill -f "([^"]+)"', code)
+    assert patterns
+    for pattern in patterns:
+        for own in ("sh -c scripts/bench/night.sh hard >> /x/backups/night-hard.log",
+                    "/bin/sh scripts/bench/night.sh soft",
+                    "sh /opt/tommys_squad/localpoc/public_tommys_squad/scripts/bench/night.sh report"):
+            assert not re.search(pattern, own), (pattern, own)
+        assert re.search(pattern, "docker compose -f /r/compose.json run --rm check"
+                                  " python3 -m scripts.bench run --project bench-shop")

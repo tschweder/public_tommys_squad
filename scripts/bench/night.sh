@@ -55,13 +55,13 @@ report() {
 date -u +%Y-%m-%dT%H:%M:%SZ
 case "${1:-}" in
     soft)
-        pkill -f "scripts.bench run"
+        pkill -f "scripts[.]bench run"
         for id in $(work); do docker stop -t 10 "$id"; done
         $COMPOSE stop builder model
         report
         ;;
     hard)
-        pkill -f "scripts.bench"
+        pkill -f "scripts[.]bench (run|setup)"
         in_slice | while read -r id name; do docker stop -t 10 "$id"; done
         $COMPOSE stop
         ;;
