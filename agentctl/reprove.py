@@ -49,7 +49,8 @@ from pathlib import Path
 from . import (criteria, debuglog, evidence, gates, interface, junit, matrix,
                projects, queue, redstub)
 from .forgejo import ApiError
-from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity)
+from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity,
+                      pinned_image)
 from .workspace import _COMMIT_IDENTITY, Checkout, CheckoutError, PushRejected
 
 COMPONENT = "scheduler"
@@ -426,9 +427,10 @@ def _prove(conn, deps, task, project, checkout, previous, last, number, main,
     recorder = evidence.begin(project=project["id"], task=task_id,
                               epoch=last["epoch"], proof=number)
     resolved = projects.settings_for(project["slug"])[0]
-    identity = image_identity(image_for({"slug": project["slug"],
-                                         "worker_image": project["worker_image"]}))
-    image = identity.get("id") or identity["ref"]
+    pin = resolved.get("sandbox.image_digest")
+    identity = image_identity(pin or image_for({"slug": project["slug"],
+                                                "worker_image": project["worker_image"]}))
+    image = pinned_image(pin) if pin else identity.get("id") or identity["ref"]
     labels = {"tomsquad.role": "gate", "tomsquad.db": conn.info.dbname,
               "tomsquad.task": str(task_id), "tomsquad.epoch": str(epoch)}
     spec = (previous.get("spec") or {})

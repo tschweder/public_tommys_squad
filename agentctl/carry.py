@@ -225,7 +225,7 @@ from . import spec as specs
 from .agent.model import EndpointRefused, InfraError, ModelError
 from .profiles import select_by_name
 from .sandbox import (Limits, SandboxError, UnsafeOutput, create_argv,
-                      image_for, image_identity)
+                      image_for, image_identity, pinned_image)
 from .workspace import Checkout, CheckoutError, PushRejected
 
 COMPONENT = "scheduler"
@@ -653,9 +653,10 @@ def _record_claim(proof: _Proof, facts: _Facts, project) -> None:
                           debuglog._redact(path.read_text(encoding="utf-8")))
         except OSError:
             pass
+    pin = resolved.get("sandbox.image_digest")
     try:
-        proof.image = image_identity(image_for({
-            "slug": project.slug, "worker_image": project.worker_image}))
+        proof.image = (image_identity(pin) if pin else image_identity(image_for({
+            "slug": project.slug, "worker_image": project.worker_image})))
     except (SandboxError, ValueError, AttributeError):
         # The attempt that asks for the image reports why it has none.
         proof.image = {}
@@ -727,6 +728,9 @@ def _image(facts: _Facts, project) -> str:
     an id cannot. A caller with no package, or a daemon that could not say,
     gets the tag as before.
     """
+    pin = _settings_of(facts).get("sandbox.image_digest")
+    if pin:
+        return pinned_image(pin)
     proof = getattr(facts, "proof", None)
     identity = proof.image if proof is not None else {}
     return identity.get("id") or image_for({"slug": project.slug,
@@ -2028,6 +2032,8 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                                               timeout=timeout, **limits)
             run.exit_code, run.tests, run.output = _summarise(acceptance)
             _record_report(facts, run, acceptance)
+            # A test that fails because it cannot reach a host is no red.
+            _offline(facts, run, acceptance)
             _check(facts, run, "red", lambda: gates.verdict_red(acceptance),
                    detail=_tests_detail(run.tests))
             # The project's own gates for this Stage, after the engine's
@@ -2084,6 +2090,7 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 run.exit_code, run.tests, run.output = _summarise(acceptance)
                 _record_report(facts, run, acceptance)
                 summary = acceptance.junit
+                _offline(facts, run, acceptance)
                 _check(facts, run, "green",
                        lambda: gates.verdict_green(
                            acceptance, queue.red_tests(conn, task_id, epoch),
@@ -2878,6 +2885,13 @@ def _holdout_section(facts: _Facts) -> str:
     if len(failing) > 20:
         lines.append(f"  - … {len(failing) - 20} more")
     return head + "\n".join(lines) + "\n"
+
+
+def _offline(facts: _Facts, run: _Run, acceptance) -> None:
+    """The gate ``offline``, for a project that runs offline (``sandbox.offline``)."""
+    if _settings_of(facts).get("sandbox.offline"):
+        _check(facts, run, "offline", lambda: gates.check_offline(acceptance),
+               detail="the run needed no network")
 
 
 def _green_again(facts: _Facts, run: _Run, tree, first, gate: dict) -> None:

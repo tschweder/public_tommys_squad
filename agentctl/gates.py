@@ -274,6 +274,40 @@ def _read_report(sandbox, *, deadline: float = REPORT_READ_TIMEOUT
         return None, f"(the JUnit report does not parse: {error})", None
 
 
+# What a run says when it reached for the network and there was none: the
+# resolver, the socket and the clients' own words. A Sandbox has no network, so
+# any of these in a failing run means the run needs something it cannot have.
+_NETWORK = re.compile(
+    r"Temporary failure in name resolution|Name or service not known"
+    r"|nodename nor servname|No address associated with hostname"
+    r"|Network is unreachable|getaddrinfo|Could not resolve host"
+    r"|Failed to establish a new connection|Connection refused"
+    r"|NewConnectionError|EAI_AGAIN|ENOTFOUND|ENETUNREACH|ECONNREFUSED")
+
+
+def network_need(run: AcceptanceRun) -> str | None:
+    """The first line of a run's output or report that says it needed the network."""
+    report = (run.report or b"").decode("utf-8", errors="replace")
+    for text in (run.output or "", report):
+        for line in text.splitlines():
+            if _NETWORK.search(line):
+                return line.strip()
+    return None
+
+
+def check_offline(run: AcceptanceRun) -> None:
+    """The gate ``offline``: a run that failed for want of the network proves nothing.
+
+    A red run whose tests fail because they cannot reach a host is not a
+    proof that the implementation is missing, and a green run that fails so is
+    not the implementation's fault: both are refused with the line that says so.
+    """
+    line = network_need(run)
+    if line is not None:
+        raise _failure("offline", line,
+                       f"the run needs the network, and the Sandbox has none: {line}")
+
+
 def verdict_red(run: AcceptanceRun) -> bool:
     """The red verdict: at least one test, and at least one failure or error.
 

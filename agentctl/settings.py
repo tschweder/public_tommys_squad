@@ -33,7 +33,7 @@ from dataclasses import dataclass
 
 #: The kinds of value a setting holds. Each has one checker below.
 KINDS = ("int", "bool", "cpus", "size", "profile", "model", "text", "checks",
-         "choice", "pattern", "command")
+         "choice", "pattern", "command", "digest")
 
 #: The groups a surface lists the settings under, in this order.
 GROUPS = ("retries", "limits", "sandbox", "stages", "roles", "gates", "proof",
@@ -124,6 +124,11 @@ CATALOG = (
     Setting("sandbox.tmp_size", "size", "512m",
             "Size of a Sandbox's temporary directory, such as 512m or 2g.",
             low="64m", high="8g"),
+    Setting("sandbox.image_digest", "digest", None,
+            "The image id every Sandbox of this project runs, such as sha256:…; empty means the project's image as built.",
+            nullable=True),
+    Setting("sandbox.offline", "bool", False,
+            "Whether the project's image is built with no network and a run that fails for want of the network is refused by the gate offline."),
     Setting("stages.test.profile", "profile", None,
             "The Worker that writes tests when a Task names none; empty means the size's own.",
             nullable=True),
@@ -354,6 +359,16 @@ def _check_command(key, entry, value):
     return text
 
 
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _check_digest(key, entry, value):
+    if not isinstance(value, str) or not _DIGEST.fullmatch(value.strip()):
+        raise SettingsError(
+            f"{key} must be an image id such as sha256: and 64 hex digits, got {value!r}")
+    return value.strip()
+
+
 def _check_checks(key, entry, value):
     if not isinstance(value, list):
         raise SettingsError(f"{key} must be a list of checks, got {type(value).__name__}")
@@ -403,7 +418,7 @@ _CHECKERS = {"int": _check_int, "bool": _check_bool, "cpus": _check_cpus,
              "size": _check_size, "profile": _check_profile, "model": _check_model,
              "text": _check_text, "checks": _check_checks,
              "choice": _check_choice, "pattern": _check_pattern,
-             "command": _check_command}
+             "command": _check_command, "digest": _check_digest}
 
 
 def check(key, value):
