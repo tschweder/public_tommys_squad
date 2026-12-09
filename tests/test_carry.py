@@ -36,7 +36,7 @@ from agentctl import (  # noqa: E402
     sandbox as sb,
 )
 from agentctl.agent.tools import TOOLS  # noqa: E402
-from agentctl.agent.model import ModelClient  # noqa: E402
+from agentctl.agent.model import EndpointRefused, ModelClient  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
 from _support import (  # noqa: E402,F401
     _branch,
@@ -603,21 +603,24 @@ def test_a_stall_is_recorded_with_the_stalled_gate(conn, forge_root, tmp_path,
 # --- a refused endpoint is configuration ----------
 
 
-def test_a_refused_endpoint_spends_the_infra_budget_and_records_config(
-        conn, forge_root, tmp_path, image, events):
-    """A refused endpoint is configuration, never a model failure.
+@pytest.mark.parametrize("status, reason", [(401, "auth"), (404, "model")])
+def test_a_refused_endpoint_ends_the_task_at_once_and_records_config(
+        conn, forge_root, tmp_path, image, events, status, reason):
+    """A refused endpoint is configuration, never a model failure — and one
+    that a second attempt cannot change is not tried again.
 
-    Every request answers 401, so every attempt of the position is an
-    ``infra_error`` with the gate ``config``: the infrastructure budget is what
-    runs out (three attempts), the model budget is untouched — no attempt
-    is a ``fail`` — and the Task ends in exactly one draft pull request carrying
-    that reason.
+    Found in the comparison of 2026-12-09 (probe F2): a model that does not
+    exist was refused correctly as `config`, then tried twice more from the
+    infrastructure budget. A refused key, model, parameter or locality is the
+    same on the next attempt: the position ends after the first, as an
+    ``infra_error`` with the gate ``config``, the model budget untouched, and
+    the Task ends in exactly one draft pull request carrying that reason.
     """
     project_id = _project(conn)
     task_id = _task(conn)
     project = _project_row(conn, project_id)
     forge = FakeForgejo()
-    fake = FakeModel(lambda request: 401)      # the endpoint refuses every request
+    fake = FakeModel(lambda request: status)   # the endpoint refuses every request
     url = fake.start()
     try:
         deps = _deps(forge_root, tmp_path, url, forge)
@@ -627,11 +630,10 @@ def test_a_refused_endpoint_spends_the_infra_budget_and_records_config(
         fake.stop()
 
     attempts = _attempts(conn, task_id, claim.epoch)
-    assert [a["outcome"] for a in attempts] == ["infra_error"] * 3
-    assert all(a["reason"].startswith("config: ") for a in attempts)
-    assert all("for profile testwriter" in a["reason"] for a in attempts)
-    assert not any(a["outcome"] == "fail" for a in attempts), "the model budget was spent"
-    assert fake.requests == 3     # one request per attempt, and no retry of a refusal
+    assert [a["outcome"] for a in attempts] == ["infra_error"]
+    assert attempts[0]["reason"].startswith("config: ")
+    assert "for profile testwriter" in attempts[0]["reason"]
+    assert fake.requests == 1     # one request, and no retry of a refusal
 
     row = _status(conn, task_id)
     assert row["state"] == "failed"
@@ -644,9 +646,27 @@ def test_a_refused_endpoint_spends_the_infra_budget_and_records_config(
 
     refused = [fields for component, kind, fields in events
                if kind == "scheduler.endpoint_refused"]
-    assert len(refused) == 3
+    assert len(refused) == 1
     assert refused[0]["profile"] == "testwriter"
-    assert refused[0]["reason"] == "auth"
+    assert refused[0]["reason"] == reason
+
+
+@pytest.mark.parametrize("reason, turn, final", [
+    ("key", None, True), ("auth", None, True), ("model", None, True),
+    ("parameter", None, True), ("locality", None, True),
+    # The first request is the system prompt, the briefing and the tools; the
+    # next attempt sends the same and a Failure Report on top: it cannot fit.
+    ("context", 1, True),
+    # A history that grew is this attempt's path; another attempt may be shorter.
+    ("context", 7, False),
+    # A provider's own "prompt is too long" names no turn: tried again.
+    ("context", None, False),
+])
+def test_which_refusal_a_second_attempt_cannot_change(reason, turn, final):
+    error = EndpointRefused(reason, "detail")
+    if turn is not None:
+        error.turn = turn
+    assert carry._refusal_is_final(error) is final
 
 
 # --- an error status mid-attempt is the endpoint's, and it is on the record ---

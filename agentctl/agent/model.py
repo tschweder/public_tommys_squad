@@ -85,6 +85,7 @@ class InfraError(RuntimeError):
     status = None
     body = ""
     request = None
+    turn = None   # the turn a context refusal happened on, when the loop knows it
 
 
 class EndpointError(InfraError):
@@ -109,8 +110,10 @@ class EndpointRefused(RuntimeError):
     """The endpoint refused the request as configuration.
 
     Deliberately neither a :class:`ModelError` nor an :class:`InfraError`: the
-    caller decides what it costs, and the Scheduler spends it from the
-    infrastructure budget with the gate ``config``. ``reason`` is one of
+    caller decides what it costs. The Scheduler records it with the gate
+    ``config`` and ends the position at once when no second attempt can
+    change it (``carry._refusal_is_final``); otherwise it spends the
+    infrastructure budget. ``reason`` is one of
     :data:`REASONS` and ``detail`` carries at most :data:`DETAIL_LIMIT`
     characters of what the endpoint said — a key's *name*, never its value.
     """
