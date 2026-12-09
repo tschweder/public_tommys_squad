@@ -46,8 +46,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import (criteria, debuglog, evidence, gates, junit, matrix, projects, queue,
-               redstub)
+from . import (criteria, debuglog, evidence, gates, interface, junit, matrix,
+               projects, queue, redstub)
 from .forgejo import ApiError
 from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity)
 from .workspace import _COMMIT_IDENTITY, Checkout, CheckoutError, PushRejected
@@ -211,7 +211,10 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                 prepare(tree)
             return gates.run_acceptance(tree, command, **gate)
 
-    # The paths and the protected paths, on each position's own new diff.
+    # The paths and the protected paths, on each position's own new diff. A
+    # protected path is let through by the approval's word, as it was.
+    permitted = (((previous.get("spec") or {}).get("approved") or {})
+                 .get("protected_paths") or ())
     positions = []
     for position in previous.get("positions") or []:
         start, head = mapping[position["start"]], mapping[position["head"]]
@@ -221,10 +224,15 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         if position["stage"] in ("test", "implementation"):
             judged.check("paths", lambda: gates.check_paths(
                 [tuple(pair) for pair in changes], position.get("paths") or (),
-                protected=protected), detail=f"{position['stage']} {position['position']}")
+                protected=protected,
+                permitted=permitted if position["stage"] == "implementation" else ()),
+                detail=f"{position['stage']} {position['position']}")
         positions.append({**position, "start": start, "head": head, "changes": changes})
 
-    test, implementation = mapping[old["test"]], mapping[old["implementation"]]
+    # A refactor, and a protected Task without tests of its own, has no test
+    # commit: there is no red run to make again, and the suite is what is read.
+    test = mapping[old["test"]] if old.get("test") else None
+    implementation = mapping[old["implementation"]]
     head = checkout.head()
     frozen = config.get("frozen") or {}
 
@@ -242,34 +250,44 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     pattern = resolved.get("gates.matrix.assertion") or matrix.ASSERTION
     base_run = at(mapping[old["base"]])
     keep("base", base_run, mapping[old["base"]])
-    red_run = at(test)
-    keep("red", red_run, test)
-    judged.check("red", lambda: gates.verdict_red(red_run))
-    base, red, stubbed = details(base_run), details(red_run), None
-    stub_paths = None
-    rows = matrix.build(base, red, None, pattern=pattern)
-    paths = [path for position in positions if position["stage"] == "implementation"
-             for path in position.get("paths") or ()]
-    if (mode != "off" and paths and resolved.get("gates.matrix.stub") == "python"
-            and any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)):
-        stub_run = at(test, redstub.command(acceptance, paths), redstub.write)
-        keep("stubbed", stub_run, test)
-        stubbed, stub_paths = details(stub_run), paths
-        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
-    judged.problems("matrix", matrix.red_problems(rows), mode)
+    base, red, stubbed, stub_paths, traced = details(base_run), None, None, None, None
+    red_tests = red_skipped = 0
+    suite = (previous.get("tests") or {}).get("suite")
+    if suite:
+        # The suite must be green on today's default branch before anything
+        # is said about the branch on top of it.
+        judged.problems("suite", matrix.suite_before_problems(
+            _suite_base(suite, base, at, keep, mapping[old["base"]])), "required",
+            detail="the suite is green on the default branch")
+    if test is not None:
+        red_run = at(test)
+        keep("red", red_run, test)
+        judged.check("red", lambda: gates.verdict_red(red_run))
+        red_tests, red_skipped = red_run.junit.tests, red_run.junit.skipped
+        red = details(red_run)
+        rows = matrix.build(base, red, None, pattern=pattern)
+        paths = [path for position in positions if position["stage"] == "implementation"
+                 for path in position.get("paths") or ()]
+        if (mode != "off" and paths and resolved.get("gates.matrix.stub") == "python"
+                and any(row["kind"] == matrix.NEW and row["red"] == "error"
+                        for row in rows)):
+            stub_run = at(test, redstub.command(acceptance, paths), redstub.write)
+            keep("stubbed", stub_run, test)
+            stubbed, stub_paths = details(stub_run), paths
+            rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
+        judged.problems("matrix", matrix.red_problems(rows), mode)
 
-    traced = None
-    known = criteria.of_body((previous.get("spec_body") or ""))
-    if known and resolved.get("gates.criteria.mode") != "off":
-        wanted = resolved.get("gates.criteria.pattern")
-        traced = {**criteria.trace(known, red, pattern=wanted), "pattern": wanted,
-                  "mode": resolved.get("gates.criteria.mode")}
-        judged.problems("criteria", criteria.problems(traced), traced["mode"])
+        known = criteria.of_body((previous.get("spec_body") or ""))
+        if known and resolved.get("gates.criteria.mode") != "off":
+            wanted = resolved.get("gates.criteria.pattern")
+            traced = {**criteria.trace(known, red, pattern=wanted), "pattern": wanted,
+                      "mode": resolved.get("gates.criteria.mode")}
+            judged.problems("criteria", criteria.problems(traced), traced["mode"])
 
     green_run = at(implementation)
     keep("green", green_run, implementation)
     judged.check("green", lambda: gates.verdict_green(
-        green_run, red_run.junit.tests, red_skipped=red_run.junit.skipped,
+        green_run, red_tests, red_skipped=red_skipped,
         max_new_skips=resolved.get("gates.green.max_new_skips")))
     repeats = None
     wanted = resolved.get("gates.green.repeat")
@@ -285,19 +303,75 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                         detail=f"{wanted} runs end the same")
         repeats = {"runs": wanted, "reports": kept}
     held = None
-    if mode != "off":
+    if mode != "off" and red is not None:
         rows = matrix.build(base, red, details(green_run), stubbed=stubbed,
                             pattern=pattern)
         judged.problems("matrix", matrix.green_problems(rows), mode)
         held = {"rows": list(rows), "summary": matrix.summary(rows),
                 "assertion": pattern, "mode": mode, "stub_paths": stub_paths,
                 "base": reports.get("base"), "stubbed": reports.get("stubbed")}
+    earlier = previous.get("tests") or {}
+    proved = {"suite": None, "interface": None, "refactor": None, "protected": None}
+    if suite:
+        same = suite.get("acceptance")
+        before = _suite_base(suite, base, at, keep, mapping[old["base"]])
+        if same:
+            after = details(green_run)
+        else:
+            after_run = at(implementation, suite["command"])
+            keep("suite", after_run, implementation)
+            after = details(after_run)
+        problems = matrix.suite_problems(before, after)
+        proved["suite"] = {"command": suite.get("command"), "acceptance": same,
+                           "before": matrix.suite_summary(before),
+                           "after": matrix.suite_summary(after), "problems": problems,
+                           "base_report": reports.get("base" if same else "suite-base"),
+                           "after_report": reports.get("green" if same else "suite")}
+        judged.problems("suite", problems, "required",
+                        detail=f"{len(before)} tests before, {len(after)} after")
+    read = earlier.get("interface")
+    if read and not read.get("command"):
+        # The interface, read again between the two replayed commits.
+        start = mapping[old["base"]]
+        files = sorted(path for _status, path in _name_status(checkout, start,
+                                                              implementation)
+                       if path.endswith(".py"))
+        found = interface.compare(
+            {path: _text_at(checkout, start, path) for path in files},
+            {path: _text_at(checkout, implementation, path) for path in files})
+        proved["interface"] = {**found, "files": files, "mode": read.get("mode"),
+                               "command": None, "base": start, "head": implementation}
+        judged.problems("interface", interface.problems(found),
+                        read.get("mode") or "required")
+    if earlier.get("protected") is not None:
+        changed = sorted(path for _status, path in _name_status(
+            checkout, mapping[old["base"]], implementation)
+            if any(gates.matches(path, pattern)
+                   for pattern in config.get("protected") or ()))
+        proved["protected"] = {"approved": list(permitted), "changed": changed}
     return {"positions": positions,
             "tests": {"red": reports.get("red"), "green": reports.get("green"),
                       "matrix": held, "repeats": repeats, "criteria": traced,
-                      "coverage": None, "mutation": None, "holdout": None},
+                      "coverage": None, "mutation": None, "holdout": None, **proved},
             "commits": {"base": mapping[old["base"]], "branch": old["branch"],
                         "head": head, "test": test, "implementation": implementation}}
+
+
+def _text_at(checkout, commit: str, path: str):
+    proc = checkout._run("cat-file", "blob", f"{commit}:{path}", check=False)
+    return proc.stdout.decode("utf-8", "replace") if proc.returncode == 0 else None
+
+
+def _suite_base(suite: dict, base: dict, at, keep, commit: str) -> dict:
+    """The suite on the new base commit: the base run itself when the suite
+    is the Acceptance Command, else one run of the suite's own command."""
+    if suite.get("acceptance"):
+        return base
+    if "details" not in suite:
+        run = at(commit, suite["command"])
+        keep("suite-base", run, commit)
+        suite["details"] = junit.details(run.report) if run.report else {}
+    return suite["details"]
 
 
 def prove(conn, request: dict, deps) -> dict:
@@ -392,7 +466,9 @@ def _prove(conn, deps, task, project, checkout, previous, last, number, main,
     manifest.setdefault("positions", [])
     manifest.setdefault("tests", {"red": None, "green": None, "matrix": None,
                                   "repeats": None, "criteria": None, "coverage": None,
-                                  "mutation": None, "holdout": None})
+                                  "mutation": None, "holdout": None, "suite": None,
+                                  "interface": None, "refactor": None,
+                                  "protected": None})
     manifest["outcome"] = "green" if refusal is None else NEEDS_REBASE
     if refusal is not None:
         manifest["refusal"] = {"gate": refusal.gate, "detail": refusal.detail}

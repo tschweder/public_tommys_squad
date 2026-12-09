@@ -333,3 +333,74 @@ def test_a_task_with_no_test_of_its_own_must_change_something(
 
     assert ran["outcome"] == "failed"
     assert ran["attempts"][-1]["reason"].startswith("change: no file was changed")
+
+
+# --- the merge queue --------------------------------------------------------------
+
+
+def _move_main(remote, tmp_path, name, content) -> str:
+    """Another change lands on the default branch; its new head."""
+    work = tmp_path / "moved"
+    subprocess.run(["git", "clone", str(remote), str(work)], capture_output=True,
+                   check=True)
+    (work / name).parent.mkdir(parents=True, exist_ok=True)
+    (work / name).write_text(content)
+    _git("add", "-A", cwd=work)
+    _git("-c", "user.email=seed@localhost", "-c", "user.name=seed", "commit", "-m",
+         "moved on", cwd=work)
+    _git("push", "origin", DEFAULT_BRANCH, cwd=work)
+    return _git("rev-parse", "HEAD", cwd=work).stdout.strip()
+
+
+def _prove(conn, fresh_db, forge_root, tmp_path, forge, task_id) -> dict:
+    import psycopg
+
+    from agentctl import reprove
+
+    assert queue.request_proof(conn, task_id, "panel") is not None
+    prover = reprove.Prover(lambda: psycopg.connect(fresh_db),
+                            _deps(forge_root, tmp_path / "prover", "http://unused", forge))
+    assert prover.run_once() == 1
+    return queue.proofs(conn, task_id)[-1]
+
+
+def test_a_refactor_is_proven_again_on_a_default_branch_that_moved(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    ran = _refactor(conn, forge_root, tmp_path, monkeypatch, TIDY)
+    assert ran["outcome"] == "reviewing"
+    task_id = evidence.read_manifest(ran["package"])["package"]["task"]
+    # Someone else's test lands meanwhile: the suite the refactor is held to grew.
+    main = _move_main(ran["remote"], tmp_path, "tests/test_more.py",
+                      "from shop import pricing\n\n\n"
+                      "def test_net_of_zero():\n    assert pricing.net(0) == 0\n")
+
+    answer = _prove(conn, fresh_db, forge_root, tmp_path, ran["forge"], task_id)
+
+    assert (answer["state"], answer["result"]) == ("done", "proven"), answer
+    package = ran["package"].parent / f"{ran['package'].name}-p1"
+    manifest = evidence.read_manifest(package)
+    assert manifest["commits"]["base"] == main and manifest["commits"]["test"] is None
+    assert manifest["tests"]["red"] is None
+    suite = manifest["tests"]["suite"]
+    assert suite["before"]["tests"] == suite["after"]["tests"] == 4
+    assert suite["problems"] == []
+    assert manifest["tests"]["interface"]["files"] == ["shop/pricing.py"]
+    points = verify.verify(package, repo=ran["remote"], root=manifest["chain"]["root"])
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+
+
+def test_a_refactor_whose_suite_broke_on_the_new_default_branch_needs_a_rebase(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    ran = _refactor(conn, forge_root, tmp_path, monkeypatch, TIDY)
+    task_id = evidence.read_manifest(ran["package"])["package"]["task"]
+    # A test that is red on the default branch itself: nothing is proven on it.
+    _move_main(ran["remote"], tmp_path, "tests/test_more.py",
+               "def test_red():\n    assert 1 == 2\n")
+
+    answer = _prove(conn, fresh_db, forge_root, tmp_path, ran["forge"], task_id)
+
+    assert answer["result"] == "needs_rebase"
+    assert answer["detail"].startswith("suite: tests.test_more::test_red was not green")
+    assert queue.task(conn, task_id)["state"] == "needs_rebase"
