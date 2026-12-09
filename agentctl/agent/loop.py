@@ -66,6 +66,7 @@ from .. import debuglog
 from . import tools
 from ..budget import OUTPUT_RESERVE
 from .history import estimate_tokens, identity, render
+from ..sandbox import SandboxError
 from .model import EndpointRefused, InfraError, ModelError
 
 COMPONENT = "agent"
@@ -596,7 +597,18 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                 debuglog.emit(COMPONENT, "tool.refused", turn=turns, tool=name,
                               **correlation)
             else:
-                result = tools.execute(sandbox, name, arguments)
+                try:
+                    result = tools.execute(sandbox, name, arguments)
+                except SandboxError:
+                    # Past the deadline the watchdog destroys the Sandbox
+                    # (builder.SandboxWatchdog): a call that finds it gone then
+                    # is the deadline's, not the infrastructure's.
+                    if time.monotonic() < deadline:
+                        raise
+                    debuglog.emit(COMPONENT, "agent.deadline", turn=turns, tool=name,
+                                  source="sandbox gone", **correlation)
+                    return WorkerResult(turns, tokens_in, tokens_out, False,
+                                        "deadline", models, usage=usage)
                 debuglog.emit(COMPONENT, "tool.result", turn=turns, tool=name,
                               result_bytes=len(result.encode("utf-8")), **correlation)
                 # The whole result reaches the sink; the conversation gets the cap.

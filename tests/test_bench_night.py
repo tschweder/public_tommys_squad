@@ -180,3 +180,15 @@ def test_the_report_finds_the_newest_run_when_none_is_named():
                              "bench:20261208-185454:csv-import", "other"]) \
         == "20261209-031240"
     assert night.newest_run([]) is None
+
+
+def test_verify_is_given_the_projects_repository_beside_the_bundle():
+    """A package's bundle is thin: it holds the Task's commits and names the
+    commit it starts from. Without the repository that commit is missing and
+    `commits` is NOT CHECKED — found in the first night trial."""
+    argv = night.verify_argv({"package": "/var/lib/tomsquad/evidence/p/1/1",
+                              "root": "ab"}, repo="/tmp/shop")
+
+    assert argv[1:] == ["-m", "agentctl.verify", "/var/lib/tomsquad/evidence/p/1/1",
+                        "--root", "ab", "--json", "--repo", "/tmp/shop"]
+    assert "--repo" not in night.verify_argv({"package": "p", "root": "ab"}, repo=None)

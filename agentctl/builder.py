@@ -384,9 +384,9 @@ class SandboxWatchdog:
     deadline enforced from outside the loop: ``arm()`` records
     ``timeout + WATCHDOG_MARGIN_S`` for one execution, and the thread destroys
     that execution's Worker Sandbox when it passes, whatever the loop is doing.
-    The loop's own next turn then finds its deadline and ends with
-    ``stop_reason`` ``deadline``, which the Scheduler already treats as a model
-    failure — no verdict, budget or state changes here.
+    The loop then ends with ``stop_reason`` ``deadline`` — at its next turn, or
+    at the tool call that finds the Sandbox gone — which the Scheduler already
+    treats as a model failure: no verdict, budget or state changes here.
 
     An attempt that ends normally calls ``disarm()`` in its ``finally``, so a
     Sandbox that finished is never destroyed twice.

@@ -22,6 +22,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -83,7 +84,7 @@ def turns(responses, *, window: int | None) -> dict:
             "largest_prompt": largest, "window": window,
             "largest_prompt_share": round(largest / window, 2) if window else None,
             "seconds_per_turn": round(sum(seconds) / len(seconds), 1) if seconds else None,
-            "longest_turn_s": max(seconds, default=None)}
+            "longest_turn_s": round(max(seconds), 1) if seconds else None}
 
 
 def document(*, tasks, attempts, packages, turns, timings, started, finished) -> dict:
@@ -180,11 +181,17 @@ def collect(conn, slug: str, run_id: str) -> tuple[list, list, list, list]:
     return tasks, attempts, sealed, responses
 
 
-def verify(package: dict) -> dict:
-    """``agentctl.verify`` on one sealed package, against its own bundle."""
-    ran = subprocess.run(
-        [sys.executable, "-m", "agentctl.verify", package["package"],
-         "--root", package["root"], "--json"], capture_output=True, text=True)
+def verify_argv(package: dict, *, repo) -> list:
+    """The command that checks one package: its root, and the project's
+    repository beside the package's thin bundle when there is one."""
+    argv = [sys.executable, "-m", "agentctl.verify", package["package"],
+            "--root", package["root"], "--json"]
+    return argv + ["--repo", str(repo)] if repo else argv
+
+
+def verify(package: dict, *, repo=None) -> dict:
+    """``agentctl.verify`` on one sealed package."""
+    ran = subprocess.run(verify_argv(package, repo=repo), capture_output=True, text=True)
     try:
         points = json.loads(ran.stdout or "null")
     except json.JSONDecodeError:
@@ -193,6 +200,24 @@ def verify(package: dict) -> dict:
             "package": package["package"], "outcome": package.get("outcome"),
             "verify": ran.returncode, "points": points,
             "stderr": (ran.stderr or "")[-2000:]}
+
+
+def _clone(slug: str, root: Path) -> Path | None:
+    """The project's repository, as the benchmark reads it; ``None`` if not."""
+    from agentctl import db, config
+    from scripts.bench.run import default_deps, project_row
+
+    conn = db.connect_dsn(config.db_dsn("panel"))
+    try:
+        project = project_row(conn, slug)
+    finally:
+        conn.close()
+    try:
+        default_deps(project).clone(root, branch="night/verify")
+    except Exception as error:  # noqa: BLE001 — the bundle alone is checked then
+        print(f"night: the repository could not be cloned: {error}", file=sys.stderr)
+        return None
+    return root
 
 
 def main(argv=None) -> int:
@@ -218,7 +243,9 @@ def main(argv=None) -> int:
         tasks, attempts, sealed, responses = collect(conn, args.project, args.run)
     finally:
         conn.close()
-    packages = [verify(package) for package in sealed]
+    with tempfile.TemporaryDirectory(prefix="tomsquad-night-") as work:
+        repo = _clone(args.project, Path(work) / "repo")
+        packages = [verify(package, repo=repo) for package in sealed]
     log = args.model_log.read_text("utf-8", "replace") if args.model_log else ""
     doc = document(tasks=tasks, attempts=attempts, packages=packages,
                    turns=turns(responses, window=args.window),
