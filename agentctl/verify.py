@@ -638,7 +638,10 @@ def _criteria(package, manifest, traced) -> Point:
     try:
         body = json.loads((Path(package) / evidence.FILES / spec["file"])
                           .read_text(encoding="utf-8")).get("body")
-        tests = _stored(package, (manifest.get("tests") or {}).get("red"))
+        held = (manifest.get("tests") or {}).get("matrix") or {}
+        tests = matrix.collected(
+            _stored(package, (manifest.get("tests") or {}).get("red")),
+            _stored(package, held["stubbed"]) if held.get("stubbed") else None)
     except (OSError, ValueError, KeyError) as error:
         return Point("criteria", REFUTED, f"cannot be read: {error}")
     again = criteria.trace(criteria.of_body(body), tests,
