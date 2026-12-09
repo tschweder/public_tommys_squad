@@ -75,6 +75,7 @@ def seed_failed_task(conn, project_id, *, title="Broke", branch="task/1",
         " VALUES (%s, %s, 'true', 'parked', 'planner') RETURNING id",
         (project_id, title),
     ).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     conn.execute("UPDATE tasks SET priority = 1000000 WHERE id = %s", (task_id,))

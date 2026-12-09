@@ -109,12 +109,15 @@ SURFACES: dict[str, dict] = {
         # told them plans an `impl_paths` entry the filing now refuses. The
         # criteria line raised it once more (→ 11,364): every criterion needs a
         # test that carries its id, so a criterion no test can assert refuses
-        # the Task's first attempt. Both
+        # the Task's first attempt. The Task types raised it again (→ 11,811): a
+        # Planner that does not know `refactor` and `protected` files a refactor
+        # with tests it may not change, and a protected change that is refused.
+        # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 11364 + HEADROOM,
-        "recorded": 11364,
+        "ceiling": 11811 + HEADROOM,
+        "recorded": 11811,
     },
 }
 

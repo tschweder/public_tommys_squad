@@ -28,7 +28,8 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from agentctl import conflicts, debuglog, evidence, history, queue, stages
+from agentctl import (conflicts, debuglog, evidence, history, projects, queue, spec,
+                      stages)
 
 from ..app import Response
 
@@ -64,7 +65,7 @@ _MODEL_USAGE = "SELECT id, model_usage FROM attempts WHERE task_id = %s"
 
 # The three actions the human performs. Their order here is the order the
 # routes are registered in; nothing else in the panel may offer a fourth.
-HUMAN_ACTIONS = ("release", "requeue", "cancel", "prove")
+HUMAN_ACTIONS = ("release", "requeue", "cancel", "prove", "revise")
 
 HUMAN_CALLS = {"release": queue.release,
                "requeue": queue.requeue,
@@ -72,7 +73,10 @@ HUMAN_CALLS = {"release": queue.release,
                # Ask the merge queue to prove the Task's branch on today's
                # default branch. It files a request and merges nothing.
                "prove": lambda connection, task_id, actor:
-                   queue.request_proof(connection, task_id, actor) is not None}
+                   queue.request_proof(connection, task_id, actor) is not None,
+               # Bring a Task that is not running back to `parked`, as a draft
+               # whose specification may be changed and approved again.
+               "revise": queue.revise}
 
 
 def _ts(value):
@@ -148,6 +152,7 @@ def _task(row, slug) -> dict:
         "body": row["body"],
         "state": row["state"],
         "kind": _kind(row),
+        "type": row.get("task_type") or spec.FEATURE,
         "priority": row["priority"],
         "created_by": row["created_by"],
         "created_at": _ts(row["created_at"]),
@@ -188,6 +193,8 @@ def _attempt(entry, usage) -> dict:
         "duration_ms": entry["duration_ms"],
         "failure_report": entry["failure_report"],
         "flags": list((entry.get("evidence") or {}).get("flags") or []),
+        # The holdout Worker's attempt: outside the plan, so it has no Stage.
+        "holdout": bool((entry.get("evidence") or {}).get("holdout")),
         "skills": list(entry["skills"]),  # empty until the column exists
         "model_usage": usage,             # {} before the column existed
     }
@@ -247,6 +254,10 @@ def _view_handler(deps):
                                 "finished_at": _ts(proof["finished_at"])}
                                for proof in queue.proofs(connection, task_id)],
                     "plan": queue.plan(connection, task_id),
+                    # Where the specification stands: its hash, the version in
+                    # force, every approval so far, and what stands in the way
+                    # of the next one.
+                    "spec": _spec_view(connection, task_id, row, slug),
                     "executions": [_execution(entry, usage) for entry
                                    in history.timeline(connection, task_id)],
                 })
@@ -255,6 +266,80 @@ def _view_handler(deps):
         return response
 
     return handle
+
+
+def _protected_named(connection, task_id, slug) -> list[str]:
+    """The Protected Paths this Task's implementation Workers are given."""
+    return spec.protected_named(queue.plan(connection, task_id),
+                                projects.protected_for(slug))
+
+
+def _spec_view(connection, task_id, row, slug) -> dict:
+    view = spec.state(connection, task_id, task=row)
+    view["open_questions"] = spec.open_questions(connection, task_id)
+    view["protected_named"] = _protected_named(connection, task_id, slug)
+    return view
+
+
+def _approve_handler(deps):
+    """``POST /api/tasks/<id>/approve`` — the owner approves the specification.
+
+    The body names the ``sha256`` the human read (the Task view's
+    ``spec.sha256``); a specification that is no longer that one is refused
+    with 409, and so is whatever ``tomsquad_approve_spec`` refuses — a Task
+    that is not parked, an open question of the Planner — in its own sentence.
+    A `protected` Task's approval also carries ``protected_paths``: exactly the
+    Protected Paths the Task names, said back by the human.
+    """
+
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        read = data.get("sha256")
+        if not isinstance(read, str) or not read.strip():
+            return _refusal("`sha256` is required: the hash of the specification"
+                            " that was read")
+        with deps.db() as connection:
+            row = queue.task(connection, task_id)
+            if row is None:
+                return _not_found(task_id)
+            slug = connection.execute(
+                _PROJECT_SLUG, (row["project_id"],)).fetchone()[0]
+            current = spec.state(connection, task_id, task=row)
+            named = _protected_named(connection, task_id, slug)
+            allowed = data.get("protected_paths") or []
+            if current["sha256"] != read.strip():
+                response = _refusal(
+                    f"the specification of Task {task_id} changed since it was"
+                    f" read — read it again", 409)
+            elif row["task_type"] == spec.PROTECTED and sorted(allowed) != sorted(named):
+                response = _refusal(
+                    f"Task {task_id} changes protected paths — the approval must"
+                    f" name exactly them: {', '.join(named) or '(none)'}", 409)
+            else:
+                try:
+                    version = queue.approve(
+                        connection, task_id, "panel",
+                        protected=named if row["task_type"] == spec.PROTECTED else ())
+                    response = Response.json({"ok": True, "version": version,
+                                              "sha256": current["sha256"]})
+                except queue.SpecRefused as refused:
+                    response = _refusal(str(refused), 409)
+        debuglog.emit(COMPONENT, "panel.action", action="approve", task=task_id,
+                      ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def _release_refusal(connection, task_id, state) -> str:
+    """Why a release was refused: the state, or the draft it would release."""
+    if state == "parked" and not spec.state(connection, task_id)["approved"]:
+        return (f"Task {task_id}'s specification is not approved — approve it"
+                f" first, and again after every change")
+    return f"Task {task_id} is {state}"
 
 
 def _state(connection, task_id):
@@ -310,8 +395,8 @@ _FILED_PLAN = ("SELECT s.ordinal, s.type, w.profile, w.paths FROM task_stages s"
                " ORDER BY s.ordinal, w.ordinal")
 
 _CURRENT = ("SELECT t.title, t.body, t.acceptance, t.priority, t.state,"
-            " t.project_id, p.slug FROM tasks t JOIN projects p ON p.id ="
-            " t.project_id WHERE t.id = %s")
+            " t.project_id, p.slug, t.task_type FROM tasks t JOIN projects p"
+            " ON p.id = t.project_id WHERE t.id = %s")
 
 
 def _refusal(message: str, status: int = 400) -> Response:
@@ -458,6 +543,11 @@ def _current_intent(connection, task_id) -> dict:
         by_stage[stage_type].append((profile, list(paths)))
 
     trouble = None
+    if order == list(stages.UNTESTED_STAGE_TYPES):
+        # A refactor, or a protected Task with no tests of its own: no test
+        # Stage, and so no test paths and no test profile to read back.
+        order = list(stages.PLAN_STAGE_TYPES)
+        by_stage["test"] = [(None, [])]
     if order != list(stages.PLAN_STAGE_TYPES):
         trouble = "its Stages are " + (" and ".join(order) or "none")
     elif (len(by_stage["test"]) != 1 or len(by_stage["implementation"]) != 1):
@@ -475,9 +565,10 @@ def _current_intent(connection, task_id) -> dict:
     return {
         "test_paths": list(by_stage["test"][0][1]),
         "impl_paths": list(by_stage["implementation"][0][1]),
-        "profiles": {"test": by_stage["test"][0][0],
-                     "implementation": by_stage["implementation"][0][0],
-                     "report": by_stage["report"][-1][0]},
+        "profiles": {stage_type: profile for stage_type, profile in (
+            ("test", by_stage["test"][0][0]),
+            ("implementation", by_stage["implementation"][0][0]),
+            ("report", by_stage["report"][-1][0])) if profile is not None},
         "review": len(by_stage["report"]) == 2,
     }
 
@@ -519,6 +610,9 @@ def _edit_handler(deps):
                 "SELECT tomsquad_edit_parked(%s, %s, %s, %s, %s, %s, %s)",
                 (task_id, title, body, acceptance,
                  Jsonb(intent["plan"]), priority, "panel")).fetchone()[0]
+            if changed and intent["type"] != row[7]:
+                connection.execute("SELECT tomsquad_set_task_type(%s, %s, %s)",
+                                   (task_id, intent["type"], "panel"))
             connection.commit()
             if not changed:
                 current = _state(connection, task_id)
@@ -536,8 +630,9 @@ def _edited(connection, task_id, row, data: dict):
     Raises ``stages.StagesError`` when the plan is invalid; the caller answers
     every problem without having written anything.
     """
-    title, body, acceptance, priority, _state, _project_id, _slug = row
+    title, body, acceptance, priority, _state, _project_id, slug, task_type = row
     implied = _current_intent(connection, task_id)
+    new_type = _optional_text(data, "type") or task_type
 
     new_title = _optional_text(data, "title") or title
     goal = _optional_text(data, "goal")
@@ -559,6 +654,7 @@ def _edited(connection, task_id, row, data: dict):
     new_acceptance = _optional_text(data, "acceptance")
     new_priority = _priority(data)
     intent = {
+        "type": new_type,
         "test_paths": (implied["test_paths"] if test_paths is None
                        else test_paths),
         "impl_paths": (implied["impl_paths"] if impl_paths is None
@@ -571,9 +667,14 @@ def _edited(connection, task_id, row, data: dict):
         "acceptance": acceptance if new_acceptance is None else new_acceptance,
         "selector": None,
     }
+    # A `protected` Task must name a Protected Path of this project, so the
+    # project's list is read for it; every other type is planned as it was.
+    protected = (projects.protected_for(slug)
+                 if new_type == spec.PROTECTED else ())
     plan, valid_acceptance = stages.plan_from_intent(
-        intent, profiles_dir=PROFILES_DIR)
+        intent, profiles_dir=PROFILES_DIR, protected=protected)
     intent["plan"] = plan
+    intent["type"] = stages.intent_type(intent)
     return (intent, new_title, new_body, valid_acceptance,
             priority if new_priority is None else new_priority)
 
@@ -650,7 +751,10 @@ def _handler(action: str, deps):
                 current = _state(connection, task_id)
                 response = (_unknown(task_id) if current is None else
                             Response.json(
-                                {"ok": False, "error": f"Task {task_id} is {current}"},
+                                {"ok": False,
+                                 "error": _release_refusal(connection, task_id, current)
+                                 if action == "release" else
+                                 f"Task {task_id} is {current}"},
                                 409))
         debuglog.emit(COMPONENT, "panel.action", action=action, task=task_id,
                       ok=response.status == 200)
@@ -673,5 +777,8 @@ def register(router, deps) -> None:
     # The Filed rail's two. `<session>` takes any value: a session id that is not a uuid
     # and one the queue does not hold are both the same 404.
     router.add("POST", "/api/tasks/<int:id>/edit", _edit_handler(deps))
+    # The owner's approval of a parked Task's specification: the one step
+    # between a draft and a release.
+    router.add("POST", "/api/tasks/<int:id>/approve", _approve_handler(deps))
     router.add("GET", "/api/planning/sessions/<session>/tasks",
                _session_tasks_handler(deps))

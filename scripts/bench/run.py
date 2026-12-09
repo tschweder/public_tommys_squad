@@ -226,6 +226,12 @@ def carry_out(deps: Deps, conn, suite, filed: dict, budget: Decimal, *,
             return released, True, ""
         state = _task(conn, task_id).get("state")
         if state == "parked":
+            # The bench is the owner's own run of a suite he chose: starting it
+            # is his approval of every specification in it.
+            try:
+                queue.approve(conn, task_id, ACTOR)
+            except queue.SpecRefused as refused:
+                return released, False, f"Task {task_id} ({task.key}): {refused}"
             if not queue.release(conn, task_id, ACTOR):
                 return released, False, f"Task {task_id} ({task.key}) could not be released"
         elif state not in ENDED and state not in ("queued", "claimed", "building"):

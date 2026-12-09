@@ -224,7 +224,8 @@ def _provider_rows(catalog: dict, custom: dict) -> list[dict]:
         for name, provider in entries.items():
             row = {"name": name, "source": source}
             row.update({key: getattr(provider, key)
-                        for key in endpoints.PROVIDER_KEYS})
+                        for key in (*endpoints.PROVIDER_KEYS,
+                                    *endpoints.OPTIONAL_PROVIDER_KEYS)})
             rows.append(row)
     return rows
 
@@ -584,7 +585,8 @@ def _provider_handler(deps):
         # Merged, never replaced: a provider a settings file names may be
         # changed by this route and is never removed by it.
         entries[provider.name] = {key: getattr(provider, key)
-                                  for key in endpoints.PROVIDER_KEYS}
+                                  for key in (*endpoints.PROVIDER_KEYS,
+                                              *endpoints.OPTIONAL_PROVIDER_KEYS)}
         _atomic_write(_custom_path(), _yaml(entries))
         debuglog.emit(COMPONENT, "panel.provider_saved", provider=provider.name,
                       source="custom")

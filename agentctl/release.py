@@ -1202,7 +1202,8 @@ def _smoke_lines(smoke: dict | None) -> list:
     return [
         f"smoke: Task {filed} filed and waiting for you — the release is"
         f" {smoke.get('state') or 'progressing'} until the Task reaches reviewing;"
-        f" release it with `agentctl release {filed}`",
+        f" approve and release it with `agentctl approve {filed}` and"
+        f" `agentctl release {filed}`",
     ]
 
 

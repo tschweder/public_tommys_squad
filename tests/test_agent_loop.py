@@ -314,7 +314,8 @@ def test_the_refusal_goes_through_the_same_tool_result_cap(tmp_path, monkeypatch
     capped = []
     original = loop_mod._cap_result
     monkeypatch.setattr(loop_mod, "_cap_result",
-                        lambda result: capped.append(result) or original(result))
+                        lambda result, **kwargs: capped.append(result)
+                        or original(result, **kwargs))
 
     def responder(request):
         responder.n = getattr(responder, "n", 0) + 1

@@ -137,6 +137,14 @@ def test_the_manifest_names_what_the_task_started_from_and_ended_in(
         "test", "implementation", "report"]
     assert spec["stages"][1]["workers"][0]["paths"] == [IMPL_PATH]
     assert manifest["spec"]["sha256"] == evidence.sha256(evidence.canonical(spec))
+    # The approval it ran under: the version, who gave it, and the same hash.
+    assert manifest["spec"]["version"] == 1
+    approved = manifest["spec"]["approved"]
+    assert approved["sha256"] == manifest["spec"]["sha256"]
+    assert approved["by"] == "panel" and approved["at"]
+    versions = json.loads((package / evidence.FILES / manifest["spec"]["versions"])
+                          .read_text())
+    assert [entry["version"] for entry in versions] == [1]
 
     # The two runs, as the gates read them.
     red, green = manifest["tests"]["red"], manifest["tests"]["green"]
@@ -456,7 +464,10 @@ def test_a_refused_task_leaves_a_package_too(conn, forge_root, tmp_path, image,
     assert manifest["tests"] == {"red": None, "green": None, "matrix": None,
                                  "repeats": None, "criteria": None,
                                  "coverage": None, "mutation": None,
-                                 "holdout": None}
+                                 "holdout": None,
+                                 # What a refactor or a protected Task proves.
+                                 "suite": None, "interface": None,
+                                 "refactor": None, "protected": None}
     diffs = [evidence.read_blob(package, entry["blob"]).decode()
              for entry in evidence.entries(package)
              if entry["kind"] == "scheduler.refused_diff"]
@@ -509,3 +520,28 @@ def test_a_task_whose_package_cannot_be_written_still_ends_and_says_so(
     assert "Evidence package:" in body and "- none — " in body
     assert [kind for _component, kind, _fields in events
             ].count("evidence.unavailable") == 1
+
+
+def test_verify_confirms_the_approval_and_refutes_a_specification_nobody_approved(
+        conn, forge_root, tmp_path, image, model_server):
+    outcome, package, forge = _run(conn, forge_root, tmp_path, model_server)
+    assert outcome == "reviewing"
+    points = _by_name(verify.verify(package, rerun=False))
+    assert points["approval"].verdict == verify.CONFIRMED
+    assert "version 1" in points["approval"].detail
+    assert "specification version 1" in forge.created[0]["body"]
+
+    # The same package, saying nobody approved it.
+    _writable(package)
+    manifest = evidence.read_manifest(package)
+    manifest["spec"]["approved"] = None
+    _reseal(package, manifest)
+    points = _by_name(verify.verify(package, rerun=False))
+    assert points["approval"].verdict == verify.REFUTED
+
+    # An approval of another text is no approval of this one.
+    manifest["spec"]["approved"] = {"sha256": "0" * 64, "by": "panel", "at": "x",
+                                    "protected_paths": []}
+    _reseal(package, manifest)
+    points = _by_name(verify.verify(package, rerun=False))
+    assert points["approval"].verdict == verify.REFUTED

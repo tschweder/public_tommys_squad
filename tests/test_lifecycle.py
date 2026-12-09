@@ -168,6 +168,7 @@ def seed_task(conn, project_id, *, title, state="queued", pr_number=None,
     ).fetchone()[0]
     if state != "parked":
         # `parked` → `queued` is the human release.
+        queue.approve(conn, task_id, "panel")
         conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     if state in CLAIMABLE:
         _claim(conn, task_id, 300 if lease_seconds is None else lease_seconds)

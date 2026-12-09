@@ -543,7 +543,7 @@ def test_both_tools_are_served_with_the_schema_the_model_reads():
 
     assert update["required"] == ["task"]
     assert set(update["properties"]) == {
-        "task", "title", "goal", "acceptance_criteria", "test_paths",
+        "task", "title", "type", "goal", "acceptance_criteria", "test_paths",
         "impl_paths", "size", "review", "acceptance", "profiles", "skills",
         "priority"}
     # The three things an update may not change are not arguments at all.
@@ -610,8 +610,8 @@ def test_the_trigger_admits_the_one_pair_for_the_planner_alone():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 54
-    assert db.schema_version(conn) == 54
+    assert db.EXPECTED_SCHEMA_VERSION == 56
+    assert db.schema_version(conn) == 56
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

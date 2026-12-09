@@ -67,7 +67,8 @@ REASONS = ("key", "auth", "model", "parameter", "context")
 # parameter refusal rather than a model failure. `tool_choice` is always a
 # candidate because a provider that honours it gets it on every request.
 _PARAMETER_KEYS = ("temperature", "reasoning_effort", "reasoning", "thinking",
-                   "chat_template_kwargs", "tool_choice")
+                   "chat_template_kwargs", "tool_choice", "max_tokens",
+                   "cache_prompt")
 
 # What a 400 says when it is about a parameter it does not accept…
 _PARAMETER_WORDS = ("unsupported", "not supported", "unknown parameter")
@@ -179,6 +180,12 @@ def _endpoint_body(endpoint, messages, tools) -> dict:
 
     if provider.tool_choice:
         body["tool_choice"] = "auto"
+
+    if endpoint.max_output is not None:
+        body["max_tokens"] = endpoint.max_output
+
+    if provider.prefix_cache == "cache_prompt":
+        body["cache_prompt"] = True
 
     if _temperature_sent(endpoint, provider):
         body["temperature"] = endpoint.temperature
@@ -472,11 +479,13 @@ class ModelClient:
                                **{name: True for name in body
                                   if name not in ("model", "messages", "tools")}})
         base = endpoint.base_url or endpoint.provider.base_url
-        # One SDK client per address and key variable: it holds the connection.
-        cached = (base, endpoint.api_key_env)
+        # One SDK client per address, key variable and wait: it holds the
+        # connection.
+        timeout = endpoint.request_timeout if endpoint.request_timeout is not None else self.timeout
+        cached = (base, endpoint.api_key_env, timeout)
         if cached not in self._native_clients:
             self._native_clients[cached] = anthropic_native.make_client(
-                api_key=key, base_url=base, timeout=self.timeout)
+                api_key=key, base_url=base, timeout=timeout)
         try:
             message = anthropic_native.send(self._native_clients[cached], body)
         except anthropic.APIError as error:
@@ -544,6 +553,10 @@ class ModelClient:
             body = _endpoint_body(endpoint, messages, tools)
             headers = _endpoint_headers(endpoint)
             model_id = endpoint.model
+        # A slow server's endpoint names its own wait; every other request
+        # waits as long as this client was built to.
+        timeout = (endpoint.request_timeout if endpoint is not None
+                   and endpoint.request_timeout is not None else self.timeout)
 
         sent = tuple(key for key in _PARAMETER_KEYS if key in body)
         # What leaves the host is the sink's own
@@ -558,7 +571,7 @@ class ModelClient:
         status, said = None, ""
         for attempt in range(4):  # one call plus three retries
             try:
-                answer = _request_json(url, payload, headers, self.timeout)
+                answer = _request_json(url, payload, headers, timeout)
                 return self._parse(answer)
             except urllib.error.HTTPError as error:
                 if 500 <= error.code < 600 or error.code in _RETRIED:

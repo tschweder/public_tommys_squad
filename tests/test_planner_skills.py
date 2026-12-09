@@ -269,6 +269,7 @@ def test_a_task_naming_none_stores_the_empty_list_and_keeps_c47s_rule(conn):
     task_id = conn.execute(
         "SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id"
         " WHERE p.slug = %s ORDER BY t.id DESC LIMIT 1", ("unnamed",)).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     claim = queue.claim(conn, project_id, "tester-1", 300, 1)

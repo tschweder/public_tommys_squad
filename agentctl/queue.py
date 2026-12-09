@@ -21,6 +21,7 @@ import json
 import re
 from dataclasses import dataclass
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from . import briefing, debuglog
@@ -525,11 +526,14 @@ def start_attempt(conn, *, task_id, epoch, stage_id, worker_id, attempt_no,
     pins = briefing.instructions(profile) if profile else {}
     cur = conn.execute(
         "INSERT INTO attempts (task_id, epoch, stage_id, worker_id, attempt_no,"
-        " base_sha, model_id, prompt_sha256, profile_sha256, tool_contract_sha256)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        " base_sha, model_id, prompt_sha256, profile_sha256, tool_contract_sha256,"
+        " spec_version)"
+        # The version of the specification this attempt runs against.
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+        " (SELECT spec_version FROM tasks WHERE id = %s)) RETURNING id",
         (task_id, epoch, stage_id, worker_id, attempt_no, base_sha, model_id,
          pins.get("prompt_sha256"), pins.get("profile_sha256"),
-         pins.get("tool_contract_sha256")),
+         pins.get("tool_contract_sha256"), task_id),
     )
     attempt_id = cur.fetchone()[0]
     conn.commit()
@@ -725,16 +729,61 @@ def _release_basis(conn, task_id) -> dict:
     the surface, time and plan were recorded by the function, not here.
     """
     row = conn.execute(
-        "SELECT task_id, plan_sha256 FROM task_releases WHERE task_id = %s",
+        "SELECT task_id, plan_sha256, spec_version, spec_sha256 FROM task_releases"
+        " WHERE task_id = %s ORDER BY spec_version DESC LIMIT 1",
         (task_id,),
     ).fetchone()
     conn.commit()
-    return {"release_id": row[0], "plan_sha256": row[1]} if row else {}
+    return {"release_id": row[0], "plan_sha256": row[1],
+            "spec_version": row[2], "spec_sha256": row[3]} if row else {}
 
 
 def release(conn, task_id, actor) -> bool:
     return _human(conn, task_id, actor, "release", "human.release",
                   read_back=_release_basis)
+
+
+class SpecRefused(RuntimeError):
+    """An approval the queue refused, in the queue's own words."""
+
+
+def approve(conn, task_id, actor, *, protected=()) -> int:
+    """Approve the specification the queue holds for this Task; its version.
+
+    The specification is read, hashed and handed to ``tomsquad_approve_spec``
+    together, and the function refuses one that moved in between — as it
+    refuses a Task that is not parked, one with an open question of the
+    Planner, and a `protected` Task whose approval names no path. A refusal is
+    :class:`SpecRefused` with the function's sentence.
+    """
+    from . import spec
+
+    project_id = _task_project(conn, task_id)
+    row = task(conn, task_id)
+    if row is None:
+        raise SpecRefused(f"Task {task_id} does not exist")
+    current = spec.of(row, plan(conn, task_id))
+    sha256 = spec.digest(current)
+    try:
+        version = conn.execute(
+            "SELECT tomsquad_approve_spec(%s, %s, %s, %s, %s)",
+            (task_id, Jsonb(current), sha256, actor, list(protected))).fetchone()[0]
+    except psycopg.errors.RaiseException as error:
+        conn.rollback()
+        reason = str(error).splitlines()[0]
+        debuglog.emit(COMPONENT, "human.approve", project=project_id, task=task_id,
+                      actor=actor, result=False, reason=reason)
+        raise SpecRefused(reason) from None
+    conn.commit()
+    debuglog.emit(COMPONENT, "human.approve", project=project_id, task=task_id,
+                  actor=actor, result=True, spec_version=version,
+                  spec_sha256=sha256, protected=list(protected))
+    return version
+
+
+def revise(conn, task_id, actor) -> bool:
+    """Bring a queued, failed or needs_rebase Task back to ``parked``, a draft."""
+    return _human(conn, task_id, actor, "revise", "human.revise")
 
 
 def requeue(conn, task_id, actor) -> bool:

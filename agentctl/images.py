@@ -173,7 +173,8 @@ def _lock_path(target: str) -> Path:
     return Path(tempfile.gettempdir()) / f"tomsquad-image-{safe}.lock"
 
 
-def ensure(tag: str, dockerfile, context, *, extra=(), build=None) -> str:
+def ensure(tag: str, dockerfile, context, *, extra=(), build=None,
+           network=None) -> str:
     """Build the addressed image unless the daemon already has it; return its tag.
 
     ``tag`` is the fixed tag a person knows; the build produces
@@ -192,6 +193,8 @@ def ensure(tag: str, dockerfile, context, *, extra=(), build=None) -> str:
     descriptor per call is what makes two threads contend; a cached one would not.
 
     ``build`` is the runner, so a test hands in its own and no daemon is touched.
+    ``network`` is the build's own (``none`` for a project that runs offline):
+    a build that would fetch a package then fails, naming it.
     """
     run = subprocess.run if build is None else build
     name = address(dockerfile, context, extra=extra)
@@ -205,7 +208,9 @@ def ensure(tag: str, dockerfile, context, *, extra=(), build=None) -> str:
                 # resolves it breaks — and a pruned fixed tag is restored here.
                 run(["docker", "tag", target, tag], capture_output=True)
                 return target
-            proc = run(["docker", "build", "-f", str(dockerfile), "-t", target,
+            proc = run(["docker", "build",
+                        *(["--network", network] if network else []),
+                        "-f", str(dockerfile), "-t", target,
                         str(context)], capture_output=True)
             if getattr(proc, "returncode", 1) != 0:
                 stderr = getattr(proc, "stderr", b"") or b""

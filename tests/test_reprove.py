@@ -148,6 +148,7 @@ def _carry(conn, forge_root, tmp_path, forge, project_id, spec) -> int:
     task_id = conn.execute(
         "SELECT tomsquad_create_parked_task('demo', %s, 'a goal', %s, %s::jsonb, 0,"
         " 'planner')", (spec["title"], ACCEPTANCE, json.dumps(stages))).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     fake = FakeModel(_worker({"test": [spec["test"]],

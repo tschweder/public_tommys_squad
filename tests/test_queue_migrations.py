@@ -14,6 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from agentctl import queue  # noqa: E402
 from agentctl import db  # noqa: E402
 
 EXPECTED_TABLES = {
@@ -21,6 +22,9 @@ EXPECTED_TABLES = {
     "projects",
     "proof_requests",
     "tasks",
+    # One row per approval of a Task's specification: the version, its hash
+    # and the specification whole. Insert-only.
+    "task_specs",
     "task_stages",
     "task_workers",
     "task_dependencies",
@@ -180,7 +184,7 @@ def test_migrate_is_idempotent(conn):
     assert db.migrate(conn) == []
 
 
-def test_public_tables_are_exactly_the_expected_forty_six(conn):
+def test_public_tables_are_exactly_the_expected_forty_seven(conn):
     assert public_tables(conn) == EXPECTED_TABLES
 
 
@@ -224,7 +228,9 @@ def test_blocked_task_is_not_workable_until_its_blocker_is_done(conn):
     )
     conn.commit()
     # Release both through the human function (its guard is live).
+    queue.approve(conn, blocker, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (blocker,))
+    queue.approve(conn, blocked, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (blocked,))
     conn.commit()
 

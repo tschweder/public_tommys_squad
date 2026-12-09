@@ -677,6 +677,15 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         },
         "project": {"type": "string", "description": "the project slug"},
         "title": {"type": "string"},
+        "type": {
+            "type": "string",
+            "enum": list(stages.TASK_TYPES),
+            "default": stages.DEFAULT_TASK_TYPE,
+            "description": "\"feature\": tests first. \"refactor\": behaviour"
+                           " stays — no `test_paths`, `acceptance` runs the"
+                           " whole suite. \"protected\": `impl_paths` names a"
+                           " Protected Path the owner must allow",
+        },
         "goal": {
             "type": "string",
             "description": "what the Task must achieve; the Task's body"
@@ -802,6 +811,12 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         "title": {
             "type": "string",
             "description": "the Task's new title; omit it to keep the one it has",
+        },
+        "type": {
+            "type": "string",
+            "enum": list(stages.TASK_TYPES),
+            "description": "the Task's new type; a Task that becomes a refactor"
+                           " also sends `test_paths: []`",
         },
         "goal": {
             "type": "string",
@@ -1709,7 +1724,7 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                   slug=project, priority=data["priority"], task_kind="code",
                   skills=len(data.get("skills") or ()))
     line = (f"Task {task_id} created in project {project} — it stays parked until"
-            f" the human releases it.")
+            f" the human approves its specification and releases it.")
     if data.get("skills"):
         line += (f" It carries the skills you named:"
                  f" {', '.join(data['skills'])}.")
@@ -1917,6 +1932,7 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
     chosen = parse_skill_list(args.get("skills"))
     _eligible(conn, project, chosen, CODE_STAGE_TYPES)
     intent = {
+        "type": args.get("type"),
         "test_paths": args.get("test_paths"),
         "impl_paths": args.get("impl_paths"),
         "size": args.get("size"),
@@ -1933,6 +1949,7 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
                                                protected=_plan_protected(project))
     return {
         "kind": "code",
+        "type": stages.intent_type(intent),
         "project": project,
         "title": title,
         "body": stages.render_body(goal, criteria),
@@ -2033,8 +2050,17 @@ def _create_code_task_row(conn, *, project: str, data: dict, actor: str,
          Jsonb(data["plan"]), data["priority"], actor, session,
          data["planner_key"]),
     ).fetchone()[0]
+    _write_task_type(conn, task_id, data.get("type"), actor)
     _write_task_skills(conn, task_id, data.get("skills"), actor)
     return task_id
+
+
+def _write_task_type(conn, task_id: int, task_type, actor: str) -> None:
+    """The Task's type, when it is not the column's default, in the caller's
+    transaction — through the function that sets it for a parked Task alone."""
+    if task_type and task_type != stages.DEFAULT_TASK_TYPE:
+        conn.execute("SELECT tomsquad_set_task_type(%s, %s, %s)",
+                     (task_id, task_type, actor))
 
 
 def _create_docs_task_row(conn, *, project: str, data: dict, actor: str) -> int:
@@ -2133,6 +2159,9 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         "units": None,
         "skills": None,
         "criteria": None,
+        # A code Task's type, and what a Task of that type must prove.
+        "type": None,
+        "proves": None,
     }
     if data is not None and not problems:
         answer["title"] = data["title"]
@@ -2144,6 +2173,9 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         answer["acceptance"] = data.get("acceptance")
         answer["units"] = data.get("units")
         answer["skills"] = data.get("skills") or []
+        if data.get("type"):
+            answer["type"] = data["type"]
+            answer["proves"] = stages.TYPE_PROVES[data["type"]]
 
     debuglog.emit(COMPONENT, "mcp.task_previewed", project=project_id,
                   slug=project, task_kind=kind, valid=not problems,
@@ -2348,7 +2380,7 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 #: priority. ``project``, ``kind`` and ``planner_key`` are deliberately not among
 #: them — an update moves no Task to another project, changes no Task's kind, and
 #: claims no duplicate guard.
-UPDATE_FIELDS = ("title", "goal", "acceptance_criteria", "test_paths",
+UPDATE_FIELDS = ("title", "type", "goal", "acceptance_criteria", "test_paths",
                  "impl_paths", "size", "review", "acceptance", "selector",
                  "profiles", "skills", "priority")
 
@@ -2375,13 +2407,13 @@ def _planner_parked_task(conn, task: int, *, verb: str) -> dict:
     """
     row = conn.execute(
         "SELECT t.title, t.body, t.acceptance, t.priority, t.state, t.created_by,"
-        " p.slug, t.project_id, t.skills FROM tasks t"
+        " p.slug, t.project_id, t.skills, t.task_type FROM tasks t"
         " JOIN projects p ON p.id = t.project_id"
         " WHERE t.id = %s", (task,)).fetchone()
     if row is None:
         raise ToolError(f"Task {task} does not exist")
     (title, body, acceptance, priority, state, created_by, slug, project_id,
-     skill_names) = row
+     skill_names, task_type) = row
     if created_by != ACTOR:
         raise ToolError(
             f"Task {task} was created by {created_by!r}, not by the Planner — the"
@@ -2392,7 +2424,7 @@ def _planner_parked_task(conn, task: int, *, verb: str) -> dict:
             f" parked Task it created itself")
     return {"title": title, "body": body, "acceptance": acceptance,
             "priority": priority, "slug": slug, "project_id": project_id,
-            "skills": list(skill_names or ())}
+            "skills": list(skill_names or ()), "type": task_type}
 
 
 def _parked_task_intent(conn, task: int) -> dict:
@@ -2420,6 +2452,11 @@ def _parked_task_intent(conn, task: int) -> dict:
         by_stage[stage_type].append((profile, list(paths)))
 
     trouble = None
+    if order == list(stages.UNTESTED_STAGE_TYPES):
+        # A refactor, or a protected Task without tests of its own: the plan
+        # has no test Stage, and so no test paths and no test profile.
+        order = list(stages.PLAN_STAGE_TYPES)
+        by_stage["test"] = [(None, [])]
     if order != list(stages.PLAN_STAGE_TYPES):
         trouble = "its Stages are " + (" and ".join(order) or "none")
     else:
@@ -2436,9 +2473,10 @@ def _parked_task_intent(conn, task: int) -> dict:
             return {
                 "test_paths": list(test_workers[0][1]),
                 "impl_paths": list(impl_workers[0][1]),
-                "profiles": {"test": test_workers[0][0],
-                             "implementation": impl_workers[0][0],
-                             "report": report_workers[-1][0]},
+                "profiles": {stage_type: profile for stage_type, profile in (
+                    ("test", test_workers[0][0]),
+                    ("implementation", impl_workers[0][0]),
+                    ("report", report_workers[-1][0])) if profile is not None},
                 "review": len(report_workers) == 2,
             }
 
@@ -2509,6 +2547,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         _eligible(conn, current["slug"], skill_names, CODE_STAGE_TYPES)
 
     intent = {
+        "type": _given(args, "type", current["type"]),
         "test_paths": _given(args, "test_paths", implied["test_paths"]),
         "impl_paths": _given(args, "impl_paths", implied["impl_paths"]),
         # Every Stage's profile is pinned in `profiles`, so `size` can no longer
@@ -2545,6 +2584,9 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     ).fetchone()[0]
     if not changed:
         raise ToolError(f"Task {task} moved while the call ran, so nothing was changed")
+    if intent["type"] != current["type"]:
+        conn.execute("SELECT tomsquad_set_task_type(%s, %s, %s)",
+                     (task, intent["type"], ctx.actor))
     # The plan is rewritten before the names are; the function reads the
     # Task's new Stages, and a refusal here rolls the whole update back.
     _write_task_skills(conn, task, skill_names, ctx.actor)
@@ -2557,8 +2599,9 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                   task=task, slug=current["slug"], actor=ctx.actor, changed=named,
                   skills=len(skill_names))
     return _text(
-        f"Task {task} updated in project {current['slug']} — it stays parked until"
-        f" the human releases it." + _warning_lines(warnings))
+        f"Task {task} updated in project {current['slug']} — it stays parked, and"
+        f" a specification the human had approved is a draft again."
+        + _warning_lines(warnings))
 
 
 def tool_withdraw_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:

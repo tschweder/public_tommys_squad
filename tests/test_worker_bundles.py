@@ -78,7 +78,7 @@ BAD_FIELDS = [
     ("stage", "deployment",
      "stage 'deployment' must be one of test, implementation, report, docs"),
     ("max_turns", 500, "max_turns 500 must be 1 to 200"),
-    ("timeout", 1, "timeout 1 must be 10 to 7200 seconds"),
+    ("timeout", 1, "timeout 1 must be 10 to 43200 seconds"),
 ]
 
 

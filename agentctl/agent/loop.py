@@ -63,7 +63,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import debuglog
-from . import anthropic_native, tools
+from . import tools
+from ..budget import OUTPUT_RESERVE
 from .history import estimate_tokens, identity, render
 from .model import EndpointRefused, InfraError, ModelError
 
@@ -79,6 +80,16 @@ RESULT_TAIL = 2_000
 # turns of tool results and stub everything older.
 AGE_FROM_TURN = 9
 AGE_KEEP_TURNS = 6
+
+# The same three for an endpoint whose briefing is compact — a model with a
+# small context window: less of each result is kept, and old ones are aged from
+# the third turn whether or not the server caches the prefix, because a window
+# that overflows costs more than a cache that misses.
+COMPACT_RESULT_CAP = 3_000
+COMPACT_RESULT_HEAD = 2_000
+COMPACT_RESULT_TAIL = 800
+COMPACT_AGE_FROM_TURN = 3
+COMPACT_AGE_KEEP_TURNS = 2
 
 # How much of a call's canonical arguments a stub names, so the stub stays a
 # line and not a transcript.
@@ -177,6 +188,26 @@ def _offered(tool_schemas: list[dict]) -> set[str]:
     return {schema["function"]["name"] for schema in tool_schemas}
 
 
+def _too_large(turn: int, estimated: int, answer: int, endpoint) -> str:
+    """Why a request does not fit its window, in numbers and with the remedy.
+
+    On the first turn the request is the system prompt, the briefing and the
+    tools: that is a configuration error — the window is too small for the
+    role — and it says so, never a model's failure. Later it is the history.
+    """
+    window = endpoint.context_window
+    if turn == 1:
+        remedy = ("set briefing: compact" if not _compact(endpoint)
+                  else "the briefing is already compact")
+        return (f"a configuration error: the system prompt, the briefing and the"
+                f" tools are about {estimated} tokens, an answer needs {answer}"
+                f" (max_output), and the context window of profile"
+                f" {endpoint.profile} is {window} — {remedy}, use a model with a"
+                f" larger window, or a smaller max_output")
+    return (f"the history is about {estimated} tokens, an answer needs {answer},"
+            f" and the context window is {window}")
+
+
 def _refused(name: str) -> str:
     """The one-line tool result an unoffered call gets."""
     return f"refused: tool {name!r} was not offered by this profile"
@@ -190,7 +221,7 @@ def _call_id(turn: int, index: int) -> str:
     """A tool call's canonical id: ``call_<turn>_<index>``.
 
     One provider's ids are 450 characters long (OpenAI's Responses API) and
-    another accepts at most 64 characters of its own alphabet (Anthropic), so
+    another accepts at most 64 characters of its own alphabet, so
     the loop records its own form when the reply is recorded and never stores or
     resends the provider's.
     """
@@ -247,27 +278,47 @@ def _stub(name: str, arguments, size: int) -> str:
     return f"[tool {name} {_args_digest(arguments)}: {size} bytes, elided]"
 
 
-def _cap_result(result: str) -> str:
+def _cap_result(result: str, *, compact: bool = False) -> str:
     """A tool result as the conversation keeps it.
 
     Over ``RESULT_CAP`` characters, the first ``RESULT_HEAD`` and the last
-    ``RESULT_TAIL`` around a line naming how much was left out. This is only
-    what the model is shown next turn: the caller still blobs the whole result.
+    ``RESULT_TAIL`` around a line naming how much was left out — the compact
+    caps for a compact endpoint. This is only what the model is shown next
+    turn: the caller still blobs the whole result.
     """
-    if len(result) <= RESULT_CAP:
+    cap, head, tail = ((COMPACT_RESULT_CAP, COMPACT_RESULT_HEAD, COMPACT_RESULT_TAIL)
+                       if compact else (RESULT_CAP, RESULT_HEAD, RESULT_TAIL))
+    if len(result) <= cap:
         return result
-    elided = len(result) - RESULT_HEAD - RESULT_TAIL
+    elided = len(result) - head - tail
     marker = f"[... {elided} chars elided; full text in the debug sink ...]"
-    return f"{result[:RESULT_HEAD]}\n{marker}\n{result[-RESULT_TAIL:]}"
+    return f"{result[:head]}\n{marker}\n{result[-tail:]}"
+
+
+def _compact(endpoint) -> bool:
+    """Whether this endpoint's briefing — and so its conversation — is compact."""
+    return getattr(endpoint, "briefing", None) == "compact"
+
+
+def _ages(endpoint, turn: int) -> bool:
+    """Whether old tool results are stubbed before this turn's request."""
+    if _compact(endpoint):
+        return turn >= COMPACT_AGE_FROM_TURN
+    return turn >= AGE_FROM_TURN and not _caches_prompt(endpoint)
 
 
 def _caches_prompt(endpoint) -> bool:
-    """Whether this endpoint's provider reads the conversation from a cache."""
+    """Whether this endpoint's provider reads the conversation from a cache.
+
+    The catalog says so (``prefix_cache``), never the provider's name: a local
+    server that reuses its prefix loses it to a stubbed result just the same.
+    """
     return (endpoint is not None
-            and endpoint.provider.api == anthropic_native.API)
+            and getattr(endpoint.provider, "prefix_cache", "none") != "none")
 
 
-def _age_tools(messages: list, history: list, turn: int) -> None:
+def _age_tools(messages: list, history: list, turn: int,
+               keep: int = AGE_KEEP_TURNS) -> None:
     """Stub the tool messages older than the last ``AGE_KEEP_TURNS`` turns.
 
     ``history`` is what the loop executed: the index of each tool message in
@@ -275,7 +326,7 @@ def _age_tools(messages: list, history: list, turn: int) -> None:
     those indices are written, so the system message, the briefing and every
     assistant message stay byte for byte.
     """
-    cutoff = turn - AGE_KEEP_TURNS
+    cutoff = turn - keep
     for record in history:
         if record["stubbed"] or record["turn"] >= cutoff:
             continue
@@ -411,8 +462,11 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
         # read from the cache at a fraction of the price as long as it is
         # byte for byte what the last request sent, and a stub written into
         # its middle would make every turn pay for the rest again.
-        if turns >= AGE_FROM_TURN and not _caches_prompt(endpoint):
-            _age_tools(messages, history, turns)
+        # A compact endpoint ages sooner and keeps fewer turns, cache or not.
+        if _ages(endpoint, turns):
+            _age_tools(messages, history, turns,
+                       COMPACT_AGE_KEEP_TURNS if _compact(endpoint)
+                       else AGE_KEEP_TURNS)
         model = _served_model(endpoint, client)
         if model and model not in models:
             models.append(model)
@@ -438,11 +492,11 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
         rendered = render(messages, endpoint)
         if endpoint is not None and endpoint.context_window is not None:
             estimated = estimate_tokens(rendered, tool_schemas)
-            if estimated > endpoint.context_window:
-                refusal = EndpointRefused(
-                    "context",
-                    f"the history is about {estimated} tokens and the context"
-                    f" window is {endpoint.context_window}")
+            # The answer needs its room in the same window.
+            answer = getattr(endpoint, "max_output", None) or OUTPUT_RESERVE
+            if estimated + answer > endpoint.context_window:
+                refusal = EndpointRefused("context", _too_large(
+                    turns, estimated, answer, endpoint))
                 _interrupted(refusal, turns=turns, tokens_in=tokens_in,
                              tokens_out=tokens_out, models=models, usage=usage,
                              named=named, correlation=correlation)
@@ -549,7 +603,8 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             results_blob.append({"tool": name, "result": result})
             messages.append({"role": "tool",
                              "tool_call_id": _call_id(turns, index),
-                             "content": _cap_result(result) or EMPTY_RESULT})
+                             "content": _cap_result(result, compact=_compact(endpoint))
+                                        or EMPTY_RESULT})
             history.append({"index": len(messages) - 1, "turn": turns,
                             "stubbed": False,
                             "stub": _stub(name, arguments,

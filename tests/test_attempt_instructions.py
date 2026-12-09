@@ -176,7 +176,7 @@ def test_the_migration_adds_each_column_and_says_what_it_covers():
 
 
 def test_the_expected_schema_version_is_thirty_three():
-    assert db.EXPECTED_SCHEMA_VERSION == 54
+    assert db.EXPECTED_SCHEMA_VERSION == 56
 
 
 def test_the_runner_sorts_0031_after_0030_and_a_later_card_took_the_version():
@@ -413,7 +413,8 @@ def test_start_attempt_pins_the_three_hashes_on_the_one_insert(monkeypatch):
     queue.start_attempt(_Conn(), task_id=7, epoch=1, stage_id=2, worker_id=3,
                         attempt_no=2, base_sha="0" * 40, model_id="fake-model")
     _sql, params = statements[0]
-    assert params[-3:] == (None, None, None), "a row with no profile pins nothing"
+    # The last parameter is the Task whose specification version the row names.
+    assert params[-4:-1] == (None, None, None), "a row with no profile pins nothing"
 
 
 # --- the verdict does not move -----------------------------------------------------

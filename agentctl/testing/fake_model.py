@@ -18,11 +18,17 @@ class FakeModel:
     The responder receives the request JSON and returns a simplified
     reply body ``{"content": ..., "tool_calls": [{"name", "arguments"}],
     "usage": {...}}`` or an int HTTP status to fail with.
+
+    ``model_fields`` is added to the model's entry in ``/v1/models`` (vLLM
+    names its ``max_model_len`` there), and ``routes`` answers other paths a
+    local server serves — ``{"GET /props": {...}, "POST /api/show": {...}}``.
     """
 
     def __init__(self, responder):
         self.responder = responder
         self.requests = 0
+        self.model_fields: dict = {}
+        self.routes: dict = {}
         self._httpd = None
         self._thread = None
 
@@ -37,13 +43,21 @@ class FakeModel:
                 if self.path.rstrip("/") == "/v1/models":
                     body = json.dumps({
                         "object": "list",
-                        "data": [{"id": "fake-model", "object": "model"}],
+                        "data": [{"id": "fake-model", "object": "model",
+                                  **fake.model_fields}],
                     }).encode("utf-8")
                     self._send(200, body)
+                elif f"GET {self.path.rstrip('/')}" in fake.routes:
+                    self._send(200, json.dumps(
+                        fake.routes[f"GET {self.path.rstrip('/')}"]).encode("utf-8"))
                 else:
                     self._send(404, b'{"error": "not found"}')
 
             def do_POST(self):
+                if f"POST {self.path.rstrip('/')}" in fake.routes:
+                    self._send(200, json.dumps(
+                        fake.routes[f"POST {self.path.rstrip('/')}"]).encode("utf-8"))
+                    return
                 if self.path.rstrip("/") != "/v1/chat/completions":
                     self._send(404, b'{"error": "not found"}')
                     return

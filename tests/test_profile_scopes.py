@@ -64,6 +64,7 @@ from psycopg.types.json import Jsonb
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from agentctl import queue  # noqa: E402
 from agentctl import (db, debuglog, planner_tools, profiles, skills,  # noqa: E402
                       stages, textscan)
 
@@ -824,6 +825,7 @@ def test_a_released_task_is_not_revalidated(conn, tmp_path, monkeypatch):
     assert _plan_rows(conn, task_id)[0][3] == "testwriter"
 
     # The queue's own function walks the lifecycle; the test never writes a row.
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     assert conn.execute("SELECT state FROM tasks WHERE id = %s",

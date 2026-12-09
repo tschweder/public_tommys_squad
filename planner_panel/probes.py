@@ -30,15 +30,24 @@ NO_BUILDER = "the builder did not answer — is it running?"
 
 _INSERT = ("INSERT INTO endpoint_probes (profile, settings, requested_by)"
            " VALUES (%s, %s, %s) RETURNING id")
-_READ = "SELECT state, detail, models FROM endpoint_probes WHERE id = %s"
+_READ = ("SELECT state, detail, models, capabilities FROM endpoint_probes"
+         " WHERE id = %s")
 # The newest heartbeat, whatever project it belongs to: the key names are the
 # builder process's own, not a project's.
 _NEWEST_KEYS = ("SELECT key_names FROM builder_status"
                 " ORDER BY heartbeat_at DESC NULLS LAST, updated_at DESC LIMIT 1")
 
 
+def read_probe(conn, probe_id) -> dict:
+    """One probe row as the panel answers it: ``{state, detail, models, capabilities}``."""
+    state, detail, models, capabilities = conn.execute(_READ, (probe_id,)).fetchone()
+    conn.commit()
+    return {"state": state, "detail": detail, "models": list(models or []),
+            "capabilities": dict(capabilities or {})}
+
+
 def request_probe(conn, profile, settings, actor, timeout=TIMEOUT_SECONDS) -> dict:
-    """Ask the builder to probe ``settings``; ``{state, detail, models}``.
+    """Ask the builder to probe ``settings``; ``{state, detail, models, capabilities}``.
 
     The row is the whole request: it is inserted with the settings the panel is
     about to save, the trigger on the table notifies the builder, and this waits
@@ -50,12 +59,12 @@ def request_probe(conn, profile, settings, actor, timeout=TIMEOUT_SECONDS) -> di
 
     deadline = time.monotonic() + timeout
     while True:
-        state, detail, models = conn.execute(_READ, (probe_id,)).fetchone()
-        conn.commit()
-        if state != "pending":
-            return {"state": state, "detail": detail, "models": list(models or [])}
+        answer = read_probe(conn, probe_id)
+        if answer["state"] != "pending":
+            return answer
         if time.monotonic() >= deadline:
-            return {"state": "timeout", "detail": NO_BUILDER, "models": []}
+            return {"state": "timeout", "detail": NO_BUILDER, "models": [],
+                    "capabilities": {}}
         time.sleep(POLL_SECONDS)
 
 

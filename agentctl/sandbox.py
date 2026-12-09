@@ -505,7 +505,7 @@ def sweep(label_filter, keep=frozenset()) -> int:
     return removed
 
 
-def ensure_image(tag, dockerfile, context, *, extra=()) -> str:
+def ensure_image(tag, dockerfile, context, *, extra=(), **kwargs) -> str:
     """Build the addressed image only when the daemon does not have it yet.
 
     The address comes from :mod:`agentctl.images`, so the tag a build
@@ -518,7 +518,7 @@ def ensure_image(tag, dockerfile, context, *, extra=()) -> str:
     from . import images
 
     try:
-        return images.ensure(tag, dockerfile, context, extra=extra)
+        return images.ensure(tag, dockerfile, context, extra=extra, **kwargs)
     except images.ImageError as error:
         raise SandboxError(str(error)) from None
 
@@ -620,7 +620,33 @@ def _image_row(project) -> dict:
             "worker_image": getattr(project, "worker_image", None)}
 
 
-def ensure_project_image(project) -> str:
+def pinned_image(digest: str) -> str:
+    """The image id a project pinned (``sandbox.image_digest``), if the daemon holds it.
+
+    A pin the daemon does not hold is refused here, by name, rather than as a
+    ``docker create`` error inside an attempt: the remedy is to load or build
+    that image, or to clear the setting.
+    """
+    identity = image_identity(digest)
+    if identity.get("id") != digest:
+        raise SandboxError(
+            f"the project pins its Sandbox image to {digest} (sandbox.image_digest),"
+            f" and this daemon does not hold it — load or build that image, or"
+            f" clear the setting")
+    return digest
+
+
+def _offline(project) -> bool:
+    """Whether the project's settings say it runs offline (``sandbox.offline``)."""
+    slug = _image_row(project).get("slug")
+    try:
+        from . import projects
+        return bool(projects.settings_for(slug)[0].get("sandbox.offline"))
+    except Exception:
+        return False
+
+
+def ensure_project_image(project, *, offline=None) -> str:
     """Build a project's overlay image: the call ``image_for`` never had.
 
     ``image_for`` decides the tag — the base, or the overlay's content address —
@@ -629,6 +655,9 @@ def ensure_project_image(project) -> str:
     afterwards still carries ``--network none``.
     A project with no overlay is the base image and nothing else
     is built: the base itself is ensured first, here and at the builder's startup.
+    A project that runs offline (``sandbox.offline``, read from its settings
+    when ``offline`` is not given) builds its overlay with no network at all,
+    so its packages come from the overlay's own wheels.
     """
     # The fixed tag must exist before an overlay builds `FROM` it, so the
     # base is ensured first even when the overlay itself is already built.
@@ -641,5 +670,8 @@ def ensure_project_image(project) -> str:
     path = Path(overlay)
     if not path.is_absolute():
         path = ROOT / path
-    ensure_image(tag, path, overlay_context(overlay))
+    if offline is None:
+        offline = _offline(row)
+    ensure_image(tag, path, overlay_context(overlay),
+                 **({"network": "none"} if offline else {}))
     return tag

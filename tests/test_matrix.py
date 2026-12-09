@@ -225,3 +225,46 @@ def test_a_test_that_ends_differently_is_named_with_each_end():
 
     assert matrix.flaky([first, second, third]) == [
         "tests.test_x::b ended passed, failure, missing in 3 runs"]
+
+
+# --- the whole suite, before and after ------------------------------------------
+#
+# A refactor and a change to a Protected Path write no test of their own: what
+# proves them is that every test that was there passed before and passes after.
+
+
+def _ends(**ends) -> dict:
+    return {name: {"outcome": end, "type": "", "message": ""}
+            for name, end in ends.items()}
+
+
+def test_a_green_suite_before_and_after_has_no_problem():
+    base = _ends(a="passed", b="passed", c="skipped")
+    assert matrix.suite_before_problems(base) == []
+    assert matrix.suite_problems(base, dict(base)) == []
+
+
+def test_a_suite_with_no_tests_proves_nothing():
+    assert matrix.suite_before_problems({}) == [
+        "the suite has no tests on the base commit — nothing says the behaviour stays"]
+
+
+def test_a_test_that_already_failed_is_named_before_any_work():
+    problems = matrix.suite_before_problems(_ends(a="passed", b="failure", c="error"))
+    assert problems == ["b was not green before the Task (failure on the base commit)",
+                        "c was not green before the Task (error on the base commit)"]
+
+
+def test_a_test_that_is_gone_fails_or_is_newly_skipped_is_named_after():
+    base = _ends(a="passed", b="passed", c="passed", d="skipped")
+    after = _ends(a="passed", b="failure", d="skipped", e="passed")
+    assert matrix.suite_problems(base, after) == [
+        "b passed before the Task and ends in failure now",
+        "c was in the suite before the Task and is gone"]
+    assert matrix.suite_problems(_ends(a="passed"), _ends(a="skipped")) == [
+        "a passed before the Task and is skipped now"]
+
+
+def test_the_suite_s_counts_are_what_a_reader_compares():
+    assert matrix.suite_summary(_ends(a="passed", b="failure", c="skipped")) == {
+        "tests": 3, "passed": 1, "failed": 1, "skipped": 1}

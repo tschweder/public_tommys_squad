@@ -595,7 +595,9 @@ def describe(directory, *, epoch=None) -> dict:
     item.update(sealed=True, outcome=manifest.get("outcome"),
                 root=chain.get("root"), entries=chain.get("entries"),
                 lost=manifest.get("lost"), sealed_at=manifest.get("sealed_at"),
-                base=(manifest.get("commits") or {}).get("base"))
+                base=(manifest.get("commits") or {}).get("base"),
+                # The version of the specification this execution ran against.
+                spec_version=(manifest.get("spec") or {}).get("version"))
     return item
 
 
@@ -622,6 +624,14 @@ def _proven(manifest: dict) -> list:
     lines = []
     commits = manifest.get("commits") or {}
     tests = manifest.get("tests") or {}
+    spec = manifest.get("spec") or {}
+    if "approved" in spec:
+        approved = spec.get("approved")
+        lines.append(
+            f"- specification version {spec.get('version')} `{spec['sha256'][:12]}`,"
+            f" approved by {approved['by']} at {approved['at']}"
+            if approved and approved.get("sha256") == spec.get("sha256") else
+            f"- specification `{str(spec.get('sha256'))[:12]}` — **not approved**")
     steps = []
     if commits.get("base"):
         steps.append(f"base `{commits['base'][:12]}`")

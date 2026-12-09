@@ -35,6 +35,11 @@
     ['reasoning_content', 'reasoning_content (DeepSeek)'],
     ['reasoning', 'reasoning (OpenRouter, vLLM)'],
   ];
+  const PREFIX_CACHE = [
+    ['none', 'None — old tool results may be shortened'],
+    ['automatic', 'Automatic — the server reuses an unchanged prefix'],
+    ['cache_prompt', 'On request — cache_prompt (llama.cpp)'],
+  ];
   const KEY_ENV_RE = /^[A-Z][A-Z0-9_]*_API_KEY$/;
   const NAME_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
   const PROVIDERS_ROUTE = '~providers';
@@ -42,6 +47,20 @@
 
   const short = (v) => (v ? String(v).slice(0, 10) : '—');
   const isUrl = (v) => /^https?:\/\/[^\s/]+/i.test(v);
+  // What the probe learned, in one sentence; empty when it learned nothing.
+  const capabilityLine = (c) => {
+    if (!c || !c.answered) return '';
+    const parts = [`Tool call: ${c.tool_call}.`];
+    const ctx = c.context || {};
+    const window = ctx.declared || ctx.served;
+    if (window) parts.push(`Context: ${window} tokens${ctx.served ? ` (the server serves ${ctx.served})` : ''}.`);
+    if (c.floor) parts.push(`The profile needs about ${c.floor} before any Task text.`);
+    if (typeof c.seconds === 'number') parts.push(`Answered in ${c.seconds.toFixed(1)} s.`);
+    return parts.join(' ');
+  };
+  // Whether a provider's endpoint declares its locality: a custom one must, a
+  // self-hosted catalog one may, one with a public address never does.
+  const declares = (prov) => prov.source === 'custom' || (Boolean(prov.name) && !prov.base_url);
 
   // Whether a profile's endpoint sends data off this host.
   // `off_host` is the server's answer; an undeclared locality is neither local
@@ -199,6 +218,7 @@
       const start = settings ? Object.assign({}, settings) : {
         provider: (this.providers()[0] || {}).name || '',
         model: '', base_url: '', api_key_env: '', temperature: null, reasoning: null, context_window: null, locality: '',
+        max_output: null, request_timeout: null, briefing: 'full',
       };
       if (!settings && start.provider) start.api_key_env = (this.provider(start.provider) || {}).api_key_env || '';
 
@@ -232,6 +252,12 @@
         h('label', { class: 'field-label', for: 'ep-locality', text: 'Locality' }),
         locality, localityHint);
       const context = h('input', { class: 'input', id: 'ep-context', type: 'number', min: '1024', step: '1024', value: start.context_window ? String(start.context_window) : '', placeholder: 'unknown — not checked' });
+      const maxOutput = h('input', { class: 'input', id: 'ep-max-output', type: 'number', min: '16', step: '256', value: start.max_output ? String(start.max_output) : '', placeholder: 'not sent — the server’s own' });
+      const requestTimeout = h('input', { class: 'input', id: 'ep-timeout', type: 'number', min: '10', max: '43200', step: '60', value: start.request_timeout ? String(start.request_timeout) : '', placeholder: '300' });
+      const briefing = h('select', { class: 'select', id: 'ep-briefing' },
+        h('option', { value: 'full', text: 'Full' }),
+        h('option', { value: 'compact', text: 'Compact — for a context window of 8k to 32k tokens' }));
+      briefing.value = start.briefing || 'full';
       const baseHint = h('span', { class: 'field-hint' });
       const keyHint = h('span', { class: 'field-hint' });
       const ownFields = h('div', { class: 'stack-l' });
@@ -301,10 +327,16 @@
         if (reasoning.value) out.reasoning = reasoning.value;
         const c = context.value.trim();
         if (c) out.context_window = Number(c);
-        // Only a provider outside the committed catalog declares its
-        // locality here; a catalog provider is remote by construction.
+        const m = maxOutput.value.trim();
+        if (m) out.max_output = Number(m);
+        const t = requestTimeout.value.trim();
+        if (t) out.request_timeout = Number(t);
+        if (briefing.value !== 'full') out.briefing = briefing.value;
+        // A provider outside the committed catalog declares its locality
+        // here, and so may a self-hosted catalog provider; one with a public
+        // address is remote by construction.
         const prov = this.provider(providerSel.value) || {};
-        if (prov.source === 'custom' && locality.value) out.locality = locality.value;
+        if (declares(prov) && locality.value) out.locality = locality.value;
         return out;
       };
 
@@ -319,6 +351,9 @@
         if (s.api_key_env && !KEY_ENV_RE.test(s.api_key_env)) out.push('A key variable ends in _API_KEY, in capitals.');
         if (s.temperature !== undefined && !(s.temperature >= 0 && s.temperature <= 2)) out.push('The temperature is between 0 and 2.');
         if (s.context_window !== undefined && !(Number.isInteger(s.context_window) && s.context_window >= 1024)) out.push('The context window is a whole number of at least 1024 tokens.');
+        if (s.max_output !== undefined && !(Number.isInteger(s.max_output) && s.max_output >= 16)) out.push('The maximum output is a whole number of at least 16 tokens.');
+        if (s.max_output !== undefined && s.context_window !== undefined && s.max_output >= s.context_window) out.push('The maximum output must leave room for the prompt in the context window.');
+        if (s.request_timeout !== undefined && !(Number.isInteger(s.request_timeout) && s.request_timeout >= 10 && s.request_timeout <= 43200)) out.push('The request timeout is a whole number of seconds from 10 to 43200.');
         if (prov && prov.source === 'custom' && !s.locality) out.push('Declare whether this endpoint is local or remote.');
         return out;
       };
@@ -327,10 +362,12 @@
         const prov = this.provider(providerSel.value) || {};
         ownFields.hidden = state.mode !== 'own';
         deploymentControl.hidden = state.mode !== 'deployment' || Boolean(settings);
-        localityField.hidden = prov.source !== 'custom';
+        localityField.hidden = !declares(prov);
         localityHint.textContent = prov.source === 'custom'
           ? 'Required: this provider is not in the committed catalog, so its endpoint declares where it sends.'
-          : 'A committed-catalog provider is remote by construction.';
+          : prov.base_url
+            ? 'A committed-catalog provider is remote by construction.'
+            : 'A self-hosted server: declare Local when it runs on this host. Not declared counts as remote.';
 
         baseUrl.placeholder = prov.base_url || 'required — this provider has no public address';
         baseHint.textContent = prov.base_url
@@ -368,8 +405,8 @@
         fillReasoning(reasoning.value);
         refresh();
       });
-      for (const el of [baseUrl, model, temp, context]) el.addEventListener('input', refresh);
-      for (const el of [keySel, reasoning, sendTemp, locality]) el.addEventListener('change', refresh);
+      for (const el of [baseUrl, model, temp, context, maxOutput, requestTimeout]) el.addEventListener('input', refresh);
+      for (const el of [keySel, reasoning, sendTemp, locality, briefing]) el.addEventListener('change', refresh);
 
       save.addEventListener('click', () => this.save(entry, read(), save, result, refresh, fillModels));
 
@@ -391,6 +428,10 @@
             tempHint),
           field('Reasoning effort', 'ep-reasoning', reasoning, 'Mapped to this provider’s own field.'),
           field('Context window (tokens)', 'ep-context', context, 'A history larger than this is refused before it is sent.')),
+        h('div', { class: 'field-row' },
+          field('Maximum output (tokens)', 'ep-max-output', maxOutput, 'Sent as max_tokens. Leave room for the prompt.'),
+          field('Request timeout (seconds)', 'ep-timeout', requestTimeout, 'How long one request may take. A model on a CPU needs minutes.'),
+          field('Briefing', 'ep-briefing', briefing, 'Compact tells the Worker only what it must know.')),
         h('div', { class: 'field-row' }, localityField),
       ]);
 
@@ -481,7 +522,8 @@
           const res = await TS.api.saveEndpoint(entry.name, body);
           if (res && res.probe && res.probe.models) this.models[entry.name] = res.probe.models;
           replace(result, null);
-          TS.ui.toast('success', `${entry.name === 'planner' ? 'Planner' : entry.name}: saved as version ${short(res && res.version)}. It is used from the next request.`);
+          const found = capabilityLine(res && res.probe && res.probe.capabilities);
+          TS.ui.toast('success', `${entry.name === 'planner' ? 'Planner' : entry.name}: saved as version ${short(res && res.version)}. It is used from the next request.${found ? ` ${found}` : ''}`);
           // Focus returns to the block this save bar belongs to.
           this.focusNext = entry.name;
           await this.load({ reselect: this.routed()[0] === entry.name });
@@ -491,7 +533,11 @@
           if (err.noRoute) {
             replace(result, TS.ui.notice('neutral', `Saving is not available in this build`, 'The form is ready; the route that probes and writes the settings is not built yet.'));
           } else if (err.status === 422) {
-            replace(result, TS.ui.notice('danger', 'The probe failed — nothing was saved', (probe && probe.detail) || err.message));
+            const detail = (probe && probe.detail) || err.message;
+            const warned = detail.startsWith('warning:');
+            replace(result, TS.ui.notice(warned ? 'warning' : 'danger',
+              warned ? 'This model cannot serve this profile — nothing was saved' : 'The probe failed — nothing was saved',
+              [warned ? detail.slice('warning:'.length).trim() : detail, capabilityLine(probe && probe.capabilities)].filter(Boolean).join(' ')));
           } else if (err.status === 503) {
             replace(result, TS.ui.notice('warning', 'The builder did not answer — nothing was saved', (probe && probe.detail) || 'Is the builder running? The probe needs it, because only the builder holds the keys.'));
           } else if (err.status === 409 && err.data && err.data.conflict) {
@@ -593,13 +639,14 @@
 
     renderProviderForm(host, p) {
       const isNew = !p;
-      const cur = p || { name: '', api: 'openai-chat', base_url: null, api_key_env: '', thinking_format: 'openai', levels: { off: null, low: 'low', medium: 'medium', high: 'high' }, temperature: 'always', tool_choice: true, passback: 'none' };
+      const cur = p || { name: '', api: 'openai-chat', base_url: null, api_key_env: '', thinking_format: 'openai', levels: { off: null, low: 'low', medium: 'medium', high: 'high' }, temperature: 'always', tool_choice: true, passback: 'none', prefix_cache: 'none' };
       const name = h('input', { class: 'input mono', id: 'pv-name', value: cur.name, readOnly: !isNew, placeholder: 'e.g. lab-vllm' });
       const base = h('input', { class: 'input mono', id: 'pv-base', value: cur.base_url || '', placeholder: 'empty — each profile sets its own' });
       const key = h('input', { class: 'input mono', id: 'pv-key', value: cur.api_key_env || '', placeholder: 'e.g. LAB_VLLM_API_KEY' });
       const thinking = sel('pv-thinking', THINKING, cur.thinking_format);
       const temperature = sel('pv-temp', TEMPERATURE_RULES, cur.temperature);
       const passback = sel('pv-passback', PASSBACK, cur.passback);
+      const prefixCache = sel('pv-prefix-cache', PREFIX_CACHE, cur.prefix_cache || 'none');
       const toolChoice = h('input', { type: 'checkbox', id: 'pv-tool-choice', checked: cur.tool_choice !== false });
       const levels = LEVELS.map((l) => {
         const wire = cur.levels ? cur.levels[l] : null;
@@ -622,6 +669,7 @@
           temperature: temperature.value,
           tool_choice: toolChoice.checked,
           passback: passback.value,
+          prefix_cache: prefixCache.value,
         };
       };
       const problems = (n, v) => {
@@ -638,7 +686,7 @@
         replace(error, bad.length ? TS.ui.notice('warning', 'Before saving', h('ul', { style: { margin: '0', 'padding-left': '18px' } }, bad.map((b) => h('li', { text: b })))) : null);
       };
       for (const el of [name, base, key]) el.addEventListener('input', refresh);
-      for (const el of [thinking, temperature, passback, toolChoice]) el.addEventListener('change', refresh);
+      for (const el of [thinking, temperature, passback, prefixCache, toolChoice]) el.addEventListener('change', refresh);
       for (const x of levels) { x.on.addEventListener('change', refresh); x.val.addEventListener('input', refresh); }
 
       save.addEventListener('click', () => TS.ui.busy(save, async () => {
@@ -665,7 +713,8 @@
           h('div', { class: 'field-row' },
             field('Reasoning field', 'pv-thinking', thinking),
             field('Temperature', 'pv-temp', temperature),
-            field('Reasoning passed back', 'pv-passback', passback, 'What the provider needs back from earlier turns in a tool loop.')),
+            field('Reasoning passed back', 'pv-passback', passback, 'What the provider needs back from earlier turns in a tool loop.'),
+            field('Prefix cache', 'pv-prefix-cache', prefixCache, 'Whether the server reuses a prompt it has read; then old turns are left alone.')),
           h('label', { class: 'row', for: 'pv-tool-choice' }, toolChoice, h('span', { text: 'Accepts tool_choice' })),
           h('div', { class: 'field' },
             h('span', { class: 'field-label', text: 'Reasoning levels it accepts, and how each is spelled on the wire' }),
@@ -711,6 +760,7 @@
       ['Temperature', (TEMPERATURE_RULES.find(([v]) => v === p.temperature) || [null, p.temperature])[1]],
       ['tool_choice', p.tool_choice ? 'accepted' : 'omitted'],
       ['Reasoning passed back', h('span', { class: 'mono', text: p.passback })],
+      ['Prefix cache', h('span', { class: 'mono', text: p.prefix_cache || 'none' })],
     ]);
   }
 

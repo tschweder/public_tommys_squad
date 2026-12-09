@@ -557,20 +557,28 @@ class ProbeRunner:
                 if row is None:
                     return probed
                 probe.started(row["profile"])
-                ok, detail, models = self._probe(row["profile"], row["settings"])
-                self._finish(connection, row["id"], ok, detail, models)
+                ok, detail, models, capabilities = self._probe(
+                    row["profile"], row["settings"])
+                self._finish(connection, row["id"], ok, detail, models,
+                             capabilities)
             # The verdict is committed before it is recorded: an event never
             # reports a probe the queue does not hold.
             probe.finished(row["profile"], ok)
             probed.append(row["id"])
 
     def _probe(self, profile, settings):
-        """``(ok, detail, models)`` for one row; a broken catalog is a failure."""
+        """``(ok, detail, models, capabilities)`` for one row.
+
+        A broken catalog is a failure. A probe function that answers only the
+        first three — an older one, or a test's — learned no capabilities.
+        """
         try:
             providers = self.providers()
         except Exception as error:
-            return False, f"{type(error).__name__}: {error}", []
-        return self.run_probe(profile, settings, providers=providers)
+            return False, f"{type(error).__name__}: {error}", [], {}
+        ok, detail, models, *rest = self.run_probe(profile, settings,
+                                                   providers=providers)
+        return ok, detail, models, (rest[0] if rest else {})
 
     _CLAIM = (
         "UPDATE endpoint_probes SET state = 'pending'"
@@ -580,7 +588,7 @@ class ProbeRunner:
 
     _FINISH = (
         "UPDATE endpoint_probes SET state = %s, detail = %s, models = %s,"
-        " finished_at = now() WHERE id = %s")
+        " capabilities = %s, finished_at = now() WHERE id = %s")
 
     _EXPIRE = (
         "UPDATE endpoint_probes SET state = 'failed', detail = 'expired',"
@@ -596,10 +604,11 @@ class ProbeRunner:
             return None
         return {"id": row[0], "profile": row[1], "settings": row[2]}
 
-    def _finish(self, connection, probe_id, ok, detail, models) -> None:
+    def _finish(self, connection, probe_id, ok, detail, models,
+                capabilities=None) -> None:
         connection.execute(self._FINISH,
                            ("passed" if ok else "failed", detail, Jsonb(models),
-                            probe_id))
+                            Jsonb(capabilities or {}), probe_id))
 
     def _expire(self, connection) -> list[int]:
         """Fail the pending rows no builder answered in time."""

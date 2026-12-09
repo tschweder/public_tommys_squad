@@ -352,6 +352,7 @@ def _task(conn, *, stages=None, state="done", base_sha=None) -> int:
             "SELECT tomsquad_create_parked_task(%s, 'add a function', 'a goal', %s,"
             " %s::jsonb, 0, 'planner')",
             (LIVE_SLUG, ACCEPTANCE, json.dumps(plan))).fetchone()[0]
+        queue.approve(conn, task_id, "panel")
         conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     return task_id

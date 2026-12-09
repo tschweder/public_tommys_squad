@@ -131,6 +131,7 @@ def _named_task(conn, names, slug="demo") -> int:
         " %s::jsonb, 0, 'planner')",
         (slug, ACCEPTANCE, json.dumps(STAGES))).fetchone()[0]
     name_skills(conn, task_id, names)
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     return task_id

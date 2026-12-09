@@ -11,7 +11,7 @@ It runs as one Docker Compose project. No model runs inside it: every model call
 The project's own terms are capitalised here and defined at first use; [`CONTEXT.md`](CONTEXT.md) is the full glossary.
 
 1. **You plan.** In the panel's Planning view you talk to the **Planner**, a model session that can read a project's outline and the board. What it can write is limited to things that wait for you: *parked* Tasks and the links between them, and proposals (for a skill, a Worker, a project setting). A Task is the smallest unit of work that ends in one pull request. It carries the paths it may change and, for a code Task, an **Acceptance Command** — one command that runs the tests and writes a JUnit report.
-2. **You release.** A parked Task does nothing. Releasing it is an action only a human can take (in the panel or with the `cli` service); the Planner's database role cannot do it.
+2. **You approve, then release.** A parked Task is a draft and does nothing. You approve its specification — the text you were shown, stored with its hash as a numbered version — and then release it. Both are actions only a human can take (in the panel or with the `cli` service); the Planner's database role can do neither, and a change after the approval needs a new one.
 3. **The Scheduler claims it.** The **Scheduler** is the deterministic program in the `builder` service that claims released Tasks from the PostgreSQL queue and carries each through its **Stages**. It uses no model to decide anything.
 4. **Stage 1, test.** A **Worker** — one model-driven attempt at one piece of work, running with its tool calls confined to a **Sandbox** container — writes the tests. The Scheduler then runs the Acceptance Command itself, in a fresh Sandbox on a clean copy of the commit. This gate passes only if the tests *fail*: tests that pass before the implementation exists prove nothing. The test files are then frozen by content hash.
 5. **Stage 2, implementation.** A different Worker writes the code. The gate passes only if the Acceptance Command now succeeds, the frozen test files are unchanged, and the diff stays inside the paths the Task allows.
@@ -20,7 +20,7 @@ The project's own terms are capitalised here and defined at first use; [`CONTEXT
 8. **You merge.** When you merge the pull request, the builder notices and marks the Task done.
 
 ```
-plan in the panel ─▶ parked ─▶ you release ─▶ claimed by the builder
+plan in the panel ─▶ parked ─▶ you approve and release ─▶ claimed by the builder
   ─▶ Stage 1 test (gate: tests must fail)  ─▶ Stage 2 implementation (gate: tests must pass)
   ─▶ Stage 3 report ─▶ pull request ─▶ you merge ─▶ done
 ```
@@ -108,7 +108,7 @@ Then:
 
 1. **Give the Planner a model.** The shipped compose file passes `WORKER_*` to the builder but does not pass `PLANNER_*` from `.env` to `tph`. Either open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`), or put `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` into a `providers.env` file in the checkout, which `tph` and `builder` load when it exists.
 2. **Pick a project** in the panel's project selector (`proof` to try it out), or create your own with *New project*, which writes `<slug>.yaml` into the deployment folder. `config/projects/_example.yaml` documents every key.
-3. **Plan** in the Planning view, then **release** a parked Task on the Board.
+3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board.
 4. **Read the pull request** in Forgejo and merge it yourself.
 
 To stop: `docker compose stop`. `docker compose down -v` deletes the queue and every named volume.
@@ -156,6 +156,12 @@ Every Task Execution leaves an **Evidence Package**: every model request and rep
 ### What "green" has to mean
 
 Beyond *red, then green*, a Task is held to proofs its project can set ([`docs/PROOFS.md`](docs/PROOFS.md)): every new test must have been red **at an assertion** (a test that only failed to import is run again with the implementation stubbed), every acceptance criterion has an id and needs a test that names it, the green run is repeated and a test that does not repeat itself is flaky, and the coverage and mutation score of the changed lines — and, when switched on, a hidden suite written from the specification — are reported in the pull request. A reviewing Task's proof is for the commit it started from: **Prove on main** has the merge queue replay the branch onto today's default branch and run every gate again, with no model, before the human merges. The queue merges nothing.
+
+A Task has a **type**. A `feature` is the above. A `refactor` writes no test: no test file may change, the whole suite is green before and after, the public interface of the changed files stays the same and the mutation score does not fall. A `protected` Task changes a Protected Path, which only the owner's approval of that Task allows, and its pull request shows that diff on its own.
+
+### Any model, on one machine
+
+The core presupposes no vendor and no large model: a local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps.
 
 ## Measuring a change
 

@@ -799,8 +799,11 @@ def _release_as_the_human(queue, task_id: int) -> dict:
         facts["planner_refused"] = True
         facts["planner_error"] = f"{type(error).__name__}: {error}".splitlines()[0]
 
-    # (b) the human's role may, and does.
+    # (b) the human's role may, and does: the specification is approved as
+    # the queue holds it, and then released.
     with psycopg.connect(config.db_dsn("panel"), connect_timeout=10) as c:
+        from agentctl import queue as queue_module
+        facts["spec_version"] = queue_module.approve(c, task_id, "panel")
         facts["released"] = bool(c.execute(
             "SELECT tomsquad_release(%s, 'panel')", (task_id,)).fetchone()[0])
 

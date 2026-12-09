@@ -179,3 +179,48 @@ def flaky(runs) -> list:
         if len(set(ends)) > 1:
             problems.append(f"{name} ended {', '.join(ends)} in {len(runs)} runs")
     return problems
+
+
+# --- the whole suite, before and after ------------------------------------------
+#
+# A Task that writes no tests of its own — a refactor, a change to a Protected
+# Path — is proven by the tests that were there: every one of them green on the
+# base commit, and every one of them still there and green afterwards.
+
+
+def suite_before_problems(base) -> list:
+    """Why the base run cannot stand for "the behaviour before"; ``[]`` when it can."""
+    base = base or {}
+    if not base:
+        return ["the suite has no tests on the base commit — nothing says the"
+                " behaviour stays"]
+    return [f"{name} was not green before the Task ({detail['outcome']} on the"
+            f" base commit)"
+            for name, detail in sorted(base.items())
+            if detail["outcome"] not in ("passed", "skipped")]
+
+
+def suite_problems(base, after) -> list:
+    """Why the suite is not what it was; ``[]`` when every test of the base run
+    is still there and ends as well as it did."""
+    problems = suite_before_problems(base)
+    after = after or {}
+    for name, detail in sorted((base or {}).items()):
+        if detail["outcome"] not in ("passed", "skipped"):
+            continue
+        now = (after.get(name) or {}).get("outcome")
+        if now is None:
+            problems.append(f"{name} was in the suite before the Task and is gone")
+        elif now == "skipped" and detail["outcome"] == "passed":
+            problems.append(f"{name} passed before the Task and is skipped now")
+        elif now not in ("passed", "skipped"):
+            problems.append(f"{name} passed before the Task and ends in {now} now")
+    return problems
+
+
+def suite_summary(details) -> dict:
+    """One run of the suite in four numbers."""
+    ends = [detail["outcome"] for detail in (details or {}).values()]
+    return {"tests": len(ends), "passed": ends.count("passed"),
+            "failed": ends.count("failure") + ends.count("error"),
+            "skipped": ends.count("skipped")}

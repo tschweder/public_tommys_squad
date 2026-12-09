@@ -1,0 +1,53 @@
+# compose.local.yml — tommy's squad on one machine, with an optional model server.
+#
+# An overlay over docker-compose.yml. The stack itself is unchanged: Forgejo,
+# PostgreSQL, the panel, the builder and the Planner publish on 127.0.0.1 as
+# .env says, and none of nginx, certbot, Basic Auth or a subdomain is part of
+# it — those belong to a server's host. This file adds one service, `model`, a
+# llama.cpp server for a small local model, started only with its profile:
+#
+#   docker compose -f docker-compose.yml -f compose.local.yml --profile model up -d
+#
+# docs/LOCAL.md is the guide: the .env values, the model file, the Endpoint
+# Settings that point the Workers at http://model:8080/v1, and what a small
+# model can and cannot do here.
+
+services:
+  model:
+    profiles: ["model"]
+    # The image is the owner's choice and is pinned by digest, like every
+    # image a run depends on: ghcr.io/ggml-org/llama.cpp:server@sha256:…
+    image: ${LLAMA_CPP_IMAGE:?set LLAMA_CPP_IMAGE in .env, pinned by digest}
+    restart: unless-stopped
+    command:
+      - --model
+      - /models/${MODEL_FILE:?set MODEL_FILE in .env, a GGUF file in MODEL_DIR}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --ctx-size
+      - ${MODEL_CONTEXT:-16384}
+      - --threads
+      - ${MODEL_THREADS:-4}
+      # One slot: the whole window serves one request, and its cache serves
+      # the next request of the same conversation.
+      - --parallel
+      - "1"
+      # Tool calls through the model's own chat template.
+      - --jinja
+    volumes:
+      - ${MODEL_DIR:-../tommys_squad.deploy/models}:/models:ro
+    deploy:
+      resources:
+        limits:
+          cpus: ${MODEL_CPUS:-4}
+          memory: ${MODEL_MEMORY:-8g}
+    # No published port: the builder reaches it as http://model:8080/v1 on the
+    # stack's own network, and nothing else needs to.
+    networks: [tomsquad]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

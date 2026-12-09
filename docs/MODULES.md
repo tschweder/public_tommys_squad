@@ -36,6 +36,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.board_messages` | `agentctl/board_messages.py` | the exchange with an external client |
 | `agentctl.bootstrap` | `agentctl/bootstrap.py` | one-shot bring-up of a fresh device |
 | `agentctl.briefing` | `agentctl/briefing.py` | the Task Briefing, rendered from the queue's own facts |
+| `agentctl.budget` | `agentctl/budget.py` | what a role's request costs a model's context window |
 | `agentctl.builder` | `agentctl/builder.py` | the builder service |
 | `agentctl.carry` | `agentctl/carry.py` | the Scheduler on the queue, which runs the skill versions the claim pinned and scans a Worker's note, so a flagged reviewer note names its flags in the reviewer section |
 | `agentctl.cases` | `agentctl/cases.py` | the Public-Source Case manifest, and the screening that proves a case's own red→green |
@@ -59,6 +60,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.gates` | `agentctl/gates.py` | the Stage gates |
 | `agentctl.health` | `agentctl/health.py` | the narrow first-party health board: a name claimed once under a lease, four derived states, and the names not covered |
 | `agentctl.history` | `agentctl/history.py` | the run history, queried from the events table, with each attempt's `evidence` so the view can show its flag list |
+| `agentctl.interface` | `agentctl/interface.py` | the public interface of a changed file, before and after — what a refactor may not move |
 | `agentctl.junit` | `agentctl/junit.py` | reading a JUnit report |
 | `agentctl.images` | `agentctl/images.py` | the content address of every image this deployment builds: the sha256 of a Dockerfile, its context and its extra inputs |
 | `agentctl.lesson_detector` | `agentctl/lesson_detector.py` | lessons from the pass's own facts |
@@ -99,6 +101,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.verify` | `agentctl/verify.py` | check an Evidence Package without trusting who wrote it |
 | `agentctl.worker_proposals` | `agentctl/worker_proposals.py` | a worker bundle's own fields, validated by `profiles.validate_fields` and `skills.validate` — a row, inert until approved |
 | `agentctl.worker_registry` | `agentctl/worker_registry.py` | the Agent Profile registry, projected from the files and the approved bundles: status, provenance and the retirement seam |
+| `agentctl.spec` | `agentctl/spec.py` | a Task's specification, its hash and its approved versions |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
 | `agentctl.stages` | `agentctl/stages.py` | the Task plan: the shape the Planner's board tools validate; `validate_plan(..., skills=...)` refuses a malformed pinned name with every other problem |
 | `agentctl.status` | `agentctl/status.py` | the pull channel |
@@ -165,7 +168,9 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/requeue` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/cancel` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/prove` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/revise` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/edit` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/approve` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | GET | `/api/builder` | `planner_panel/routes/builder.py` |
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |

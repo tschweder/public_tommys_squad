@@ -9,12 +9,16 @@ A named configuration of role, system prompt, permitted tools and limits (turns,
 _Avoid_: agent (on its own), bot, persona
 
 **Provider**:
-A described model service — its wire protocol, public address, key variable, reasoning spelling and parameter rules — from the committed catalog or added by the human as a custom provider. Names no model.
+A described model service — its wire protocol, public address, key variable, reasoning spelling and parameter rules, and how its server reuses a prompt it has read (its prefix cache) — from the committed catalog or added by the human as a custom provider. Names no model. A self-hosted provider names no address; its Endpoint Settings give one.
 _Avoid_: vendor, backend, route
 
 **Endpoint Settings**:
-The provider, model, and optional base URL, key variable, temperature and reasoning level one Agent Profile or the Planner uses, kept in `profiles/endpoints/`, never committed, and resolved before every model request.
+The provider, model, and optional base URL, key variable, temperature, reasoning level, context window, maximum output, request timeout, briefing form and locality one Agent Profile or the Planner uses, kept in `profiles/endpoints/`, never committed, and resolved before every model request. Saved only after a Capability Probe passed.
 _Avoid_: model config, connection, route
+
+**Capability Probe**:
+The one request the builder sends through Endpoint Settings before they are saved, and what it learned: whether the model answered, whether it called the tool in the expected format, the context window the server serves, and whether the Agent Profile's own floor fits it. A model that cannot serve the profile is refused with a warning.
+_Avoid_: health check, ping
 
 **Worker**:
 One attempt at one Worker position of a Stage: the agent loop the builder runs for an Agent Profile, plus the Sandbox its tool calls execute in. Handles exactly one piece of work and carries no state between attempts.
@@ -76,9 +80,21 @@ _Avoid_: labels, kanban, status file
 The smallest unit of work that ends in exactly one Pull Request.
 _Avoid_: ticket, issue, job, story
 
+**Specification**:
+What a Task is held to: its title, its body (the goal and the Criteria), its kind and Task Type, the Acceptance Command, the skills and every Worker's paths. A draft until the owner's Approval; each Approval is one numbered, hashed version, and a change after it is a draft again.
+_Avoid_: spec sheet, ticket text, requirements
+
+**Approval**:
+The owner's action that stores a parked Task's Specification whole, with its hash, as the next version. Refused while a question of the Planner is open. Only an approved Specification is released.
+_Avoid_: release (the next step), sign-off, accept
+
+**Task Type**:
+What a Task must prove: a `feature` by tests written first, a `refactor` by an unchanged suite, interface and mutation score with no test file touched, a `protected` Task by changing exactly the Protected Paths its Approval names.
+_Avoid_: kind (that is code or docs), category, label
+
 **Release**:
-The human action that moves a parked Task into the Queue, where it becomes workable. The Planner cannot release.
-_Avoid_: approve, accept, publish
+The human action that moves a parked Task with an approved Specification into the Queue, where it becomes workable. The Planner cannot release.
+_Avoid_: approve (the step before it), accept, publish
 
 **Task Execution**:
 One claim of a Task, identified by the Task and its claim epoch. Events are correlated by it.
@@ -105,7 +121,7 @@ The form filled for a Task that reached green, used as the Pull Request body. As
 _Avoid_: summary, changelog, description
 
 **Task Briefing**:
-The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else.
+The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt and caps the report; one that does not fit the window is a configuration error.
 _Avoid_: prompt, context, spec
 
 **Blocking Relation**:
@@ -121,7 +137,7 @@ The test files a passing test gate recorded, by content hash. Immutable for the 
 _Avoid_: locked tests, golden files
 
 **Protected Paths**:
-Runner-configuration files an implementation Worker may not change — the built-in defaults (`DEFAULT_PROTECTED_PATHS` in `agentctl/projects.py`: test-runner and build configuration such as `pytest.ini`, `conftest.py`, `pyproject.toml`, `package.json`) plus the project's own list.
+Runner-configuration files an implementation Worker may not change — unless the Task is of type `protected` and its Approval names them — the built-in defaults (`DEFAULT_PROTECTED_PATHS` in `agentctl/projects.py`: test-runner and build configuration such as `pytest.ini`, `conftest.py`, `pyproject.toml`, `package.json`) plus the project's own list.
 _Avoid_: read-only files
 
 **Review Gate**:

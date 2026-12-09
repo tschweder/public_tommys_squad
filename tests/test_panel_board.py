@@ -44,6 +44,9 @@ BOARD_STATES = ("parked", "queued", "claimed", "building", "reviewing",
 CARD_KEYS = {"id", "title", "priority", "updated_at", "kind", "blockers",
              "workable", "latest_attempt", "pr_number", "pr_url",
              "failure_reason",
+             # What the Task must prove, and whether its specification is
+             # approved as it stands.
+             "type", "spec_approved",
              # How many other open Tasks would collide with it at the merge.
              "conflicts"}
 

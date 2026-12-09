@@ -625,7 +625,9 @@ def test_the_migration_declares_the_function_and_its_grants():
                      "0051_code_graph.sql",
                      "0052_settings_and_messages.sql",
                      "0053_control_draining.sql",
-                     "0054_merge_queue.sql"]
+                     "0054_merge_queue.sql",
+                     "0055_spec_versions.sql",
+                     "0056_probe_capabilities.sql"]
 
 
 def test_the_schema_version_is_thirty_seven(conn):

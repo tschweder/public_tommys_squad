@@ -1400,8 +1400,8 @@ def test_the_migration_declares_the_table_and_the_grants():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 54
-    assert db.schema_version(conn) == 54
+    assert db.EXPECTED_SCHEMA_VERSION == 56
+    assert db.schema_version(conn) == 56
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

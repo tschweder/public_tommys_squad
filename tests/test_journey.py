@@ -1173,10 +1173,12 @@ def test_nothing_outside_the_throwaway_database_changed(panel, conn):
     assert set(after) - set(before) == {driver.vars["docs_task"]}
     for task_id, (_state, branch, pr_number) in before.items():
         assert after[task_id][1:] == (branch, pr_number)
-    # The three Tasks the human acted on moved, and only those.
+    # The Tasks the human acted on moved, and only those: the three, and the
+    # queued one that was revised back to parked.
     moved = {task_id for task_id, (_state, _b, _p) in before.items()
              if after[task_id][0] != _state}
-    assert moved == {ids["release"], ids["failed"], ids["cancel"]}
+    assert moved == {ids["release"], ids["failed"], ids["cancel"], ids["live"]}
+    assert state_of(conn, ids["live"]) == "parked"
     # The new Task is parked, which is what a human's Task is.
     assert state_of(conn, driver.vars["docs_task"]) == "parked"
     # And the repository itself is byte for byte what it was: the profile save,
@@ -1304,9 +1306,10 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # settings and the two decisions on a Settings Proposal, and the Deploy
     # view's three (ask the runner, the request, its withdrawal) — plus the
     # reads that had nothing to click because the write that would have
-    # supplied their premise was skipped. Together that was 43, and asking the
-    # merge queue about a Task is a forty-fourth write.
-    assert len(skipped) == 44
+    # supplied their premise was skipped. Together that was 43, asking the
+    # merge queue about a Task is a forty-fourth write, and the approval of a
+    # specification and the revision of a queued Task are two more.
+    assert len(skipped) == 46
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New
@@ -1770,9 +1773,11 @@ def test_the_endpoint_writes_reuse_what_the_list_returned(panel, conn):
                 named("The endpoints")))
 
     # The provider saved is the list's own row with its two bookkeeping keys
-    # dropped — the eight of ``PROVIDER_KEYS`` and nothing else.
+    # dropped — the eight of ``PROVIDER_KEYS``, the optional ones, and nothing
+    # else.
     provider = driver.vars["provider_fields"]
-    assert set(provider) == set(endpoint_spec.PROVIDER_KEYS)
+    assert set(provider) == {*endpoint_spec.PROVIDER_KEYS,
+                             *endpoint_spec.OPTIONAL_PROVIDER_KEYS}
     assert provider == {key: value for key, value
                         in driver.vars["provider_row"].items()
                         if key not in ("name", "source")}

@@ -81,3 +81,7 @@ llama-swap.log
 
 # What a benchmark run wrote (scripts/bench): reports, per run.
 /bench-results/
+
+# An overlay's downloaded wheels (scripts/wheelhouse.py): fetched where they
+# are needed, never committed.
+docker/worker/overlays/*/wheels/

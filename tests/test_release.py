@@ -138,6 +138,8 @@ def test_release_moves_a_parked_task_to_queued_and_stamps_released_at(panel, con
     task_id = make_task(conn, make_project(conn))
     cookie = _login(panel.server_address[1])
 
+    queue.approve(conn, task_id, "panel")
+
     status, body = _action(panel.server_address[1], task_id, "release", cookie=cookie)
 
     assert status == 200
@@ -162,6 +164,8 @@ def test_a_second_release_is_refused_with_409(panel, conn):
     task_id = make_task(conn, make_project(conn))
     port = panel.server_address[1]
     cookie = _login(port)
+
+    queue.approve(conn, task_id, "panel")
 
     assert _action(port, task_id, "release", cookie=cookie)[0] == 200
     status, body = _action(port, task_id, "release", cookie=cookie)
@@ -275,6 +279,8 @@ def run_cli(fresh_db, capsys):
 
 def test_cli_releases_a_parked_task(run_cli, conn):
     task_id = make_task(conn, make_project(conn))
+
+    queue.approve(conn, task_id, "panel")
 
     code, _ = run_cli("release", str(task_id))
 
@@ -430,6 +436,8 @@ def test_a_granted_release_writes_one_basis_row(conn):
     task_id = make_task(conn, make_project(conn))
     make_plan(conn, task_id)
 
+    queue.approve(conn, task_id, "panel")
+
     assert release_as(conn, task_id, "panel") is True
 
     rows = basis_rows(conn, task_id)
@@ -455,6 +463,7 @@ def test_a_refused_release_writes_no_basis_row(conn):
     """A Task that is no longer parked is refused and the first row is untouched."""
     task_id = make_task(conn, make_project(conn))
     make_plan(conn, task_id)
+    queue.approve(conn, task_id, "panel")
     assert release_as(conn, task_id, "panel") is True
     before = basis_rows(conn, task_id)
     assert len(before) == 1
@@ -468,6 +477,7 @@ def test_a_requeue_keeps_the_basis_row(conn):
     """Release, fail, requeue (task 28's shape): the first release stays the record."""
     task_id = make_task(conn, make_project(conn))
     make_plan(conn, task_id)
+    queue.approve(conn, task_id, "panel")
     assert release_as(conn, task_id, "panel") is True
     before = basis_rows(conn, task_id)
     assert len(before) == 1
@@ -496,6 +506,7 @@ def test_the_basis_row_is_immutable(conn):
     """The panel holds no UPDATE/DELETE, and the owner's are refused by the trigger."""
     task_id = make_task(conn, make_project(conn))
     make_plan(conn, task_id)
+    queue.approve(conn, task_id, "panel")
     assert release_as(conn, task_id, "panel") is True
     before = basis_rows(conn, task_id)
     assert len(before) == 1
@@ -562,6 +573,7 @@ def test_the_signature_is_unchanged_and_ids_have_no_producer(conn):
     """`tomsquad_release(task bigint, actor text) RETURNS boolean` — no id parameter."""
     task_id = make_task(conn, make_project(conn))
     make_plan(conn, task_id)
+    queue.approve(conn, task_id, "panel")
     assert release_as(conn, task_id, "panel") is True
 
     signatures = conn.execute(

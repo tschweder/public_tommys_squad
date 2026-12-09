@@ -61,6 +61,7 @@ def seed_failed_task(conn, project_id, *, pull=PULL) -> int:
         "INSERT INTO tasks (project_id, title, acceptance, state, created_by)"
         " VALUES (%s, 'Wire the runner', 'true', 'parked', 'planner') RETURNING id",
         (project_id,)).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
     won = queue.claim(conn, project_id, "builder-1", 300, 10)

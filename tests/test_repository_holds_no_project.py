@@ -76,7 +76,11 @@ def test_the_example_case_is_one_the_loader_accepts_and_its_files_exist():
 
 
 def test_the_only_overlay_the_repository_ships_is_the_example():
+    # The example twice: as it builds with an index, and as it builds with
+    # no network from its own wheels (docs/LOCAL.md). Its wheels are never
+    # committed — scripts/wheelhouse.py fetches them where they are needed.
     assert tracked("docker/worker/overlays") == [
+        "docker/worker/overlays/example-offline.Dockerfile",
         "docker/worker/overlays/example.Dockerfile",
         "docker/worker/overlays/example/requirements.txt",
     ]

@@ -1233,6 +1233,10 @@ LEARNS = {
     ("POST", "/api/projects"): _learn_made_project,
     ("POST", "/tph/sessions"): _learn_planning_session,
     ("GET", "/api/board"): _learn_board,
+    # The hash of the specification the Task view showed, which the approval
+    # names back.
+    ("GET", "/api/tasks/<task>"): lambda answer: {
+        "spec_hash": (answer.get("spec") or {}).get("sha256")},
     ("GET", "/api/skills/suggestions"): _learn_suggestions,
     ("GET", "/api/skills/proposals"): _learn_proposals,
     ("GET", "/api/skills"): _learn_skills,
@@ -1338,8 +1342,17 @@ STEPS = (
     Step("Leave a note on a Task", "POST", "/api/tasks/<task>/note",
          body={"note": "Keep the change small; reuse the helper that is there."},
          expect=expects.true("ok"), writes=True),
+    # A parked Task is a draft until its specification is approved: the owner
+    # approves the hash the Task view showed, and only then releases it.
+    Step("Approve a specification", "POST", "/api/tasks/<release_task>/approve",
+         body={"sha256": "<spec_hash>"},
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("version")),
+         writes=True),
     Step("Release a parked Task", "POST", "/api/tasks/<release_task>/release",
          expect=expects.true("ok"), writes=True),
+    # Back to parked, as a draft, from a state nothing is running in.
+    Step("Revise a queued Task", "POST", "/api/tasks/<queued>/revise",
+         expect=expects.true("ok"), writes=True, needs="queued"),
     Step("Requeue a failed Task", "POST", "/api/tasks/<failed_task>/requeue",
          expect=expects.true("ok"), writes=True),
     Step("Cancel a parked Task", "POST", "/api/tasks/<cancel_task>/cancel",

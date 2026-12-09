@@ -29,6 +29,8 @@ PROVIDERS_ENV_EXAMPLE = REPO / "providers.env.example"
 
 # The predefined providers, in the order the catalog lists them.
 CATALOG = ("openai", "deepseek", "openrouter", "vllm", "llama-cpp", "ollama",
+           # any other server that speaks Chat Completions, on this host or near
+           "local",
            # Anthropic's own Messages API, sent with Anthropic's SDK.
            "anthropic-native")
 
@@ -86,7 +88,8 @@ def test_the_catalog_entries_carry_exactly_the_provider_keys(catalog):
     data = yaml.safe_load(CATALOG_PATH.read_text(encoding="utf-8"))
     assert tuple(data) == CATALOG
     for name, entry in data.items():
-        assert set(entry) == set(endpoints.PROVIDER_KEYS), name
+        assert (set(endpoints.PROVIDER_KEYS) <= set(entry)
+                <= set(endpoints.PROVIDER_KEYS) | set(endpoints.OPTIONAL_PROVIDER_KEYS)), name
         assert "model" not in entry
 
 

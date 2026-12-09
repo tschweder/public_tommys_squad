@@ -111,6 +111,7 @@ class Unit:
         The database guard refuses every shortcut and this file takes none.
         """
         task_id = self.task(title, pr_number=pr_number)
+        queue.approve(self.conn, task_id, "panel")
         assert queue.release(self.conn, task_id, "panel") is True
         claimed = queue.claim(self.conn, self.project_id, CLAIMANT, 300, 10)
         assert claimed is not None and claimed.task["id"] == task_id

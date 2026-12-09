@@ -426,6 +426,7 @@ def test_a_task_with_a_remote_unconsented_endpoint_records_the_config_gate(
     task_id = conn.execute(
         "SELECT tomsquad_create_parked_task('demo', 'write the note', 'a goal',"
         " '', %s::jsonb, 0, 'planner')", (json.dumps(stages),)).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
 

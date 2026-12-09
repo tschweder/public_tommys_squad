@@ -5,7 +5,9 @@
 (no agent merges), the second layer behind Forgejo's branch
 protection. `release`, `requeue` and `cancel <task-id>` are the human's Task
 actions: only the human performs them, and these three
-commands are the CLI's half of them. `status [--project <slug>]` is the
+commands are the CLI's half of them. `approve <task-id>` approves a parked
+Task's specification — the step a release needs first — and `revise <task-id>`
+brings a Task that is not running back to `parked`, as a draft. `status [--project <slug>]` is the
 pull channel: it prints what is waiting on the human, read from the
 queue and nothing else. `history [--project <slug>] [--task <id>]`
 prints the run history from the `events` table: the executions,
@@ -36,7 +38,8 @@ import subprocess
 import sys
 import time
 
-from . import builder, config, db, debuglog, forgejo, history, merge, queue, release, status
+from . import (builder, config, db, debuglog, forgejo, history, merge, projects, queue,
+               release, spec, status)
 
 COMPONENT = "cli"
 
@@ -52,9 +55,12 @@ HUMAN_ACTIONS = {
     "release": queue.release,
     "requeue": queue.requeue,
     "cancel": queue.cancel,
+    # Bring a queued, failed or needs_rebase Task back to `parked`, as a draft.
+    "revise": queue.revise,
 }
 
-HUMAN_DONE = {"release": "released", "requeue": "requeued", "cancel": "cancelled"}
+HUMAN_DONE = {"release": "released", "requeue": "requeued", "cancel": "cancelled",
+              "revise": "revised"}
 
 # The release's own verbs, read from the release module so the parser
 # and the dispatch below cannot name different ones. A release of the stack is the
@@ -161,11 +167,52 @@ def _human(args: argparse.Namespace, connect, action: str) -> int:
         if not HUMAN_ACTIONS[action](connection, args.task, "cli"):
             current = queue.task(connection, args.task)
             state = "unknown" if current is None else current["state"]
-            print(f"Task {args.task} is {state}")
+            if (action == "release" and state == "parked"
+                    and not spec.state(connection, args.task)["approved"]):
+                print(f"Task {args.task}'s specification is not approved —"
+                      f" `agentctl approve {args.task}` first")
+            else:
+                print(f"Task {args.task} is {state}")
             return 1
     finally:
         connection.close()
     print(f"{HUMAN_DONE[action]} Task {args.task}")
+    return 0
+
+
+def _approve(args: argparse.Namespace, connect) -> int:
+    """`agentctl approve <task-id>` — the owner approves the specification.
+
+    What is approved is the specification the queue holds now; the command
+    prints its version and hash. A `protected` Task needs `--allow-protected`,
+    the owner's word for the Protected Paths it names.
+    """
+    connection = connect() if connect is not None else _db_connection()
+    try:
+        task = queue.task(connection, args.task)
+        if task is None:
+            print(f"Task {args.task} is unknown")
+            return 1
+        named = []
+        if task["task_type"] == spec.PROTECTED:
+            slug = connection.execute("SELECT slug FROM projects WHERE id = %s",
+                                      (task["project_id"],)).fetchone()[0]
+            named = spec.protected_named(queue.plan(connection, args.task),
+                                         projects.protected_for(slug))
+            if not args.allow_protected:
+                print(f"Task {args.task} changes protected paths"
+                      f" ({', '.join(named) or 'none named'}) — approve it with"
+                      f" --allow-protected")
+                return 1
+        try:
+            version = queue.approve(connection, args.task, "cli", protected=named)
+        except queue.SpecRefused as refused:
+            print(str(refused))
+            return 1
+        sha256 = spec.state(connection, args.task)["sha256"]
+    finally:
+        connection.close()
+    print(f"approved Task {args.task}: specification version {version}, sha256 {sha256}")
     return 0
 
 
@@ -437,6 +484,12 @@ def main(argv: list | None = None, *, connect=None) -> int:
             help=f"{action.capitalize()} a Task, as the human.")
         action_p.set_defaults(task_action=action)
         action_p.add_argument("task", type=int, help="Task id.")
+    approve_p = sub.add_parser(
+        "approve",
+        help="Approve a parked Task's specification, as the owner.")
+    approve_p.add_argument("task", type=int, help="Task id.")
+    approve_p.add_argument("--allow-protected", action="store_true",
+                           help="Allow the protected paths a `protected` Task names.")
     status_p = sub.add_parser(
         "status",
         help="What is waiting on you — the pull channel.",
@@ -463,6 +516,8 @@ def main(argv: list | None = None, *, connect=None) -> int:
         return _release(args, connect)
     if args.command in HUMAN_ACTIONS:
         return _human(args, connect, args.command)
+    if args.command == "approve":
+        return _approve(args, connect)
     if args.command == "status":
         return _status(args, connect)
     if args.command == "history":

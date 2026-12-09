@@ -350,6 +350,7 @@ def test_the_task_view_carries_the_failure_reports_flags(
         "SELECT tomsquad_create_parked_task('demo', 'add a function', 'a goal',"
         " %s, %s::jsonb, 0, 'planner')",
         (ACCEPTANCE, json.dumps(STAGES))).fetchone()[0]
+    queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
 

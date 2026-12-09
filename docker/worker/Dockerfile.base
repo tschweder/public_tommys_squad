@@ -5,7 +5,12 @@
 # common toolchain and NO application code: the builder copies a Task's files
 # into /workspace at run time, and the Worker sees nothing else. No Docker
 # CLI, no credentials, no harness — the agent loop runs in the builder.
-FROM python:3.12-slim
+#
+# The base is named by its digest and the test runner by its version, so a
+# rebuild next month builds the toolchain of today (docs/LOCAL.md). To move to a
+# newer Python image, replace the digest on purpose: `docker pull
+# python:3.12-slim` and read its RepoDigests.
+FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30
 
 # One apt layer: the toolchain a Worker's tool calls use.
 RUN apt-get update \
@@ -19,7 +24,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x -o /tmp/nodesource_setup.sh
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/* /tmp/nodesource_setup.sh
 
-RUN pip install --no-cache-dir pytest
+RUN pip install --no-cache-dir pytest==9.2.0
 
 # The Worker runs as uid/gid 10001; /workspace is the only place it owns
 # (the Sandbox mounts an anonymous volume there; /tmp is its scratch).

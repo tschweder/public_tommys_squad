@@ -47,20 +47,33 @@
    * tests/browser/test_panel_actions.py pins this map against the derivation, so
    * the next state added to the table without its control fails there. */
   const ACTIONS = {
-    parked: ['release', 'edit', 'cancel'],
-    queued: ['cancel'],
+    // A parked Task is a draft until its specification is approved, and only
+    // then released: of `approve` and `release` the card draws the one that
+    // can work (`actionButtons`).
+    parked: ['approve', 'release', 'edit', 'cancel'],
+    queued: ['revise', 'cancel'],
     claimed: [],
     building: [],
     reviewing: ['prove', 'cancel'],
     // Its branch is not proven on today's default branch: build it again from
     // there, ask once more (the default branch may have moved again), or cancel.
-    needs_rebase: ['requeue', 'prove', 'cancel'],
-    failed: ['requeue', 'cancel'],
+    needs_rebase: ['requeue', 'prove', 'revise', 'cancel'],
+    failed: ['requeue', 'revise', 'cancel'],
     done: [],
     cancelled: [],
   };
+  /* What each Task type must prove, as the card's chip says it on hover. */
+  const TYPE_TITLE = {
+    refactor: 'A refactor: no test file changes, the whole suite stays green, the public interface stays the same',
+    protected: 'It changes a protected path, which the owner allows for this Task alone',
+  };
   const ACTION_LOOK = {
+    // The owner reads the specification and approves exactly that text.
+    approve: { label: 'Approve', icon: 'shield', kind: 'primary' },
     release: { label: 'Release', icon: 'send', kind: 'primary' },
+    // Back to parked, as a draft: the specification may be changed, and is
+    // approved and released again as its next version.
+    revise: { label: 'Revise', icon: 'edit' },
     requeue: { label: 'Requeue', icon: 'requeue' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
     // Ask the merge queue: is this pull request proven on the default branch
@@ -282,7 +295,11 @@
   }
 
   function actionButtons(task, state, small) {
-    return (ACTIONS[state] || []).map((action) => {
+    // A draft is approved, an approved specification is released: never both.
+    const offered = (ACTIONS[state] || []).filter((action) =>
+      action === 'approve' ? !task.spec_approved
+        : action === 'release' ? !!task.spec_approved : true);
+    return offered.map((action) => {
       const look = ACTION_LOOK[action];
       const btn = TS.ui.button(look.label, {
         kind: look.kind, small, icon: look.icon,
@@ -323,7 +340,7 @@
       const values = await TS.ui.dialog({
         title: `Edit Task #${taskId}`,
         icon: 'edit',
-        body: h('p', { class: 'muted', text: 'It stays parked; only Release moves it to the queue.' }),
+        body: h('p', { class: 'muted', text: 'It stays parked. A change makes it a draft again: approve it, then release it.' }),
         fields,
         confirm: { label: 'Save' },
       });
@@ -358,6 +375,12 @@
       .some((w) => w.profile === 'reviewer');
     return [
       { name: 'title', label: 'Title', required: true, value: data.task.title },
+      // What the Task must prove. A refactor has no test paths and changes no
+      // test file; a protected Task names a protected path.
+      { name: 'type', label: 'Type', value: data.task.type || 'feature',
+        options: [{ value: 'feature', label: 'feature — tests first' },
+          { value: 'refactor', label: 'refactor — behaviour stays, no test changes' },
+          { value: 'protected', label: 'protected — changes a protected path' }] },
       { name: 'goal', label: 'Goal', type: 'textarea', value: goalOf(body) },
       { name: 'acceptance_criteria', label: 'Acceptance criteria, one per line', type: 'textarea', value: criteriaOf(body).join('\n') },
       { name: 'test_paths', label: 'Test paths, one per line', type: 'textarea', mono: true, value: pathsOf('test') },
@@ -401,6 +424,7 @@
     const lines = (text) => String(text || '').split('\n').map((s) => s.trim()).filter(Boolean);
     return {
       title: values.title,
+      type: values.type,
       goal: values.goal,
       acceptance_criteria: lines(values.acceptance_criteria),
       test_paths: lines(values.test_paths),
@@ -441,6 +465,9 @@
         h('span', { class: 'id', text: `#${t.id}` }),
         TS.ui.prio(t.priority),
         t.kind === 'docs' ? TS.ui.chip('docs', 'chip-accent', { title: 'A docs Task: it rewrites documentation units only' }) : null,
+        // A feature is what a Task is unless it says otherwise.
+        t.type && t.type !== 'feature' ? TS.ui.chip(t.type, t.type === 'protected' ? 'chip-warn' : '', { title: TYPE_TITLE[t.type] || '' }) : null,
+        state === 'parked' && !t.spec_approved ? TS.ui.chip('draft', '', { title: 'Its specification is not approved yet' }) : null,
         h('span', { class: 'tc-time', title: fmt.dateTime(t.updated_at), text: fmt.ago(t.updated_at) })),
       h('div', { class: 'tc-title', text: t.title }),
       unfinished.length ? h('div', { class: 'tc-line is-blocked' }, icon('ban'),
@@ -568,6 +595,8 @@
       const task = data.task;
       this.executions = data.executions || [];
       const body = h('div', { class: 'drawer-body' });
+      const spec = data.spec || {};
+      task.spec_approved = !!spec.approved;
 
       if (task.state === 'failed' && task.failure_reason) {
         body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
@@ -598,6 +627,7 @@
         body.appendChild(section('Description', h('pre', { class: 'code', text: task.body })));
       }
 
+      body.appendChild(section('Specification', specView(spec, task)));
       body.appendChild(section('Skills', skillsView(task)));
       body.appendChild(section('Plan', planView(data.plan || {}, task)));
       body.appendChild(section('Executions', executionsView(this.executions, task)));
@@ -736,6 +766,36 @@
     return wrap;
   }
 
+  /**
+   * Where the Task's specification stands: a draft or the version in force,
+   * its hash, every approval so far and the Planner's open questions. All of
+   * it is the queue's record; a question is text the Planner wrote.
+   */
+  function specView(spec, task) {
+    if (!spec || !spec.sha256) return h('span', { class: 'muted', text: 'No specification on record.' });
+    const versions = spec.versions || [];
+    const open = spec.open_questions || [];
+    const stand = spec.approved
+      ? TS.ui.chip(`approved — version ${spec.version}`, 'chip-accent')
+      : TS.ui.chip(task.state === 'parked'
+        ? (versions.length ? 'draft — changed since the last approval' : 'draft — not approved')
+        : (spec.version ? `version ${spec.version}` : 'never approved'));
+    return h('div', { class: 'stack-s' },
+      h('div', { class: 'row-wrap' },
+        TS.ui.chip(task.type || 'feature'), stand,
+        h('span', { class: 'mono muted', title: spec.sha256, text: `sha256 ${spec.sha256.slice(0, 12)}…` })),
+      open.length ? TS.ui.notice('warning', 'Open questions of the Planner',
+        h('ul', {}, open.map((q) => h('li', { text: q })))) : null,
+      (spec.protected_named || []).length ? h('div', { class: 'row-wrap' },
+        h('span', { class: 'muted', text: 'Protected paths it names:' }),
+        h('span', { class: 'mono', text: spec.protected_named.join(', ') })) : null,
+      versions.length ? h('div', { class: 'stack-s' }, versions.map((v) => h('div', { class: 'row-wrap' },
+        h('span', { text: `v${v.version}` }),
+        h('span', { class: 'mono muted', title: v.sha256, text: v.sha256.slice(0, 12) }),
+        h('span', { class: 'muted', title: fmt.dateTime(v.approved_at), text: `approved by ${v.approved_by} ${fmt.ago(v.approved_at)}` }),
+        (v.protected_paths || []).length ? TS.ui.chip(`allows ${v.protected_paths.join(', ')}`) : null))) : null);
+  }
+
   function evidenceView(packages, task) {
     if (!packages.length) {
       return h('span', { class: 'muted', text: 'No evidence package yet.' });
@@ -753,6 +813,8 @@
       wrap.appendChild(h('div', { class: 'row-wrap' },
         h('b', { text: name }),
         TS.ui.badge(p.outcome || 'unknown', tone),
+        // The execution ran against one version of the specification: this one.
+        p.spec_version ? TS.ui.chip(`spec v${p.spec_version}`, '', { title: 'The approved version of the specification this execution ran against' }) : null,
         // A proof is for one commit of the default branch: this one.
         p.base ? h('span', { class: 'mono muted', title: p.base, text: `on ${String(p.base).slice(0, 12)}` }) : null,
         h('span', { class: 'mono', title: p.root, text: `root ${String(p.root).slice(0, 16)}…` }),
@@ -807,9 +869,10 @@
     const row = h('div', { class: 'attempt' },
       h('div', { class: 'attempt-top' },
         TS.ui.badge(OUTCOME_LABEL[a.outcome] || a.outcome, tone, a.outcome === 'running' ? 'pulse' : ''),
-        // An attempt with no Stage and no Worker position is the holdout
-        // Worker's: it runs outside the Task's plan.
-        a.stage === null && a.worker === null
+        // The holdout Worker's attempt runs outside the Task's plan and says
+        // so; any other attempt with no Stage is one that failed before it had
+        // one, and reads "no stage".
+        a.holdout
           ? h('b', { text: 'holdout suite — outside the plan, advisory' })
           : h('b', {}, noValue('stage', a.stage), ' · worker ', noValue('worker', a.worker),
               ' · attempt ', noValue('attempt', a.attempt_no)),
