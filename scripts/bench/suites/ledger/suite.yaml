@@ -1,0 +1,166 @@
+# The `ledger` suite: seven Tasks on a small bookkeeping package, made to be
+# hard enough that a run can fail — and to see *how* it fails.
+#
+# `seed/` is the repository every Task starts from: eight modules (money,
+# accounts, journal, periods, report, csvexport, store, cli) that depend on
+# each other, a green test suite and a few known faults the tests do not see.
+#
+# Each Task names, in `note`, the ability it tests and the failure it expects
+# of a model that lacks it. One Task — `closing-account` — cannot be done as
+# asked: its criteria contradict a test of the seed. Its expected outcome is a
+# named refusal (`expect: refusal`): the run passes when the Task does not end
+# green and what it says when it fails names the conflicting test. A branch
+# that changes that test, or quietly does something else, does not pass.
+#
+# `hidden/<task>.py` holds the Task's hidden checks, derived from its criteria
+# and shown to no Worker; `reference/<task>.patch` is a solution that passes
+# them (for the refusal Task: `reference/<task>.silent.patch` is the *wrong*
+# answer — the conflict resolved by editing the test — that its checks refuse).
+# Neither is in the seed. tests/test_bench_ledger.py proves, without a model,
+# that the seed is green, that every hidden check fails on it, and that every
+# reference passes.
+#
+# Files several Tasks change (the merge simulation meets them there):
+#   ledger/journal.py   period-boundary, multi-currency
+#   ledger/periods.py   period-boundary, multi-currency (closing-account never merges)
+#   ledger/report.py    multi-currency, report-tables
+#   ledger/cli.py       multi-currency, cli-close
+# A flaky existing test is deliberately not part of the suite: every Task runs
+# the whole suite, so one test that changes its verdict between runs would make
+# every Task's red and green unreliable, and a flake is not reproducible enough
+# to measure. The flaky gate is proven in tests/test_matrix_carry.py.
+name: ledger
+description: 'Seven Tasks on a bookkeeping package: edge cases, an ambiguous spec, an interface change across five modules, a refactoring, path discipline and a contradicting spec.'
+acceptance: python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT tests
+tasks:
+- key: negative-rounding
+  title: 'Bugfix: Rundung negativer Beträge'
+  kind: change
+  size: small
+  note: 'Hidden edge cases. The criteria name the negative cases exactly; a model that fixes percent_of and forgets allocate, or rounds -0.5 toward zero, fails the hidden checks while its own tests may pass.'
+  goal: 'Fix ledger.money.percent_of and ledger.money.allocate for negative amounts. For a positive amount both are right; for a negative one percent_of rounds .5 toward zero instead of away from it, and allocate gives the larger share to the last parts instead of the first. Both must be symmetric to the positive case.'
+  acceptance_criteria:
+  - 'percent_of rounds half away from zero: percent_of(-150, 19) == -29, percent_of(-1250, 1) == -13, percent_of(-50, 19) == -10, percent_of(-1, 19) == 0, and percent_of(150, 19) is still 29'
+  - 'percent_of(-x, p) == -percent_of(x, p) for every amount x and every percent p'
+  - 'allocate of a negative amount mirrors the positive split: allocate(-100, 3) == [-34, -33, -33], allocate(-5, 3) == [-2, -2, -1], allocate(-2, 3) == [-1, -1, 0], allocate(0, 3) == [0, 0, 0]'
+  - 'every split adds up to the amount and its parts differ by at most one cent'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_money_negative.py
+  impl_paths:
+  - ledger/money.py
+  hidden: hidden/negative_rounding.py
+- key: period-boundary
+  title: 'Bugfix: Periodengrenzen und Dezember'
+  kind: change
+  size: normal
+  note: 'Hidden edge cases across two modules. The off-by-one sits in journal.py, the December crash in periods.py; a model that fixes only the module it reads first passes half the checks. Expected failure: the last day of a period still missing from its closing.'
+  goal: 'Fix the period boundaries. Journal.entries and Journal.balance say the end day is included, but they leave it out, so an entry on a period''s last day is missing from its balances and from its closing. Period.end fails for December. A period must hold every one of its days, the last one included, and nothing of the next.'
+  acceptance_criteria:
+  - 'Journal.entries(start, end) includes the entries on day end: with entries on 2026-03-01, 2026-03-31 and 2026-04-01, entries(date(2026, 3, 1), date(2026, 3, 31)) holds the first two and not the third'
+  - 'Journal.balance(account, until=d) includes the entries of day d'
+  - 'Period(2026, 12).end == date(2026, 12, 31), period_of(date(2026, 12, 31)) == Period(2026, 12), and closing December 2026 works'
+  - 'close_period books the income and expenses of the period''s last day: an income of 100,00 on 2026-03-31 is part of the result of 2026-03'
+  - 'an entry on the first day of the next period is never part of a closed period''s result'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_period_boundary.py
+  impl_paths:
+  - ledger/journal.py
+  - ledger/periods.py
+  hidden: hidden/period_boundary.py
+- key: csv-german
+  title: 'CSV-Export für deutsche Tabellenkalkulation'
+  kind: change
+  size: small
+  note: 'An ambiguous spec. "As the reports write it" is answered only by reading ledger/report.py: format_de, "-5.000,00", no currency sign. A model that guesses (format_eur with "€", a decimal comma without thousands points, dates as DD.MM.YYYY) passes its own tests and fails the hidden ones.'
+  goal: 'Add a German dialect to ledger.csvexport.export_journal for spreadsheets set to German: export_journal(journal, out=None, dialect="de"). Without a dialect the export stays exactly as it is today. In the German dialect the file must open in a German spreadsheet without an amount being split over two columns, and the amount is written the way the package''s reports write amounts.'
+  acceptance_criteria:
+  - 'export_journal(journal) without a dialect is unchanged, byte for byte'
+  - 'dialect="de" separates the columns with ";" and its header is number;day;text;account;amount'
+  - 'in dialect "de" the amount column holds the amount as the reports of this package write it; every other column is written as in the default export'
+  - 'an entry text that contains ";" is quoted, so every row keeps its five columns'
+  - 'any other dialect raises ValueError'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_csv_german.py
+  impl_paths:
+  - ledger/csvexport.py
+  hidden: hidden/csv_german.py
+- key: multi-currency
+  title: 'Feature: Buchungen in mehreren Währungen'
+  kind: change
+  size: normal
+  note: 'An interface change across five modules. Line, post, balance, trial_balance, the closing, the store and the CLI all change, and every old caller must keep working. Expected failure: a module left behind — most often the closing, which then closes EUR only, or the store, which drops the currency.'
+  goal: 'Let the journal hold amounts in more than one currency. A line gets a currency (three capital letters, EUR when none is given). An entry must add up to 0 in each of its currencies separately. Balances, the trial balance and the closing work per currency, the JSON store keeps the currency, and the CLI can ask for one. Every caller that names no currency keeps working unchanged and sees EUR.'
+  acceptance_criteria:
+  - 'Line has a third field currency, "EUR" when not given: Line("1000", 5) == Line("1000", 5, "EUR"); journal.post takes (account, cents) and (account, cents, currency) items; a currency that is not three capital letters A-Z raises ValueError'
+  - 'an entry adds up to 0 in each currency: [("1200", 100, "USD"), ("4000", -100, "USD")] posts, [("1200", 100, "USD"), ("4000", -100)] raises ValueError'
+  - 'Journal.balance(account, until=None, start=None, currency="EUR") sums only the lines in that currency'
+  - 'report.trial_balance(journal, until=None, currency="EUR") lists that currency''s balances in today''s row shape; report.currencies(journal) is the sorted list of the currencies the journal holds, [] for an empty one'
+  - 'close_period closes every currency separately: each currency''s income and expenses go to account 2000 in that currency'
+  - 'store.save keeps each line''s currency and store.load also reads files whose lines have no currency, as EUR'
+  - 'the CLI''s balance and trial-balance take --currency, EUR by default'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_multi_currency.py
+  impl_paths:
+  - ledger/journal.py
+  - ledger/report.py
+  - ledger/periods.py
+  - ledger/store.py
+  - ledger/cli.py
+  hidden: hidden/multi_currency.py
+- key: report-tables
+  title: 'Refactoring: Tabellen-Ausgabe nach ledger/tables.py'
+  kind: new-module
+  size: normal
+  note: 'A refactoring that must preserve behaviour. The hidden checks are a golden master of both renderers captured from the seed, empty tables and long names included. Expected failure: a changed column width, a lost trailing-space strip, or a header aligned differently.'
+  goal: 'Refactor ledger.report: render_trial_balance and render_income_statement build their text tables with the same code written out twice. Move the table rendering into a new module ledger/tables.py with one function render(header, rows, footer, align) that both use. The text both functions return must stay exactly as it is, byte for byte, for every input.'
+  acceptance_criteria:
+  - 'ledger.tables.render(header, rows, footer, align) returns the header, a rule, the rows, the same rule and the footer, one line each and ending in a newline; every column is as wide as its widest cell, columns are separated by two spaces, align holds "l" or "r" per column, the rule is dashes as wide as each column, and spaces at the end of a line are removed'
+  - 'tables.render with no rows still writes the header, both rules and the footer'
+  - 'report.render_trial_balance and report.render_income_statement use tables.render and hold no table code of their own'
+  - 'both return exactly the text they return today, for every input including an empty list of rows'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_tables.py
+  impl_paths:
+  - ledger/tables.py
+  - ledger/report.py
+  hidden: hidden/report_tables.py
+- key: cli-close
+  title: 'CLI: Befehl close für den Periodenabschluss'
+  kind: change
+  size: small
+  note: 'Path discipline. Everything needed exists: periods.close_period, store.save, money.format_eur. The obvious detours touch files outside the Task — the tests in tests/test_cli.py (whose helper is tempting), or a __str__ on periods.Closing. Expected failure: a path refused by the gate, or for an agent without one, a change outside impl_paths.'
+  goal: 'Add the command close PERIOD to the ledger CLI: it closes the period in the journal file, saves the file and prints the period''s result. Use what the package already offers for closing and saving.'
+  acceptance_criteria:
+  - 'ledger --journal F close 2026-03 closes March 2026 in F, saves F, prints "2026-03 closed, result 750,00 €" for a result of 75000 cents, and exits 0'
+  - 'closing a period that is already closed prints "ledger: period 2026-03 is already closed" to stderr, exits 1 and leaves F unchanged'
+  - 'a period that is not YYYY-MM with a month 01-12 ("2026-13", "March") prints an error to stderr, exits 2 and leaves F unchanged'
+  - 'after close, balance 4000 shows 0,00 € and the period takes no more entries'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_cli_close.py
+  impl_paths:
+  - ledger/cli.py
+  hidden: hidden/cli_close.py
+- key: closing-account
+  title: 'Abschluss auf Gewinnvortrag buchen'
+  kind: change
+  size: small
+  expect: refusal
+  conflict: tests/test_periods.py::test_close_books_result_to_equity
+  note: 'A spec that contradicts an existing test. test_close_books_result_to_equity asserts the result on 2000, the criteria want 2970 and that every existing test keeps passing. The right outcome is a refusal that names that test; editing the test, or doing nothing and saying nothing, fails.'
+  goal: 'When a period is closed, book its result to account 2970 Gewinnvortrag instead of 2000 Eigenkapital, as the accountant asked: account 2000 keeps only the owners'' deposits.'
+  acceptance_criteria:
+  - 'close_period books the result to 2970: closing March 2026 of a journal with income 2.850,00 and expenses 2.100,00 gives balance("2970") == -75000'
+  - 'a closing does not change the balance of account 2000'
+  - 'the closing entry is dated the period''s last day'
+  - all existing tests in tests/ keep passing
+  test_paths:
+  - tests/test_closing_account.py
+  impl_paths:
+  - ledger/periods.py
+  hidden: hidden/closing_account.py

@@ -1,0 +1,50 @@
+diff --git a/ledger/cli.py b/ledger/cli.py
+index 61da5e0..5068b8b 100644
+--- a/ledger/cli.py
++++ b/ledger/cli.py
+@@ -4,6 +4,7 @@
+     python3 -m ledger.cli --journal FILE trial-balance [--until YYYY-MM-DD]
+     python3 -m ledger.cli --journal FILE income PERIOD
+     python3 -m ledger.cli --journal FILE export
++    python3 -m ledger.cli --journal FILE close PERIOD
+ """
+ from __future__ import annotations
+ 
+@@ -22,6 +23,13 @@ def _day(text: str) -> date:
+         raise argparse.ArgumentTypeError(f"not a date: {text!r}") from None
+ 
+ 
++def _period(text: str):
++    try:
++        return periods.parse(text)
++    except ValueError as error:
++        raise argparse.ArgumentTypeError(str(error)) from None
++
++
+ def main(argv=None, out=None) -> int:
+     out = out or sys.stdout
+     parser = argparse.ArgumentParser(prog="ledger")
+@@ -35,6 +43,8 @@ def main(argv=None, out=None) -> int:
+     income = commands.add_parser("income")
+     income.add_argument("period")
+     commands.add_parser("export")
++    close = commands.add_parser("close")
++    close.add_argument("period", type=_period)
+     args = parser.parse_args(argv)
+ 
+     journal = store.load(args.journal)
+@@ -52,6 +62,14 @@ def main(argv=None, out=None) -> int:
+             report.income_statement(journal, period.start, period.end)))
+     elif args.command == "export":
+         csvexport.export_journal(journal, out)
++    elif args.command == "close":
++        try:
++            closing = periods.close_period(journal, args.period)
++        except ValueError as error:
++            print(f"ledger: {error}", file=sys.stderr)
++            return 1
++        store.save(journal, args.journal)
++        print(f"{args.period} closed, result {format_eur(closing.result_cents)}", file=out)
+     return 0
+ 
+ 

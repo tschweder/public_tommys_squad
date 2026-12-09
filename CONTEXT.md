@@ -264,6 +264,14 @@ _Avoid_: score, rating
 A manual tier that imports a foreign repository at the commit before a fix, works an ordinary Task on it, and grades the result with the fix's own held-back test, so the software is measured by work nobody here wrote. It releases nothing, runs no Stage and pushes to no foreign host.
 _Avoid_: benchmark, OSS run, evaluation suite
 
+**Expected Refusal**:
+A Task of a benchmark suite whose criteria contradict a test of the seed, so it cannot be done as asked. It is met when the run does not end green and names the contradicted test; a branch that edits that test, or ends green any other way, does not meet it.
+_Avoid_: negative test, trap task
+
+**Reference Solution**:
+A patch per Task of a benchmark suite, kept beside the hidden checks and shown to no Worker, that passes the seed's tests and the Task's hidden checks — the proof that the Task can be done and its checks are not too strict.
+_Avoid_: golden patch, answer key, oracle
+
 **Public-Source Case**:
 One frozen issue: an upstream repository, the pre-fix commit, the issue's own text, the Acceptance Command, the profiles and the plan shape, screened red→green before it is used. In the upstream mode the base is the default branch's tip, taken and dated, and the case may not be reported as solved.
 _Avoid_: benchmark task, fixture, sample

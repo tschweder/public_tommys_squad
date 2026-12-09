@@ -1,0 +1,26 @@
+diff --git a/ledger/journal.py b/ledger/journal.py
+index a339be4..34014dc 100644
+--- a/ledger/journal.py
++++ b/ledger/journal.py
+@@ -52,7 +52,7 @@ class Journal:
+         """The entries from ``start`` to ``end``, both days included."""
+         return [entry for entry in self._entries
+                 if (start is None or entry.day >= start)
+-                and (end is None or entry.day < end)]
++                and (end is None or entry.day <= end)]
+ 
+     def balance(self, account: str, until: date | None = None,
+                 start: date | None = None) -> int:
+diff --git a/ledger/periods.py b/ledger/periods.py
+index 763e2fc..ff314d6 100644
+--- a/ledger/periods.py
++++ b/ledger/periods.py
+@@ -26,6 +26,8 @@ class Period:
+     @property
+     def end(self) -> date:
+         """The period's last day."""
++        if self.month == 12:
++            return date(self.year, 12, 31)
+         return date(self.year, self.month + 1, 1) - timedelta(days=1)
+ 
+     def __str__(self) -> str:

@@ -1,0 +1,93 @@
+diff --git a/ledger/report.py b/ledger/report.py
+index fdf284d..386c68c 100644
+--- a/ledger/report.py
++++ b/ledger/report.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ 
+ from datetime import date
+ 
++from . import tables
+ from .money import format_de
+ 
+ 
+@@ -22,29 +23,11 @@ def trial_balance(journal, until: date | None = None) -> list[tuple]:
+ 
+ def render_trial_balance(rows) -> str:
+     """The trial balance as a text table with a total line."""
+-    header = ("Konto", "Name", "Soll", "Haben")
+     body = [(code, name, format_de(debit) if debit else "",
+              format_de(credit) if credit else "") for code, name, debit, credit in rows]
+     total = ("", "Summe", format_de(sum(r[2] for r in rows)),
+              format_de(sum(r[3] for r in rows)))
+-    widths = [len(h) for h in header]
+-    for row in body + [total]:
+-        for index, cell in enumerate(row):
+-            widths[index] = max(widths[index], len(cell))
+-    lines = []
+-    lines.append("  ".join(header[0].ljust(widths[0]) if i == 0 else
+-                           header[1].ljust(widths[1]) if i == 1 else
+-                           header[i].rjust(widths[i]) for i in range(4)))
+-    lines.append("  ".join("-" * width for width in widths))
+-    for row in body:
+-        lines.append("  ".join(row[0].ljust(widths[0]) if i == 0 else
+-                               row[1].ljust(widths[1]) if i == 1 else
+-                               row[i].rjust(widths[i]) for i in range(4)))
+-    lines.append("  ".join("-" * width for width in widths))
+-    lines.append("  ".join(total[0].ljust(widths[0]) if i == 0 else
+-                           total[1].ljust(widths[1]) if i == 1 else
+-                           total[i].rjust(widths[i]) for i in range(4)))
+-    return "\n".join(line.rstrip() for line in lines) + "\n"
++    return tables.render(("Konto", "Name", "Soll", "Haben"), body, total, "llrr")
+ 
+ 
+ def income_statement(journal, start: date, end: date) -> list[tuple]:
+@@ -60,24 +43,6 @@ def income_statement(journal, start: date, end: date) -> list[tuple]:
+ 
+ def render_income_statement(rows) -> str:
+     """The income statement as a text table with the result as its last line."""
+-    header = ("Konto", "Name", "Betrag")
+     body = [(code, name, format_de(cents)) for code, name, cents in rows]
+     total = ("", "Ergebnis", format_de(sum(r[2] for r in rows)))
+-    widths = [len(h) for h in header]
+-    for row in body + [total]:
+-        for index, cell in enumerate(row):
+-            widths[index] = max(widths[index], len(cell))
+-    lines = []
+-    lines.append("  ".join(header[0].ljust(widths[0]) if i == 0 else
+-                           header[1].ljust(widths[1]) if i == 1 else
+-                           header[i].rjust(widths[i]) for i in range(3)))
+-    lines.append("  ".join("-" * width for width in widths))
+-    for row in body:
+-        lines.append("  ".join(row[0].ljust(widths[0]) if i == 0 else
+-                               row[1].ljust(widths[1]) if i == 1 else
+-                               row[i].rjust(widths[i]) for i in range(3)))
+-    lines.append("  ".join("-" * width for width in widths))
+-    lines.append("  ".join(total[0].ljust(widths[0]) if i == 0 else
+-                           total[1].ljust(widths[1]) if i == 1 else
+-                           total[i].rjust(widths[i]) for i in range(3)))
+-    return "\n".join(line.rstrip() for line in lines) + "\n"
++    return tables.render(("Konto", "Name", "Betrag"), body, total, "llr")
+diff --git a/ledger/tables.py b/ledger/tables.py
+new file mode 100644
+index 0000000..a19f839
+--- /dev/null
++++ b/ledger/tables.py
+@@ -0,0 +1,18 @@
++"""tables — a text table: header, rule, rows, rule, footer."""
++from __future__ import annotations
++
++
++def render(header, rows, footer, align: str) -> str:
++    """Every column as wide as its widest cell, two spaces between columns,
++    "l" or "r" per column in ``align``, no spaces at the end of a line."""
++    rows = [tuple(row) for row in rows]
++    widths = [max(len(row[index]) for row in [tuple(header), *rows, tuple(footer)])
++              for index in range(len(header))]
++
++    def line(cells) -> str:
++        return "  ".join(cell.ljust(width) if side == "l" else cell.rjust(width)
++                         for cell, width, side in zip(cells, widths, align)).rstrip()
++
++    rule = "  ".join("-" * width for width in widths)
++    return "\n".join([line(header), rule, *(line(row) for row in rows), rule,
++                      line(footer)]) + "\n"

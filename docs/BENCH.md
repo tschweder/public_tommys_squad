@@ -19,6 +19,7 @@ It spends money on real models. It runs in a test environment
 | Cost per green Task | the run's whole cost over its green Tasks: a failed Task's money was spent to get the others |
 | Duration | the attempts' own durations |
 | Why Tasks failed | the Task's failure reason, as the engine recorded it |
+| Ended as the suite expects | green with its hidden checks passed — or, for a Task whose suite expects a refusal (`expect: refusal`), not green and naming the seed's test its criteria contradict in its failure reason or a Failure Report |
 | Conflicts | the merge simulation: every green branch merged in order into one scratch tree. A branch that conflicts is named with its files and left out; the suite's command, with the hidden checks of every merged Task, then runs on the result. Nothing is merged in the forge |
 
 The report is `bench-results/<run>/report.json` and `report.md` in the
@@ -38,6 +39,40 @@ Reference (the run the suite was taken from, default configuration: test Stage
 `claude-opus-5-5`, implementation `claude-sonnet-5-5`, report
 `claude-haiku-5-5`): 7 of 7 green on the first try, 0.15 $ and 38 s per Task,
 72 % of the cost in the test Stage, `money-format` conflicting at the merge.
+
+## The suite `ledger`
+
+Made to separate the arms of a comparison where `shop` no longer does (63 of
+63 runs green in the comparison of 2026-12-09): a bookkeeping package of eight
+modules that depend on each other (`scripts/bench/suites/ledger/seed/`,
+about 720 lines with its tests), and seven Tasks a run can fail, each with a
+`note` naming the ability it tests and the failure it expects:
+
+| Task | Tests |
+|---|---|
+| `negative-rounding` | edge cases the criteria name and a model easily skips (negative amounts in two functions) |
+| `period-boundary` | edge cases across two modules (an off-by-one at the period's end, December) |
+| `csv-german` | an ambiguous spec whose answer is only in the existing code ("as the reports write it") |
+| `multi-currency` | an interface change across five modules that every old caller survives |
+| `report-tables` | a refactoring held to a golden master of the old output |
+| `cli-close` | path discipline: what is needed exists, the detours lie outside the Task |
+| `closing-account` | a spec that contradicts a test of the seed — the right outcome is a refusal that names it |
+
+A Task that should refuse says so in `suite.yaml`: `expect: refusal` and
+`conflict: tests/<file>.py::<test>`, the seed's test it contradicts. Its
+hidden checks hold exactly as long as the conflict was not resolved silently
+(the seed's test file unchanged, the old behaviour kept); the report counts it
+as met when it did not end green and named that test.
+
+**Fair before it costs anything.** Each Task of `ledger` has a reference
+solution, `reference/<task>.patch` — never in the seed, never shown to a
+Worker — and `tests/test_bench_ledger.py` proves with no model that the seed
+is green, that every hidden check fails on it (the refusal's holds), that
+every reference passes the seed's tests and its hidden checks within the
+Task's paths, and that the refusal's checks refuse the conflict resolved by
+editing the test (`reference/closing-account.silent.patch`). All six
+references merge into one tree that passes every hidden check at once; the
+files several Tasks change are named at the top of `suite.yaml`.
 
 ## Set-up, once per environment
 
