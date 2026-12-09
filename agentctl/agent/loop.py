@@ -546,6 +546,8 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                     counted[7] += cache_write
         cached = ({"tokens_cache_read": cache_read, "tokens_cache_write": cache_write}
                   if cache_read or cache_write else {})
+        if getattr(reply, "cached", 0):
+            cached["tokens_cached"] = reply.cached
         debuglog.emit(COMPONENT, "model.response", turn=turns,
                       tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
                       finish_reason=reply.finish_reason, duration_ms=duration_ms,

@@ -137,6 +137,9 @@ class Reply:
     # prompt cache — priced apart from the rest. Zero where nothing is cached.
     cache_read: int = 0
     cache_write: int = 0
+    # The part of ``tokens_in`` a server's own prefix cache served, as an
+    # OpenAI-compatible server answers it. Counted, never priced.
+    cached: int = 0
 
 
 def _request_json(url: str, body: bytes, headers: dict, timeout: float):
@@ -609,6 +612,8 @@ class ModelClient:
                 tool_calls=tool_calls,
                 tokens_in=int(usage.get("prompt_tokens", 0)),
                 tokens_out=int(usage.get("completion_tokens", 0)),
+                cached=int((usage.get("prompt_tokens_details") or {})
+                           .get("cached_tokens") or 0),
                 finish_reason=choice.get("finish_reason", ""),
                 # The model's own reasoning, whichever field this provider uses:
                 # vLLM answers `reasoning` and used to answer an empty

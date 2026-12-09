@@ -468,6 +468,25 @@ def test_events_are_emitted(tmp_path, monkeypatch):
         assert kind in blob_kinds
 
 
+def test_a_turn_records_what_the_servers_prefix_cache_served(tmp_path, monkeypatch):
+    """The night trial measures what a local server's prefix cache does: the
+    count it answers is kept on the turn's event, beside the prompt's size."""
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((kind, fields)))
+    monkeypatch.setattr(debuglog, "emit_blob", lambda *a, **k: None)
+
+    _run(tmp_path, lambda request: _reply(content="done", usage={
+        "prompt_tokens": 5240, "completion_tokens": 57,
+        "prompt_tokens_details": {"cached_tokens": 5172}}))
+
+    responses = [fields for kind, fields in emitted
+                 if kind == "model.response" and "tokens_in" in fields]
+    assert responses[0]["tokens_in"] == 5240
+    assert responses[0]["tokens_cached"] == 5172
+
+
 # --- the seal ----------------------------------------------------------------------
 
 
