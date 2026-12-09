@@ -335,7 +335,7 @@
       const values = await TS.ui.dialog({
         title: `Edit Task #${taskId}`,
         icon: 'edit',
-        body: h('p', { class: 'muted', text: 'It stays parked; only Release moves it to the queue.' }),
+        body: h('p', { class: 'muted', text: 'It stays parked. A change makes it a draft again: approve it, then release it.' }),
         fields,
         confirm: { label: 'Save' },
       });
@@ -370,6 +370,12 @@
       .some((w) => w.profile === 'reviewer');
     return [
       { name: 'title', label: 'Title', required: true, value: data.task.title },
+      // What the Task must prove. A refactor has no test paths and changes no
+      // test file; a protected Task names a protected path.
+      { name: 'type', label: 'Type', value: data.task.type || 'feature',
+        options: [{ value: 'feature', label: 'feature — tests first' },
+          { value: 'refactor', label: 'refactor — behaviour stays, no test changes' },
+          { value: 'protected', label: 'protected — changes a protected path' }] },
       { name: 'goal', label: 'Goal', type: 'textarea', value: goalOf(body) },
       { name: 'acceptance_criteria', label: 'Acceptance criteria, one per line', type: 'textarea', value: criteriaOf(body).join('\n') },
       { name: 'test_paths', label: 'Test paths, one per line', type: 'textarea', mono: true, value: pathsOf('test') },
@@ -413,6 +419,7 @@
     const lines = (text) => String(text || '').split('\n').map((s) => s.trim()).filter(Boolean);
     return {
       title: values.title,
+      type: values.type,
       goal: values.goal,
       acceptance_criteria: lines(values.acceptance_criteria),
       test_paths: lines(values.test_paths),

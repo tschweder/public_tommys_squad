@@ -393,8 +393,8 @@ _FILED_PLAN = ("SELECT s.ordinal, s.type, w.profile, w.paths FROM task_stages s"
                " ORDER BY s.ordinal, w.ordinal")
 
 _CURRENT = ("SELECT t.title, t.body, t.acceptance, t.priority, t.state,"
-            " t.project_id, p.slug FROM tasks t JOIN projects p ON p.id ="
-            " t.project_id WHERE t.id = %s")
+            " t.project_id, p.slug, t.task_type FROM tasks t JOIN projects p"
+            " ON p.id = t.project_id WHERE t.id = %s")
 
 
 def _refusal(message: str, status: int = 400) -> Response:
@@ -541,6 +541,11 @@ def _current_intent(connection, task_id) -> dict:
         by_stage[stage_type].append((profile, list(paths)))
 
     trouble = None
+    if order == list(stages.UNTESTED_STAGE_TYPES):
+        # A refactor, or a protected Task with no tests of its own: no test
+        # Stage, and so no test paths and no test profile to read back.
+        order = list(stages.PLAN_STAGE_TYPES)
+        by_stage["test"] = [(None, [])]
     if order != list(stages.PLAN_STAGE_TYPES):
         trouble = "its Stages are " + (" and ".join(order) or "none")
     elif (len(by_stage["test"]) != 1 or len(by_stage["implementation"]) != 1):
@@ -558,9 +563,10 @@ def _current_intent(connection, task_id) -> dict:
     return {
         "test_paths": list(by_stage["test"][0][1]),
         "impl_paths": list(by_stage["implementation"][0][1]),
-        "profiles": {"test": by_stage["test"][0][0],
-                     "implementation": by_stage["implementation"][0][0],
-                     "report": by_stage["report"][-1][0]},
+        "profiles": {stage_type: profile for stage_type, profile in (
+            ("test", by_stage["test"][0][0]),
+            ("implementation", by_stage["implementation"][0][0]),
+            ("report", by_stage["report"][-1][0])) if profile is not None},
         "review": len(by_stage["report"]) == 2,
     }
 
@@ -602,6 +608,9 @@ def _edit_handler(deps):
                 "SELECT tomsquad_edit_parked(%s, %s, %s, %s, %s, %s, %s)",
                 (task_id, title, body, acceptance,
                  Jsonb(intent["plan"]), priority, "panel")).fetchone()[0]
+            if changed and intent["type"] != row[7]:
+                connection.execute("SELECT tomsquad_set_task_type(%s, %s, %s)",
+                                   (task_id, intent["type"], "panel"))
             connection.commit()
             if not changed:
                 current = _state(connection, task_id)
@@ -619,8 +628,9 @@ def _edited(connection, task_id, row, data: dict):
     Raises ``stages.StagesError`` when the plan is invalid; the caller answers
     every problem without having written anything.
     """
-    title, body, acceptance, priority, _state, _project_id, _slug = row
+    title, body, acceptance, priority, _state, _project_id, slug, task_type = row
     implied = _current_intent(connection, task_id)
+    new_type = _optional_text(data, "type") or task_type
 
     new_title = _optional_text(data, "title") or title
     goal = _optional_text(data, "goal")
@@ -642,6 +652,7 @@ def _edited(connection, task_id, row, data: dict):
     new_acceptance = _optional_text(data, "acceptance")
     new_priority = _priority(data)
     intent = {
+        "type": new_type,
         "test_paths": (implied["test_paths"] if test_paths is None
                        else test_paths),
         "impl_paths": (implied["impl_paths"] if impl_paths is None
@@ -654,9 +665,14 @@ def _edited(connection, task_id, row, data: dict):
         "acceptance": acceptance if new_acceptance is None else new_acceptance,
         "selector": None,
     }
+    # A `protected` Task must name a Protected Path of this project, so the
+    # project's list is read for it; every other type is planned as it was.
+    protected = (projects.protected_for(slug)
+                 if new_type == spec.PROTECTED else ())
     plan, valid_acceptance = stages.plan_from_intent(
-        intent, profiles_dir=PROFILES_DIR)
+        intent, profiles_dir=PROFILES_DIR, protected=protected)
     intent["plan"] = plan
+    intent["type"] = stages.intent_type(intent)
     return (intent, new_title, new_body, valid_acceptance,
             priority if new_priority is None else new_priority)
 

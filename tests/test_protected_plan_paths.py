@@ -72,7 +72,7 @@ def test_a_protected_impl_path_is_a_problem_that_names_the_path_and_the_pattern(
 
     assert problems == [
         "`impl_paths`: conftest.py is a protected path (**/conftest.py) — no"
-        " implementation Worker may change it"]
+        " implementation Worker may change it; a Task the owner allows to is filed with `type: \"protected\"`"]
 
 
 def test_every_protected_impl_path_is_named_at_once():
@@ -107,7 +107,8 @@ def test_the_projects_own_protected_paths_are_refused_too():
 
     assert problems == [
         "`impl_paths`: migrations/0003_add.sql is a protected path (migrations/) —"
-        " no implementation Worker may change it"]
+        " no implementation Worker may change it; a Task the owner allows to is"
+        " filed with `type: \"protected\"`"]
 
 
 def test_a_protected_path_among_the_test_paths_is_the_test_gates_business():
@@ -149,7 +150,7 @@ def test_the_match_is_the_gates_own(monkeypatch):
     assert ("src/thing.py", "only-the-gate-knows") in asked
     assert problems == ["`impl_paths`: src/thing.py is a protected path"
                         " (only-the-gate-knows) — no implementation Worker may"
-                        " change it"]
+                        " change it; a Task the owner allows to is filed with `type: \"protected\"`"]
 
 
 # ---------------------------------------------------------------------------

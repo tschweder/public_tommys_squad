@@ -156,3 +156,56 @@ def test_the_board_card_says_whether_the_specification_is_approved(panel, conn):
              for card in group}
     assert cards[draft]["spec_approved"] is False
     assert cards[approved]["spec_approved"] is True
+
+
+def _edit(port, task_id, cookie, payload):
+    return _post(port, f"/api/tasks/{task_id}/edit", cookie, payload)
+
+
+def test_the_human_s_edit_changes_the_type_and_the_plan_with_it(panel, conn):
+    task = make_task(conn, make_project(conn), session=None)
+    cookie = _login(_port(panel))
+
+    status, body = _edit(_port(panel), task, cookie,
+                         {"type": "refactor", "test_paths": []})
+
+    assert (status, body) == (200, {"ok": True})
+    assert queue.task(conn, task)["task_type"] == "refactor"
+    assert [stage["type"] for stage in queue.plan(conn, task)["stages"]] == [
+        "implementation", "report"]
+    assert _view(_port(panel), cookie, task)["task"]["type"] == "refactor"
+
+    # A refactor that names tests is refused with the problem, and nothing moves.
+    status, body = _edit(_port(panel), task, cookie,
+                         {"test_paths": ["tests/test_thing.py"]})
+    assert status == 400 and any("no `test_paths`" in line for line in body["problems"])
+
+    # And back: a feature needs its test Stage again.
+    status, body = _edit(_port(panel), task, cookie,
+                         {"type": "feature", "test_paths": ["tests/test_thing.py"]})
+    assert status == 200
+    assert [stage["type"] for stage in queue.plan(conn, task)["stages"]] == [
+        "test", "implementation", "report"]
+
+
+def test_a_protected_task_is_approved_only_with_its_paths_named(panel, conn):
+    task = make_task(conn, make_project(conn), session=None)
+    cookie = _login(_port(panel))
+    status, body = _edit(_port(panel), task, cookie,
+                         {"type": "protected", "test_paths": [],
+                          "impl_paths": ["pyproject.toml", "src/thing.py"]})
+    assert status == 200, body
+
+    view = _view(_port(panel), cookie, task)["spec"]
+    assert view["protected_named"] == ["pyproject.toml"]
+    status, body = _post(_port(panel), f"/api/tasks/{task}/approve", cookie,
+                         {"sha256": view["sha256"]})
+    assert status == 409 and "pyproject.toml" in body["error"]
+
+    status, body = _post(_port(panel), f"/api/tasks/{task}/approve", cookie,
+                         {"sha256": view["sha256"],
+                          "protected_paths": ["pyproject.toml"]})
+    assert status == 200, body
+    approved = _view(_port(panel), cookie, task)["spec"]
+    assert approved["approved"] is True
+    assert approved["protected_paths"] == ["pyproject.toml"]

@@ -60,6 +60,7 @@ creates it, and what it names is validated by ``validate_docs_units`` below.
 # debug: exempt — pure functions
 from __future__ import annotations
 
+import re
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -86,6 +87,35 @@ class StagesError(RuntimeError):
 
 # The Task plan's fixed order.
 PLAN_STAGE_TYPES = ("test", "implementation", "report")
+
+#: The Task types, and the Stages each one's plan holds. A `feature` is proven
+#: by tests written first; a `refactor` changes no test file, so it has no test
+#: Stage; a `protected` Task changes a Protected Path, with tests of its own or
+#: without. What each must prove beyond its plan is ``docs/PROOFS.md``.
+TASK_TYPES = ("feature", "refactor", "protected")
+DEFAULT_TASK_TYPE = "feature"
+UNTESTED_STAGE_TYPES = ("implementation", "report")
+PLAN_SHAPES = {
+    "feature": (PLAN_STAGE_TYPES,),
+    "refactor": (UNTESTED_STAGE_TYPES,),
+    "protected": (PLAN_STAGE_TYPES, UNTESTED_STAGE_TYPES),
+}
+
+#: What each type must prove, in the words a preview and a briefing carry.
+TYPE_PROVES = {
+    "feature": "new tests that fail before the change and pass after it",
+    "refactor": "no test file changes, the whole suite is green before and"
+                " after, the public interface of the changed files stays the"
+                " same, and the mutation score does not fall",
+    "protected": "the owner allowed exactly the protected paths it names, the"
+                 " whole suite is green before and after, and their diff is"
+                 " shown on its own in the pull request",
+}
+
+#: What a test file looks like, as a regular expression over a repository
+#: path: the default of the setting ``gates.refactor.tests``.
+TEST_FILE = (r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$"
+             r"|\.(test|spec)\.[jt]sx?$|(^|/)conftest\.py$")
 
 # The independent reviewer's profile name. A code Task's report Stage may
 # hold this one Worker before the single Reporter, and nothing else may stand
@@ -230,7 +260,7 @@ def _states(conn) -> dict[str, str]:
 
 def validate_plan(stages, acceptance, *, profiles_dir="profiles",
                   security=False, project=None, refused=None,
-                  skills=None) -> list[dict]:
+                  skills=None, task_type=DEFAULT_TASK_TYPE) -> list[dict]:
     """Validate one Task plan; return it normalised.
 
     ``stages`` is the Planner's JSON: exactly three Stages — ``test``,
@@ -277,15 +307,20 @@ def validate_plan(stages, acceptance, *, profiles_dir="profiles",
     conflict; the missing-file refusal keeps the wording it has always had.
     ``refused`` is :func:`refused_names`' own answer for a caller that already
     has one (``plan_from_intent`` does); absent, it is read here.
+
+    ``task_type`` is the Task's type and decides the shape: a ``feature`` is the
+    three Stages above, a ``refactor`` is ``implementation`` and ``report``
+    alone, and a ``protected`` Task is either (:data:`PLAN_SHAPES`). Every other
+    rule is applied to the Stages the plan then has.
     """
-    entries = _plan_entries(stages)
+    entries, shape = _plan_entries(stages, task_type)
 
     refused = _states(None) if refused is None else dict(refused)
     problems: list[str] = []
     owners: dict[str, tuple[int, int]] = {}
     normalised: list[dict] = []
 
-    for stage_no, expected in enumerate(PLAN_STAGE_TYPES, 1):
+    for stage_no, expected in enumerate(shape, 1):
         entry = entries[stage_no - 1]
         stage_problems: list[str] = []
         raw_workers = _plan_workers(entry, stage_no, expected, stage_problems)
@@ -373,21 +408,41 @@ def _collect(problems: list[str], check, *args) -> None:
         problems.append(str(error))
 
 
-def _plan_entries(stages) -> list:
-    """The plan's three Stage entries, or the one refusal that stops the read.
+def _words(types) -> str:
+    return ", ".join(types[:-1]) + " and " + types[-1]
 
-    The shape — a list of exactly three Stages, typed ``test``,
-    ``implementation`` and ``report`` in that order — is checked first and alone:
-    every other rule reads these entries, and a rule applied to Stages
-    that are not the ones the plan names reports problems nobody has.
+
+def _plan_entries(stages, task_type=DEFAULT_TASK_TYPE) -> tuple:
+    """The plan's Stage entries and the shape they have, or the one refusal
+    that stops the read.
+
+    The shape — a list of exactly the Stages the Task's type allows, typed
+    ``test``, ``implementation`` and ``report`` in that order for a feature —
+    is checked first and alone: every other rule reads these entries, and a
+    rule applied to Stages that are not the ones the plan names reports
+    problems nobody has.
     """
-    if not isinstance(stages, list):
-        raise StagesError("the Task plan's `stages` must be a list of three Stages")
-    if len(stages) != len(PLAN_STAGE_TYPES):
+    shapes = PLAN_SHAPES.get(task_type)
+    if shapes is None:
         raise StagesError(
-            f"the Task plan needs exactly three Stages (test, implementation,"
-            f" report) — got {len(stages)}")
-    for stage_no, expected in enumerate(PLAN_STAGE_TYPES, 1):
+            f"the Task's type must be one of {', '.join(TASK_TYPES)}, got {task_type!r}")
+    if task_type == DEFAULT_TASK_TYPE:
+        if not isinstance(stages, list):
+            raise StagesError("the Task plan's `stages` must be a list of three Stages")
+        if len(stages) != len(PLAN_STAGE_TYPES):
+            raise StagesError(
+                f"the Task plan needs exactly three Stages (test, implementation,"
+                f" report) — got {len(stages)}")
+    elif not isinstance(stages, list):
+        raise StagesError("the Task plan's `stages` must be a list of Stages")
+    shape = next((candidate for candidate in shapes if len(candidate) == len(stages)),
+                 None)
+    if shape is None:
+        raise StagesError(
+            f"a {task_type} Task's Stages are "
+            + " or ".join(_words(candidate) for candidate in shapes)
+            + f", in that order — got {len(stages)}")
+    for stage_no, expected in enumerate(shape, 1):
         entry = stages[stage_no - 1]
         if not isinstance(entry, dict):
             raise StagesError(
@@ -396,8 +451,8 @@ def _plan_entries(stages) -> list:
         if actual != expected:
             raise StagesError(
                 f"stage {stage_no}: expected type {expected!r}, got {actual!r}"
-                f" — the Stages are test, implementation and report, in that order")
-    return list(stages)
+                f" — the Stages are {_words(shape)}, in that order")
+    return list(stages), shape
 
 
 def _plan_workers(entry: dict, stage_no: int, stage_type: str,
@@ -820,15 +875,28 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
     instead of a Task that can only fail at that gate. ``test_paths`` is not
     matched: the test Stage's path gate does not apply them. Absent, no path is
     refused for it, exactly as before.
+
+    ``type`` is the Task's type (:data:`TASK_TYPES`; a feature when
+    absent) and decides the plan's shape: a ``refactor`` names no
+    ``test_paths`` and no test file and has no test Stage; a ``protected``
+    Task is the one whose ``impl_paths`` may name a Protected Path — it must
+    name one — and it has a test Stage only when it names ``test_paths``.
     """
     if not isinstance(intent, dict):
         raise StagesError(
             f"a Task's intent must be a mapping, got {type(intent).__name__}")
 
     problems: list[str] = []
+    task_type = _intent_type(intent, problems)
     test_paths = _intent_paths(intent, "test_paths", problems)
     impl_paths = _intent_paths(intent, "impl_paths", problems)
-    _intent_protected(impl_paths, protected, problems)
+    if task_type == "protected":
+        _intent_names_protected(impl_paths, protected, problems)
+    else:
+        _intent_protected(impl_paths, protected, problems)
+    if task_type == "refactor":
+        _intent_untested(test_paths, impl_paths, defaults, problems)
+        test_paths = []
     size = _intent_size(intent, problems)
     review = _intent_review(intent, problems, defaults)
     overrides = _intent_profiles(intent, problems)
@@ -839,11 +907,12 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
                         review=review, overrides=overrides,
                         profiles_dir=profiles_dir, problems=problems,
                         project=project, refused=refused, conn=conn,
-                        defaults=defaults)
+                        defaults=defaults,
+                        tested=task_type == "feature" or bool(test_paths))
     try:
         validated = validate_plan(plan, acceptance, profiles_dir=profiles_dir,
                                   project=project, refused=refused,
-                                  skills=intent.get("skills"))
+                                  skills=intent.get("skills"), task_type=task_type)
     except StagesError as error:
         problems.extend(error.problems)
         validated = None
@@ -915,8 +984,55 @@ def _intent_protected(impl_paths, protected, problems: list[str]) -> None:
             if gates.matches(path, pattern):
                 problems.append(
                     f"`impl_paths`: {path} is a protected path ({pattern}) — no"
-                    f" implementation Worker may change it")
+                    f" implementation Worker may change it; a Task the owner"
+                    f" allows to is filed with `type: \"protected\"`")
                 break
+
+
+def intent_type(intent) -> str:
+    """The type an intent names, or a feature: for a caller that stores it."""
+    value = intent.get("type") if isinstance(intent, dict) else None
+    return value if value in TASK_TYPES else DEFAULT_TASK_TYPE
+
+
+def _intent_type(intent: dict, problems: list[str]) -> str:
+    """The Task's type, or a feature with one problem naming the value given."""
+    value = intent.get("type")
+    if value is None:
+        return DEFAULT_TASK_TYPE
+    if value not in TASK_TYPES:
+        problems.append(
+            f"`type` must be one of {', '.join(TASK_TYPES)}, got {value!r}")
+        return DEFAULT_TASK_TYPE
+    return value
+
+
+def _intent_names_protected(impl_paths, protected, problems: list[str]) -> None:
+    """A `protected` Task names at least one Protected Path, or it is not one."""
+    if impl_paths and not any(gates.matches(path, pattern)
+                              for path in impl_paths for pattern in protected or ()):
+        problems.append(
+            "`impl_paths` names no protected path — a Task that changes none is"
+            " a feature or a refactor, not a protected Task")
+
+
+def test_file_pattern(defaults=None) -> str:
+    """The project's pattern for a test file (``gates.refactor.tests``)."""
+    value = defaults.get("gates.refactor.tests") if defaults is not None else None
+    return value or TEST_FILE
+
+
+def _intent_untested(test_paths, impl_paths, defaults, problems: list[str]) -> None:
+    """A refactor names no ``test_paths`` and none of its paths is a test file."""
+    if test_paths:
+        problems.append(
+            "a refactor changes no test file — name no `test_paths`; the tests"
+            " that are there are what proves it")
+    pattern = re.compile(test_file_pattern(defaults))
+    for path in impl_paths:
+        if pattern.search(path):
+            problems.append(
+                f"`impl_paths`: {path} is a test file — a refactor changes none")
 
 
 def _intent_size(intent: dict, problems: list[str]) -> str:
@@ -1036,7 +1152,7 @@ def _intent_acceptance(intent: dict, convention, problems: list[str]):
 
 def _intent_plan(*, test_paths, impl_paths, size, review, overrides,
                  profiles_dir, problems: list[str], project=None,
-                 refused=None, conn=None, defaults=None) -> list[dict]:
+                 refused=None, conn=None, defaults=None, tested=True) -> list[dict]:
     """The three-Stage plan the intent describes, before it is validated.
 
     ``project`` narrows which profiles ``size`` may choose — only those this
@@ -1046,22 +1162,26 @@ def _intent_plan(*, test_paths, impl_paths, size, review, overrides,
     retired: the size never picks a name a new plan may not pin.
     """
     profiles_by_stage = profile_names(profiles_dir, project=project, conn=conn)
+    # A plan with no test Stage chooses no test profile: one pinned for it
+    # is simply not used, and one that does not exist is nobody's problem.
     chosen = {stage_type: _intent_profile(stage_type, size, overrides,
                                           profiles_by_stage, problems, defaults)
-              for stage_type in PLAN_STAGE_TYPES}
+              for stage_type in (PLAN_STAGE_TYPES if tested else UNTESTED_STAGE_TYPES)}
 
     report_workers = []
     if review:
         report_workers.append({"profile": REVIEWER_PROFILE, "paths": []})
     report_workers.append({"profile": chosen["report"], "paths": []})
 
-    return [
-        {"type": "test", "workers": [
-            {"profile": chosen["test"], "paths": list(test_paths)}]},
+    untested = [
         {"type": "implementation", "workers": [
             {"profile": chosen["implementation"], "paths": list(impl_paths)}]},
         {"type": "report", "workers": report_workers},
     ]
+    if not tested:
+        return untested
+    return [{"type": "test", "workers": [
+        {"profile": chosen["test"], "paths": list(test_paths)}]}] + untested
 
 
 def _intent_profile(stage_type: str, size: str, overrides: dict[str, str],

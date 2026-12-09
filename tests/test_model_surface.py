@@ -183,7 +183,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: warning, so the Planner reads the answer for one and blocks on the Task.
 #: → 38,395: `create_task` says each criterion gets an id a test's name must
 #: carry, which is the one thing the criteria gate will ask of the test Worker.
-BOARD_TOOLS_RECORDED = 38395
+#: → 39,470: the filing tools take a Task's `type` (feature, refactor,
+#: protected), which decides its plan and what it must prove.
+BOARD_TOOLS_RECORDED = 39470
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
