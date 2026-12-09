@@ -54,7 +54,7 @@ from pathlib import Path
 
 from . import briefing, debuglog, gates
 from .agent.loop import run_worker
-from .sandbox import Sandbox
+from .sandbox import Sandbox, SandboxError
 
 COMPONENT = "scheduler.attempt"
 
@@ -63,6 +63,8 @@ PASS = "pass"
 
 #: The loop's own word for a Worker that finished (``agentctl/agent/loop.py``).
 DONE = "done"
+#: The loop's word for a Worker stopped past its deadline.
+DEADLINE = "deadline"
 
 #: The two boundaries this module reads the request's cancellation at:
 #: the dispatch of the Worker, and the gate that would judge it. The
@@ -345,7 +347,15 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
                                 deadline_s=request.deadline_s,
                                 endpoint_for=hooks.endpoint_for,
                                 tiers=hooks.tiers)
-            sandbox.copy_out(tree_out)
+            try:
+                sandbox.copy_out(tree_out)
+            except SandboxError:
+                # A Worker stopped past its deadline may have lost its Sandbox to
+                # the watchdog. Its tree is imported nowhere, so the stop is the
+                # loop's and not the infrastructure's; a finished Worker's is not.
+                if worker.stop_reason != DEADLINE:
+                    raise
+                tree_out.mkdir(parents=True, exist_ok=True)
         finally:
             _disarm(hooks, correlation)
             sandbox.destroy()

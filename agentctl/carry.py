@@ -824,8 +824,13 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
          "start": run.start, "head": run.head_sha,
          "changes": [list(change) for change in run.changes]}
         for run in facts.runs if run.stage["type"] != "report"]
+    # The red report is the passed test attempt's. With none passed, it is the
+    # report the matrix and the criteria trace were built from — a refused
+    # attempt's — so `verify` can build both again from what the package holds.
+    red_from = (test.attempt_id if test else
+                facts.matrix.get("red_attempt") or facts.matrix.get("criteria_attempt"))
     manifest["tests"] = {
-        "red": proof.reports.get(test.attempt_id) if test else None,
+        "red": proof.reports.get(red_from) if red_from else None,
         "green": (proof.reports.get(implementation.attempt_id)
                   if implementation else None),
         "matrix": _matrix_fact(facts),
@@ -2551,6 +2556,7 @@ def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
     _advise(facts, run, "criteria", criteria.problems(traced), mode,
             detail=f"{len(known)} criteria, each with a test")
     facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}
+    facts.matrix["criteria_attempt"] = run.attempt_id
 
 
 def _criteria_section(facts: _Facts) -> str:
