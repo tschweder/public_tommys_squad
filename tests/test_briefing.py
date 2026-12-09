@@ -97,6 +97,32 @@ def test_a_test_worker_is_told_what_red_means_test_by_test():
     assert briefing.ASSERTION_NOTE not in _briefing(2)
 
 
+def test_where_the_stubbed_red_run_proves_red_the_worker_writes_plain_pytest():
+    """Found in the comparison of 2026-12-09: told only that a test must fail
+    at an assertion, 12 of 21 test Workers wrapped their imports in importlib
+    and built `_raises_value_error(...) -> bool` helpers, "so the test fails at
+    an assertion, not at an import error". With the stubbed red run on, the
+    gate needs none of that, and the Worker is told so."""
+    text = _briefing(0, red_proof="python-stub")
+    assert briefing.ASSERTION_NOTE_STUBBED in text
+    assert briefing.ASSERTION_NOTE not in text
+    for said in ("at the top of the file", "pytest.raises", "collection error",
+                 "importlib"):
+        assert said in briefing.ASSERTION_NOTE_STUBBED
+    assert briefing.ASSERTION_NOTE_STUBBED not in _briefing(1, red_proof="python-stub")
+
+
+def test_without_the_stubbed_run_the_rule_stays_as_it_was():
+    assert briefing.ASSERTION_NOTE in _briefing(0)
+    assert briefing.ASSERTION_NOTE in _briefing(0, red_proof=None)
+    assert briefing.ASSERTION_NOTE_STUBBED not in _briefing(0)
+
+
+def test_the_idiomatic_rule_stays_short():
+    """It replaces a sentence of the briefing every test Worker reads."""
+    assert len(briefing.ASSERTION_NOTE_STUBBED) <= 2 * len(briefing.ASSERTION_NOTE)
+
+
 def test_a_test_worker_is_told_to_name_its_tests_after_the_criteria():
     """Only when the Task's criteria carry ids: a body written without them is
     briefed as it always was."""

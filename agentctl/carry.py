@@ -1841,6 +1841,9 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             # Task and the notes the message gate passed on from the Workers
             # before it — and whether it may leave a note of its own.
             "messages": _briefing_messages(facts, stage_type),
+            # How red is proven beyond the plain run, so a test Worker is told
+            # what the gate accepts (briefing.ASSERTION_NOTE_STUBBED).
+            "red_proof": _red_proof(facts),
             # The project's own gates for this Stage, stated as the
             # Acceptance Command is, so a Worker can meet one before it refuses.
             "checks": _settings_of(facts).checks(stage_type)},
@@ -2518,6 +2521,17 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
             detail=f"{len(rows)} tests read")
     facts.matrix.update(red=red, stubbed=stubbed, red_attempt=run.attempt_id,
                         stub_paths=paths if stubbed is not None else None)
+
+
+def _red_proof(facts) -> str | None:
+    """``"python-stub"`` where the stubbed red run backs the matrix: the matrix
+    is on, its stub is `python`, and the Acceptance Command runs pytest."""
+    resolved = _settings_of(facts)
+    if (resolved.get("gates.matrix.mode") != "off"
+            and resolved.get("gates.matrix.stub") == "python"
+            and "pytest" in str((facts.plan or {}).get("acceptance") or "")):
+        return "python-stub"
+    return None
 
 
 def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:

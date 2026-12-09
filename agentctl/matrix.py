@@ -69,6 +69,7 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION) -> list:
     """
     base, red = base or {}, red or {}
     names = set(base) | set(red) | set(green or {}) | set(stubbed or {})
+    names -= _collected_elsewhere(names)
     rows = Rows()
     for name in sorted(names):
         rows.append({
@@ -82,6 +83,22 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION) -> list:
                       else green[name]["outcome"] if name in green else "missing")})
         rows.said[name] = (red.get(name) or {}).get("message", "")
     return rows
+
+
+def _collected_elsewhere(names) -> set:
+    """The pseudo-tests of files another run collected.
+
+    A test file pytest cannot collect — its top-level import names a module
+    the implementation has not written yet — is reported as one pseudo-test,
+    ``::<module>``. When another run (the stubbed run, the green run) holds
+    real tests of that module, the pseudo-test stands for nothing but the
+    missing module: its tests are read row by row there. A module no run
+    collected keeps its row, and its error.
+    """
+    collected = {name.split("::", 1)[0] for name in names if not name.startswith("::")}
+    return {name for name in names if name.startswith("::")
+            and any(module == name[2:] or module.startswith(name[2:] + ".")
+                    for module in collected)}
 
 
 class Rows(list):
