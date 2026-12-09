@@ -20,6 +20,7 @@ target as those commands see it.
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import importlib.util
 import io
@@ -83,6 +84,7 @@ class World:
         self.on_poll = None
         self.restarts = 0
         self.built: list = []
+        self.extra: dict = {}             # services an overlay adds
 
     # -- the seam ------------------------------------------------------------------
 
@@ -194,6 +196,7 @@ class World:
                                      "target": 8091}]},
             "builder": {"image": "tomsquad-app:latest", "build": {"context": "/x"}},
             "searxng": {"build": {"context": "/x/docker/searxng"}},
+            **self.extra,
         }, "networks": {"tomsquad": {"name": "tomsquad"}},
             "volumes": {"pgdata": {"name": "tomsquad-pgdata"}}}
 
@@ -702,6 +705,44 @@ def test_its_compose_model_shares_no_name_and_no_port_with_another(tmp_path):
                for service in model["services"].values() if "ports" in service)
     assert target.compose_file.stat().st_mode & 0o077 == 0, \
         "the resolved model carries the target's secrets"
+
+
+def test_an_overlay_and_its_profile_are_part_of_the_resolved_model(tmp_path):
+    """`compose.local.yml` adds the model server under the profile `model`.
+    The target names both: the model is resolved with them, and the service
+    starts with `up -d` like every other — the renamed file has no profile
+    left on it to wait for."""
+    target = dataclasses.replace(a_dev(tmp_path), overlays=("compose.local.yml",),
+                                 profiles=("model",))
+    runner, world, _store, job = a_deploy(tmp_path, target=target, deployed=False)
+    world.extra = {"model": {"image": "llama@sha256:1", "profiles": ["model"]}}
+
+    assert runner.execute() == "succeeded"
+
+    checkout = str(target.checkout)
+    resolve = next(call for call in world.calls
+                   if call[:2] == ["docker", "compose"] and "config" in call
+                   and "--format" in call and "-p" not in call)
+    assert resolve[2:] == [
+        "-f", f"{checkout}/docker-compose.yml", "-f", f"{checkout}/compose.local.yml",
+        "--profile", "tools", "--profile", "model", "config", "--format", "json"]
+    model = json.loads(target.compose_file.read_text(encoding="utf-8"))
+    assert "profiles" not in model["services"]["model"]
+
+
+def test_a_slice_bounds_every_container_and_every_sandbox(tmp_path):
+    """One cgroup for the whole target: its services by `cgroup_parent`, the
+    Sandboxes the builder starts by the variable the builder hands on."""
+    target = dataclasses.replace(a_dev(tmp_path), slice="tomsquad-dev.slice")
+    runner, world, _store, job = a_deploy(tmp_path, target=target, deployed=False)
+
+    assert runner.execute() == "succeeded"
+
+    model = json.loads(target.compose_file.read_text(encoding="utf-8"))
+    assert {service.get("cgroup_parent") for service in model["services"].values()} \
+        == {"tomsquad-dev.slice"}
+    assert model["services"]["builder"]["environment"]["SANDBOX_CGROUP_PARENT"] \
+        == "tomsquad-dev.slice"
 
 
 def test_a_database_name_another_environment_may_have_is_refused(tmp_path):

@@ -10,6 +10,7 @@ epoch from its `tomsquad.task` and `tomsquad.epoch` labels.
 import hashlib
 import io
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -95,8 +96,12 @@ class UnsafeOutput(Exception):
     """The Worker's output is hostile data and was refused."""
 
 
-def create_argv(image, name, labels, limits: Limits) -> list[str]:
-    """The sealed `docker create` command line, pure for the tests."""
+def create_argv(image, name, labels, limits: Limits, *, parent: str = "") -> list[str]:
+    """The sealed `docker create` command line, pure for the tests.
+
+    ``parent`` is the cgroup the Sandbox joins when its deployment is bounded
+    as a whole (``SANDBOX_CGROUP_PARENT``); empty, Docker's default stands.
+    """
     argv = [
         "docker", "create",
         "--name", name,
@@ -127,6 +132,8 @@ def create_argv(image, name, labels, limits: Limits) -> list[str]:
         # (`workspace.is_artifact`).
         "-e", "PYTEST_ADDOPTS=-p no:cacheprovider",
     ]
+    if parent:
+        argv += ["--cgroup-parent", parent]
     for key, value in sorted((labels or {}).items()):
         argv += ["--label", f"{key}={value}"]
     argv += [image, "sleep", "infinity"]
@@ -164,7 +171,8 @@ class Sandbox:
 
     @classmethod
     def create(cls, image, *, name, labels, limits=Limits()) -> "Sandbox":
-        _run(create_argv(image, name, labels, limits))
+        _run(create_argv(image, name, labels, limits,
+                         parent=os.environ.get("SANDBOX_CGROUP_PARENT", "")))
         _run(["docker", "start", name])
         return cls(name, labels, limits)
 

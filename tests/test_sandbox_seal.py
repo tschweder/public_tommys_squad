@@ -263,3 +263,15 @@ def test_the_request_breach_reader_rejects_a_request_the_system_would_never_buil
     assert len(breaches) >= 5, breaches
     for wanted in ("network", "privileged", "host", "root"):
         assert wanted in joined, f"{wanted!r} missing from {breaches}"
+
+
+def test_a_sandbox_joins_the_cgroup_it_is_given_and_no_other_by_default():
+    """A target bounded as a whole (a slice for a night trial) hands its
+    Sandboxes the same parent; without one, Docker's default stands."""
+    plain = create_argv("img", "tsq-worker-x", {}, Limits())
+    assert "--cgroup-parent" not in plain
+    bounded = create_argv("img", "tsq-worker-x", {}, Limits(),
+                          parent="tomsquad-localpoc.slice")
+    at = bounded.index("--cgroup-parent")
+    assert bounded[at + 1] == "tomsquad-localpoc.slice"
+    assert bounded.index("img") > at, "a flag after the image is the command's"

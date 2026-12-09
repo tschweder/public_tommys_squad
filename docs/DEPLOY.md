@@ -25,6 +25,9 @@ is the template):
 | `protected` | The live target: no step may be skipped and a request repeats its name |
 | `may_skip` | The steps a deploy may leave out when asked: `ci`, `e2e` |
 | `drain_timeout_s` | How long running Tasks are waited for (default 1800) |
+| `overlays` | For a project of its own: Compose files of the checkout laid over the committed one, such as `compose.local.yml` |
+| `profiles` | For a project of its own: Compose profiles started with the stack, such as `model` (the overlay's model server) |
+| `slice` | For a project of its own: a systemd slice, `tomsquad-<name>.slice`, that every container of the target runs in — its services and the Sandboxes its builder starts. The slice's unit, with its `CPUQuota` and `MemoryMax`, is the owner's; it bounds the whole target at once |
 
 A project of its own runs from the *resolved* model in `<root>/compose.json`,
 and resolving reads the target's `.env` and `providers.env` into it. A change

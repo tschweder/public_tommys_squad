@@ -123,6 +123,15 @@ def test_the_same_names_on_another_host_are_another_hosts():
     ({"dev": {"domains": {"panel": "dev example"}}}, "`domains` names a host name"),
     ({"dev": {"colour": "blue"}}, "unknown key 'colour'"),
     ({"Dev": {"root": "/x", "project": "tomsquad-x"}}, "a target's name"),
+    ({"dev": {"overlays": ["../compose.evil.yml"]}}, "`overlays` names"),
+    ({"dev": {"overlays": ["/etc/compose.yml"]}}, "`overlays` names"),
+    ({"dev": {"overlays": ["docker-compose.yml"]}}, "`overlays` names"),
+    ({"live": {"overlays": ["compose.local.yml"]}}, "is deployed with the Compose file"),
+    ({"dev": {"profiles": ["model; rm"]}}, "`profiles` names"),
+    ({"dev": {"profiles": ["tools"]}}, "`profiles` names"),
+    ({"dev": {"slice": "system.slice"}}, "`slice` is"),
+    ({"dev": {"slice": "tomsquad-dev"}}, "`slice` is"),
+    ({"live": {"slice": "tomsquad-live.slice"}}, "is deployed with the Compose file"),
 ])
 def test_a_target_that_is_not_one_is_refused_by_name(change, said):
     with pytest.raises(Refused) as refusal:
@@ -366,3 +375,17 @@ def test_what_the_runner_publishes_is_what_the_panel_reads(store):
     # And a request validates against exactly that.
     assert deploys.request(shown["targets"], target="dev", ref="main",
                            actor="panel")["target"] == "dev"
+
+
+def test_a_target_of_its_own_may_add_an_overlay_a_profile_and_a_slice():
+    """A night trial beside the live deployment: the stack, its own model
+    server from `compose.local.yml`, and one cgroup slice that bounds every
+    container of it, Sandboxes included."""
+    targets, _ci = deploys.parse_targets(a_file(dev={
+        "overlays": ["compose.local.yml"], "profiles": ["model"],
+        "slice": "tomsquad-dev.slice"}))
+    dev = targets["dev"]
+    assert dev.overlays == ("compose.local.yml",)
+    assert dev.profiles == ("model",)
+    assert dev.slice == "tomsquad-dev.slice"
+    assert targets["live"].overlays == () and targets["live"].slice == ""

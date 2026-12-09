@@ -528,7 +528,13 @@ class Deploy:
                          f" (docs/DEPLOY.md)")
         if not target.isolated:
             return
-        resolved = self.run(["docker", "compose", "--profile", "tools", "config",
+        files = ["-f", str(target.checkout / "docker-compose.yml")]
+        for overlay in target.overlays:
+            files += ["-f", str(target.checkout / overlay)]
+        profiles = ["--profile", "tools"]
+        for profile in target.profiles:
+            profiles += ["--profile", profile]
+        resolved = self.run(["docker", "compose", *files, *profiles, "config",
                              "--format", "json"], cwd=target.checkout, capture=True)
         if resolved.code != 0:
             raise Failed("the commit's Compose file does not resolve with the"
@@ -544,6 +550,18 @@ class Deploy:
                          f" another environment's on this host")
         renamed = throwaway.renamed(model, target.project, ports=target.ports,
                                     label=LABEL)
+        for service in renamed.get("services", {}).values():
+            # A profile the target starts is part of the stack here: `up -d`
+            # takes the service like every other one.
+            if set(service.get("profiles") or ()) & set(target.profiles):
+                del service["profiles"]
+            if target.slice:
+                service["cgroup_parent"] = target.slice
+        if target.slice:
+            # The Sandboxes are the builder's containers, not Compose's: it
+            # hands them the same parent.
+            builder = renamed["services"]["builder"]
+            builder.setdefault("environment", {})["SANDBOX_CGROUP_PARENT"] = target.slice
         scratch = target.compose_file.with_name(".compose.json.tmp")
         scratch.write_text(json.dumps(renamed, indent=1), encoding="utf-8")
         os.chmod(scratch, 0o600)

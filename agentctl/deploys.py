@@ -82,6 +82,8 @@ _PROJECT = re.compile(r"^tomsquad(-[a-z0-9][a-z0-9-]{0,30})?$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 _SSH = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$")
+_OVERLAY = re.compile(r"^compose\.[a-z0-9][a-z0-9-]{0,31}\.yml$")
+_SLICE = re.compile(r"^tomsquad-[a-z0-9][a-z0-9-]{0,30}\.slice$")
 _ID = re.compile(r"^\d{8}-\d{6}-[a-z][a-z0-9-]{0,31}-[0-9a-f]{4}$")
 
 #: How many lines of a job's log the panel is handed.
@@ -108,7 +110,10 @@ class Target:
     every container, network, volume and image of the target carries it.
     ``ssh`` is the host the target is on when that is not this machine.
     ``protected`` is the live target: no step may be skipped and a request has
-    to repeat its name.
+    to repeat its name. A project of its own may add ``overlays`` (Compose
+    files of the checkout, such as ``compose.local.yml``), start their
+    ``profiles`` with the rest, and run every container — the Sandboxes too —
+    in one systemd ``slice`` that bounds them all.
     """
 
     name: str
@@ -120,6 +125,9 @@ class Target:
     protected: bool = False
     may_skip: tuple = ()
     drain_timeout_s: int = 1800
+    overlays: tuple = ()
+    profiles: tuple = ()
+    slice: str = ""
 
     @property
     def checkout(self) -> Path:
@@ -165,7 +173,8 @@ def _target(name, raw) -> Target:
     if not isinstance(raw, dict):
         raise Refused(f"target {name}: a mapping is expected")
     unknown = sorted(set(raw) - {"root", "project", "ssh", "ports", "domains",
-                                 "protected", "may_skip", "drain_timeout_s"})
+                                 "protected", "may_skip", "drain_timeout_s",
+                                 "overlays", "profiles", "slice"})
     if unknown:
         raise Refused(f"target {name}: unknown key {unknown[0]!r}")
     root = raw.get("root")
@@ -207,12 +216,34 @@ def _target(name, raw) -> Target:
             or not _DOMAIN.match(value) for key, value in domains.items()):
         raise Refused(f"target {name}: `domains` names a host name for `panel`"
                       f" and one for `forgejo`")
+    overlays = raw.get("overlays") or []
+    if not isinstance(overlays, list) or any(
+            not isinstance(entry, str) or not _OVERLAY.match(entry)
+            for entry in overlays):
+        raise Refused(f"target {name}: `overlays` names Compose files of the"
+                      f" checkout, `compose.<name>.yml`")
+    profiles = raw.get("profiles") or []
+    if not isinstance(profiles, list) or any(
+            not isinstance(entry, str) or not _TARGET.match(entry)
+            or entry == "tools" for entry in profiles):
+        raise Refused(f"target {name}: `profiles` names Compose profiles to start"
+                      f" with the stack (`tools` is never one)")
+    slice_ = raw.get("slice") or ""
+    if slice_ and (not isinstance(slice_, str) or not _SLICE.match(slice_)):
+        raise Refused(f"target {name}: `slice` is a systemd slice of its own,"
+                      f" `tomsquad-<name>.slice`")
+    if project == BASE_PROJECT and (overlays or profiles or slice_):
+        raise Refused(f"target {name}: the project `{BASE_PROJECT}` is deployed"
+                      f" with the Compose file as committed — overlays, profiles"
+                      f" and a slice are for a project of its own")
     timeout = raw.get("drain_timeout_s", 1800)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 0:
         raise Refused(f"target {name}: `drain_timeout_s` is a number of seconds")
     return Target(name=name, root=Path(root), project=project, ssh=ssh,
                   ports=dict(ports), domains=dict(domains), protected=protected,
-                  may_skip=tuple(may_skip), drain_timeout_s=timeout)
+                  may_skip=tuple(may_skip), drain_timeout_s=timeout,
+                  overlays=tuple(overlays), profiles=tuple(profiles),
+                  slice=slice_)
 
 
 def _ci(raw) -> dict | None:

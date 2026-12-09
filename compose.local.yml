@@ -36,6 +36,10 @@ services:
       - "1"
       # Tool calls through the model's own chat template.
       - --jinja
+      # A reasoning model on a CPU thinks for minutes before each tool call:
+      # 0 turns that off, -1 (the server's default) leaves it unrestricted.
+      - --reasoning-budget
+      - ${MODEL_REASONING_BUDGET:--1}
     volumes:
       - ${MODEL_DIR:-../tommys_squad.deploy/models}:/models:ro
     deploy:

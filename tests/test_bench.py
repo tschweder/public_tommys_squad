@@ -518,6 +518,36 @@ def test_a_task_nobody_carries_ends_the_run_with_the_reason(world, conn):
     assert "stopped early" in report.markdown(doc)
 
 
+def test_a_run_of_some_tasks_files_and_reports_those_alone(world, conn):
+    """A night trial takes three of the seven: a pure function, a change to
+    existing code, an error case."""
+    keys = ["vat-rounding", "inventory-rules", "order-quantity"]
+    doc = bench.run(world.deps(), suites.subset(SHOP, keys), "bench-shop",
+                    budget=Decimal("5"), run_id="r1")
+
+    assert [entry["key"] for entry in doc["tasks"]] == keys
+    assert doc["totals"]["released"] == 3
+
+
+def test_a_subset_names_a_task_the_suite_has():
+    with pytest.raises(suites.SuiteError) as refusal:
+        suites.subset(SHOP, ["vat-rounding", "teleport"])
+    assert "teleport" in str(refusal.value)
+
+
+def test_the_runs_deadline_ends_it_and_the_report_is_still_written(world, conn):
+    """A hard end for the whole run: past it nothing more is released, a Task
+    still running is not waited for, and the report says why it stopped."""
+    world.outcome = {"inventory-rules": "stuck"}
+
+    doc = a_run(world, until=world.now + 45, keep=True)
+
+    assert "deadline" in doc["stopped_early"]
+    assert "inventory-rules" in doc["stopped_early"]
+    assert doc["totals"]["released"] == 2
+    assert "stopped early" in report.markdown(doc)
+
+
 def test_a_configuration_refusal_ends_the_run_at_the_first_task(world, conn):
     """No consent to a remote model, an endpoint nobody declared: the engine
     says so before a model is asked, and would say it seven times."""
