@@ -59,6 +59,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.gates` | `agentctl/gates.py` | the Stage gates |
 | `agentctl.health` | `agentctl/health.py` | the narrow first-party health board: a name claimed once under a lease, four derived states, and the names not covered |
 | `agentctl.history` | `agentctl/history.py` | the run history, queried from the events table, with each attempt's `evidence` so the view can show its flag list |
+| `agentctl.interface` | `agentctl/interface.py` | the public interface of a changed file, before and after — what a refactor may not move |
 | `agentctl.junit` | `agentctl/junit.py` | reading a JUnit report |
 | `agentctl.images` | `agentctl/images.py` | the content address of every image this deployment builds: the sha256 of a Dockerfile, its context and its extra inputs |
 | `agentctl.lesson_detector` | `agentctl/lesson_detector.py` | lessons from the pass's own facts |

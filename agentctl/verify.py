@@ -46,7 +46,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import criteria, evidence, gates, junit, matrix, redstub
+from . import criteria, evidence, gates, interface, junit, matrix, redstub
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -333,6 +333,10 @@ def static_points(manifest, repository) -> list:
     """The gates that need the commits and no Sandbox: paths, protected, frozen."""
     points = []
     config = (manifest.get("gates") or {}).get("config") or {}
+    # What a protected path may be changed by is the approval's word, read
+    # from the approval and never from what the execution said it was given.
+    approved = ((manifest.get("spec") or {}).get("approved") or {}).get(
+        "protected_paths") or ()
     for position in manifest.get("positions") or []:
         if position["stage"] not in ("test", "implementation"):
             continue
@@ -342,7 +346,9 @@ def static_points(manifest, repository) -> list:
         protected = (config.get("protected") if position["stage"] == "implementation"
                      else config.get("docs_protected")) or ()
         try:
-            gates.check_paths(changes, position.get("paths") or (), protected=protected)
+            gates.check_paths(changes, position.get("paths") or (), protected=protected,
+                              permitted=approved
+                              if position["stage"] == "implementation" else ())
         except gates.StageFailure as failure:
             points.append(Point(name, REFUTED, str(failure)))
             continue
@@ -360,7 +366,67 @@ def static_points(manifest, repository) -> list:
         points.append(_point(f"frozen at {role}", not moved,
                              f"{len(frozen)} frozen files hold their hashes"
                              if not moved else "changed or missing: " + ", ".join(moved)))
+    tests = manifest.get("tests") or {}
+    if tests.get("protected") is not None:
+        points.append(_protected(manifest, repository, config, approved))
+    if tests.get("interface"):
+        points.append(_interface(repository, tests["interface"], manifest))
     return points
+
+
+def _text_at(repository, commit, path):
+    proc = repository.checkout._run("cat-file", "blob", f"{commit}:{path}", check=False)
+    return proc.stdout.decode("utf-8", "replace") if proc.returncode == 0 else None
+
+
+def _protected(manifest, repository, config, approved) -> Point:
+    """Every protected file the Task changed is one its approval names."""
+    commits = manifest.get("commits") or {}
+    head = commits.get("implementation") or commits.get("head")
+    if not (commits.get("base") and head):
+        return Point("protected", NOT_CHECKED, "the package names no commits to compare")
+    changed = sorted(path for _status, path in
+                     repository.changes(commits["base"], head)
+                     if any(gates.matches(path, pattern)
+                            for pattern in config.get("protected") or ()))
+    unnamed = [path for path in changed
+               if not any(gates.matches(path, entry) for entry in approved)]
+    if unnamed:
+        return Point("protected", REFUTED,
+                     "changed, and no approval names it: " + ", ".join(unnamed))
+    recorded = sorted((manifest["tests"]["protected"] or {}).get("changed") or [])
+    if recorded != changed:
+        return Point("protected", REFUTED,
+                     f"the package lists {recorded}, git shows {changed}")
+    return Point("protected", CONFIRMED,
+                 f"{len(changed)} protected files changed, each named by the approval"
+                 f" ({', '.join(approved) or 'none'})")
+
+
+def _interface(repository, held, manifest) -> Point:
+    """The public interface of the changed files, read again from git."""
+    if held.get("command"):
+        return Point("interface", NOT_CHECKED,
+                     "the project's own interface listing is not run again")
+    base, head = held.get("base"), held.get("head")
+    if not (base and head and repository.has(base) and repository.has(head)):
+        return Point("interface", NOT_CHECKED, "the commits it compared are not here")
+    files = sorted(path for _status, path in repository.changes(base, head)
+                   if path.endswith(".py"))
+    found = interface.compare({path: _text_at(repository, base, path) for path in files},
+                              {path: _text_at(repository, head, path) for path in files})
+    for key in ("removed", "changed", "added", "unread"):
+        if found[key] != (held.get(key) or []):
+            return Point("interface", REFUTED,
+                         f"read again from git, `{key}` is {found[key]}"
+                         f" and the package says {held.get(key)}")
+    problems = interface.problems(found)
+    if problems and held.get("mode") == "required" and manifest.get("outcome") == "green":
+        return Point("interface", REFUTED, f"recorded as green, but: {problems[0]}")
+    return Point("interface", CONFIRMED,
+                 f"{len(files)} changed files read at {base[:12]} and {head[:12]}:"
+                 + (f" {len(problems)} problems, advisory" if problems
+                    else " nothing a caller sees moved"))
 
 
 def _cases(package, run) -> dict | None:
@@ -445,13 +511,25 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
 
     points = []
     held = tests.get("matrix") or {}
-    extra = [("base", held.get("base"), commits.get("base"), None),
+    extra = [("base", held.get("base"), commits.get("base"), None, config),
              ("stubbed", held.get("stubbed"), commits.get("test"),
-              held.get("stub_paths"))]
-    for name, recorded, sha, paths in extra:
+              held.get("stub_paths"), config)]
+    suite = tests.get("suite") or {}
+    if suite.get("acceptance") and not held.get("base"):
+        # The suite a refactor or a protected Task was held to, on the base
+        # commit: the Acceptance Command's own run there.
+        extra.append(("base", suite.get("base_report"), commits.get("base"), None,
+                      config))
+    elif suite and not suite.get("acceptance"):
+        own = {**config, "acceptance": suite.get("command")}
+        extra += [("suite base", suite.get("base_report"), commits.get("base"),
+                   None, own),
+                  ("suite", suite.get("after_report"), commits.get("implementation"),
+                   None, own)]
+    for name, recorded, sha, paths, how in extra:
         if recorded and sha:
             points.append(_same_again(package, repository, name, recorded, sha,
-                                      config, image, paths))
+                                      how, image, paths))
     red_tests = red_skipped = 0
     for name, sha in wanted:
         recorded = tests[name]
@@ -545,6 +623,9 @@ def record_points(package, manifest) -> list:
     held = (manifest.get("tests") or {}).get("matrix")
     if held:
         points.append(_matrix(package, manifest, held))
+    suite = (manifest.get("tests") or {}).get("suite")
+    if suite:
+        points.append(_suite(package, manifest, suite))
     traced = (manifest.get("tests") or {}).get("criteria")
     if traced:
         points.append(_criteria(package, manifest, traced))
@@ -602,6 +683,26 @@ def _matrix(package, manifest, held) -> Point:
     return Point("matrix", CONFIRMED,
                  f"{len(rows)} tests, each as the stored reports say"
                  + (f"; {len(problems)} problems, advisory" if problems else ""))
+
+
+def _suite(package, manifest, held) -> Point:
+    """The suite before and after, read again from the two stored reports."""
+    try:
+        base = _stored(package, held.get("base_report"))
+        after = _stored(package, held.get("after_report"))
+    except (OSError, ValueError) as error:
+        return Point("suite", REFUTED, f"a stored report cannot be read: {error}")
+    problems = matrix.suite_problems(base, after)
+    if (problems != (held.get("problems") or [])
+            or matrix.suite_summary(base) != held.get("before")
+            or matrix.suite_summary(after) != held.get("after")):
+        return Point("suite", REFUTED,
+                     "the suite's result is not the one the stored reports give")
+    if problems and manifest.get("outcome") == "green":
+        return Point("suite", REFUTED, f"recorded as green, but: {problems[0]}")
+    return Point("suite", CONFIRMED,
+                 f"{len(base)} tests before, {len(after)} after, every one that"
+                 f" was there still there and green")
 
 
 # --- the whole check --------------------------------------------------------------

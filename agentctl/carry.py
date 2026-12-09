@@ -216,7 +216,8 @@ from psycopg.types.json import Jsonb
 
 from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                codegraph_store, criteria,
-               control, debuglog, endpoints, evidence, findings, gates, junit, matrix,
+               control, debuglog, endpoints, evidence, findings, gates, interface,
+               junit, matrix,
                pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
@@ -376,6 +377,9 @@ class _Run:
     # message's content.
     endpoint: dict = field(default_factory=dict)
     infra: bool = False
+    # A refusal that another attempt cannot change — the suite was red before
+    # the Task began — so the position ends without spending its retries.
+    final: bool = False
     tokens_in: int = 0
     tokens_out: int = 0
     turns: int = 0
@@ -455,6 +459,10 @@ class _Facts:
     # execution, `red` and `stubbed` from the test attempt that passed, and
     # `rows` once the Task is green.
     matrix: dict = field(default_factory=dict)
+    # The Protected Paths the owner's approval of this Task names: what a
+    # `protected` Task's implementation Workers may change although they are
+    # protected. Empty for every other Task.
+    permitted: tuple = ()
 
 
 @dataclass
@@ -567,6 +575,7 @@ def _carry(conn, claim, project, deps, proof) -> str:
                    docs_protected=docs_protected)
     facts.settings = _resolve_settings(project, deps, correlation)
     facts.human_notes = _human_notes(conn, task_id, correlation)
+    facts.permitted = _permitted(conn, task, correlation)
     facts.proof = proof
     proof.facts, proof.checkout = facts, checkout
     _record_claim(proof, facts, project)
@@ -650,6 +659,37 @@ def _record_claim(proof: _Proof, facts: _Facts, project) -> None:
     except (SandboxError, ValueError, AttributeError):
         # The attempt that asks for the image reports why it has none.
         proof.image = {}
+
+
+def _task_type(facts: _Facts) -> str:
+    """What this Task must prove: feature, refactor or protected."""
+    return facts.task.get("task_type") or specs.FEATURE
+
+
+def _unchanged_suite(facts: _Facts) -> bool:
+    """Whether this Task must leave the whole suite as green as it found it."""
+    return _task_type(facts) in (specs.REFACTOR, specs.PROTECTED)
+
+
+def _permitted(conn, task, correlation) -> tuple:
+    """The Protected Paths the approval in force allows this Task to change.
+
+    Read from the approval's own row. A Task that is not `protected`, one
+    nobody approved and one whose row cannot be read are all allowed nothing —
+    the `protected` gate then refuses what it always refused.
+    """
+    if (task.get("task_type") or specs.FEATURE) != specs.PROTECTED:
+        return ()
+    try:
+        history = specs.versions(conn, task["id"])
+    except Exception as error:  # noqa: BLE001 — unread means nothing is allowed
+        conn.rollback()
+        debuglog.emit(COMPONENT, "scheduler.spec_unread", **correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return ()
+    in_force = next((entry for entry in history
+                     if entry["version"] == task.get("spec_version")), None)
+    return tuple(in_force["protected_paths"]) if in_force else ()
 
 
 def _approval(proof: _Proof, facts: _Facts) -> dict:
@@ -793,7 +833,14 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "coverage": facts.matrix.get("coverage"),
         "mutation": facts.matrix.get("mutation"),
         # The hidden suite's result, when the project asked for one.
-        "holdout": facts.matrix.get("holdout")}
+        "holdout": facts.matrix.get("holdout"),
+        # What the Task's type had to prove: the suite before and after, the
+        # public interface, a refactor's mutation score before, and the
+        # protected paths the approval names against the ones changed.
+        "suite": facts.matrix.get("suite"),
+        "interface": facts.matrix.get("interface"),
+        "refactor": facts.matrix.get("refactor"),
+        "protected": facts.matrix.get("protected")}
     resolved = _settings_of(facts)
     try:
         frozen = _frozen(facts)
@@ -806,6 +853,7 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
                    "acceptance_timeout": resolved.get("limits.acceptance_timeout"),
                    "limits": resolved.sandbox(),
                    "protected": list(facts.protected),
+                   "permitted": list(facts.permitted),
                    "docs_protected": list(facts.docs_protected),
                    "frozen": frozen,
                    "max_new_skips": resolved.get("gates.green.max_new_skips"),
@@ -1318,6 +1366,11 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
         _record_attempt_start(facts, run, endpoint)
 
         try:
+            if stage_type == "implementation" and _unchanged_suite(facts):
+                # A Task that must leave the suite as green as it found it
+                # needs a suite that is green to begin with. Read before any
+                # model is asked: a red base is nobody's work to fix here.
+                _suite_before(facts, run, checkout, project)
             # One attempt, through the one seam. The request states what
             # this position runs with, the hooks lend it the Scheduler's own
             # Checkout, its model client and its watchdog, and the gate policy
@@ -1441,7 +1494,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
             _review_event(run, correlation)
             return
         spent[failure] += 1
-        exhausted = spent[failure] >= budgets[failure]
+        # A refusal no further attempt can change ends the position at once.
+        exhausted = spent[failure] >= budgets[failure] or run.final
         if exhausted:
             run.budget = failure
             run.counts = dict(spent)
@@ -1783,7 +1837,10 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             "checks": _settings_of(facts).checks(stage_type)},
         skills=tuple(run.skills or ()),
         frozen=tuple(sorted(_frozen(facts))),
-        protected=tuple(facts.protected),
+        # What the owner allowed this Task is not listed as forbidden to it.
+        protected=tuple(pattern for pattern in facts.protected
+                        if not any(gates.matches(entry, pattern)
+                                   for entry in facts.permitted)),
         repomap=map_text,
         # The execution's own lost-lease signal, read by the seam at the
         # dispatch and gate boundaries it owns. The pause boundary stays here.
@@ -1992,7 +2049,17 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
     if stage_type == "implementation":
         _check(facts, run, "paths",
                lambda: gates.check_paths(changes, run.worker["paths"],
-                                         protected=facts.protected))
+                                         protected=facts.protected,
+                                         permitted=getattr(facts, "permitted", ())))
+        if _unchanged_suite(facts) and run.worker is run.stage["workers"][-1]:
+            # No new test forces these Tasks to change anything, so an empty
+            # diff would pass every gate below: it is refused by name.
+            _check(facts, run, "change", lambda: _changed_something(facts, run, checkout))
+        if _task_type(facts) == specs.REFACTOR:
+            # A refactor that may rewrite its tests proves nothing.
+            pattern = stages.test_file_pattern(_settings_of(facts))
+            _check(facts, run, "tests",
+                   lambda: gates.check_untouched(changes, pattern))
         # The project's own file cap, on this attempt's diff against the
         # commit it started from — the same list the other gates read, and before
         # the pull request exists. The test Stage is deliberately not capped: a
@@ -2032,9 +2099,16 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 # The project's own gates, once the Stage is green.
                 _project_checks(facts, run, tree, image, labels, limits)
                 _matrix_green(facts, run, acceptance)
-                _proofs_on_the_change(
-                    facts, run, checkout, tree,
-                    {"image": image, "labels": labels, "timeout": timeout, **limits})
+                gate = {"image": image, "labels": labels, "timeout": timeout,
+                        **limits}
+                # What a Task of this type must prove beyond green: the suite
+                # as it was, the interface as it was, the protected paths the
+                # approval names. Before the measurements, which write into
+                # the export.
+                _type_proofs(facts, run, checkout, tree, acceptance, gate)
+                _proofs_on_the_change(facts, run, checkout, tree, gate)
+                if _task_type(facts) == specs.REFACTOR:
+                    _mutation_before(facts, run, checkout, gate)
         return attempt.AttemptGate(exit_code=run.exit_code, junit=summary)
 
     if _is_reviewer(run):
@@ -2053,6 +2127,285 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
     # Nothing the Reporter leaves is committed: the note is its whole output.
     checkout.reset_to(run.start)
     return attempt.AttemptGate()
+
+
+# --- what a Task's type must prove -------------------------------------------------
+#
+# A feature is proven by its own tests, red and then green. A refactor and a
+# protected Task write none (a protected Task may), so they are held to the
+# tests that were there — all green on the base commit, all still there and
+# green afterwards — and to what is theirs alone: a refactor moves nothing a
+# caller can see and no test file, a protected Task changes exactly the
+# Protected Paths its approval names.
+
+
+def _changed_something(facts: _Facts, run: _Run, checkout) -> None:
+    """The implementation Stage of a Task with no test of its own changed a file."""
+    earlier = any(done.changes for done in facts.runs
+                  if done.stage["type"] == "implementation")
+    if not (run.changes or earlier):
+        raise gates.StageFailure(
+            "the Worker changed no file",
+            {"gate": "change", "detail": "no file was changed — the Task asked"
+                                         " for a change and got none"})
+
+
+def _suite_command(facts: _Facts) -> str:
+    """The project's whole suite, or the Task's Acceptance Command as that."""
+    return _settings_of(facts).get("gates.suite.command") or facts.plan["acceptance"]
+
+
+def _suite_base(facts: _Facts, checkout, gate: dict) -> dict:
+    """How every test of the suite ends on the base commit — one run."""
+    command = _suite_command(facts)
+    if command == facts.plan["acceptance"]:
+        return _base_details(facts, checkout, gate)
+    if "suite_base" not in facts.matrix:
+        with _tree(checkout, facts.base) as tree:
+            base = gates.run_acceptance(tree, command, **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and base.report is not None:
+            proof.recorder.file("junit/suite-base.xml", base.report, commit=facts.base)
+            proof.reports["suite-base"] = _report_fact("junit/suite-base.xml", base,
+                                                       facts.base)
+        facts.matrix["suite_base"] = _details(base)
+    return facts.matrix["suite_base"]
+
+
+def _suite_before(facts: _Facts, run: _Run, checkout, project) -> None:
+    """Refuse the attempt, and every later one, when the base suite is not green."""
+    resolved = _settings_of(facts)
+    limits = {} if _limits(facts) is None else {"limits": _limits(facts)}
+    gate = {"image": _image(facts, project), "labels": _labels(facts, "gate"),
+            "timeout": resolved.get("limits.acceptance_timeout"), **limits}
+    problems = matrix.suite_before_problems(_suite_base(facts, checkout, gate))
+
+    def judge():
+        if problems:
+            run.final = True
+            run.output = "\n".join(problems)
+            said = "; ".join(problems[:3]) + (
+                f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+            raise gates.StageFailure(said, {"gate": "suite", "detail": said})
+    _check(facts, run, "suite", judge, detail="the suite is green on the base commit")
+
+
+def _type_proofs(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict) -> None:
+    """The suite, the interface and the protected paths, once the Stage is green."""
+    if _unchanged_suite(facts):
+        _suite_after(facts, run, checkout, tree, acceptance, gate)
+    if _task_type(facts) == specs.REFACTOR:
+        _interface(facts, run, checkout, gate)
+    if _task_type(facts) == specs.PROTECTED:
+        facts.matrix["protected"] = {
+            "approved": list(facts.permitted),
+            "changed": _protected_changed(facts, checkout, run.head_sha)}
+
+
+def _suite_after(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict) -> None:
+    """Every test that was there is still there, and ends as well as it did."""
+    command = _suite_command(facts)
+    base = _suite_base(facts, checkout, gate)
+    same = command == facts.plan["acceptance"]
+    if same:
+        after = _details(acceptance)
+    else:
+        again = gates.run_acceptance(tree, command, **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and again.report is not None:
+            name = f"junit/suite-{run.attempt_id}.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            proof.reports["suite"] = _report_fact(name, again, run.head_sha)
+        after = _details(again)
+    problems = matrix.suite_problems(base, after)
+    reports = getattr(getattr(facts, "proof", None), "reports", {})
+    facts.matrix["suite"] = {"command": command, "acceptance": same,
+                             "before": matrix.suite_summary(base),
+                             "after": matrix.suite_summary(after),
+                             "problems": problems,
+                             # The two stored reports it was read from.
+                             "base_report": reports.get("base" if same
+                                                        else "suite-base"),
+                             "after_report": reports.get(run.attempt_id if same
+                                                         else "suite")}
+    _advise(facts, run, "suite", problems, "required",
+            detail=f"{len(base)} tests before, {len(after)} after")
+
+
+def _text_at(checkout, commit: str, path: str) -> str | None:
+    """One file of one commit as text, or ``None`` when it is not there."""
+    proc = checkout._run("cat-file", "blob", f"{commit}:{path}", check=False)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _changed_files(checkout, start: str, head: str) -> list:
+    out = checkout._run("diff", "--no-renames", "--name-only", "-z", start, head,
+                        check=False).stdout
+    return sorted(name.decode("utf-8", "surrogateescape")
+                  for name in out.split(b"\0") if name)
+
+
+def _interface(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
+    """A refactor leaves what a caller can see as it was (agentctl/interface.py)."""
+    resolved = _settings_of(facts)
+    mode = resolved.get("gates.interface.mode")
+    if mode == "off":
+        _gate_skipped(facts, run, "interface", "gates.interface.mode")
+        return
+    command = resolved.get("gates.interface.command")
+    if command:
+        sized = {key: value for key, value in gate.items() if key == "limits"}
+        listings = []
+        for commit in (facts.base, run.head_sha):
+            with _tree(checkout, commit) as tree:
+                listings.append(gates.run_listing(
+                    tree, command, image=gate["image"], labels=gate["labels"], **sized))
+        if None in listings:
+            found = {"removed": [], "changed": [], "added": [],
+                     "unread": ["(the interface command failed)"]}
+        else:
+            found = interface.compare_listings(*listings)
+        files = []
+    else:
+        files = [path for path in _changed_files(checkout, facts.base, run.head_sha)
+                 if path.endswith(".py")]
+        found = interface.compare(
+            {path: _text_at(checkout, facts.base, path) for path in files},
+            {path: _text_at(checkout, run.head_sha, path) for path in files})
+    problems = interface.problems(found)
+    facts.matrix["interface"] = {**found, "files": files, "mode": mode,
+                                 "command": command or None,
+                                 "base": facts.base, "head": run.head_sha}
+    _advise(facts, run, "interface", problems, mode,
+            detail=f"{len(files)} files read" if not command else "the project's listing")
+
+
+def _protected_changed(facts: _Facts, checkout, head: str) -> list:
+    """The files this Task changed that a Protected Path pattern matches."""
+    return [path for path in _changed_files(checkout, facts.base, head)
+            if any(gates.matches(path, pattern) for pattern in facts.protected)]
+
+
+def _refactored(facts: _Facts, run: _Run, checkout) -> list:
+    """The Python files a refactor changed, among its implementation paths."""
+    allowed = _implementation_paths(facts)
+    return [path for path in _changed_files(checkout, facts.base, run.head_sha)
+            if path.endswith(".py")
+            and any(gates.matches(path, pattern) for pattern in allowed)]
+
+
+def _whole_files(checkout, commit: str, files) -> dict:
+    """``{path: every line number}`` of ``files`` as they are on ``commit``."""
+    lines = {}
+    for path in files:
+        text = _text_at(checkout, commit, path)
+        if text:
+            lines[path] = list(range(1, len(text.splitlines()) + 1))
+    return lines
+
+
+def _mutation_before(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
+    """A refactor's tests notice a mutant at least as often as they did before.
+
+    The files the refactor changed are mutated as they were on the base commit,
+    under the same bounds as they were just mutated on the commit under
+    judgment, and the two scores are compared. A side with no mutant to run
+    cannot be compared, and is said so rather than judged.
+    """
+    resolved = _settings_of(facts)
+    mode = resolved.get("proof.refactor.mutation")
+    after = facts.matrix.get("mutation")
+    if mode == "off" or after is None:
+        _gate_skipped(facts, run, "mutation.before", "proof.refactor.mutation")
+        return
+    sized = {key: value for key, value in gate.items() if key == "limits"}
+    with _tree(checkout, facts.base) as tree:
+        before = proofs.measure_mutation(
+            tree, facts.plan["acceptance"],
+            _whole_files(checkout, facts.base, _refactored(facts, run, checkout)),
+            image=gate["image"], labels=gate["labels"], **sized,
+            timeout=resolved.get("proof.mutation.timeout"),
+            max_mutants=resolved.get("proof.mutation.max_mutants"),
+            budget=resolved.get("proof.mutation.budget"),
+            command=resolved.get("proof.mutation.command"))
+    before["scope"] = "files"
+    problems = []
+    if before["run"] and after["run"] and after["score"] < before["score"]:
+        problems.append(
+            f"the mutation score of the changed files fell from"
+            f" {before['score']:g} % to {after['score']:g} %")
+    facts.matrix["refactor"] = {"mutation": {"before": before, "mode": mode,
+                                             "problems": problems}}
+    _advise(facts, run, "mutation", problems, mode,
+            detail=f"{before['score']} % before, {after['score']} % after"
+            if before["run"] and after["run"] else "nothing to compare")
+
+
+def _type_section(facts: _Facts, checkout) -> str:
+    """What the Task's type had to prove, in the pull request's words."""
+    lines = []
+    suite = facts.matrix.get("suite")
+    found = facts.matrix.get("interface")
+    kept = (facts.matrix.get("refactor") or {}).get("mutation")
+    if _task_type(facts) == specs.REFACTOR and (suite or found or kept):
+        lines += ["", "", "Refactor proof:", ""]
+        lines += _suite_lines(suite)
+        if found:
+            problems = interface.problems(found)
+            lines.append(
+                "- " + (problems[0] + (f" (and {len(problems) - 1} more)"
+                                       if len(problems) > 1 else "")
+                        if problems else
+                        (f"the public interface of {len(found['files'])} changed"
+                         f" file{'' if len(found['files']) == 1 else 's'} is unchanged"
+                         if not found.get("command") else
+                         "the project's interface listing is unchanged")))
+            if found.get("added"):
+                lines.append("- new public names: " + ", ".join(
+                    f"`{name}`" for name in found["added"][:10]))
+        if kept:
+            after = facts.matrix.get("mutation") or {}
+            lines.append(
+                "- " + (kept["problems"][0] if kept["problems"] else
+                        f"mutation score of the changed files: {kept['before']['score']:g} %"
+                        f" before, {after.get('score', 0):g} % after"
+                        if kept["before"]["run"] and after.get("run") else
+                        "mutation score: nothing to compare (no mutant on one side)"))
+    protected = facts.matrix.get("protected")
+    if _task_type(facts) == specs.PROTECTED and protected is not None:
+        lines += ["", "", "Protected paths changed (allowed by the owner for this"
+                  " Task):", ""]
+        lines.append("- allowed: " + (", ".join(f"`{path}`" for path
+                                                  in protected["approved"]) or "none"))
+        lines += _suite_lines(suite)
+        changed = protected["changed"]
+        if changed:
+            head = (_last_passed(facts, "implementation") or facts.runs[-1]).head_sha
+            diff = checkout._run("diff", "--no-renames", facts.base, head, "--",
+                                 *changed, check=False).stdout.decode("utf-8", "replace")
+            cut = diff.splitlines()[:PROTECTED_DIFF_LINES]
+            lines += ["", "```diff", *cut, "```"]
+            if len(diff.splitlines()) > len(cut):
+                lines.append(f"({len(diff.splitlines()) - len(cut)} more lines"
+                             f" in the pull request's own diff)")
+        else:
+            lines.append("- no protected file was changed")
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def _suite_lines(suite) -> list:
+    if not suite:
+        return []
+    before, after = suite["before"], suite["after"]
+    line = (f"- the whole suite: {before['passed']} of {before['tests']} passed"
+            f" before, {after['passed']} of {after['tests']} after")
+    return [line] + [f"- {problem}" for problem in suite["problems"][:5]]
+
+
+#: How much of a protected path's diff the pull request's body repeats.
+PROTECTED_DIFF_LINES = 200
 
 
 # --- the red/green matrix --------------------------------------------------------
@@ -2242,7 +2595,12 @@ def _proofs_on_the_change(facts: _Facts, run: _Run, checkout, tree, gate: dict) 
     """
     resolved = _settings_of(facts)
     cover = resolved.get("proof.coverage.mode") != "off"
-    mutate = resolved.get("proof.mutation.mode") != "off"
+    # A refactor's score is compared with the one before it, so it is measured
+    # whatever the project says about the advisory measurement — and over the
+    # whole of the files it changed, because "before" has no changed lines.
+    compared = (_task_type(facts) == specs.REFACTOR
+                and resolved.get("proof.refactor.mutation") != "off")
+    mutate = resolved.get("proof.mutation.mode") != "off" or compared
     if not cover:
         _gate_skipped(facts, run, "coverage", "proof.coverage.mode")
     if not mutate:
@@ -2260,6 +2618,8 @@ def _proofs_on_the_change(facts: _Facts, run: _Run, checkout, tree, gate: dict) 
         _minimum(facts, run, "coverage", measured["percent"],
                  resolved.get("proof.coverage.min"), "coverage of the changed lines")
     if mutate:
+        if compared:
+            changed = _whole_files(checkout, run.head_sha, _refactored(facts, run, checkout))
         measured = proofs.measure_mutation(
             tree, facts.plan["acceptance"], changed, image=gate["image"],
             labels=gate["labels"], **sized,
@@ -2267,6 +2627,8 @@ def _proofs_on_the_change(facts: _Facts, run: _Run, checkout, tree, gate: dict) 
             max_mutants=resolved.get("proof.mutation.max_mutants"),
             budget=resolved.get("proof.mutation.budget"),
             command=resolved.get("proof.mutation.command"))
+        if compared:
+            measured["scope"] = "files"
         facts.matrix["mutation"] = measured
         _minimum(facts, run, "mutation", measured["score"],
                  resolved.get("proof.mutation.min_score"),
@@ -2290,11 +2652,12 @@ def _proofs_section(facts: _Facts) -> str:
                                  + (" …" if len(entry["uncovered"]) > 20 else ""))
     mutation = facts.matrix.get("mutation")
     if mutation is not None:
+        what = "files" if mutation.get("scope") == "files" else "lines"
         if mutation["score"] is None:
-            lines.append("- mutation of the changed lines: no mutant"
+            lines.append(f"- mutation of the changed {what}: no mutant"
                          + (f" ({mutation['stopped']})" if mutation["stopped"] else ""))
         else:
-            lines.append(f"- mutation of the changed lines: {mutation['score']:g} %"
+            lines.append(f"- mutation of the changed {what}: {mutation['score']:g} %"
                          f" ({mutation['killed']} of {mutation['run']} mutants killed"
                          + (f"; {mutation['stopped']}" if mutation["stopped"] else "") + ")")
             for survivor in mutation["survivors"][:15]:
@@ -3450,6 +3813,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
         body += _stale_section(stale)
     body += _criteria_section(facts)
     body += _matrix_section(facts)
+    body += _type_section(facts, checkout)
     body += _proofs_section(facts)
     body += _holdout_section(facts)
 

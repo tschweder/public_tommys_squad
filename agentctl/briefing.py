@@ -76,6 +76,18 @@ STAGE_LINES = {
               ".tomsquad/note.md, change no file.",
 }
 
+# What the implementation Worker of a Task that is not a feature is told
+# instead: there are no new tests to make pass, and what must not move is said.
+TYPE_LINES = {
+    "refactor": "Change how the code is written and nothing it does: every "
+                "existing test must pass exactly as before, you may change no "
+                "test file, and no public name, parameter or default of the "
+                "files you change may move.",
+    "protected": "Make the change the Task describes. The owner allowed this "
+                 "Task to change the protected paths under 'You may change'; "
+                 "every existing test must still pass.",
+}
+
 # What a test Worker is told when the Acceptance Command runs pytest as a
 # module: the repository root is then on the import path, so a test imports the
 # project's own modules by name. Said because Workers kept opening their test
@@ -547,6 +559,10 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
             f"task {task['id']}: no briefing line for a Stage of type "
             f"{stage_type!r} — the Scheduler will not brief a Worker on a Stage "
             f"it does not know") from None
+    if stage_type == "implementation" and not any(
+            entry.get("type") == "test" for entry in stages):
+        # A plan with no test Stage is a refactor's or a protected Task's.
+        stage_line = TYPE_LINES.get(task.get("task_type"), stage_line)
     if stage_type == "test" and _MODULE_PYTEST in str(plan.get("acceptance") or ""):
         stage_line = f"{stage_line} {IMPORT_NOTE}"
     if stage_type == "test":

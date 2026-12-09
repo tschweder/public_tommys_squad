@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import re
 import shlex
 import time
 import uuid
@@ -130,19 +131,26 @@ def matches(path: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(path, pattern)
 
 
-def check_paths(changes, allowed, *, protected=()) -> None:
+def check_paths(changes, allowed, *, protected=(), permitted=()) -> None:
     """Every changed path must be allowed, and none may be protected.
 
     `changes` are `(status, path)` pairs from `Checkout.changes()` — the
     Scheduler's own diff against the commit the Worker started from.
+
+    `permitted` are the Protected Paths the owner's approval of this Task
+    names (a `protected` Task's, and nobody else's): a changed path one of
+    them matches is not refused for being protected. It must still be allowed.
     """
     allowed = tuple(allowed)
     protected = tuple(protected)
+    permitted = tuple(permitted)
     for status, path in changes:
         if not any(matches(path, pattern) for pattern in allowed):
             raise _failure(
                 "paths", path,
                 f"{status} {path}: outside the paths this Worker may change")
+        if any(matches(path, entry) for entry in permitted):
+            continue
         if any(matches(path, pattern) for pattern in protected):
             raise _failure(
                 "protected", path,
@@ -369,6 +377,38 @@ def run_check(tree, check, *, image, labels, limits: Limits | None = None) -> No
         f"the project's gate {name} {why}",
         {"gate": gate, "detail": f"{why} — {check['command']}",
          "output": f"$ {check['command']}\n{tail}"})
+
+
+def check_untouched(changes, pattern: str) -> None:
+    """A refactor changes no test file: none of `changes` matches `pattern`."""
+    touched = [path for _status, path in changes if re.search(pattern, path)]
+    if touched:
+        raise _failure(
+            "tests", f"{', '.join(touched[:5])} — a refactor changes no test file",
+            f"{touched[0]}: a test file, and a refactor changes none")
+
+
+def run_listing(tree, command, *, image, labels, timeout: int = 300,
+                limits: Limits | None = None) -> str | None:
+    """What a project's own command prints for one tree, or ``None``.
+
+    The command of ``gates.interface.command``, run like any gate: a fresh
+    Sandbox from the Worker image, no network, a clean export, destroyed on
+    every path. Its output is data to compare, never a verdict; a command that
+    failed or timed out answers ``None``.
+    """
+    sandbox = Sandbox.create(image, name=f"tsq-gate-{uuid.uuid4().hex[:10]}",
+                             labels=labels, **_sized(limits))
+    try:
+        sandbox.copy_in(tree)
+        result = sandbox.exec(command, timeout=timeout)
+    finally:
+        sandbox.destroy()
+    debuglog.emit(COMPONENT, "gate.listing", exit_code=result.exit_code,
+                  timed_out=result.timed_out, **_correlation(labels))
+    if result.exit_code != 0 or result.timed_out:
+        return None
+    return result.output
 
 
 def check_report(changes) -> None:
