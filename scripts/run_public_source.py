@@ -132,8 +132,10 @@ def author(args) -> int:
           flush=True)
     print("run_public_source: releasing it is the human's own action, and this pass"
           " never takes it. Run:", flush=True)
-    print(f"    agentctl release {task['id']}", flush=True)
-    print("    (or press Release on the Task in the panel's board).", flush=True)
+    print(f"    agentctl approve {task['id']} && agentctl release {task['id']}",
+          flush=True)
+    print("    (or press Approve, then Release, on the Task in the panel's board).",
+          flush=True)
     return 0
 
 
@@ -236,7 +238,8 @@ def _upstream_author(args, case: dict, settings, repo_url: str) -> int:
           flush=True)
     print("run_public_source: releasing it is the human's own action, and this pass"
           " never takes it. Run:", flush=True)
-    print(f"    agentctl release {task['id']}", flush=True)
+    print(f"    agentctl approve {task['id']} && agentctl release {task['id']}",
+          flush=True)
     print("run_public_source: after the pull request is open, write the patch with:",
           flush=True)
     print(f"    python3 scripts/run_public_source.py upstream --case {case['slug']}"

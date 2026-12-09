@@ -19,7 +19,8 @@ A directory under `AGENTCTL_EVIDENCE_ROOT` (in the `builder-data` volume,
 | `manifest.json` | the summary `verify` starts from — see below |
 | `log.jsonl` | every entry in the order it was made, each naming the hash of the one before it |
 | `blobs/<sha256>` | the full payloads, by content: every model request's conversation, every reply, every tool call and result, every gate's output, a refused attempt's whole diff |
-| `files/spec.json` | the Task's specification, whole: goal, Acceptance Command, kind, every Worker's paths |
+| `files/spec.json` | the Task's specification, whole: title, body (goal and criteria with their ids), kind, type, Acceptance Command, skills, every Worker's paths |
+| `files/spec.versions.json` | every approval of that specification so far: version, hash, who approved it and when, the protected paths it allows |
 | `files/config/` | the project file and row, and the resolved settings the gates ran under |
 | `files/attempts/<id>/` | each attempt's resolved Agent Profile and its Endpoint Settings (a key variable's *name*, never a value) |
 | `files/junit/attempt-<id>.xml` | each acceptance run's JUnit report, byte for byte as the gate read it |
@@ -29,12 +30,17 @@ A directory under `AGENTCTL_EVIDENCE_ROOT` (in the `builder-data` volume,
 The manifest names:
 
 - **where the Task started and ended** — the base commit, the test commit, the
-  implementation commit, the branch and its head; the specification's hash (its
-  `version` is `null` until specifications are versioned);
+  implementation commit, the branch and its head; the specification's hash, the
+  **version** it ran under and that approval (`spec.approved`: its own hash,
+  who gave it, when, and the protected paths it allows) — `null` for a Task
+  nobody approved;
 - **the test results** — the red and the green report with their counts and the
   commits they were read on, and the red/green **matrix**: every test, whether
   the Task added it, and how it ended on the base commit, in the red run, in the
-  stubbed red run and in the green run ([`docs/PROOFS.md`](PROOFS.md));
+  stubbed red run and in the green run ([`docs/PROOFS.md`](PROOFS.md)); for a
+  refactor or a protected Task the **suite** before and after, the public
+  **interface** of the changed files, a refactor's mutation score before, and
+  the **protected** files changed against the ones the approval names;
 - **the gates** — every verdict in the order it was drawn, and the configuration
   that applied: the Acceptance Command and its timeout, the Sandbox limits, the
   protected paths, the frozen files with their hashes, the project's own checks;
@@ -104,7 +110,11 @@ module runs directly.
 | `diff <stage> <position>` | the change each Worker position recorded is the diff git computes | git |
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
+| `approval` | the approval the package names is of exactly the specification it stores | the package |
 | `matrix` | the matrix, built again from the stored reports, is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
+| `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |
+| `interface` | the public interface of the changed files, read again from the two commits | git |
+| `protected` | every protected file the Task changed is one its approval names | git |
 | `base run`, `stubbed run` | the two runs the matrix adds, made again: every test ends as stored | Docker and the image |
 | `red run`, `green run` | the Acceptance Command run again in the recorded image — red on the test commit, green on the implementation commit — and every single test ends as the stored report says | Docker and the image |
 

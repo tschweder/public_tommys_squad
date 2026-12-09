@@ -11,6 +11,102 @@ A proof is `required` (a problem refuses the attempt, like any gate),
 `advisory` (the same sentence is recorded and shown, and refuses nothing) or
 `off`.
 
+## The specification — a draft, approved, then frozen
+
+What a Task is held to is its **specification**: the title, the body (the goal
+and the acceptance criteria with their ids), the kind and the type, the
+Acceptance Command, the skills and every Stage's Workers with their paths.
+
+1. **Draft.** The Planner or a person writes it; a parked Task may be changed.
+2. **Approved.** The owner approves it — *Approve* on the board, or `agentctl
+   approve <task>`. The approval stores the specification whole and its sha256
+   as one numbered **version** (`task_specs`, insert-only). What is approved is
+   the text the owner was shown: the approval names its hash, and a
+   specification that moved in between is refused.
+3. **Frozen.** Only the version in force is released, and only while it is still
+   exactly the specification the queue holds. A Task that left `parked` cannot
+   be changed at all.
+
+A change after the approval makes the Task a draft again; approving it is the
+next version, and the earlier ones stay on record. *Revise* (`agentctl revise
+<task>`) brings a queued, failed or needs-rebase Task back to `parked` as a
+draft — to be changed, approved as the next version and released again. A Task
+that is claimed or building is not revised: its attempts run against the
+version they started with, and every attempt row and every Evidence Package
+names that version.
+
+**The Planner's questions.** A question the Planner asked in the session that
+filed the Task (`ask_user_question`) and that nobody answered refuses the
+approval, in the queue's own words, until it is answered. An archived session
+is closed, and so are its questions.
+
+`verify` confirms the approval: the package stores the specification and the
+approval it ran under, and a package whose approval is missing or is of another
+text is refuted (`approval`).
+
+## Task types — what each must prove
+
+A Task's `type` is part of its specification and decides its plan.
+
+| Type | Plan | Must prove |
+|---|---|---|
+| `feature` (default) | test, implementation, report | everything below this section: new tests red at an assertion, then green |
+| `refactor` | implementation, report | no test file changes; the whole suite is green before and after; the public interface of the changed files stays the same; the mutation score does not fall |
+| `protected` | implementation, report — with a test Stage first when it names `test_paths` | the owner allowed exactly the Protected Paths it names; the whole suite is green before and after; the pull request shows their diff on its own |
+
+**The whole suite.** `gates.suite.command`, or the Task's own Acceptance
+Command when the project names none — so a refactor's `acceptance` runs the
+whole existing suite. It is run on the base commit **before any model is
+asked**: a suite that is red there ends the Task at once, with no request made.
+Afterwards every test of that run must still be there and end as well as it
+did (the gate `suite`). A Task of these types that changes no file is refused
+too (`change`): no new test forces it to do anything.
+
+**A refactor changes no test file** (`tests`): no changed path matches
+`gates.refactor.tests`, and none of its `impl_paths` may either.
+
+**The public interface** (`interface`). The procedure: every changed Python
+file is read with `ast` on the base commit and on the commit under judgment —
+nothing is imported, nothing runs — and the two readings are compared
+(`agentctl/interface.py`). What counts: the public names (`__all__` when it is a
+literal, otherwise every top-level name without a leading underscore); of a
+function its parameters — names, order, kind, which have a default and the
+default's text — and whether it is `async`; of a class its bases, its public
+methods and class-level names. What does not: annotations, docstrings, bodies,
+private names, a constant's value. A name that is gone or reads differently
+refuses the attempt; a new public name is reported. A file that moved is a file
+that is gone and one that is new. Another language brings its own listing:
+`gates.interface.command` prints one line per public symbol, and the lines are
+compared. Because it only reads git, `verify` makes the comparison again.
+
+**The mutation score does not fall** (`mutation`). The files the refactor
+changed are mutated as they were on the base commit and as they are now, under
+the bounds of `proof.mutation.*`, and the second score may not be lower. A side
+with no mutant to run cannot be compared, and is said so. Both runs sample at
+most `proof.mutation.max_mutants` mutants, so on a large file the comparison is
+of two samples.
+
+**A protected Task.** Its `impl_paths` name at least one Protected Path, and its
+approval must say those paths back — a checkbox of its own in the panel,
+`--allow-protected` on the command line. The `protected` gate lets exactly
+those through for this Task and refuses every other protected file as it
+always did. The pull request carries a section *Protected paths changed* with
+that diff alone, and `verify` checks the changed protected files against the
+**approval** — never against what the execution said it was allowed.
+
+| Setting | Default | |
+|---|---|---|
+| `gates.suite.command` | empty (the Acceptance Command) | the project's whole suite, writing JUnit to `$TOMSQUAD_JUNIT` |
+| `gates.refactor.tests` | `tests/`, `test_*.py`, `*_test.py`, `*.test.*`, `*.spec.*`, `conftest.py` | the regular expression a test file's path matches |
+| `gates.interface.mode` | `required` | `advisory`, `off` |
+| `gates.interface.command` | empty (the Python reading) | a command printing one line per public symbol |
+| `proof.refactor.mutation` | `required` | `advisory` reports both scores; `off` does not measure |
+
+The merge queue renews these proofs too: the suite on today's default branch
+and on the replayed branch, the interface between the two replayed commits,
+the protected paths against the approval. The mutation comparison is not made
+again.
+
 ## The red/green matrix — `gates.matrix.*`
 
 The red and green verdicts count: at least one failure, then none. The matrix

@@ -76,9 +76,21 @@ _Avoid_: labels, kanban, status file
 The smallest unit of work that ends in exactly one Pull Request.
 _Avoid_: ticket, issue, job, story
 
+**Specification**:
+What a Task is held to: its title, its body (the goal and the Criteria), its kind and Task Type, the Acceptance Command, the skills and every Worker's paths. A draft until the owner's Approval; each Approval is one numbered, hashed version, and a change after it is a draft again.
+_Avoid_: spec sheet, ticket text, requirements
+
+**Approval**:
+The owner's action that stores a parked Task's Specification whole, with its hash, as the next version. Refused while a question of the Planner is open. Only an approved Specification is released.
+_Avoid_: release (the next step), sign-off, accept
+
+**Task Type**:
+What a Task must prove: a `feature` by tests written first, a `refactor` by an unchanged suite, interface and mutation score with no test file touched, a `protected` Task by changing exactly the Protected Paths its Approval names.
+_Avoid_: kind (that is code or docs), category, label
+
 **Release**:
-The human action that moves a parked Task into the Queue, where it becomes workable. The Planner cannot release.
-_Avoid_: approve, accept, publish
+The human action that moves a parked Task with an approved Specification into the Queue, where it becomes workable. The Planner cannot release.
+_Avoid_: approve (the step before it), accept, publish
 
 **Task Execution**:
 One claim of a Task, identified by the Task and its claim epoch. Events are correlated by it.
@@ -121,7 +133,7 @@ The test files a passing test gate recorded, by content hash. Immutable for the 
 _Avoid_: locked tests, golden files
 
 **Protected Paths**:
-Runner-configuration files an implementation Worker may not change — the built-in defaults (`DEFAULT_PROTECTED_PATHS` in `agentctl/projects.py`: test-runner and build configuration such as `pytest.ini`, `conftest.py`, `pyproject.toml`, `package.json`) plus the project's own list.
+Runner-configuration files an implementation Worker may not change — unless the Task is of type `protected` and its Approval names them — the built-in defaults (`DEFAULT_PROTECTED_PATHS` in `agentctl/projects.py`: test-runner and build configuration such as `pytest.ini`, `conftest.py`, `pyproject.toml`, `package.json`) plus the project's own list.
 _Avoid_: read-only files
 
 **Review Gate**:
