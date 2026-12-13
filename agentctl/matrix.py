@@ -101,6 +101,18 @@ def _collected_elsewhere(names) -> set:
                     for module in collected)}
 
 
+def collected(red, stubbed) -> dict:
+    """Every test the red attempt's two runs held: the plain run's, and the
+    stubbed run's where there was one — without the pseudo-test of a file only
+    the stubbed run could collect. What the criteria trace reads."""
+    if stubbed is None:
+        return red
+    merged = {**(red or {}), **stubbed}
+    for name in _collected_elsewhere(set(merged)):
+        merged.pop(name)
+    return merged
+
+
 class Rows(list):
     """The rows, with what each red failure said kept beside them — for the
     sentence a refusal is written in, and never part of the stored matrix."""

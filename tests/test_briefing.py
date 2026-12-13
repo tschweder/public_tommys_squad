@@ -107,7 +107,7 @@ def test_where_the_stubbed_red_run_proves_red_the_worker_writes_plain_pytest():
     assert briefing.ASSERTION_NOTE_STUBBED in text
     assert briefing.ASSERTION_NOTE not in text
     for said in ("at the top of the file", "pytest.raises", "collection error",
-                 "importlib"):
+                 "importlib", "pytest.fail"):
         assert said in briefing.ASSERTION_NOTE_STUBBED
     assert briefing.ASSERTION_NOTE_STUBBED not in _briefing(1, red_proof="python-stub")
 

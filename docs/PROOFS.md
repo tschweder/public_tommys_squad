@@ -160,8 +160,11 @@ file no run could collect keeps its row and is refused.
 pytest Acceptance Command, the test Worker's briefing says what the gate
 accepts: plain pytest, imports at the top of the file, `pytest.raises` for an
 error case, and that a collection error in its own run before the
-implementation is expected — no `importlib` wrappers, no helpers that turn an
-exception into a boolean. Told only "fail at an assertion", 12 of 21 test
+implementation is expected — no `importlib` wrappers around an import. Where
+code that already exists raises before the fix, an error is still no red: the
+Worker catches it and calls `pytest.fail(...)`, which is an assertion
+("Failed: …"). The criteria trace reads the stubbed run's tests too, so a file
+only that run could collect still names its criteria. Told only "fail at an assertion", 12 of 21 test
 Workers in the comparison of 2026-12-09 built exactly those
 (`bench-results/compare-2026-12-09/REPORT.md`). Without the stub the briefing
 keeps the plain rule, since there a test must reach its assertion on its own.

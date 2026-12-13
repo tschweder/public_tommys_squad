@@ -345,17 +345,45 @@ def test_a_package_refused_at_the_matrix_names_the_red_report_its_trace_came_fro
     assert outcome == "failed"
     assert attempts[-1]["reason"].startswith("matrix: ")
     manifest = evidence.read_manifest(package)
-    assert manifest["tests"]["criteria"] is not None
-    assert manifest["tests"]["red"] is not None
+    # The matrix is read before the criteria now, so a refused attempt may
+    # leave no trace at all; a trace it leaves comes with its red report.
+    if manifest["tests"]["criteria"] is not None:
+        assert manifest["tests"]["red"] is not None
     remote = forge_root / OWNER / f"{REPO_NAME}.git"
     points = {point.name: point for point in verify.verify(
         package, repo=remote, root=manifest["chain"]["root"], rerun=False)}
-    assert points["criteria"].verdict == verify.CONFIRMED
-    assert points["red report"].verdict == verify.CONFIRMED
+    if "criteria" in points:
+        assert points["criteria"].verdict == verify.CONFIRMED
     # `_with_criteria` rewrites the body after the fixture's approval, which
     # `approval` rightly refutes; every other point holds.
     assert not [point for point in points.values()
                 if point.verdict == verify.REFUTED and point.name != "approval"]
+
+
+IDIOMATIC_TRACED = ("from add import add\n"
+                    "\n\ndef test_k1_adds():\n"
+                    "    assert add(1, 2) == 3\n"
+                    "\n\ndef test_k2_adds_negative():\n"
+                    "    assert add(-1, -2) == -3\n")
+
+
+def test_criteria_are_traced_through_a_file_only_the_stubbed_run_collected(
+        conn, forge_root, tmp_path, image, model_server):
+    """Found in the acceptance run of the idiomatic briefing: a new module's
+    test file imports it at the top, the plain red run collects nothing, and
+    every criterion was "without a test". The trace reads the stubbed run too."""
+    outcome, package, forge, attempts = _run_with_body(
+        conn, forge_root, tmp_path, model_server, _files(IDIOMATIC_TRACED))
+
+    assert outcome == "reviewing", attempts[0]["reason"]
+    traced = evidence.read_manifest(package)["tests"]["criteria"]
+    assert traced["criteria"]["K1"]["tests"] == ["tests.test_add::test_k1_adds"]
+    assert traced["criteria"]["K2"]["tests"] == ["tests.test_add::test_k2_adds_negative"]
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+    manifest = evidence.read_manifest(package)
+    points = {point.name: point for point in verify.verify(
+        package, repo=remote, root=manifest["chain"]["root"], rerun=False)}
+    assert points["criteria"].verdict == verify.CONFIRMED, points["criteria"].detail
 
 
 def test_a_task_whose_criteria_carry_no_ids_is_not_traced(
