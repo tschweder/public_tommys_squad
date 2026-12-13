@@ -116,12 +116,16 @@ SURFACES: dict[str, dict] = {
         # (→ 12,325): in the bmd comparison of 2026-12-09 the Planner saw a
         # contract's head and tail only, and wrote a ten-Task plan three times
         # because the one call that filed it was cut off at the output limit.
+        # How the requester accepts the work raised it once more (→ 12,873):
+        # the brief of that comparison said how the result would be checked,
+        # none of the ten Specifications carried it, and the Workers built for
+        # the examples they were shown.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 12325 + HEADROOM,
-        "recorded": 12325,
+        "ceiling": 12873 + HEADROOM,
+        "recorded": 12873,
     },
 }
 

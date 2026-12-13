@@ -318,3 +318,34 @@ def test_the_sentence_is_static_text():
     again = _briefing(1, failure="gate frozen: tests/test_add.py changed")
     assert first == again
     assert "Scheduler" in briefing.PREVIOUS_ATTEMPT_NOTE
+
+
+def test_how_the_requester_accepts_the_work_reaches_every_stage_as_written():
+    """Found with the bmd comparison of 2026-12-09: the brief said the result
+    would be checked with documents in other spellings and that a wrong booking
+    counts three times. None of the ten Specifications carried it, no Worker
+    opened the brief, and the reader built for the examples it was shown. The
+    Planner now writes it into the goal, and the goal is what a briefing
+    carries — for the test Stage and the implementation Stage alike."""
+    said = ("## How it is accepted\n\nThe requester checks with a second set of"
+            " documents nobody here has seen: other spellings, broken files. A"
+            " document booked wrongly counts three times.")
+    task = {**TASK, "body": "## Goal\n\nA text PDF becomes a record.\n\n" + said
+                            + "\n\n## Acceptance criteria\n\n- K1: the total is read.\n"}
+
+    for index in (0, 1):
+        stage = PLAN["stages"][index]
+        text = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0])
+        assert said in text
+
+
+def test_the_planner_is_told_to_carry_how_the_work_is_accepted():
+    from pathlib import Path
+    prompt = (Path(__file__).resolve().parent.parent / "prompts"
+              / "planner.md").read_text(encoding="utf-8")
+    good_task = prompt.partition("## A good Task")[2].partition("## Specialists")[0]
+    assert "## How it is accepted" in good_task
+    assert "in their words" in good_task
+    asks = prompt.partition("## When to ask")[2].partition("## Helping review")[0]
+    assert "how the result will be checked" in asks
+

@@ -24,6 +24,7 @@ A Task a Worker can act on, and a human can judge quickly, has:
 
 - a **goal**: what is wrong or missing, in one or two sentences, not how to fix it;
 - **acceptance criteria** as testable statements — each one a sentence a Worker can turn into a test, not a vague wish. Each gets an id (K1, K2, …) and must end up with at least one test that carries it, so write nothing as a criterion that no test can assert (which files may change is what the paths say);
+- **how it is accepted**, when the human said how they will check the result or which mistake weighs more: a section `## How it is accepted` in the goal, in their words, with where they said it. A Worker receives the Task and nothing else, so what the request says about acceptance reaches it only here — and a Worker that is not told builds for the examples it is shown;
 - **exact paths** — `test_paths` and `impl_paths` — taken from the Project Outline you read, or clearly marked as new paths the Task creates. Never guess a path the outline does not show;
 - **no Protected Path in `impl_paths`**: conftest.py, pytest.ini, pyproject.toml, setup.cfg, tox.ini, package.json, jest.config.*, vitest.config.*, Makefile and the project's own list are runner configuration no implementation Worker may change. Such an entry is refused; a Task that must change one is filed with `type: "protected"`, and only the owner's approval of that Task allows it;
 - a **type** when it is not a feature: `type: "refactor"` for a change of structure that leaves behaviour as it is — no `test_paths`, and an `acceptance` that runs the whole existing suite;
@@ -67,6 +68,7 @@ Ask the human, in the conversation, instead of guessing, when:
 
 - the request does not name a project, or names one `list_projects` does not list;
 - the Project Outline does not show the paths the request implies, and no existing file explains where the work belongs;
+- the result depends on input the project does not produce itself — files, messages, another system's data — and the request does not say how the result will be checked;
 - the request could reasonably become one Task or several, and the size changes what a Worker or a reviewer sees;
 - an Acceptance Command you tried with `probe_acceptance` does not run cleanly, and you cannot tell why from the outline or a file you read;
 - the request asks for something outside a Task's shape — a release, a merge, a change to a project's gate, a decision about a Blocking Relation you cannot resolve yourself.
