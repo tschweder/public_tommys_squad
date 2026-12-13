@@ -216,7 +216,8 @@ from psycopg.types.json import Jsonb
 
 from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                codegraph_store, criteria,
-               control, debuglog, endpoints, evidence, findings, gates, interface,
+               control, debuglog, decision_store, decisions, endpoints, evidence,
+               findings, gates, interface,
                junit, matrix,
                pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
@@ -450,6 +451,11 @@ class _Facts:
     # It is a fact the briefing and the panel show; nothing here reads it to
     # decide a claim, a gate, a retry, a state or a draft.
     codegraph: dict | None = None
+    # The Decision Record of the same commit, as the claim read it from its
+    # own export — `decisions.read`'s answer, or None for a project that keeps
+    # none. Every Worker's briefing carries its text, the Evidence Package holds
+    # it, and one advisory Finding reads it; nothing decides by it.
+    decisions: dict | None = None
     # This project's settings as the claim resolved them from the project
     # file. Resolved once, so every attempt of this execution
     # runs under the same values whatever is saved while it runs; a Scheduler
@@ -834,6 +840,13 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "base": facts.base, "branch": checkout.branch, "head": head,
         "test": test.head_sha if test else None,
         "implementation": implementation.head_sha if implementation else None}
+    record = getattr(facts, "decisions", None)
+    if record:
+        # The Decision Record every Worker of this execution was given: where
+        # it is and what it hashed to at the base commit, so `verify` can read
+        # the same file from the repository and compare.
+        manifest["decisions"] = {"path": record["path"], "status": record["status"],
+                                 "sha256": record["sha256"]}
     if cross.get("added"):
         # The commit the cross-check's tests were appended in, and the first
         # implementation commit they were red against.
@@ -1175,8 +1188,42 @@ def _claim_snapshots(conn, facts, checkout) -> None:
         with _tree(checkout, facts.base) as tree:
             facts.snapshot = _snapshot(conn, facts, checkout, tree=tree)
             facts.codegraph = _codegraph_snapshot(conn, facts, tree)
+            facts.decisions = _decision_record(conn, facts, tree)
     except Exception as error:
         _snapshot_error(conn, facts, error)
+
+
+def _decision_record(conn, facts, tree) -> dict | None:
+    """The project's Decision Record at the commit this Task starts from.
+
+    Read from the claim's own export, so a Worker is given the decisions of
+    exactly the code it works on — never today's default branch, never another
+    execution's. A project that keeps no record answers ``None`` and nothing
+    changes for it. What was read goes into the Evidence Package — the facts
+    and, for a valid record, the text every briefing carried — and into one
+    ``decisions.read`` event. Nothing here may raise into ``carry`` or change
+    its outcome: a failure is one ``scheduler.snapshot_error`` event and no
+    record, exactly like the two snapshots beside it.
+    """
+    try:
+        opt_in = decision_store.config(conn, facts.project.id)
+        if opt_in is None:
+            return None
+        record = decisions.read(tree, opt_in["path"], expected=opt_in["expected"])
+        recorder = _recorder(facts)
+        recorder.json("config/decisions.json", decisions.facts(record))
+        if record["status"] == decisions.VALID:
+            recorder.file("config/decisions.md", record["text"])
+        debuglog.emit(decision_store.COMPONENT, "decisions.read",
+                      **facts.correlation, commit=facts.base,
+                      path=record["path"], status=record["status"],
+                      sha256=record["sha256"], entries=len(record["entries"]),
+                      broken=list(record["broken"]),
+                      unlinked=list(record["unlinked"]))
+        return record
+    except Exception as error:
+        _snapshot_error(conn, facts, error)
+        return None
 
 
 def _snapshot(conn, facts, checkout, tree=None) -> dict | None:
@@ -1887,6 +1934,9 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             # Any other status passes None, so the briefing is byte for byte the
             # one it always was.
             "architecture": _architecture_excerpt(facts, run),
+            # The project's Decision Record at this execution's starting
+            # commit, or None for a project that keeps none.
+            "record": getattr(facts, "decisions", None),
             # This project's guidance for this role, when its settings
             # carry any (`roles.<profile>.instructions`). Text below the binding
             # rules and nothing else: it changes no path, tool, gate or Sandbox.
@@ -1982,7 +2032,8 @@ def _docs_renderer(run: _Run, facts: _Facts, request) -> str:
     return _docs_briefing(
         facts.task, facts.plan, run.stage, run.worker, run.unit, run.covers,
         forbidden=_docs_forbidden(facts, run.worker),
-        failure=request.briefing_inputs.get("failure"), skills=request.skills)
+        failure=request.briefing_inputs.get("failure"), skills=request.skills,
+        record=getattr(facts, "decisions", None))
 
 
 def _read_output(run: _Run, tree) -> None:
@@ -3139,11 +3190,15 @@ def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
             checkout=checkout, client=deps.model,
             endpoint_for=_endpoint_for(deps, profile, project, resolved),
             tiers=_price_tiers(), watchdog=deps.watchdog,
+            # The project's Decision Record follows the holdout Worker's own
+            # briefing, as it stands in every other Worker's: a hidden suite
+            # written against other decisions than the code would test nothing.
             brief=lambda _request: HOLDOUT_BRIEFING.format(
                 task_id=task_id, task_title=facts.task.get("title"),
                 body=(facts.task.get("body") or "").strip(),
                 directory=HOLDOUT_DIRECTORY, command=command,
-                acceptance=facts.plan["acceptance"]),
+                acceptance=facts.plan["acceptance"])
+            + briefing._decisions_section(getattr(facts, "decisions", None)),
             output=lambda tree: suite.update(_read_holdout(tree)))
         spent = attempt.run_attempt(request, hooks=hooks)
         if spent.stop_reason != attempt.DONE:
@@ -3526,6 +3581,8 @@ def _scan_findings(checkout, facts: _Facts, run: _Run) -> None:
                 dependents = _codegraph_findings(facts, run, tree, correlation)
         scanned += list(findings.scan_architecture(
             run.changes, getattr(facts, "snapshot", None)))
+        scanned += list(findings.scan_decisions(
+            run.changes, getattr(facts, "decisions", None)))
         scanned += dependents
     except Exception as error:
         debuglog.emit(COMPONENT, "scheduler.findings_error", **correlation,
@@ -3943,7 +4000,7 @@ changed the one unit below and nothing else.
 
 
 def _docs_briefing(task, plan, stage, worker, unit, covers, *, forbidden=(),
-                   failure=None, skills=()) -> str:
+                   failure=None, skills=(), record=None) -> str:
     """The briefing one docs Worker receives."""
     previous = ""
     if failure:
@@ -3962,7 +4019,8 @@ def _docs_briefing(task, plan, stage, worker, unit, covers, *, forbidden=(),
         may_not_change="\n".join(f"- {path}" for path in forbidden)
                        or "(nothing else — every other path is refused)",
         rules="\n".join(f"- {rule}" for rule in briefing.BINDING_RULES),
-        skills=briefing._skills_section(skills),
+        skills=(briefing._decisions_section(record)
+                + briefing._skills_section(skills)),
         previous_attempt=previous,
     )
 

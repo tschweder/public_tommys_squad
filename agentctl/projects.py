@@ -17,7 +17,7 @@ from urllib.parse import quote_plus
 import yaml
 from psycopg.types.json import Jsonb
 
-from . import config, settings, stages
+from . import config, decisions, settings, stages
 from .config import is_placeholder
 
 PROJECT_KEYS = (
@@ -30,6 +30,7 @@ PROJECT_KEYS = (
     "protected_paths",
     "docs",
     "architecture",
+    "decisions",
     "max_changed_files",
     "repo_origin",
     "acceptance",
@@ -66,6 +67,13 @@ DEFAULT_DOCS_DIR = "docs"
 # Structurizr DSL workspace in the project's own repository, relative to its
 # root; an enabled project's path is a Protected Path for every Worker.
 ARCHITECTURE_KEYS = ("enabled", "path")
+
+# The `decisions` section's own keys. `path` is the one
+# Markdown file in the project's own repository that holds its decisions, each
+# with a link to where it lives (agentctl/decisions.py); an enabled project's
+# path is a Protected Path for every Worker, and a project that names none
+# keeps it at `DECISIONS.md`.
+DECISIONS_KEYS = ("enabled", "path")
 
 # The `research` section's own keys: the domains a
 # project allows its Planner to read. Absent or null means the project names
@@ -199,6 +207,7 @@ def load_project(path) -> dict:
         "protected_paths": list(protected),
         "docs": _docs(raw.get("docs"), path),
         "architecture": _architecture(raw.get("architecture"), path),
+        "decisions": _decisions(raw.get("decisions"), path),
         "max_changed_files": _max_changed_files(raw.get("max_changed_files"), path),
         "repo_origin": _repo_origin(raw.get("repo_origin"), path),
         "acceptance": _acceptance(raw.get("acceptance"), path),
@@ -274,6 +283,43 @@ def _architecture(section, path) -> dict:
         raise ValueError(
             f"{path}: architecture.path must be a relative path without '..': {workspace!r}")
     return {"enabled": True, "path": workspace}
+
+
+def _decisions(section, path) -> dict:
+    """The `decisions` section, normalised to ``{enabled, path}``.
+
+    Absent or null means the project keeps no Decision Record and nothing
+    changes for it. An enabled project's ``path`` is the record's place in its
+    own repository, relative to its root — ``DECISIONS.md`` when the section
+    names none — so an absolute path or one that climbs out with `..` is
+    refused rather than resolved. The system only ever reads this file.
+    """
+    if section is None:
+        return {"enabled": False, "path": None}
+    if not isinstance(section, dict):
+        raise ValueError(f"{path}: decisions must be a mapping of enabled and path")
+
+    unknown = sorted(key for key in section if key not in DECISIONS_KEYS)
+    if unknown:
+        raise ValueError(
+            f"{path}: decisions keys outside {DECISIONS_KEYS}: {', '.join(unknown)}")
+
+    enabled = section.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"{path}: decisions.enabled must be true or false: {enabled!r}")
+    if not enabled:
+        return {"enabled": False, "path": None}
+
+    record = section.get("path")
+    if record is None:
+        record = decisions.DEFAULT_PATH
+    if not isinstance(record, str) or not record.strip():
+        raise ValueError(f"{path}: decisions.path must be a path in the repository")
+    record = record.strip().rstrip("/")
+    if not record or record.startswith("/") or ".." in Path(record).parts:
+        raise ValueError(
+            f"{path}: decisions.path must be a relative path without '..': {record!r}")
+    return {"enabled": True, "path": record}
 
 
 def _research(section, path) -> dict | None:
@@ -463,6 +509,12 @@ def _own_protected_paths(project: dict) -> list[str]:
     workspace = architecture.get("path")
     if architecture.get("enabled") and workspace and workspace not in paths:
         paths.append(workspace)
+    # The Decision Record likewise: what every agent reads as decided is
+    # changed by the human, or by a `protected` Task whose Approval names it.
+    record = (project.get("decisions") or {}).get("path")
+    if (project.get("decisions") or {}).get("enabled") and record \
+            and record not in paths:
+        paths.append(record)
     return paths
 
 
@@ -519,6 +571,7 @@ def sync_projects(conn, projects: list[dict]) -> list[str]:
     for project in projects:
         docs = project.get("docs") or {"enabled": False, "directory": DEFAULT_DOCS_DIR}
         architecture = project.get("architecture") or {"enabled": False, "path": None}
+        record = project.get("decisions") or {"enabled": False, "path": None}
         acceptance = project.get("acceptance")
         # repo_origin is not cached: it is how the repository comes to exist.
         conn.execute(
@@ -527,8 +580,8 @@ def sync_projects(conn, projects: list[dict]) -> list[str]:
                                   concurrency_limit, worker_image, protected_paths,
                                   docs_enabled, docs_dir,
                                   architecture_enabled, architecture_path,
-                                  max_changed_files, acceptance)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                  max_changed_files, acceptance, decisions_path)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (slug) DO UPDATE SET
                 owner = EXCLUDED.owner,
                 repo = EXCLUDED.repo,
@@ -542,6 +595,7 @@ def sync_projects(conn, projects: list[dict]) -> list[str]:
                 architecture_path = EXCLUDED.architecture_path,
                 max_changed_files = EXCLUDED.max_changed_files,
                 acceptance = EXCLUDED.acceptance,
+                decisions_path = EXCLUDED.decisions_path,
                 retired_at = NULL
             """,
             (project["slug"], project["owner"], project["repo"],
@@ -550,7 +604,8 @@ def sync_projects(conn, projects: list[dict]) -> list[str]:
              bool(docs["enabled"]), docs["directory"],
              bool(architecture["enabled"]), architecture.get("path"),
              project.get("max_changed_files"),
-             Jsonb(acceptance) if acceptance is not None else None),
+             Jsonb(acceptance) if acceptance is not None else None,
+             record.get("path") if record.get("enabled") else None),
         )
         conn.execute(
             """

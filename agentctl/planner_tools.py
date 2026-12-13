@@ -1326,7 +1326,8 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": (
                 "Name every project on the Agent Board, read from the queue: each"
                 " project's slug, its repository, whether it has opted into"
-                " documentation and into the architecture model, and — when the"
+                " documentation and into the architecture model, the path of its"
+                " Decision Record when it keeps one, and — when the"
                 " deployment holds them — the Project Outline's commit and age and"
                 " the project's Acceptance convention. Each of those two says"
                 f" \"{NOT_AVAILABLE}\" until the deployment holds it, so"
@@ -3405,6 +3406,7 @@ def _project_entry(row, outline, acceptance, now, *, holds_acceptance=True) -> d
     :data:`NOT_AVAILABLE`.
     """
     _id, slug, owner, repo, docs_enabled, architecture_enabled = row[:6]
+    decisions_path = row[6] if len(row) > 7 else None
     if not holds_acceptance:
         convention = NOT_AVAILABLE
     elif acceptance is None:
@@ -3416,6 +3418,9 @@ def _project_entry(row, outline, acceptance, now, *, holds_acceptance=True) -> d
         "repository": f"{owner}/{repo}",
         "docs": bool(docs_enabled),
         "architecture": bool(architecture_enabled),
+        # The path of the project's Decision Record — the one file its
+        # decisions are entered in — or false for a project that keeps none.
+        "decisions": decisions_path or False,
         "outline": NOT_AVAILABLE if outline is None else _outline_fact(outline, now),
         "acceptance": convention,
     }
@@ -3440,6 +3445,8 @@ def tool_list_projects(args: dict, conn, *, ctx: ToolContext) -> dict:
     outlines = _outlines_by_project(conn, _available_columns(conn, "project_outlines"))
 
     columns = "id, slug, owner, repo, docs_enabled, architecture_enabled"
+    columns += (", decisions_path" if "decisions_path" in _available_columns(
+        conn, "projects") else ", NULL AS decisions_path")
     columns += ", acceptance" if acceptance_column else ", NULL AS acceptance"
     # A retired project — one whose file the human removed — keeps its
     # history and is no project to plan into, so the list,

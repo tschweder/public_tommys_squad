@@ -189,8 +189,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: a project's own protected paths are readable — a Planner that sees a
 #: contract's head and tail only cannot plan against it. → 40,701: the filing
 #: tools take `crosscheck`, the one way a Task asks for a cross-check of its
-#: implementation.
-BOARD_TOOLS_RECORDED = 40701
+#: implementation. → 40,750: `list_projects` names a project's Decision
+#: Record, the one file its decisions are entered in.
+BOARD_TOOLS_RECORDED = 40750
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

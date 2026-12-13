@@ -369,7 +369,7 @@ def test_registry_names_components_with_one_line_each():
                                         "builder", "cases",
                                         "checkout", "cli", "codegraph",
                                         "codegraph.store",
-                                        "control", "effects",
+                                        "control", "decisions", "effects",
                                         "endpoints",
                                         "forge", "gates", "health", "images",
                                         "lesson.detector",

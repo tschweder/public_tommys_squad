@@ -50,6 +50,7 @@ RULES = (
     findings.RULE_ARCH_UNMAPPED,
     findings.RULE_ARCH_ORPHANED,
     findings.RULE_CODEGRAPH_DEPENDENTS,
+    findings.RULE_DECISIONS_ORPHANED,
 )
 
 VIEW = ROOT / "planner_panel" / "public" / "view-metrics.js"
@@ -152,6 +153,7 @@ def test_findings_by_rule_counts_each_rule_from_attempt_evidence(conn):
         findings.RULE_ARCH_UNMAPPED: 0,
         findings.RULE_ARCH_ORPHANED: 0,
         findings.RULE_CODEGRAPH_DEPENDENTS: 0,
+        findings.RULE_DECISIONS_ORPHANED: 0,
     }
 
 

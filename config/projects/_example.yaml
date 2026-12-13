@@ -30,6 +30,21 @@ architecture:
   enabled: false
   path: docs/architecture/workspace.dsl
 
+# Optional: the Decision Record — one Markdown file in this project's own
+# repository where its decisions are entered, each with a link to the place it
+# lives ("the architecture is modelled in Structurizr" links the workspace
+# above). `enabled: true` opts this project in; `path` is relative to the
+# repository's root and is `DECISIONS.md` when left out. Every Worker is given
+# the file's text in its briefing and the Planner in its system message, so it
+# is the one place an agent learns where things are and what was decided. The
+# file is a Protected Path for every Worker: the human writes it, or a
+# `protected` Task whose approval names it. Links that name no file are listed
+# beside the text. A project that leaves this section out keeps no record and
+# sees no change.
+decisions:
+  enabled: false
+  path: DECISIONS.md
+
 # Optional: how this project's tests run. The
 # Acceptance Command is the one field where a guess decides whether a Task can
 # ever go green, and only the person who knows the project can say how its tests
