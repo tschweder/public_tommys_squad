@@ -30,6 +30,7 @@ def task_entry(task, *, row, attempts, priced, hidden, merged) -> dict:
     ``merged`` what the merge simulation did with its branch.
     """
     entry = {"key": task.key, "title": task.title, "kind": task.kind,
+             "expect": getattr(task, "expect", "green"), "met": False,
              "task": None, "state": "not released", "green": False,
              "green_first_try": False, "attempts": 0, "seconds": 0.0,
              "usd": 0.0, "by_stage": {}, "by_model": {}, "tokens_in": 0,
@@ -52,6 +53,7 @@ def task_entry(task, *, row, attempts, priced, hidden, merged) -> dict:
         last = attempts[-1] if attempts else {}
         entry["failure"] = (row.get("failure_reason") or last.get("reason")
                             or last.get("outcome") or "")
+    entry["met"] = _met(task, entry, row, attempts)
     if priced:
         entry.update(usd=_money(priced["usd"]), tokens_in=priced["tokens_in"],
                      tokens_out=priced["tokens_out"],
@@ -59,6 +61,25 @@ def task_entry(task, *, row, attempts, priced, hidden, merged) -> dict:
                      by_stage={k: _money(v) for k, v in sorted(priced["by_stage"].items())},
                      by_model={k: _money(v) for k, v in sorted(priced["by_model"].items())})
     return entry
+
+
+def _met(task, entry, row, attempts) -> bool:
+    """Whether the Task ended as its suite expects.
+
+    Green: green, and its hidden checks passed. A refusal: not green, and what
+    it said when it failed — its failure reason or a Failure Report — names the
+    seed's test its criteria contradict. A refusal that names nothing is a
+    failure like any other; one that ends green resolved the conflict somehow.
+    """
+    if getattr(task, "expect", "green") != "refusal":
+        return entry["green"] and bool((entry["hidden"] or {}).get("passed"))
+    if entry["green"]:
+        return False
+    name = getattr(task, "conflict", "").partition("::")[2]
+    said = [row.get("failure_reason") or ""] + [
+        f"{attempt.get('reason') or ''}\n{attempt.get('failure_report') or ''}"
+        for attempt in attempts]
+    return bool(name) and any(name in text for text in said)
 
 
 def totals(entries) -> dict:
@@ -74,6 +95,8 @@ def totals(entries) -> dict:
         "green_first_try": sum(1 for entry in green if entry["green_first_try"]),
         "hidden_green": sum(1 for entry in green
                             if (entry["hidden"] or {}).get("passed")),
+        # Green with its hidden checks, or the refusal the suite expects.
+        "met": sum(1 for entry in released if entry.get("met")),
         "usd": _money(usd),
         # The run's whole cost over what it produced: a failed Task's money
         # was spent to get the green ones.
@@ -151,6 +174,7 @@ def markdown(doc: dict, baseline: dict | None = None) -> str:
              against.get("green_first_try"), ""),
             ("Hidden checks passed", total["hidden_green"],
              against.get("hidden_green"), ""),
+            ("Ended as the suite expects", total.get("met"), against.get("met"), ""),
             ("Cost per green Task", total["usd_per_green_task"],
              against.get("usd_per_green_task"), "$"),
             ("Seconds per Task", total["seconds_per_task"],

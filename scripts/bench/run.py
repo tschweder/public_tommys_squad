@@ -202,12 +202,14 @@ def _task(conn, task_id: int) -> dict:
 
 def _attempts(conn, task_id: int) -> list[dict]:
     rows = conn.execute(
-        "SELECT a.epoch, a.attempt_no, a.outcome, a.reason, a.duration_ms, s.type"
+        "SELECT a.epoch, a.attempt_no, a.outcome, a.reason, a.duration_ms, s.type,"
+        " a.failure_report"
         " FROM attempts a LEFT JOIN task_stages s ON s.id = a.stage_id"
         " WHERE a.task_id = %s ORDER BY a.id", (task_id,)).fetchall()
     conn.commit()
     return [{"epoch": row[0], "attempt_no": row[1], "outcome": row[2],
-             "reason": row[3], "duration_ms": row[4], "stage": row[5]}
+             "reason": row[3], "duration_ms": row[4], "stage": row[5],
+             "failure_report": row[6]}
             for row in rows]
 
 

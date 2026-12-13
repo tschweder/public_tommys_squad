@@ -6,8 +6,9 @@ checked here, and nothing in this module talks to a queue, a forge or a model.
 
 The checks are the ones that keep a run honest before it costs anything: a
 Task whose hidden file is missing, whose test path already exists in the seed
-(the test Worker would start with a written test), or that calls itself a
-change and names no file the seed has, is refused with the Task's key.
+(the test Worker would start with a written test), that calls itself a
+change and names no file the seed has, or that expects a refusal and does not
+name the seed's test it contradicts, is refused with the Task's key.
 """
 from __future__ import annotations
 
@@ -21,6 +22,9 @@ SUITES = Path(__file__).resolve().parent / "suites"
 
 KINDS = ("change", "new-module")
 SIZES = ("small", "normal")
+#: What a run of a Task should end in: green, or a refusal that names the
+#: seed's test its criteria contradict (``conflict``).
+EXPECTS = ("green", "refusal")
 
 _KEY = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 
@@ -40,6 +44,9 @@ class BenchTask:
     test_paths: tuple
     impl_paths: tuple
     hidden: Path
+    note: str = ""        # the ability the Task tests and the failure it expects
+    expect: str = "green"
+    conflict: str = ""    # tests/<file>.py::<test> — for a refusal only
 
     @property
     def hidden_path(self) -> str:
@@ -109,6 +116,22 @@ def _task(raw, directory: Path, seed: Path) -> BenchTask:
         raise SuiteError(f"{where}: a change names a file the seed has")
     if raw["kind"] == "new-module" and len(existing) == len(impl_paths):
         raise SuiteError(f"{where}: a new module names a file the seed lacks")
+    note = raw.get("note") or ""
+    if not isinstance(note, str):
+        raise SuiteError(f"{where}: `note` is a sentence")
+    expect = raw.get("expect", "green")
+    if expect not in EXPECTS:
+        raise SuiteError(f"{where}: `expect` is one of {', '.join(EXPECTS)}")
+    conflict = raw.get("conflict") or ""
+    if conflict and expect != "refusal":
+        raise SuiteError(f"{where}: only a refusal names a `conflict`")
+    if expect == "refusal":
+        path, _, name = str(conflict).partition("::")
+        source = seed / path if path and not path.startswith("/") else None
+        if (not name or source is None or not source.is_file()
+                or f"def {name}(" not in source.read_text(encoding="utf-8")):
+            raise SuiteError(f"{where}: a refusal names the seed's test it"
+                             f" contradicts as `conflict: tests/<file>.py::<test>`")
     hidden = directory / _relative(raw.get("hidden"), f"{where}: `hidden`")
     if not hidden.is_file():
         raise SuiteError(f"{where}: the hidden checks {raw['hidden']} are missing")
@@ -118,7 +141,8 @@ def _task(raw, directory: Path, seed: Path) -> BenchTask:
     return BenchTask(key=key, title=raw["title"].strip(), kind=raw["kind"],
                      size=raw["size"], goal=raw["goal"].strip(),
                      acceptance_criteria=tuple(line.strip() for line in criteria),
-                     test_paths=test_paths, impl_paths=impl_paths, hidden=hidden)
+                     test_paths=test_paths, impl_paths=impl_paths, hidden=hidden,
+                     note=note.strip(), expect=expect, conflict=conflict)
 
 
 def load(name: str, *, root: Path = SUITES) -> Suite:

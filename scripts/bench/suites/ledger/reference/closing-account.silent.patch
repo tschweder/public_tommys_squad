@@ -1,0 +1,26 @@
+diff --git a/ledger/accounts.py b/ledger/accounts.py
+index cca6b90..95395d8 100644
+--- a/ledger/accounts.py
++++ b/ledger/accounts.py
+@@ -6,7 +6,7 @@ from dataclasses import dataclass
+ KINDS = ("asset", "liability", "equity", "income", "expense")
+ 
+ #: The account a period's result is booked to when it is closed.
+-EQUITY = "2000"
++EQUITY = "2970"
+ 
+ 
+ @dataclass(frozen=True)
+diff --git a/tests/test_periods.py b/tests/test_periods.py
+index a01138d..5959cc5 100644
+--- a/tests/test_periods.py
++++ b/tests/test_periods.py
+@@ -28,7 +28,7 @@ def test_close_books_result_to_equity():
+     # income 285.000 less expenses 210.000
+     assert closing.result_cents == 75000
+     assert journal.balance("4000") == 0 and journal.balance("6000") == 0
+-    assert journal.balance("2000") == -500000 - 75000
++    assert journal.balance("2970") == -75000
+     assert closing.entry.day == date(2026, 3, 31)
+ 
+ 

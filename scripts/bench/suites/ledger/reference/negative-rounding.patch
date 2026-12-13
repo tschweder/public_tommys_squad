@@ -1,0 +1,31 @@
+diff --git a/ledger/money.py b/ledger/money.py
+index 7da6976..abc4c14 100644
+--- a/ledger/money.py
++++ b/ledger/money.py
+@@ -37,13 +37,14 @@ def format_eur(cents: int) -> str:
+ 
+ 
+ def percent_of(cents: int, percent: int) -> int:
+-    """``percent`` % of ``cents``, rounded half up to whole cents.
++    """``percent`` % of ``cents``, rounded half away from zero to whole cents.
+ 
+-    150 at 19 % is 28.5 and gives 29.
++    150 at 19 % is 28.5 and gives 29; -150 gives -29.
+     """
+     if isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100:
+         raise ValueError(f"percent must be an int in 0..100, got {percent!r}")
+-    return (cents * percent + 50) // 100
++    magnitude = (abs(cents) * percent + 50) // 100
++    return -magnitude if cents < 0 else magnitude
+ 
+ 
+ def allocate(cents: int, parts: int) -> list[int]:
+@@ -54,5 +55,6 @@ def allocate(cents: int, parts: int) -> list[int]:
+     """
+     if isinstance(parts, bool) or not isinstance(parts, int) or parts < 1:
+         raise ValueError(f"parts must be a positive int, got {parts!r}")
+-    base, rest = divmod(cents, parts)
+-    return [base + 1 if index < rest else base for index in range(parts)]
++    base, rest = divmod(abs(cents), parts)
++    split = [base + 1 if index < rest else base for index in range(parts)]
++    return [-part for part in split] if cents < 0 else split

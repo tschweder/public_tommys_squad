@@ -135,6 +135,9 @@ def a_suite(tmp_path, **changes) -> Path:
     directory = root / "tiny"
     (directory / "seed" / "pkg").mkdir(parents=True)
     (directory / "seed" / "pkg" / "a.py").write_text("x = 1\n")
+    (directory / "seed" / "tests").mkdir()
+    (directory / "seed" / "tests" / "test_old.py").write_text(
+        "def test_x_is_one():\n    assert 1\n")
     (directory / "hidden").mkdir()
     (directory / "hidden" / "a.py").write_text("def test_x(): assert 0\n")
     task = {"key": "fix-a", "title": "Fix a", "kind": "change", "size": "small",
@@ -153,7 +156,28 @@ def test_a_small_suite_loads(tmp_path):
     assert suite.task("fix-a").hidden_path == "tests/test_zz_hidden_fix_a.py"
 
 
+def test_a_task_may_expect_a_named_refusal_of_a_conflicting_test(tmp_path):
+    """A Task whose criteria contradict a test of the seed: the right outcome
+    is a refusal that names that test, so the suite says which one."""
+    suite = suites.load("tiny", root=a_suite(
+        tmp_path, expect="refusal", conflict="tests/test_old.py::test_x_is_one",
+        note="contradicts test_x_is_one"))
+    task = suite.task("fix-a")
+    assert (task.expect, task.conflict) == ("refusal", "tests/test_old.py::test_x_is_one")
+    assert task.note == "contradicts test_x_is_one"
+    plain = suites.load("tiny", root=a_suite(tmp_path / "plain")).task("fix-a")
+    assert (plain.expect, plain.conflict, plain.note) == ("green", "", "")
+
+
 @pytest.mark.parametrize("changes, said", [
+    ({"expect": "maybe"}, "`expect` is one of"),
+    ({"expect": "refusal"}, "names the seed's test it contradicts"),
+    ({"conflict": "tests/test_old.py::test_x_is_one"}, "only a refusal names"),
+    ({"expect": "refusal", "conflict": "tests/test_gone.py::test_x"},
+     "names the seed's test it contradicts"),
+    ({"expect": "refusal", "conflict": "tests/test_old.py::test_nothing"},
+     "names the seed's test it contradicts"),
+    ({"note": ["a", "list"]}, "`note` is a sentence"),
     ({"hidden": "hidden/missing.py"}, "are missing"),
     ({"hidden": "seed/pkg/a.py"}, "inside the seed"),
     ({"hidden": "../../etc/passwd"}, "not a path inside"),
@@ -170,6 +194,43 @@ def test_a_task_that_would_not_measure_is_refused_by_name(tmp_path, changes, sai
     with pytest.raises(suites.SuiteError) as refusal:
         suites.load("tiny", root=a_suite(tmp_path, **changes))
     assert said in str(refusal.value)
+
+
+def _expected(state, failure="", attempts=(), expect="refusal", hidden=None):
+    task = SimpleNamespace(key="closing-account", title="t", kind="change",
+                           expect=expect,
+                           conflict="tests/test_periods.py::test_close_books_result_to_equity")
+    row = {"id": 9, "state": state, "pr_url": "", "failure_reason": failure}
+    return report.task_entry(task, row=row, attempts=list(attempts), priced=None,
+                             hidden=hidden, merged=None)
+
+
+def test_a_refusal_is_met_when_the_task_fails_and_names_the_conflicting_test():
+    named = _expected("failed", "green: exit code 1", attempts=[{
+        "attempt_no": 1, "epoch": 1, "outcome": "fail", "reason": "green: exit code 1",
+        "failure_report": "FAILED tests/test_periods.py::test_close_books_result_to_equity"}])
+    assert named["expect"] == "refusal" and named["met"] is True
+
+    silent = _expected("failed", "budget: max_turns", attempts=[{
+        "attempt_no": 1, "epoch": 1, "outcome": "fail", "reason": "budget: max_turns",
+        "failure_report": "the model ran out of turns"}])
+    assert silent["met"] is False
+    green = _expected("reviewing", hidden={"passed": True, "tests": 2})
+    assert green["met"] is False, "a refusal Task that ends green did not refuse"
+
+
+def test_a_task_that_expects_green_is_met_by_green_and_its_hidden_checks():
+    assert _expected("reviewing", expect="green",
+                     hidden={"passed": True, "tests": 3})["met"] is True
+    assert _expected("reviewing", expect="green",
+                     hidden={"passed": False, "tests": 3})["met"] is False
+    assert _expected("failed", expect="green")["met"] is False
+    totals = report.totals([
+        _expected("reviewing", expect="green", hidden={"passed": True, "tests": 1}),
+        _expected("failed", "green: x", attempts=[{
+            "attempt_no": 1, "epoch": 1, "outcome": "fail", "reason": "green: x",
+            "failure_report": "test_close_books_result_to_equity failed"}])])
+    assert totals["met"] == 2
 
 
 # --- the cost ---------------------------------------------------------------------------

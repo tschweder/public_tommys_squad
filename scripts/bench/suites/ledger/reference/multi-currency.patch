@@ -1,0 +1,194 @@
+diff --git a/ledger/cli.py b/ledger/cli.py
+index 61da5e0..4b935f4 100644
+--- a/ledger/cli.py
++++ b/ledger/cli.py
+@@ -12,7 +12,7 @@ import sys
+ from datetime import date
+ 
+ from . import csvexport, periods, report, store
+-from .money import format_eur
++from .money import format_de, format_eur
+ 
+ 
+ def _day(text: str) -> date:
+@@ -30,8 +30,10 @@ def main(argv=None, out=None) -> int:
+     balance = commands.add_parser("balance")
+     balance.add_argument("account")
+     balance.add_argument("--until", type=_day)
++    balance.add_argument("--currency", default="EUR")
+     trial = commands.add_parser("trial-balance")
+     trial.add_argument("--until", type=_day)
++    trial.add_argument("--currency", default="EUR")
+     income = commands.add_parser("income")
+     income.add_argument("period")
+     commands.add_parser("export")
+@@ -42,10 +44,13 @@ def main(argv=None, out=None) -> int:
+         if args.account not in journal.chart:
+             print(f"ledger: no account {args.account}", file=sys.stderr)
+             return 2
+-        print(f"{args.account} {format_eur(journal.balance(args.account, until=args.until))}",
+-              file=out)
++        cents = journal.balance(args.account, until=args.until, currency=args.currency)
++        shown = (format_eur(cents) if args.currency == "EUR"
++                 else f"{format_de(cents)} {args.currency}")
++        print(f"{args.account} {shown}", file=out)
+     elif args.command == "trial-balance":
+-        out.write(report.render_trial_balance(report.trial_balance(journal, args.until)))
++        out.write(report.render_trial_balance(
++            report.trial_balance(journal, args.until, currency=args.currency)))
+     elif args.command == "income":
+         period = periods.parse(args.period)
+         out.write(report.render_income_statement(
+diff --git a/ledger/journal.py b/ledger/journal.py
+index a339be4..917ea43 100644
+--- a/ledger/journal.py
++++ b/ledger/journal.py
+@@ -1,6 +1,7 @@
+ """journal — balanced entries and the balances they add up to."""
+ from __future__ import annotations
+ 
++import re
+ from dataclasses import dataclass
+ from datetime import date
+ 
+@@ -8,10 +9,14 @@ from . import periods
+ from .accounts import Chart
+ 
+ 
++_CURRENCY = re.compile(r"^[A-Z]{3}$")
++
++
+ @dataclass(frozen=True)
+ class Line:
+     account: str
+     cents: int  # a debit is positive, a credit negative
++    currency: str = "EUR"
+ 
+ 
+ @dataclass(frozen=True)
+@@ -29,7 +34,9 @@ class Journal:
+         self.closed: set = set()  # the periods no entry may be posted into
+ 
+     def post(self, day: date, text: str, lines) -> Entry:
+-        """Post one entry. Its lines must name known accounts and add up to 0."""
++        """Post one entry. Its lines must name known accounts and add up to 0
++        in each currency. A line is a Line, (account, cents) or
++        (account, cents, currency)."""
+         if not isinstance(day, date):
+             raise ValueError(f"an entry's day is a date, got {day!r}")
+         lines = tuple(item if isinstance(item, Line) else Line(*item) for item in lines)
+@@ -40,8 +47,11 @@ class Journal:
+                 raise ValueError(f"no account {line.account}")
+             if isinstance(line.cents, bool) or not isinstance(line.cents, int) or line.cents == 0:
+                 raise ValueError(f"a line's amount is a non-zero int of cents, got {line.cents!r}")
+-        if sum(line.cents for line in lines) != 0:
+-            raise ValueError("an entry's lines must add up to 0")
++            if not isinstance(line.currency, str) or not _CURRENCY.match(line.currency):
++                raise ValueError(f"a currency is three capital letters, got {line.currency!r}")
++        for currency in {line.currency for line in lines}:
++            if sum(line.cents for line in lines if line.currency == currency) != 0:
++                raise ValueError(f"an entry's lines must add up to 0 in {currency}")
+         if periods.period_of(day) in self.closed:
+             raise ValueError(f"period {periods.period_of(day)} is closed")
+         entry = Entry(len(self._entries) + 1, day, text, lines)
+@@ -55,9 +65,15 @@ class Journal:
+                 and (end is None or entry.day < end)]
+ 
+     def balance(self, account: str, until: date | None = None,
+-                start: date | None = None) -> int:
+-        """The sum of the account's lines up to and including ``until``."""
++                start: date | None = None, currency: str = "EUR") -> int:
++        """The sum of the account's lines in ``currency`` up to and including
++        ``until``."""
+         if account not in self.chart:
+             raise ValueError(f"no account {account}")
+         return sum(line.cents for entry in self.entries(start, until)
+-                   for line in entry.lines if line.account == account)
++                   for line in entry.lines
++                   if line.account == account and line.currency == currency)
++
++    def currencies(self) -> list[str]:
++        """The currencies the journal's lines are in, sorted."""
++        return sorted({line.currency for entry in self._entries for line in entry.lines})
+diff --git a/ledger/periods.py b/ledger/periods.py
+index 763e2fc..b20ff8b 100644
+--- a/ledger/periods.py
++++ b/ledger/periods.py
+@@ -46,7 +46,7 @@ def period_of(day: date) -> Period:
+ @dataclass(frozen=True)
+ class Closing:
+     period: Period
+-    result_cents: int  # income minus expenses; a profit is positive
++    result_cents: int  # income minus expenses in EUR; a profit is positive
+     entry: object  # the closing entry, or None when there was nothing to close
+ 
+ 
+@@ -55,15 +55,21 @@ def close_period(journal, period: Period) -> Closing:
+     the period to the equity account, then refuse further entries in it."""
+     if period in journal.closed:
+         raise ValueError(f"period {period} is already closed")
+-    lines = []
+-    for account in journal.chart.of_kind("income", "expense"):
+-        balance = journal.balance(account.code, until=period.end, start=period.start)
+-        if balance:
+-            lines.append((account.code, -balance))
+-    result = sum(cents for _code, cents in lines)
++    lines, result = [], 0
++    for currency in journal.currencies():
++        own = []
++        for account in journal.chart.of_kind("income", "expense"):
++            balance = journal.balance(account.code, until=period.end,
++                                      start=period.start, currency=currency)
++            if balance:
++                own.append((account.code, -balance, currency))
++        total = sum(cents for _code, cents, _currency in own)
++        if own:
++            lines += own + [(EQUITY, -total, currency)]
++        if currency == "EUR":
++            result = total
+     entry = None
+     if lines:
+-        lines.append((EQUITY, -result))
+         entry = journal.post(period.end, f"Abschluss {period}", lines)
+     journal.closed.add(period)
+     return Closing(period, result, entry)
+diff --git a/ledger/report.py b/ledger/report.py
+index fdf284d..15be2cd 100644
+--- a/ledger/report.py
++++ b/ledger/report.py
+@@ -6,13 +6,18 @@ from datetime import date
+ from .money import format_de
+ 
+ 
+-def trial_balance(journal, until: date | None = None) -> list[tuple]:
++def currencies(journal) -> list[str]:
++    """The sorted currencies the journal holds; [] for an empty journal."""
++    return journal.currencies()
++
++
++def trial_balance(journal, until: date | None = None, currency: str = "EUR") -> list[tuple]:
+     """``[(code, name, debit_cents, credit_cents)]`` for every account with a
+     balance, debit balances in the debit column and credit balances (as a
+-    positive amount) in the credit column."""
++    positive amount) in the credit column, for the lines in ``currency``."""
+     rows = []
+     for account in journal.chart:
+-        balance = journal.balance(account.code, until=until)
++        balance = journal.balance(account.code, until=until, currency=currency)
+         if balance > 0:
+             rows.append((account.code, account.name, balance, 0))
+         elif balance < 0:
+diff --git a/ledger/store.py b/ledger/store.py
+index 8189951..e3e7ce9 100644
+--- a/ledger/store.py
++++ b/ledger/store.py
+@@ -14,7 +14,8 @@ def save(journal, path) -> None:
+     document = {
+         "closed": sorted(str(period) for period in journal.closed),
+         "entries": [{"day": entry.day.isoformat(), "text": entry.text,
+-                     "lines": [[line.account, line.cents] for line in entry.lines]}
++                     "lines": [[line.account, line.cents, line.currency]
++                               for line in entry.lines]}
+                     for entry in journal.entries()],
+     }
+     Path(path).write_text(json.dumps(document, indent=1, ensure_ascii=False) + "\n",
