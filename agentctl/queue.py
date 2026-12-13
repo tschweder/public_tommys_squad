@@ -653,8 +653,15 @@ def freeze(conn, task_id, epoch, attempt_id, files) -> None:
 
 
 def frozen(conn, task_id, epoch) -> dict[str, str]:
+    """The execution's frozen test files, each with its newest hash.
+
+    A path has one record, or two when a cross-check extended the file after
+    the implementation was green: the later one is the file as every gate after
+    it, the merge guard and ``verify`` must find it.
+    """
     cur = conn.execute(
-        "SELECT path, sha256 FROM frozen_files WHERE task_id = %s AND epoch = %s",
+        "SELECT DISTINCT ON (path) path, sha256 FROM frozen_files"
+        " WHERE task_id = %s AND epoch = %s ORDER BY path, attempt_id DESC",
         (task_id, epoch),
     )
     files = dict(cur.fetchall())

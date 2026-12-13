@@ -406,9 +406,12 @@ def case_from_task(conn, task_id) -> int:
             f"task {task_id} has no base SHA — every finished Task has one"
             " pinned")
 
+    # A path a cross-check extended has two records; the case keeps the first,
+    # the test Stage's own — a replay runs the Task's three Stages and no
+    # cross-check, so that is the file its implementation Stage must hold.
     frozen = dict(conn.execute(
         "SELECT path, sha256 FROM frozen_files WHERE task_id = %s AND epoch = %s"
-        " ORDER BY path",
+        " ORDER BY path, attempt_id DESC",
         (task_id, epoch),
     ).fetchall())
     case_id = conn.execute(
@@ -639,6 +642,14 @@ def _run_facts(conn, case: dict) -> _Run:
                "worker_image": project_row[5],
                "protected_paths": tuple(project_row[6] or ())}
     plan = queue.plan(conn, task["id"])
+    # A replay runs the Task's three Stages and no cross-check: the cross-check
+    # Worker stands in the report Stage by name, appends to frozen test files
+    # and brings a second implementation round, none of which a case measures.
+    from . import stages as plan_stages
+    plan = {**plan, "stages": [
+        {**stage, "workers": [worker for worker in stage["workers"]
+                              if worker["profile"] != plan_stages.CROSSCHECK_PROFILE]}
+        for stage in plan["stages"]]}
     if not plan["stages"]:
         raise ValueError(f"task {task['id']} has no Stages to replay")
     protected = tuple(projects.protected_paths(

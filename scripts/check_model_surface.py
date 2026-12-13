@@ -119,13 +119,15 @@ SURFACES: dict[str, dict] = {
         # How the requester accepts the work raised it once more (→ 12,873):
         # the brief of that comparison said how the result would be checked,
         # none of the ten Specifications carried it, and the Workers built for
-        # the examples they were shown.
+        # the examples they were shown. When to ask for a cross-check raised
+        # it last (→ 13,244): the Planner is the one who knows which Task reads
+        # input the project does not produce itself.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 12873 + HEADROOM,
-        "recorded": 12873,
+        "ceiling": 13244 + HEADROOM,
+        "recorded": 13244,
     },
 }
 

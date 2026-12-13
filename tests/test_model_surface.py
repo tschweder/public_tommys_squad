@@ -187,8 +187,10 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: protected), which decides its plan and what it must prove. → 39,746:
 #: `read_file` takes an `offset` and says a long file comes in pieces and that
 #: a project's own protected paths are readable — a Planner that sees a
-#: contract's head and tail only cannot plan against it.
-BOARD_TOOLS_RECORDED = 39746
+#: contract's head and tail only cannot plan against it. → 40,701: the filing
+#: tools take `crosscheck`, the one way a Task asks for a cross-check of its
+#: implementation.
+BOARD_TOOLS_RECORDED = 40701
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

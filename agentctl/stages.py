@@ -123,6 +123,39 @@ TEST_FILE = (r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*\.py$|_test\.(py|go)
 # profile, and the profile is `profiles/reviewer.yaml`.
 REVIEWER_PROFILE = "reviewer"
 
+# The cross-check's profile name. A code Task with tests of its own may hold
+# this one Worker in its report Stage, before the reviewer and the Reporter.
+# It is the Task's mark that a cross-check runs once the implementation is
+# green: the Worker tries inputs the specification allows against the running
+# implementation and appends what it gets wrong, as tests, to the Task's test
+# files; the implementation Stage's Workers then run once more
+# (``agentctl/carry.py``). Like the reviewer it is named by its profile, takes
+# no ``paths`` in the plan — what it may change is the test Stage's own paths —
+# and leaves the three-Stage shape as it is.
+CROSSCHECK_PROFILE = "crosscheck"
+
+#: The Workers a report Stage may hold before its Reporter, in the order they
+#: stand in.
+BEFORE_REPORTER = (CROSSCHECK_PROFILE, REVIEWER_PROFILE)
+
+
+def report_roles(profiles) -> dict | None:
+    """A report Stage's Workers read as roles, or ``None`` when they are not
+    the shape :func:`plan_from_intent` writes.
+
+    ``profiles`` are the Stage's Worker profiles in order. The answer names
+    the Reporter and says whether the cross-check and the reviewer stand
+    before it.
+    """
+    profiles = list(profiles)
+    if not profiles or profiles[-1] in BEFORE_REPORTER:
+        return None
+    before = profiles[:-1]
+    if before != [name for name in BEFORE_REPORTER if name in before]:
+        return None
+    return {"reporter": profiles[-1], "review": REVIEWER_PROFILE in before,
+            "crosscheck": CROSSCHECK_PROFILE in before}
+
 # The security Task's mark. A code Task whose test Stage is written by
 # this profile is a security Task — its Worker writes a regression
 # test that fails against the current code and freezes, and the briefing adds
@@ -494,29 +527,37 @@ def _selected_worker(entry, stage_type: str, security: bool):
 
 
 def _validate_report_workers(workers: list[dict], stage_no: int) -> None:
-    """The report Stage: one Reporter last, with the reviewer before it.
+    """The report Stage: one Reporter last, the cross-check and the reviewer
+    before it.
 
-    The Stage's last Worker is the Reporter and there is exactly one of them;
-    the only Worker allowed before it is the independent reviewer, named by its
-    profile, and there is at most one of those. A reviewer is one of
-    the report Stage's Workers — no fourth Stage type exists — so it takes no
-    ``paths``, like the Reporter, and the three-Stage shape is untouched.
+    The Stage's last Worker is the Reporter and there is exactly one of them.
+    The only Workers allowed before it are the cross-check and the independent
+    reviewer, each named by its profile, each at most once, in that order. Both
+    are Workers of the report Stage — no fourth Stage type exists — so they
+    take no ``paths``, like the Reporter, and the three-Stage shape is
+    untouched.
     """
     prefix = f"stage {stage_no} (report)"
-    if len(workers) > 2:
+    profiles = [worker["profile"] for worker in workers]
+    before = " and ".join(repr(name) for name in BEFORE_REPORTER)
+    if profiles and profiles[-1] in BEFORE_REPORTER:
+        raise StagesError(
+            f"{prefix}: the last Worker is the {profiles[-1]!r} — the report"
+            f" Stage ends with exactly one Reporter, and the cross-check and the"
+            f" reviewer stand before it")
+    if len(workers) > 1 + len(BEFORE_REPORTER):
         raise StagesError(
             f"{prefix}: {len(workers)} Workers — the report Stage is the single"
-            f" Reporter, with at most one {REVIEWER_PROFILE!r} before it")
-    if len(workers) == 2 and workers[0]["profile"] != REVIEWER_PROFILE:
+            f" Reporter, with at most one {before} before it")
+    if report_roles(profiles) is None:
+        strangers = [name for name in profiles[:-1] if name not in BEFORE_REPORTER]
+        what = (f"{strangers[0]!r} stands before the Reporter" if strangers
+                else f"{', '.join(map(repr, profiles[:-1]))} stand before the"
+                     f" Reporter")
         raise StagesError(
-            f"{prefix}: {workers[0]['profile']!r} stands before the Reporter —"
-            f" the only Worker a report Stage holds before it is the"
-            f" {REVIEWER_PROFILE!r} (and there is exactly one Reporter)")
-    if workers[-1]["profile"] == REVIEWER_PROFILE:
-        raise StagesError(
-            f"{prefix}: the last Worker is the {REVIEWER_PROFILE!r} — the report"
-            f" Stage ends with exactly one Reporter, and the reviewer stands"
-            f" before it")
+            f"{prefix}: {what} — the only Workers a report Stage holds before it"
+            f" are {before}, each once and in that order (and there is exactly"
+            f" one Reporter)")
 
 
 def _collect_plan_worker(entry, stage_no: int, stage_type: str, worker_no: int,
@@ -867,7 +908,9 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
     answers the two things a Task may leave unsaid — the Worker of a Stage
     (``stages.<type>.profile``) and whether there is a review
     (``stages.review``) — and nothing a Task states: a pinned profile and a
-    stated ``review`` are planned exactly as before.
+    stated ``review`` are planned exactly as before. ``crosscheck`` is read the
+    same way (``stages.crosscheck``): true puts the cross-check Worker first in
+    the report Stage of a Task that has a test Stage.
 
     ``protected`` is the project's Protected Paths — the patterns the
     ``protected`` gate refuses an implementation Worker's change to. An
@@ -899,16 +942,26 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
         test_paths = []
     size = _intent_size(intent, problems)
     review = _intent_review(intent, problems, defaults)
+    tested = task_type == "feature" or bool(test_paths)
+    crosscheck = _intent_crosscheck(intent, problems, defaults)
+    if crosscheck and not tested:
+        if intent.get("crosscheck"):
+            # Said for this Task: a refusal. The project's default alone is
+            # simply not applied to a Task that has nothing to cross-check.
+            problems.append(
+                "`crosscheck` needs a Task with tests of its own: the cross-check"
+                " appends to the test Stage's files, and this Task has no test"
+                " Stage")
+        crosscheck = False
     overrides = _intent_profiles(intent, problems)
     acceptance = _intent_acceptance(intent, convention, problems)
 
     refused = _states(conn)
     plan = _intent_plan(test_paths=test_paths, impl_paths=impl_paths, size=size,
-                        review=review, overrides=overrides,
+                        review=review, crosscheck=crosscheck, overrides=overrides,
                         profiles_dir=profiles_dir, problems=problems,
                         project=project, refused=refused, conn=conn,
-                        defaults=defaults,
-                        tested=task_type == "feature" or bool(test_paths))
+                        defaults=defaults, tested=tested)
     try:
         validated = validate_plan(plan, acceptance, profiles_dir=profiles_dir,
                                   project=project, refused=refused,
@@ -1057,6 +1110,19 @@ def _intent_review(intent: dict, problems: list[str], defaults=None) -> bool:
     return value
 
 
+def _intent_crosscheck(intent: dict, problems: list[str], defaults=None) -> bool:
+    """Whether the report Stage holds the cross-check before everything else.
+
+    The Task's word, then the project's (``stages.crosscheck``), then no."""
+    value = intent.get("crosscheck")
+    if value is None:
+        return bool(defaults.get("stages.crosscheck")) if defaults is not None else False
+    if not isinstance(value, bool):
+        problems.append(f"`crosscheck` must be true or false, got {value!r}")
+        return False
+    return value
+
+
 def _intent_profiles(intent: dict, problems: list[str]) -> dict[str, str]:
     """The Stage-to-profile overrides the intent pins, keyed by Stage type."""
     value = intent.get("profiles")
@@ -1152,7 +1218,8 @@ def _intent_acceptance(intent: dict, convention, problems: list[str]):
 
 def _intent_plan(*, test_paths, impl_paths, size, review, overrides,
                  profiles_dir, problems: list[str], project=None,
-                 refused=None, conn=None, defaults=None, tested=True) -> list[dict]:
+                 refused=None, conn=None, defaults=None, tested=True,
+                 crosscheck=False) -> list[dict]:
     """The three-Stage plan the intent describes, before it is validated.
 
     ``project`` narrows which profiles ``size`` may choose — only those this
@@ -1169,6 +1236,8 @@ def _intent_plan(*, test_paths, impl_paths, size, review, overrides,
               for stage_type in (PLAN_STAGE_TYPES if tested else UNTESTED_STAGE_TYPES)}
 
     report_workers = []
+    if crosscheck and tested:
+        report_workers.append({"profile": CROSSCHECK_PROFILE, "paths": []})
     if review:
         report_workers.append({"profile": REVIEWER_PROFILE, "paths": []})
     report_workers.append({"profile": chosen["report"], "paths": []})
@@ -1211,6 +1280,9 @@ def _intent_profile(stage_type: str, size: str, overrides: dict[str, str],
             f" a profile this project can run for a {stage_type} Stage — choose one"
             f" of {', '.join(names) or '(none)'}, or clear the setting")
         return None
+    if stage_type == "report":
+        # The Workers that stand before the Reporter are never the Reporter.
+        names = [name for name in names if name not in BEFORE_REPORTER]
     names = [name for name in names if is_builtin(name)] or names
     small = sorted(name for name in names if name.endswith(SMALL_SUFFIX))
     plain = sorted(name for name in names if not name.endswith(SMALL_SUFFIX))

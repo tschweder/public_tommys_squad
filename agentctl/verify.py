@@ -338,7 +338,7 @@ def static_points(manifest, repository) -> list:
     approved = ((manifest.get("spec") or {}).get("approved") or {}).get(
         "protected_paths") or ()
     for position in manifest.get("positions") or []:
-        if position["stage"] not in ("test", "implementation"):
+        if position["stage"] not in ("test", "implementation", "crosscheck"):
             continue
         name = f"paths {position['stage']} {position['position']}"
         changes = [tuple(pair) for pair in
@@ -354,6 +354,10 @@ def static_points(manifest, repository) -> list:
             continue
         points.append(Point(name, CONFIRMED,
                             "every changed path is the Worker's own, none protected"))
+
+    for position in manifest.get("positions") or []:
+        if position["stage"] == "crosscheck" and position.get("changes"):
+            points.append(_appended(position, repository))
 
     frozen = config.get("frozen") or {}
     commits = manifest.get("commits") or {}
@@ -488,6 +492,29 @@ def _same_again(package, repository, name, recorded, sha, config, image,
                  f"run again on {sha[:12]}: {len(again)} tests end as recorded")
 
 
+def _appended(position, repository) -> Point:
+    """A cross-check only appended: every file it changed existed before it,
+    and holds at the cross-check commit everything it held before, first."""
+    name = f"append crosscheck {position['position']}"
+    moved = []
+    for status, path in (tuple(pair) for pair in
+                         repository.changes(position["start"], position["head"])):
+        before = _blob(repository, position["start"], path)
+        after = _blob(repository, position["head"], path)
+        if status != "M" or before is None or after is None \
+                or not after.startswith(before) or after == before:
+            moved.append(path)
+    return _point(name, not moved,
+                  "every changed file holds what it held before, and more after it"
+                  if not moved else "not an append: " + ", ".join(moved))
+
+
+def _blob(repository, commit: str, path: str):
+    proc = repository.checkout._run("cat-file", "blob", f"{commit}:{path}",
+                                    check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def rerun_points(package, manifest, repository, *, rerun=True) -> list:
     """Red on the test commit and green on the implementation commit, run again."""
     tests = manifest.get("tests") or {}
@@ -513,7 +540,9 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
     held = tests.get("matrix") or {}
     extra = [("base", held.get("base"), commits.get("base"), None, config),
              ("stubbed", held.get("stubbed"), commits.get("test"),
-              held.get("stub_paths"), config)]
+              held.get("stub_paths"), config),
+             # The cross-check's tests, red on the commit they were appended in.
+             ("cross", held.get("cross"), commits.get("crosscheck"), None, config)]
     suite = tests.get("suite") or {}
     if suite.get("acceptance") and not held.get("base"):
         # The suite a refactor or a protected Task was held to, on the base
@@ -675,10 +704,15 @@ def _matrix(package, manifest, held) -> Point:
     """The matrix, built again from the stored reports and read by its rules."""
     tests = manifest.get("tests") or {}
     try:
+        base, red = _stored(package, held.get("base")), _stored(package, tests.get("red"))
+        stubbed = _stored(package, held["stubbed"]) if held.get("stubbed") else None
+        if held.get("cross"):
+            # The tests a cross-check added were red on the cross-check
+            # commit: the run there is part of what the matrix is built from.
+            red = matrix.with_cross(red, stubbed, _stored(package, held["cross"]),
+                                    base)
         rows = matrix.build(
-            _stored(package, held.get("base")), _stored(package, tests.get("red")),
-            _stored(package, tests.get("green")),
-            stubbed=_stored(package, held["stubbed"]) if held.get("stubbed") else None,
+            base, red, _stored(package, tests.get("green")), stubbed=stubbed,
             pattern=held.get("assertion") or matrix.ASSERTION)
     except (OSError, ValueError) as error:
         return Point("matrix", REFUTED, f"a stored report cannot be read: {error}")

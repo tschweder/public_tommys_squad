@@ -137,7 +137,7 @@ AUDIENCE_MARKER = "# audience:"
 #: cannot drift. A file whose name is here is a built-in; a file whose name is
 #: not is a custom profile, whatever it says, and a custom file may never take a
 #: name from here.
-BUILTIN_PROFILES = ("docwriter", "holdout", "implementer-small", "planner", "reporter",
+BUILTIN_PROFILES = ("crosscheck", "docwriter", "holdout", "implementer-small", "planner", "reporter",
                     "reporter-small", "reviewer", "testwriter",
                     "testwriter-security", "testwriter-small")
 

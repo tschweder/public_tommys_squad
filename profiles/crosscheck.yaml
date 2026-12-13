@@ -1,0 +1,17 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+# Agent Profile — the cross-check a code Task's report Stage may hold before the
+# reviewer and the Reporter. It runs once the implementation is green: it reads
+# the specification, the tests and the implementation, tries inputs the
+# specification allows against the running code, and appends what the
+# implementation gets wrong, as tests, to the Task's own test files. Each such
+# test must fail at an assertion; the files then freeze as they stand, and the
+# implementation Stage's Workers run once more. What it may change is the test
+# Stage's paths — the plan gives it none of its own — and of those only by
+# appending. All Workers share one model unless its Endpoint Settings say
+# otherwise, and a second opinion from another model is worth more.
+name: crosscheck
+stage: report
+system_prompt: prompts/crosscheck.md
+allowed_tools: [read_file, write_file, list_dir, run]
+max_turns: 30
+timeout: 900

@@ -20,7 +20,7 @@ from . import debuglog
 
 COMPONENT = "queue"
 
-EXPECTED_SCHEMA_VERSION = 57
+EXPECTED_SCHEMA_VERSION = 58
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 

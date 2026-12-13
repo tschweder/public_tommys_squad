@@ -133,7 +133,7 @@ A code Task's one machine-runnable command, which writes a JUnit report: it must
 _Avoid_: test, check, validation
 
 **Frozen Test Set**:
-The test files a passing test gate recorded, by content hash. Immutable for the rest of the Task; every later gate and the merge guard compare against the recorded hashes.
+The test files a passing test gate recorded, by content hash. Immutable for the rest of the Task; every later gate and the merge guard compare against the recorded hashes. One thing extends it: a Cross-check appends tests to a frozen file — what was frozen stays a prefix of it — and the file as it then stands is the frozen one.
 _Avoid_: locked tests, golden files
 
 **Protected Paths**:
@@ -219,6 +219,10 @@ _Avoid_: requirement, bullet, AC (on its own)
 **Holdout Suite**:
 A second set of tests for one Task, written from the specification by a Worker that never saw the implementation and that no other Worker sees; run by the Scheduler after green, as a hint.
 _Avoid_: hidden tests (for the benchmark's), second review, acceptance tests
+
+**Cross-check**:
+A Worker of a code Task's report Stage, named by its profile and standing before the reviewer and the Reporter, that runs once the implementation is green: it tries inputs the Specification allows against the running implementation and appends what the implementation gets wrong, as tests, to the Task's own test files. Each appended test must fail at an assertion on the implementation as it is; the files then freeze as they stand, and the implementation Stage's Workers run once more. One round. A Cross-check that does not finish refuses nothing; an implementation that cannot pass its tests refuses the Task.
+_Avoid_: Gegenprobe (the working name it was decided under), holdout (that suite is hidden and advisory), second review, probe (that is the Acceptance Probe)
 
 **Merge Queue**:
 The builder's one-at-a-time renewal of a reviewing Task's proof: its commits replayed onto the default branch as it is now, every gate run again with no model, and a new Evidence Package that names the one it renews — or the state `needs_rebase`. It merges nothing.

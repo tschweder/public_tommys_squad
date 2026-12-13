@@ -552,11 +552,9 @@ def _current_intent(connection, task_id) -> dict:
         trouble = "its Stages are " + (" and ".join(order) or "none")
     elif (len(by_stage["test"]) != 1 or len(by_stage["implementation"]) != 1):
         trouble = "a Stage holds more than one Worker"
-    elif len(by_stage["report"]) not in (1, 2):
-        trouble = f"its report Stage holds {len(by_stage['report'])} Workers"
-    elif (len(by_stage["report"]) == 2
-          and by_stage["report"][0][0] != stages.REVIEWER_PROFILE):
-        trouble = "its report Stage is not the reviewer before the Reporter"
+    elif stages.report_roles(worker[0] for worker in by_stage["report"]) is None:
+        trouble = ("its report Stage is not the cross-check and the reviewer"
+                   " before the one Reporter")
     if trouble is not None:
         raise _Refused(
             f"Task {task_id}'s plan is not the three Stages `plan_from_intent`"
@@ -569,7 +567,12 @@ def _current_intent(connection, task_id) -> dict:
             ("test", by_stage["test"][0][0]),
             ("implementation", by_stage["implementation"][0][0]),
             ("report", by_stage["report"][-1][0])) if profile is not None},
-        "review": len(by_stage["report"]) == 2,
+        "review": stages.report_roles(
+            worker[0] for worker in by_stage["report"])["review"],
+        # The editor has no field for it: an edit keeps the cross-check the
+        # Task's plan holds.
+        "crosscheck": stages.report_roles(
+            worker[0] for worker in by_stage["report"])["crosscheck"],
     }
 
 
@@ -663,6 +666,7 @@ def _edited(connection, task_id, row, data: dict):
         # one: it is handed on as absent.
         "size": None,
         "review": (implied["review"] if new_review is None else new_review),
+        "crosscheck": implied["crosscheck"],
         "profiles": implied["profiles"],
         "acceptance": acceptance if new_acceptance is None else new_acceptance,
         "selector": None,
@@ -691,6 +695,8 @@ def _filed(connection, session: str) -> list[dict]:
                 {"profile": profile, "paths": list(paths)})
         review = any(entry["profile"] == stages.REVIEWER_PROFILE
                      for entry in by_stage.get("report", []))
+        crosscheck = any(entry["profile"] == stages.CROSSCHECK_PROFILE
+                         for entry in by_stage.get("report", []))
         tasks.append({
             "id": task_id,
             "title": title,
@@ -700,6 +706,7 @@ def _filed(connection, session: str) -> list[dict]:
             "test_paths": by_stage.get("test", []),
             "impl_paths": by_stage.get("implementation", []),
             "review": review,
+            "crosscheck": crosscheck,
         })
     return tasks
 

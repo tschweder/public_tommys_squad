@@ -78,7 +78,7 @@ def test_validate_plan_accepts_every_profile_by_its_declared_name(monkeypatch):
     # reviewer before it, so each report profile is validated as a
     # plan's own Reporter rather than all of them in one Stage.
     reporters = [name for name in by_stage["report"]
-                 if name != stages.REVIEWER_PROFILE]
+                 if name not in stages.BEFORE_REPORTER]
     assert reporters, by_stage
 
     acceptance = "python3 -m pytest --junitxml=$TOMSQUAD_JUNIT tests"

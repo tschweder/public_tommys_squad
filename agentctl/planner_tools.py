@@ -477,7 +477,10 @@ def _worked_intent(profiles_by_stage: dict[str, list[str]],
     pinned: dict[str, str] = {}
     for stage_type in stages.PLAN_STAGE_TYPES:
         names = [name for name in profiles_by_stage.get(stage_type) or []
-                 if name in active_built_in]
+                 if name in active_built_in
+                 # The Workers that stand before the Reporter are never the
+                 # profile a report Stage is pinned to.
+                 and name not in stages.BEFORE_REPORTER]
         if not names:
             return None
         pinned[stage_type] = names[0]
@@ -722,6 +725,14 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "default": False,
             "description": "true adds the reviewer before the Reporter",
         },
+        "crosscheck": {
+            "type": "boolean",
+            "default": False,
+            "description": "true adds a cross-check: against the green"
+                           " implementation a Worker appends tests for inputs"
+                           " the goal allows, and the implementation runs once"
+                           " more",
+        },
         "acceptance": {
             "type": "string",
             "description": "the code Task's Acceptance Command; it must"
@@ -844,6 +855,7 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         },
         "size": dict(base["size"]),
         "review": dict(base["review"]),
+        "crosscheck": dict(base["crosscheck"]),
         "acceptance": {
             "type": "string",
             "description": "the Task's new Acceptance Command; it must write its"
@@ -870,6 +882,9 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
     arguments["review"]["description"] = (
         "true adds the reviewer before the Reporter; omit it to keep the Task's"
         " own plan")
+    arguments["crosscheck"]["description"] = (
+        "true adds the cross-check after the implementation; omit it to keep"
+        " the Task's own plan")
     arguments["profiles"]["description"] = (
         "the Agent Profiles this Task's Stages run, for the case that pins them:"
         " {\"test\": <a test profile>, \"implementation\": <an implementation"
@@ -1946,6 +1961,7 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
         "impl_paths": args.get("impl_paths"),
         "size": args.get("size"),
         "review": args.get("review"),
+        "crosscheck": args.get("crosscheck"),
         "profiles": args.get("profiles"),
         "acceptance": args.get("acceptance"),
         "selector": args.get("selector"),
@@ -2390,8 +2406,8 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 #: them — an update moves no Task to another project, changes no Task's kind, and
 #: claims no duplicate guard.
 UPDATE_FIELDS = ("title", "type", "goal", "acceptance_criteria", "test_paths",
-                 "impl_paths", "size", "review", "acceptance", "selector",
-                 "profiles", "skills", "priority")
+                 "impl_paths", "size", "review", "crosscheck", "acceptance",
+                 "selector", "profiles", "skills", "priority")
 
 
 def _given(args: dict, name: str, current):
@@ -2473,12 +2489,11 @@ def _parked_task_intent(conn, task: int) -> dict:
         report_workers = by_stage["report"]
         if len(test_workers) != 1 or len(impl_workers) != 1:
             trouble = "a Stage holds more than one Worker"
-        elif len(report_workers) not in (1, 2):
-            trouble = f"its report Stage holds {len(report_workers)} Workers"
-        elif len(report_workers) == 2 \
-                and report_workers[0][0] != stages.REVIEWER_PROFILE:
-            trouble = "its report Stage is not the reviewer before the Reporter"
+        elif stages.report_roles(worker[0] for worker in report_workers) is None:
+            trouble = ("its report Stage is not the cross-check and the reviewer"
+                       " before the one Reporter")
         else:
+            roles = stages.report_roles(worker[0] for worker in report_workers)
             return {
                 "test_paths": list(test_workers[0][1]),
                 "impl_paths": list(impl_workers[0][1]),
@@ -2486,7 +2501,8 @@ def _parked_task_intent(conn, task: int) -> dict:
                     ("test", test_workers[0][0]),
                     ("implementation", impl_workers[0][0]),
                     ("report", report_workers[-1][0])) if profile is not None},
-                "review": len(report_workers) == 2,
+                "review": roles["review"],
+                "crosscheck": roles["crosscheck"],
             }
 
     raise ToolError(
@@ -2563,6 +2579,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         # choose one: it is handed on as the value it was given (or absent).
         "size": args.get("size"),
         "review": _given(args, "review", implied["review"]),
+        "crosscheck": _given(args, "crosscheck", implied["crosscheck"]),
         "profiles": overrides,
         "acceptance": _optional_string(args, "acceptance") or current["acceptance"],
         "selector": args.get("selector"),

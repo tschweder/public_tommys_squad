@@ -297,6 +297,74 @@ mutmut, Stryker or cargo-mutants names it as `proof.mutation.command`.
 `verify` does not run these two again: they are measurements, not verdicts,
 and the Evidence Package carries their whole result.
 
+## The cross-check — `crosscheck`, `stages.crosscheck`
+
+Tests and implementation come from one specification, and the implementation
+is held to its tests: what the test Worker did not show, nobody is asked for.
+In the bmd comparison of 2026-12-09 that cost every lost point. The contract
+said amounts stand "optionally with `€` or `EUR`"; the criterion said the same;
+the test Worker showed the sign behind the amount, as the one example did; the
+implementation read exactly that; every gate was green and four hidden
+documents were not read. Measured again, the same Task read 8, 12 and 9 of 12
+hidden documents — narrow somewhere else each time, and never a test that
+noticed (`bench-results/compare-bmd-2026-12-09/pruefstand/PRUEFSTAND.md`).
+
+A Task that asks for a cross-check gets one more Worker (`profiles/crosscheck.yaml`,
+`prompts/crosscheck.md`) once its implementation is green:
+
+- it starts from the **implementation commit** and may change the test Stage's
+  own files and nothing else;
+- it tries inputs the specification allows against the running code and
+  **appends** what the implementation gets wrong, as tests, to those files.
+  The gate `append` holds it to that: every changed file is a frozen test file,
+  the file as it was frozen is a prefix of the file as it now stands, and — for
+  Python — the appended part defines no name the file already held (a later
+  `def test_x` would replace the earlier one);
+- the Acceptance Command runs on that commit, and the gate `crosscheck` reads
+  the run test by test: it added a test; every test it added **fails at an
+  assertion** on the implementation as it is — one that passes shows nothing —
+  and every test that was green before is still there and green. Each added
+  test names the criterion it rests on (`criteria`);
+- the files **freeze as they stand** (a second record beside the test gate's;
+  every reader takes the newer one), and the implementation Stage's Workers run
+  **once more**, told that the frozen files now hold tests that fail.
+
+In the matrix a cross-check test has its red run on the cross-check commit and
+its green run where every test has it. The Evidence Package holds that run
+(`tests.matrix.cross`), the commit (`commits.crosscheck`) and what was added
+(`tests.crosscheck`); `verify` checks the append against the repository,
+rebuilds the matrix with the run and makes the run again; the merge queue
+replays the four commits and makes both the red and the cross-check run again.
+The pull request lists each added test with the sentence the Worker quoted
+above it — model text, and the place where a human sees a test that asks for
+more than the specification says.
+
+It is **one round**, and two failures are kept apart:
+
+- the cross-check's own — it wrote a test that passes, changed a line above the
+  end, ran out of attempts — refuses nothing: the branch is the implementation
+  its own tests accepted, and the pull request says the cross-check did not
+  finish;
+- the round after it is the implementation's: tests it cannot make pass refuse
+  the Task like any red green gate.
+
+Measured as a prompt before it was built: against the reader of that
+comparison, three of three cross-checks found the gap and wrote it as tests
+red at an assertion, each also found two faults nobody knew of, and the round
+after them read 12 of 12 documents each time, for about 0.60 $ and three
+minutes a Task. Two of the three also wrote one test the contract does not
+carry.
+
+| Where | | |
+|---|---|---|
+| a Task | `crosscheck: true` in `create_task` / `create_plan` | puts the Worker first in the report Stage; only for a Task with a test Stage |
+| a project | `stages.crosscheck` (default off) | what a Task that does not say gets |
+
+A replay runs no cross-check. The round after a cross-check is the
+implementation position's next attempt (`attempt_no` 2), so a count that calls
+a Task green on the first try only when no Worker needed a second attempt —
+the benchmark's — does not count one whose cross-check found something.
+
 ## The holdout suite — `proof.holdout.*`
 
 Tests and implementation come from the same briefing, and often from the same

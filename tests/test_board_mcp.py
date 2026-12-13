@@ -303,9 +303,9 @@ def example_in(description: str):
 def a_plan_naming(stage_type: str, profile: str) -> list[dict]:
     """A plan naming ``profile`` for ``stage_type``, in a shape the rules allow.
 
-    The report Stage is the single Reporter with at most one ``reviewer``
-    before it, so the reviewer is placed where that rule allows it and
-    a Reporter is placed everywhere else.
+    The report Stage is the single Reporter with at most one cross-check and
+    one ``reviewer`` before it, so each of the two is placed where that rule
+    allows it and a Reporter is placed everywhere else.
     """
     plan = a_plan()
     for entry in plan:
@@ -313,7 +313,7 @@ def a_plan_naming(stage_type: str, profile: str) -> list[dict]:
             continue
         if stage_type != "report":
             entry["workers"] = [{"profile": profile, "paths": ["tests/thing.py"]}]
-        elif profile == stages.REVIEWER_PROFILE:
+        elif profile in stages.BEFORE_REPORTER:
             entry["workers"] = [{"profile": profile, "paths": []},
                                 {"profile": "reporter", "paths": []}]
         else:
