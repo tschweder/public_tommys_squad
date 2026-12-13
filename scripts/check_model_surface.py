@@ -112,12 +112,16 @@ SURFACES: dict[str, dict] = {
         # the Task's first attempt. The Task types raised it again (→ 11,811): a
         # Planner that does not know `refactor` and `protected` files a refactor
         # with tests it may not change, and a protected change that is refused.
+        # Reading in pieces and filing a larger plan in parts raised it again
+        # (→ 12,325): in the bmd comparison of 2026-12-09 the Planner saw a
+        # contract's head and tail only, and wrote a ten-Task plan three times
+        # because the one call that filed it was cut off at the output limit.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 11811 + HEADROOM,
-        "recorded": 11811,
+        "ceiling": 12325 + HEADROOM,
+        "recorded": 12325,
     },
 }
 

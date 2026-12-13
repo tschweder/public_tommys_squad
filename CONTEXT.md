@@ -137,7 +137,7 @@ The test files a passing test gate recorded, by content hash. Immutable for the 
 _Avoid_: locked tests, golden files
 
 **Protected Paths**:
-Runner-configuration files an implementation Worker may not change — unless the Task is of type `protected` and its Approval names them — the built-in defaults (`DEFAULT_PROTECTED_PATHS` in `agentctl/projects.py`: test-runner and build configuration such as `pytest.ini`, `conftest.py`, `pyproject.toml`, `package.json`) plus the project's own list.
+Runner-configuration files an implementation Worker may not change — unless the Task is of type `protected` and its Approval names them — the built-in defaults (`DEFAULT_PROTECTED_PATHS` in `agentctl/projects.py`: test-runner and build configuration such as `pytest.ini`, `conftest.py`, `pyproject.toml`, `package.json`) plus the project's own list. The Planner reads what the project's own list protects, and not the built-in defaults.
 _Avoid_: read-only files
 
 **Review Gate**:

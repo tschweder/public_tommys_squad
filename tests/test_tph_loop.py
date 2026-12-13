@@ -733,3 +733,163 @@ def test_a_step_records_the_cache_share_its_reply_reported(conn, planner):
     assert (row["tokens_in"], row["tokens_out"]) == (5_000, 40)
     assert (row["tokens_cache_read"], row["tokens_cache_write"]) == (4_200, 700)
 
+
+# ---------------------------------------------------------------------------
+# A reply cut off at the output limit, and a turn's deadline
+# ---------------------------------------------------------------------------
+
+
+def _cut(reply: dict, tokens_out: int = 32000) -> dict:
+    return {**reply, "finish_reason": "length",
+            "usage": {"prompt_tokens": 10, "completion_tokens": tokens_out}}
+
+
+def test_a_tool_call_cut_off_at_the_output_limit_is_not_run_and_says_so(conn, planner):
+    """Found with the bmd comparison of 2026-12-09 (turn 3, events 87 to 89):
+    `create_plan` arrived with no arguments after exactly 32,000 output tokens
+    and was answered "`tasks` is required". The Planner then wrote the plan
+    again from the start."""
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "file the plan"})
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _cut(_reply(tool_calls=[{"name": "board_status", "arguments": {}}]))
+        return _reply(content="I will file it in parts")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 2
+    rows = sessions.events(planner, session_id)
+    assert [row["kind"] for row in rows] == \
+        ["user", "assistant", "tool_call", "tool_result", "assistant"]
+    said = [row for row in rows if row["kind"] == "tool_result"][0]["payload"]["content"]
+    assert said.startswith("not run:")
+    assert "cut off at the output limit" in said and "32000" in said
+    assert "smaller" in said or "less" in said
+    assert "project" not in said          # board_status itself never answered
+
+
+def test_a_question_cut_off_at_the_output_limit_is_not_put_to_the_human(conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "hello"})
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _cut(_reply(tool_calls=[{"name": tph_loop.ASK_USER_QUESTION,
+                                           "arguments": {"question": "Which pro"}}]))
+        return _reply(content="ok")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=tph_tools.definitions(["planner"]))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    assert "question" not in _kinds(planner, session_id)
+
+
+def test_an_answer_cut_off_at_the_output_limit_leaves_a_notice(conn, planner):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "explain"})
+
+    fake = FakeModel(lambda request: _cut(_reply(content="The plan has ten Ta"), 4096))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=[])
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    notices = [row["payload"]["content"] for row in sessions.events(planner, session_id)
+               if row["kind"] == "notice"]
+    assert len(notices) == 1 and "cut off at the output limit" in notices[0]
+    assert "4096" in notices[0]
+
+
+def test_a_step_is_not_started_when_less_time_is_left_than_a_step_has_taken(
+        conn, planner, monkeypatch):
+    """Turn 3 of the bmd comparison ran 12:20 min under a deadline of 600 s: the
+    deadline was looked at between steps only, and a step that began with 2:19
+    left took 4:39. A step that cannot finish in what is left is not begun —
+    the turn ends there, saying what a step has cost in it."""
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "plan it"})
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        clock["now"] += 230.0                       # every step takes 3:50
+        return _reply(tool_calls=[{"name": "board_status",
+                                   "arguments": {"project": "trivia-game"}}])
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=600)
+    finally:
+        fake.stop()
+
+    # 230 s, 460 s — and with 140 s left a third step of 230 s is not begun.
+    assert result.stop_reason == "deadline" and result.steps == 2
+    assert responder.n == 2
+    (notice,) = [row["payload"]["content"] for row in sessions.events(planner, session_id)
+                 if row["kind"] == "notice"]
+    assert "deadline" in notice and "140" in notice and "230" in notice
+
+
+def test_a_short_step_still_runs_close_to_the_deadline(conn, planner, monkeypatch):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "hello"})
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        clock["now"] += 5.0
+        if responder.n < 4:
+            return _reply(tool_calls=[{"name": "board_status",
+                                       "arguments": {"project": "trivia-game"}}])
+        return _reply(content="done")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=60)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 4
+

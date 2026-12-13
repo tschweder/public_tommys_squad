@@ -460,7 +460,7 @@ def test_the_mcp_door_serves_the_same_read(conn, roles, tmp_path, monkeypatch):
     assert planner_tools.TOOLS["read_file"].profiles == ("planner",)
     schema = planner_tools.TOOLS["read_file"].input_schema
     assert schema["required"] == ["project", "path"]
-    assert set(schema["properties"]) == {"project", "path"}
+    assert set(schema["properties"]) == {"project", "path", "offset"}
 
     def factory():
         as_role(roles.planner, PLANNER_ROLE)
@@ -522,9 +522,7 @@ def test_a_read_of_an_unknown_project_is_refused_naming_the_slug(conn):
 REFUSALS = [
     ("a .git path", ".git/config", (".git",)),
     ("the exchange directory", ".tomsquad/note.md", (".tomsquad",)),
-    ("a default Protected Path", "pytest.ini", ("Protected",)),
-    ("this project's own Protected Path", "docs/architecture/workspace.dsl",
-     ("Protected",)),
+    ("a built-in Protected Path", "pytest.ini", ("Protected", "built-in")),
     ("a path .gitignore matches", "build/generated.py", (".gitignore",)),
     ("a path .plannerignore matches", "notes/todo.md", (".plannerignore",)),
     ("a path with ..", "src/../../etc/passwd", ("..",)),
@@ -593,7 +591,11 @@ def test_a_file_of_exactly_the_cap_is_answered(conn, roles, tmp_path, monkeypatc
         files=files)
 
     assert result["isError"] is False, result
-    assert "y" * planner_requests.READ_LIMIT_BYTES in result["content"][0]["text"]
+    # The whole file was read; a file this long reaches the Planner in pieces.
+    assert latest_row(conn)["text"] == "y" * planner_requests.READ_LIMIT_BYTES
+    text = result["content"][0]["text"]
+    assert "y" * planner_tools.READ_PIECE_CHARS in text
+    assert f"offset={planner_tools.READ_PIECE_CHARS}" in text
 
 
 def test_a_read_the_builder_could_not_export_is_answered_as_a_refusal(
@@ -1117,3 +1119,119 @@ def test_the_loop_answers_the_row_a_real_read_left_pending(
         thread.join(timeout=10)
         _settle([loop])
     assert latest_row(conn)["text"].strip() == THING.strip()
+
+
+# ---------------------------------------------------------------------------
+# A Protected Path of the project's own list is read; a long file comes in pieces
+# ---------------------------------------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-09. The owner had protected the
+# contract and the examples (docs/, beispiele/) so that no Worker could change
+# them — and the Planner could then read none of them, with a refusal that
+# spoke of runner configuration. And of docs/FORMAT.md (14,314 bytes) it saw
+# the first 4,096 and the last 1,024 characters, twice, because its harness
+# prunes a long tool result and the read had no way to ask for the rest.
+
+
+def test_a_path_the_project_s_own_list_protects_is_read(conn, roles, tmp_path,
+                                                         monkeypatch):
+    """What no Worker may change the Planner may still read: the path gates
+    protect the file, and a Planner that cannot read the contract cannot plan
+    against it. Only the built-in runner configuration stays unread."""
+    make_project(conn, "trivia-game")
+
+    result, answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game",
+        path="docs/architecture/workspace.dsl")
+
+    assert answered == [1] and result["isError"] is False, result
+    assert "workspace {}" in result["content"][0]["text"]
+
+
+LONG = "".join(f"line {number:04d} of the contract, as the owner wrote it\n"
+               for number in range(1, 301))        # 14,400 characters
+
+
+def _piece(result) -> tuple[str, str]:
+    """A read's answer as ``(first line after the header, body)``."""
+    text = result["content"][0]["text"]
+    assert text.startswith(planner_tools.UNTRUSTED_HEADER)
+    _header, first, body = text.split("\n", 2)
+    return first, body
+
+
+def test_a_long_file_is_read_whole_in_pieces_that_name_the_next_offset(
+        conn, roles, tmp_path, monkeypatch):
+    make_project(conn, "trivia-game")
+    files = {**FILES, "docs/FORMAT.md": LONG}
+
+    result, answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game", path="docs/FORMAT.md",
+        files=files)
+    assert answered == [1] and result["isError"] is False, result
+
+    read_back, offset, calls = "", 0, 0
+    while True:
+        calls += 1
+        first, body = _piece(result)
+        assert f"characters {offset}" in first and str(len(LONG)) in first
+        note = body.rsplit("\n[", 1)
+        if len(note) == 1:                       # the last piece carries no note
+            read_back += body
+            break
+        piece, tail = note
+        read_back += piece
+        offset += len(piece)
+        assert f"offset={offset}" in tail, tail
+        result = tool_call(roles.planner, "read_file",
+                           {"project": "trivia-game", "path": "docs/FORMAT.md",
+                            "offset": offset})
+
+    assert read_back == LONG
+    assert calls > 1
+    # Every piece fits what the Planner's harness keeps of a tool result whole.
+    from agentctl.tph import prune
+    assert planner_tools.READ_PIECE_CHARS + 600 < prune.PRUNE_CAP
+    # The later pieces are the same answered read: one row, one count against
+    # the session's cap.
+    assert len(rows_of(conn, SESSION)) == 1
+
+
+def test_a_short_file_is_one_piece_and_reads_as_before(conn, roles, tmp_path,
+                                                       monkeypatch):
+    make_project(conn, "trivia-game")
+
+    result, _answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game", path="src/thing.py")
+
+    first, body = _piece(result)
+    assert body == THING
+    assert "offset=" not in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize("offset,phrase", [(-1, "0 or more"), ("7", "whole number"),
+                                           (True, "whole number")])
+def test_an_offset_that_is_no_position_is_refused_before_a_row_exists(
+        conn, roles, offset, phrase):
+    make_project(conn, "trivia-game")
+
+    with pytest.raises(planner_tools.ToolError) as caught:
+        tool_call(roles.planner, "read_file",
+                  {"project": "trivia-game", "path": "src/thing.py", "offset": offset})
+
+    assert phrase in str(caught.value)
+    assert rows_of(conn) == []
+
+
+def test_an_offset_past_the_end_says_how_long_the_file_is(conn, roles, tmp_path,
+                                                          monkeypatch):
+    make_project(conn, "trivia-game")
+    read_with_a_builder(roles, monkeypatch, tmp_path, project="trivia-game",
+                        path="src/thing.py")
+
+    with pytest.raises(planner_tools.ToolError) as caught:
+        tool_call(roles.planner, "read_file",
+                  {"project": "trivia-game", "path": "src/thing.py", "offset": 5000})
+
+    assert str(len(THING)) in str(caught.value) and "past the end" in str(caught.value)
+

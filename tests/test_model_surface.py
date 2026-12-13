@@ -184,8 +184,11 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: → 38,395: `create_task` says each criterion gets an id a test's name must
 #: carry, which is the one thing the criteria gate will ask of the test Worker.
 #: → 39,470: the filing tools take a Task's `type` (feature, refactor,
-#: protected), which decides its plan and what it must prove.
-BOARD_TOOLS_RECORDED = 39470
+#: protected), which decides its plan and what it must prove. → 39,746:
+#: `read_file` takes an `offset` and says a long file comes in pieces and that
+#: a project's own protected paths are readable — a Planner that sees a
+#: contract's head and tail only cannot plan against it.
+BOARD_TOOLS_RECORDED = 39746
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

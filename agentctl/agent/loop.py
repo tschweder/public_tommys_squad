@@ -67,7 +67,8 @@ from . import tools
 from ..budget import OUTPUT_RESERVE
 from .history import estimate_tokens, identity, render
 from ..sandbox import SandboxError
-from .model import EndpointRefused, InfraError, ModelError
+from .model import (CUT_OFF, EndpointRefused, InfraError, ModelError,
+                    cut_off_answer_note, cut_off_note)
 
 COMPONENT = "agent"
 
@@ -576,7 +577,19 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             ]
         messages.append(assistant)
 
+        # A reply the provider stopped at the output limit is not what the
+        # model meant to send: its last call may end anywhere, and a text that
+        # stops mid-sentence is no final answer.
+        cut = reply.finish_reason == CUT_OFF
+        if cut:
+            debuglog.emit(COMPONENT, "agent.cut_off", turn=turns,
+                          tokens_out=reply.tokens_out,
+                          tool_calls=len(reply.tool_calls), **correlation)
+
         if not reply.tool_calls:
+            if cut:
+                messages.append({"role": "user", "content": cut_off_answer_note(reply)})
+                continue
             return WorkerResult(turns=turns, tokens_in=tokens_in,
                                 tokens_out=tokens_out, finished=True,
                                 stop_reason="done", models=models, usage=usage)
@@ -585,6 +598,20 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
         for index, call in enumerate(reply.tool_calls):
             name = str(call.get("name", ""))
             arguments = call.get("arguments") or {}
+            if cut:
+                # Not run, not counted as a repeat: the same call cut at the
+                # same place is the limit's doing, and `max_turns` bounds it.
+                result = cut_off_note(reply)
+                results_blob.append({"tool": name, "result": result})
+                messages.append({"role": "tool",
+                                 "tool_call_id": _call_id(turns, index),
+                                 "content": result})
+                history.append({"index": len(messages) - 1, "turn": turns,
+                                "stubbed": False,
+                                "stub": _stub(name, arguments,
+                                              len(result.encode("utf-8")))})
+                previous_call = None
+                continue
             debuglog.emit(COMPONENT, "tool.call", turn=turns, tool=name,
                           argument_bytes=len(json.dumps(arguments).encode()),
                           target=_target(arguments), **correlation)

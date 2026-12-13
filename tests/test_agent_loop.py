@@ -1106,3 +1106,90 @@ def test_every_request_of_an_attempt_is_a_wellformed_conversation(tmp_path):
     assert result.finished
     for index, messages in enumerate(requests):
         assert _wellformed(messages) == [], f"request {index + 1}"
+
+
+# --- a reply cut off at the output limit ------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-09: the Planner's `create_plan` call
+# was cut off at the output limit of 32,000 tokens, arrived with no arguments
+# and was answered "`tasks` is required". Nothing said the reply had been cut,
+# so the whole plan was written a third time. Both loops had the gap: the
+# finish reason was recorded and never acted on.
+
+
+def test_a_tool_call_of_a_reply_cut_off_at_the_limit_is_not_run(tmp_path):
+    state = {"n": 0, "seen": []}
+
+    def responder(request):
+        state["n"] += 1
+        state["seen"].append(request["messages"][-1])
+        if state["n"] == 1:
+            return {**_reply(tool_calls=[{"name": "write_file",
+                                         "arguments": {"path": "src/x.py",
+                                                       "content": "print("}}],
+                             usage={"prompt_tokens": 10, "completion_tokens": 32000}),
+                    "finish_reason": "length"}
+        if state["n"] == 2:
+            return _reply(tool_calls=[{"name": "write_file",
+                                       "arguments": {"path": "src/x.py",
+                                                     "content": "print(1)\n"}}])
+        return _reply(content="done")
+
+    box = FakeSandbox()
+    result, _ = _run(tmp_path, responder, sandbox=box)
+
+    assert result.stop_reason == "done"
+    assert box.files == {"src/x.py": b"print(1)\n"}          # the cut call wrote nothing
+    told = state["seen"][1]
+    assert told["role"] == "tool"
+    assert "cut off at the output limit" in told["content"]
+    assert "32000" in told["content"] and "not run" in told["content"]
+
+
+def test_a_final_answer_cut_off_at_the_limit_is_not_taken_as_done(tmp_path):
+    state = {"n": 0, "seen": []}
+
+    def responder(request):
+        state["n"] += 1
+        state["seen"].append(request["messages"][-1])
+        if state["n"] == 1:
+            return {**_reply(content="I will now write the fi"), "finish_reason": "length"}
+        return _reply(content="done")
+
+    result, _ = _run(tmp_path, responder)
+
+    assert result.stop_reason == "done" and result.turns == 2
+    assert state["seen"][1]["role"] == "user"
+    assert "cut off at the output limit" in state["seen"][1]["content"]
+
+
+def test_cut_off_calls_are_no_stall(tmp_path):
+    """Three replies cut at the same place repeat the same call; that is the
+    limit's doing, not a Worker going in circles."""
+    def responder(request):
+        return {**_reply(tool_calls=[{"name": "write_file",
+                                     "arguments": {"path": "a.py", "content": "x"}}]),
+                "finish_reason": "length"}
+
+    result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=5))
+
+    assert result.stop_reason == "max_turns"
+
+
+def test_arguments_that_are_no_json_are_tolerated_only_in_a_cut_off_reply():
+    """An OpenAI-compatible server sends a cut call's arguments as the broken
+    text they are. That is no malformed reply when the reply says it was cut."""
+    from agentctl.agent.model import ModelError
+
+    def payload(finish):
+        return {"choices": [{"finish_reason": finish, "message": {
+            "content": "", "tool_calls": [{"id": "1", "function": {
+                "name": "write_file", "arguments": '{"path": "a.py", "content": "pri'}}]}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2}}
+
+    reply = ModelClient(None)._parse(payload("length"))
+    assert reply.finish_reason == "length"
+    assert reply.tool_calls == [{"id": "1", "name": "write_file", "arguments": {}}]
+    with pytest.raises(ModelError):
+        ModelClient(None)._parse(payload("tool_calls"))
+
