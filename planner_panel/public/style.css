@@ -1803,6 +1803,18 @@ a.id:hover { color: var(--accent-fg); }
 }
 .planning-rail-command { overflow-wrap: anywhere; font-size: var(--fs-2xs); }
 .planning-rail-foot { display: flex; gap: var(--sp-1); flex-wrap: wrap; margin-top: var(--sp-1); }
+/* The plan's two actions above the list, and the sheet its approval reads. */
+.planning-rail-plan { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.planning-rail-width { flex-basis: 100%; font-size: var(--fs-2xs); }
+.planning-plan-draft {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-m);
+}
+.planning-plan-draft p { margin: 0; overflow-wrap: anywhere; }
 
 /* Builder */
 .builder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: var(--sp-4); }

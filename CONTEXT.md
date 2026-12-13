@@ -96,6 +96,10 @@ _Avoid_: kind (that is code or docs), category, label
 The human action that moves a parked Task with an approved Specification into the Queue, where it becomes workable. The Planner cannot release.
 _Avoid_: approve (the step before it), accept, publish
 
+**Plan**:
+The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner may approve its drafts with one action that names every Specification's hash, release it with one, and have its Pull Requests merged in the order of its Blocking Relations by the human's own merge tool; each Task is still approved, released, guarded and merged by itself.
+_Avoid_: batch, epic, stack; Task plan (that is one Task's Stages and Workers)
+
 **Task Execution**:
 One claim of a Task, identified by the Task and its claim epoch. Events are correlated by it.
 _Avoid_: run, job
