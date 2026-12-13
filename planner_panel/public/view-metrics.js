@@ -228,7 +228,8 @@
             data.unpriced_tokens
               ? h('span', { class: 'muted' }, `${fmt.compact(data.unpriced_tokens)} tokens ran on models with `, h('span', { class: 'no-price', text: 'no price configured' }), ' in config/prices.yaml.')
               : h('span', { class: 'muted', text: 'Every token in the period has a price.' }),
-            h('span', { class: 'field-hint', text: 'Estimated from tokens × config/prices.yaml. The Planner’s session rows record their own tokens.' })));
+            plannerLine(data.planner),
+            h('span', { class: 'field-hint', text: 'Estimated from tokens × config/prices.yaml. The figure above is what the Tasks’ attempts cost; the Planner’s sessions are counted apart.' })));
       } catch (err) {
         replace(this.cost,
           h('div', { class: 'panel-head' }, icon('zap'), h('span', { class: 'panel-title', text: 'Cost' })),
@@ -292,6 +293,21 @@
       h('span', { class: 'stat-label', text: label }),
       h('span', { class: 'stat-value', text: `${count}` }),
       h('span', { class: 'field-hint', text: `n=${n} · ${share}` }));
+  }
+
+  /* The Planner's own cost in the period, beside the Tasks' and never added
+   * to it. A step recorded without its cache share is priced as uncached, so
+   * the figure is then an upper bound and says so. */
+  function plannerLine(planner) {
+    if (!planner || !planner.steps) return null;
+    const amounts = Object.entries(planner.cost || {});
+    const money = amounts.length
+      ? amounts.map(([cur, amt]) => fmt.money(cur, amt)).join(' + ')
+      : 'no price configured';
+    const sessions = `${planner.sessions} session${planner.sessions === 1 ? '' : 's'}`;
+    return h('span', { class: 'muted' },
+      `Planner: ${planner.upper_bound ? 'at most ' : ''}${money} in ${sessions}`
+      + (planner.upper_bound ? ' — some steps recorded no cache share and are priced as uncached.' : '.'));
   }
 
   function costCell(r) {

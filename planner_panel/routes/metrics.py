@@ -15,7 +15,11 @@ without a price reads "no price configured" in the view; it is never shown as
 ``0`` and never borrows a default. ``GET /api/cost?days=<n>`` (1…90,
 default 7) answers the same question over the period, and under ``projects``
 by project and by Task: the tokens each spent, whether or not they have a
-price, so an unpriced deployment still reads where they went.
+price, so an unpriced deployment still reads where they went. Its ``planner``
+block is what the Planner's sessions cost in the same period
+(``cost.planner_period``): the steps of ``planner_events`` priced like a
+Worker's requests, per project, beside the Tasks and never added into them,
+with ``upper_bound`` true when a step recorded no cache share.
 
 ``project`` is absent for every project; ``limit`` is 1…500 and defaults to 50
 (the contract). The prices come from ``config/prices.yaml`` — ``/srv/config/``
@@ -198,6 +202,14 @@ def _breakdown(entry: dict) -> dict:
     return shaped
 
 
+def _planner_cost(planner: dict) -> dict:
+    """The Planner's period (``cost.planner_period``) with money as the
+    contract's decimal strings, the total and each project alike."""
+    return {**planner, "cost": _money(planner["cost"]),
+            "projects": [{**project, "cost": _money(project["cost"])}
+                         for project in planner["projects"]]}
+
+
 def _cost_handler(deps):
     def handle(request) -> Response:
         days = _days(request)
@@ -206,14 +218,19 @@ def _cost_handler(deps):
         with deps.db() as connection:
             counted = cost.period_cost(connection, prices, since=since)
             projects = cost.period_breakdown(connection, prices, since=since)
+            planner = cost.planner_period(connection, prices, since=since)
         debuglog.emit(COMPONENT, "panel.cost", days=days,
                       currencies=sorted(counted["cost"]),
                       unpriced_tokens=counted["unpriced_tokens"],
-                      projects=len(projects), prices_unreadable=unreadable)
+                      projects=len(projects), prices_unreadable=unreadable,
+                      planner_steps=planner["steps"])
+        # The Planner is a block of its own: `cost` and `projects` stay what
+        # the Tasks' attempts cost, and nothing adds the two silently.
         return Response.json({"days": days, "cost": _money(counted["cost"]),
                               "unpriced_tokens": counted["unpriced_tokens"],
                               "projects": [_breakdown(project)
-                                           for project in projects]})
+                                           for project in projects],
+                              "planner": _planner_cost(planner)})
 
     return handle
 

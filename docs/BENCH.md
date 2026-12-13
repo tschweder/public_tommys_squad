@@ -129,7 +129,10 @@ the budget, 4 stopped early for another reason (a Task nobody carried within
 - It does not change the configuration it measures. Two configurations are
   compared by running it twice and passing the first report as `--baseline`.
 - It does not run the Planner: the Tasks are fixed, so that two runs measure
-  the same work. The Planner's own cost is not in the report.
+  the same work. The Planner's own cost is not in the report; a comparison
+  that drives a Planner session prices it with `scripts/bench/costs.py`
+  (`planner_spent`), and the panel's cost view names the Planner beside the
+  Tasks.
 - It never merges in the forge and never pushes to a Task's branch. The only
   push is the seed's.
 - One run of seven Tasks is a small sample: a difference of one Task between

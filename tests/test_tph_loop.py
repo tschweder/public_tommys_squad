@@ -700,3 +700,36 @@ def test_every_new_module_declares_its_registered_component_and_emits():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([str(Path(__file__).resolve()), "-q"]))
+
+
+# ---------------------------------------------------------------------------
+# What a step cost: the cache share reaches the session's row
+# ---------------------------------------------------------------------------
+
+
+def test_a_step_records_the_cache_share_its_reply_reported(conn, planner):
+    """Found with the bmd comparison of 2026-12-09: the Planner's 1.36 million
+    input tokens were recorded with no cache share, so its cost was only an
+    upper bound (8.11 $) and nothing booked it. The loop now keeps what the
+    client's reply said about the prompt cache."""
+    from agentctl.agent.model import Reply
+
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user", {"content": "hello"})
+
+    class CachingClient:
+        def chat(self, messages, tools, *, endpoint=None):
+            return Reply(content="hi", tool_calls=[], tokens_in=5_000, tokens_out=40,
+                         finish_reason="stop", cache_read=4_200, cache_write=700)
+
+    tph_loop.run_turn(conn=planner, session=session_id, client=CachingClient(),
+                      endpoint_for=None, profile=PROFILE, tools=[], prompt=SYSTEM,
+                      deadline_s=30)
+
+    (row,) = [row for row in sessions.events(planner, session_id)
+              if row["kind"] == "assistant"]
+    assert (row["tokens_in"], row["tokens_out"]) == (5_000, 40)
+    assert (row["tokens_cache_read"], row["tokens_cache_write"]) == (4_200, 700)
+

@@ -205,7 +205,11 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
         tokens_out_total += reply.tokens_out
         sessions.append(conn, session, "assistant", {"content": reply.content},
                         tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
-                        model_id=model or None)
+                        model_id=model or None,
+                        # What the prompt cache served of this step: priced
+                        # apart from the rest of its prompt (agentctl/cost.py).
+                        tokens_cache_read=getattr(reply, "cache_read", 0),
+                        tokens_cache_write=getattr(reply, "cache_write", 0))
         debuglog.emit(COMPONENT, "turn.response", session=str(session),
                       step=steps, model=model, tool_calls=len(reply.tool_calls))
 
