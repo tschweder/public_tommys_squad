@@ -221,7 +221,12 @@ def _send(page, text: str):
 
 @requires_browser
 def test_sessions_list_and_new_session_opens_an_empty_conversation(
-        page, panel, expect, sign_in, open_view, titles, walked, seeded):
+        page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
+    # The seed holds one session — the plan the walk approves and releases.
+    # This test is about the list before anybody planned, so it is taken out.
+    conn.execute("DELETE FROM planner_sessions WHERE id = %s",
+                 (test_journey.PLAN_SESSION,))
+    conn.commit()
     sign_in(page, panel, expect=expect)
     open_view(page, "planning", expect=expect, headings=titles)
 
@@ -386,4 +391,59 @@ def test_a_web_read_card_shows_its_url_as_a_link_that_opens_a_new_tab(
         # text is the label the model would read.
         result = page.locator("pre.planning-tool-result")
         expect(result).to_contain_text("external web text")
+        assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_a_plan_is_approved_and_released_with_one_action_each(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
+    """The rail's two plan actions: every draft approved after one reading,
+    then every approved Task released — two clicks for a plan of two Tasks,
+    where the cards would take four."""
+    from agentctl import queue, spec
+    from test_edit_parked import make_task
+
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    session = page.evaluate("location.hash").rsplit("/", 1)[1]
+    project = conn.execute("SELECT id FROM projects WHERE slug = %s",
+                           (test_journey.SLUG,)).fetchone()[0]
+    tasks = [make_task(conn, project, session=session, title=title)
+             for title in ("read the amount", "write the booking")]
+    rail = page.get_by_role("complementary", name="Tasks this session filed")
+    rail.get_by_role("button", name="Refresh", exact=True).click()
+
+    # Two Tasks that do not wait on each other: the rail says they can run
+    # side by side, and leaves the concurrency limit to the owner.
+    expect(rail.get_by_text("Up to 2 of these Tasks do not wait on each other",
+                            exact=False)).to_be_visible()
+
+    with walked("planning-plan-approve", control="Approve all"):
+        rail.get_by_role("button", name="Approve all (2)", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Approve 2 specifications?",
+                                  exact=True)
+        expect(dialog).to_be_visible()
+        # The approval does not replace the reading: both specifications are on
+        # the one sheet, each with the hash the approval will name.
+        for task_id, title in zip(tasks, ("read the amount", "write the booking")):
+            sheet = dialog.get_by_role("region", name=f"Task {task_id}", exact=True)
+            expect(sheet.get_by_text(title, exact=True)).to_be_visible()
+            expect(sheet.get_by_text(
+                f"sha256 {spec.state(conn, task_id)['sha256']}")).to_be_visible()
+        dialog.get_by_role("button", name="Approve these 2 specifications",
+                           exact=True).click()
+        expect(page.get_by_text("2 specifications approved", exact=False)
+               ).to_be_visible()
+        assert all(spec.state(conn, task_id)["approved"] for task_id in tasks)
+
+    with walked("planning-plan-release", control="Release all"):
+        expect(rail.get_by_role("button", name="Approve all (2)", exact=True)
+               ).to_have_count(0)
+        rail.get_by_role("button", name="Release all (2)", exact=True).click()
+        expect(page.get_by_text("2 Tasks released", exact=False)).to_be_visible()
+        assert [queue.task(conn, task_id)["state"] for task_id in tasks] == [
+            "queued", "queued"]
+        expect(rail.get_by_role("button", name="Release all (2)", exact=True)
+               ).to_have_count(0)
         assert page.page_errors == [], "the planning view threw"

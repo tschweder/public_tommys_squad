@@ -128,6 +128,31 @@ class EndpointRefused(RuntimeError):
         self.detail = detail
 
 
+#: How a reply ends when the provider stopped it at the output limit — the
+#: spelling both wire protocols are read into (``anthropic_native.FINISH``).
+CUT_OFF = "length"
+
+
+def cut_off_note(reply) -> str:
+    """What a tool call of a reply that ended at the output limit is answered with.
+
+    The call's arguments may stop anywhere, so it is never run: an argument
+    that was cut would be executed as if it were whole, and the tool's own
+    refusal ("`tasks` is required") would name a reason that is not the reason.
+    """
+    return (f"not run: your reply was cut off at the output limit after"
+            f" {getattr(reply, 'tokens_out', 0)} output tokens, so this call may be"
+            " incomplete and nothing was executed. Send it again with less in it:"
+            " one file, one Task or one part per call.")
+
+
+def cut_off_answer_note(reply) -> str:
+    """The same for a reply that was all text and ended at the limit."""
+    return (f"Your reply was cut off at the output limit after"
+            f" {getattr(reply, 'tokens_out', 0)} output tokens. Continue in"
+            " smaller steps: one tool call at a time.")
+
+
 @dataclass(frozen=True)
 class Reply:
     content: str
@@ -602,13 +627,23 @@ class ModelClient:
             choice = payload["choices"][0]
             message = choice["message"]
             usage = payload.get("usage") or {}
+            cut = choice.get("finish_reason", "") == CUT_OFF
             tool_calls = []
             for call in message.get("tool_calls") or []:
                 function = call["function"]
+                try:
+                    arguments = json.loads(function.get("arguments") or "{}")
+                except ValueError:
+                    # A reply cut off at the output limit carries its last
+                    # call's arguments as the broken text they are. The loop
+                    # does not run such a call, so nothing reads them.
+                    if not cut:
+                        raise
+                    arguments = {}
                 tool_calls.append({
                     "id": call.get("id", ""),
                     "name": function["name"],
-                    "arguments": json.loads(function.get("arguments") or "{}"),
+                    "arguments": arguments,
                 })
             return Reply(
                 content=message.get("content") or "",

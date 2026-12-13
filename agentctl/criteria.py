@@ -116,17 +116,26 @@ def references(test: str, *, pattern: str | None = None) -> list:
     return found
 
 
-def trace(known: dict, tests, *, pattern: str | None = None) -> dict:
+def trace(known: dict, tests, *, pattern: str | None = None, existing=()) -> dict:
     """Which tests prove which criterion.
 
     ``criteria`` lists every known criterion with its text and its tests;
     ``unknown`` the tests that name an id the Task does not have; ``untraced``
     the tests that name none.
+
+    ``existing`` are the tests the base run already held. They are no part of
+    the trace: an id in an earlier Task's test names *that* Task's criterion,
+    so it neither proves one of this Task's nor is it one this Task "does not
+    have". Without it, a project whose Acceptance Command runs the whole suite
+    had every later Task refused by the ids of the Tasks before it.
     """
     proven = {key: {"text": text, "tests": []} for key, text in known.items()}
     unknown: dict[str, list] = {}
     untraced = []
+    before = set(existing or ())
     for test in sorted(tests):
+        if test in before:
+            continue
         ids = references(test, pattern=pattern)
         if not ids:
             untraced.append(test)

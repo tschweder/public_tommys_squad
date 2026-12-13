@@ -339,3 +339,174 @@ def test_pytest_fail_in_an_except_is_red_at_an_assertion():
     failed = {"outcome": "failure", "message": "Failed: load raised KeyError: 'sku'",
               "type": ""}
     assert matrix.red_kind(failed) == "assertion"
+
+
+# --- what the stubbed run said ----------------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-09: five of fifteen test attempts were
+# refused with "<test> is not in the red run". The tests *were* in the stubbed
+# run and had ended there with a TypeError (`isinstance` and `dataclasses.fields`
+# against a class that did not exist yet) or a FileNotFoundError. The Worker was
+# told the one thing that was not the reason, and one Task needed a diagnosis
+# from outside. The sentence now quotes the run that reached the test.
+
+ISINSTANCE = "TypeError: isinstance() arg 2 must be a type, a tuple of types, or a union"
+
+
+def test_a_test_only_the_stubbed_run_reached_is_refused_in_that_run_s_words():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("test_reads", "failure", ASSERT),
+                      ("test_kind", "failure", ISINSTANCE))
+
+    rows = matrix.build({}, plain, None, stubbed=stubbed)
+
+    (problem,) = matrix.red_problems(rows)
+    assert problem.startswith("tests.test_x::test_kind failed in the stubbed run,"
+                              " but not at an assertion")
+    assert "isinstance() arg 2 must be a type" in problem
+    assert "is not in the red run" not in problem
+
+
+def test_where_both_runs_failed_the_stubbed_run_is_the_one_quoted():
+    """The plain run only says the module is missing; the stubbed run says why
+    the test still did not reach its assertion."""
+    red = details(("new", "error", "collection failure"))
+    stubbed = details(("new", "failure", "FileNotFoundError: [Errno 2] No such file"
+                                         " or directory: '/workspace/rules.json'"))
+
+    (problem,) = matrix.red_problems(matrix.build({}, red, None, stubbed=stubbed))
+
+    assert "failed in the stubbed run, but not at an assertion" in problem
+    assert "FileNotFoundError" in problem and "/workspace/rules.json" in problem
+    assert "collection failure" not in problem
+
+
+def test_a_test_skipped_in_the_stubbed_run_alone_is_said_to_be_skipped():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("test_reads", "failure", ASSERT), ("test_later", "skipped"))
+
+    (problem,) = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
+
+    assert "tests.test_x::test_later was skipped in the stubbed run" in problem
+
+
+def test_a_test_no_red_run_reached_is_still_not_in_the_red_run():
+    red = details(("there", "failure", ASSERT))
+    green = details(("there", "passed"), ("late", "passed"))
+
+    rows = matrix.build({}, red, green, stubbed=details(("there", "failure", ASSERT)))
+
+    assert matrix.red_problems(rows) == ["tests.test_x::late is not in the red run"]
+
+
+def test_what_the_stubbed_run_said_is_cut_to_one_bounded_line():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("new", "failure", "TypeError: " + "x" * 400))
+
+    (problem,) = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
+
+    assert len(problem) < 260
+
+
+def test_what_a_run_said_is_no_part_of_the_stored_matrix():
+    """`verify` rebuilds the rows from the stored reports; the sentences come
+    from the same reports, never from a stored row."""
+    rows = matrix.build({}, {"::tests.test_x": COLLECTION}, None,
+                        stubbed=details(("new", "failure", ISINSTANCE)))
+
+    assert all(set(row) == {"test", "kind", "base", "red", "stubbed", "green"}
+               for row in rows)
+
+
+# --- the cross-check -----------------------------------------------------------------
+#
+# Decided after the bmd comparison of 2026-12-09: the Text-PDF reader was
+# narrower than its contract and no test noticed, because the tests showed only
+# what the examples showed. A cross-check Worker tries inputs against the green
+# implementation and appends what it gets wrong as tests. Those tests are red
+# on the cross-check commit and green after one more implementation round.
+
+
+def test_the_tests_a_cross_check_added_are_the_ones_no_earlier_run_held():
+    red = details(("k1", "failure", ASSERT))
+    cross = details(("k1", "passed"), ("k4_prefix", "failure", ASSERT),
+                    ("k7_code", "failure", ASSERT))
+
+    added = matrix.cross_added(red, None, cross)
+
+    assert sorted(name.split("::")[1] for name in added) == ["k4_prefix", "k7_code"]
+
+
+def test_a_test_only_the_stubbed_run_held_was_not_added_by_the_cross_check():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("k1", "failure", ASSERT))
+    cross = details(("k1", "passed"), ("k4_prefix", "failure", ASSERT))
+
+    assert list(matrix.cross_added(plain, stubbed, cross)) == ["tests.test_x::k4_prefix"]
+
+
+def test_a_cross_check_test_is_red_on_the_cross_check_commit_and_green_after():
+    red = details(("k1", "failure", ASSERT))
+    cross = details(("k1", "passed"), ("k4_prefix", "failure", ASSERT))
+    green = details(("k1", "passed"), ("k4_prefix", "passed"))
+
+    rows = matrix.build({}, matrix.with_cross(red, None, cross), green)
+
+    assert matrix.red_problems(rows) == [] and matrix.green_problems(rows) == []
+    assert by_test(rows)["k4_prefix"]["red"] == "assertion"
+
+
+def test_without_the_cross_check_run_its_tests_were_never_red():
+    """What `verify` would say of a package that left the run out."""
+    red = details(("k1", "failure", ASSERT))
+    green = details(("k1", "passed"), ("k4_prefix", "passed"))
+
+    problems = matrix.green_problems(matrix.build({}, red, green))
+
+    assert problems == ["tests.test_x::k4_prefix is green but was never red at an"
+                        " assertion"]
+
+
+def test_a_cross_check_that_shows_what_it_should_has_no_problem():
+    before = details(("k1", "passed"), ("k2", "passed"))
+    cross = details(("k1", "passed"), ("k2", "passed"), ("k4_prefix", "failure", ASSERT))
+    added = matrix.cross_added(details(("k1", "failure", ASSERT),
+                                       ("k2", "failure", ASSERT)), None, cross)
+
+    assert matrix.cross_problems(before, cross, added) == []
+
+
+def test_a_cross_check_test_that_passes_shows_nothing():
+    before = details(("k1", "passed"))
+    cross = details(("k1", "passed"), ("k4_fine", "passed"),
+                    ("k4_typo", "failure", "NameError: name 'aus_txt' is not defined"))
+    added = matrix.cross_added(details(("k1", "failure", ASSERT)), None, cross)
+
+    problems = matrix.cross_problems(before, cross, added)
+
+    assert problems == [
+        "tests.test_x::k4_fine passes on the implementation as it is: it shows"
+        " nothing the implementation gets wrong",
+        "tests.test_x::k4_typo failed, but not at an assertion (NameError: name"
+        " 'aus_txt' is not defined)"]
+
+
+def test_a_cross_check_may_not_disturb_a_test_that_was_green():
+    before = details(("k1", "passed"), ("k2", "passed"))
+    cross = details(("k1", "failure", ASSERT), ("k4_prefix", "failure", ASSERT))
+    added = matrix.cross_added(details(("k1", "failure", ASSERT),
+                                       ("k2", "failure", ASSERT)), None, cross)
+
+    problems = matrix.cross_problems(before, cross, added)
+
+    assert problems == [
+        "tests.test_x::k1 was green before the cross-check and ends in failure now",
+        "tests.test_x::k2 was green before the cross-check and is gone"]
+
+
+def test_a_cross_check_that_changed_a_file_and_added_no_test_is_refused():
+    before = details(("k1", "passed"))
+
+    assert matrix.cross_problems(before, details(("k1", "passed")), {}) == [
+        "the cross-check changed a test file and added no test"]
+

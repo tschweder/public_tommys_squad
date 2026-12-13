@@ -69,7 +69,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.mcp_servers` | `agentctl/mcp_servers.py` | the MCP servers the Planner has |
 | `agentctl.matrix` | `agentctl/matrix.py` | the red/green matrix of one Task, test by test |
 | `agentctl.measures` | `agentctl/measures.py` | read-only counts for the panel's `/api/measures` route and `scripts/measures.py`: how often each Finding rule fired and over how many attempts, and the skill measures (proposals pending, versions injected, hash mismatches, cap warnings), each with its denominator |
-| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard |
+| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard; the follow-merge over a plan |
 | `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns |
 | `agentctl.outline` | `agentctl/outline.py` | the Project Outline |
 | `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current |
@@ -172,6 +172,8 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/edit` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/approve` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/approve` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/release` | `planner_panel/routes/tasks.py` |
 | GET | `/api/builder` | `planner_panel/routes/builder.py` |
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |
 | GET | `/api/release` | `planner_panel/routes/release.py` |

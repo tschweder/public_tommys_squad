@@ -136,8 +136,22 @@ def _balanced_start(events, index: int) -> int:
     return index
 
 
-def _summarise(conn, session, client, endpoint, source) -> str | None:
-    """One summarisation request over ``source``; the summary, or ``None``.
+def _usage_of(reply, endpoint) -> dict:
+    """What the summarisation request spent, as ``sessions.append`` takes it —
+    the request is a Planner request like any step's, and is priced like one."""
+    usage = {"tokens_in": getattr(reply, "tokens_in", None),
+             "tokens_out": getattr(reply, "tokens_out", None),
+             "tokens_cache_read": getattr(reply, "cache_read", None),
+             "tokens_cache_write": getattr(reply, "cache_write", None)}
+    model = getattr(endpoint, "model", None)
+    if model:
+        usage["model_id"] = model
+    return {key: value for key, value in usage.items() if value is not None}
+
+
+def _summarise(conn, session, client, endpoint, source):
+    """One summarisation request over ``source``; ``(summary, usage)``, or
+    ``(None, {})``.
 
     The model is asked exactly once: the retry once after
     a refusal belongs to the turn, not to this call. A model failure is recorded
@@ -149,9 +163,9 @@ def _summarise(conn, session, client, endpoint, source) -> str | None:
     except (ModelError, EndpointError, EndpointRefused) as error:
         debuglog.emit(COMPONENT, "compact.model_error", session=str(session),
                       error=" ".join(str(error).split()))
-        return None
+        return None, {}
     content = (getattr(reply, "content", "") or "").strip()
-    return content or None
+    return (content or None), _usage_of(reply, endpoint)
 
 
 def compact(conn, session, client, endpoint) -> int | None:
@@ -182,7 +196,7 @@ def compact(conn, session, client, endpoint) -> int | None:
                       events=len(events))
         return None
 
-    summary = _summarise(conn, session, client, endpoint, source)
+    summary, usage = _summarise(conn, session, client, endpoint, source)
     if summary is None:
         return None
     framed = f"{CHECKPOINT_PREAMBLE}\n\n{summary}"
@@ -194,9 +208,12 @@ def compact(conn, session, client, endpoint) -> int | None:
                       source_tokens=source_tokens, summary_tokens=summary_tokens)
         return None
 
+    # The request that wrote the summary is booked on the event it produced.
+    # A summary that is refused (above) leaves no event, and its request is in
+    # the debug sink only.
     seq = sessions.append(conn, session, "compaction",
                           {"from_seq": from_seq, "through_seq": through_seq,
-                           "summary": framed})
+                           "summary": framed}, **usage)
     debuglog.emit(COMPONENT, "compact.applied", session=str(session),
                   from_seq=from_seq, through_seq=through_seq, seq=seq,
                   replaced=keep_from, source_tokens=source_tokens,

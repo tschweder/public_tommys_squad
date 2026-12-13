@@ -242,6 +242,13 @@ REVIEWING, FAILED, ABANDONED = "reviewing", "failed", "abandoned"
 # The Task kind and the Stage type a docs Task runs.
 DOCS_KIND = "docs"
 
+#: The cross-check's position, as the Scheduler runs it. In the plan it is a
+#: Worker of the report Stage, named by its profile (``stages.CROSSCHECK_PROFILE``)
+#: — the plan keeps its three Stage types. When that Worker runs it is handed
+#: the test Stage's paths and this Stage type, so its briefing, its gate and
+#: its push are its own and not the report Stage's.
+CROSSCHECK = "crosscheck"
+
 
 class LostLease:
     """The lost-lease signals of a builder's Task Executions.
@@ -402,10 +409,14 @@ class _Run:
     message_flags: tuple = ()
     attention: str = ""
     attention_flags: tuple = ()
+    # The implementation round that follows a cross-check: the same Stage and
+    # Worker as the first, one more time.
+    after_crosscheck: bool = False
 
     @property
     def position(self) -> str:
-        return f"{self.stage['ordinal']}.{self.worker['ordinal']}"
+        return (f"{self.stage['ordinal']}.{self.worker['ordinal']}"
+                + ("+" if self.after_crosscheck else ""))
 
 
 @dataclass
@@ -595,10 +606,17 @@ def _carry(conn, claim, project, deps, proof) -> str:
     try:
         for stage in plan["stages"]:
             if stage["type"] == "report":
+                # The cross-check, where the Task asks for one: tests appended
+                # against the green implementation, and one more implementation
+                # round to make them pass. Before the hidden suite, which reads
+                # the implementation as it finally stands.
+                _cross_check(conn, claim, project, deps, checkout, facts, stage)
                 # The hidden suite, between the implementation and the report:
                 # once, outside the plan, and never a reason to refuse.
                 _holdout(conn, claim, project, deps, checkout, facts)
             for worker in stage["workers"]:
+                if worker["profile"] == stages.CROSSCHECK_PROFILE:
+                    continue        # it ran above, before the Stage's others
                 _position(conn, claim, project, deps, checkout, facts, stage, worker)
     except _Abandoned as lost:
         return _abandoned(correlation, lost.reason)
@@ -811,10 +829,16 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         head = checkout.head()
     except CheckoutError:
         head = None
+    cross = facts.matrix.get("cross") or {}
     manifest["commits"] = {
         "base": facts.base, "branch": checkout.branch, "head": head,
         "test": test.head_sha if test else None,
         "implementation": implementation.head_sha if implementation else None}
+    if cross.get("added"):
+        # The commit the cross-check's tests were appended in, and the first
+        # implementation commit they were red against.
+        manifest["commits"]["crosscheck"] = cross.get("commit")
+        manifest["commits"]["crosschecked"] = cross.get("against")
     # A position is a Worker whose commit reached the branch; the report Stage
     # commits nothing and has none.
     manifest["positions"] = [
@@ -843,6 +867,10 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "mutation": facts.matrix.get("mutation"),
         # The hidden suite's result, when the project asked for one.
         "holdout": facts.matrix.get("holdout"),
+        # The cross-check, when the Task asked for one: the tests it added,
+        # the files it appended them to, and what it rests each on.
+        "crosscheck": ({key: value for key, value in cross.items() if key != "details"}
+                       if cross else None),
         # What the Task's type had to prove: the suite before and after, the
         # public interface, a refactor's mutation score before, and the
         # protected paths the approval names against the ones changed.
@@ -1289,7 +1317,8 @@ def _codegraph_document(facts) -> dict | None:
     return document
 
 
-def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> None:
+def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
+              first_attempt: int = 0, after_crosscheck: bool = False) -> None:
     """Run one Worker position as a loop of attempts.
 
     ``start`` is read once, and every attempt begins with ``reset_to(start)``:
@@ -1337,7 +1366,9 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
                "infra": _settings_of(facts).get("retries.infrastructure")}
     ceiling = _settings_of(facts).get("limits.task_tokens")
     spent = {"model": 0, "infra": 0}
-    attempt_no = 0
+    # The round after a cross-check is the same Worker position once more: its
+    # attempts are numbered on from the ones the position already has.
+    attempt_no = first_attempt
     previous = None      # the Failure Report the next model retry reads
 
     while True:
@@ -1369,7 +1400,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
 
         run = _Run(stage=stage, worker=worker, profile=profile,
                    attempt_id=attempt_id, start=start, attempt_no=attempt_no,
-                   previous=previous, counts=dict(spent), skills=skill_set)
+                   previous=previous, counts=dict(spent), skills=skill_set,
+                   after_crosscheck=after_crosscheck)
         correlation = {**facts.correlation, "attempt": attempt_id}
         failure = ""
         _record_attempt_start(facts, run, endpoint)
@@ -1408,7 +1440,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
                 if result.stop_reason != attempt.DONE:
                     run.gate, run.detail = result.verdict, result.stop_reason
             else:
-                if stage_type in ("test", "implementation"):
+                if stage_type in ("test", "implementation", CROSSCHECK):
                     # The commit about to be pushed, on the queue's record as it
                     # stands now.
                     _frozen_now(checkout, facts, run)
@@ -1465,7 +1497,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker) -> Non
                 # It pushes nothing (the report Stage commits nothing anyway),
                 # and the Reporter that follows is the Stage's other Worker.
                 _review_event(run, correlation)
-            elif stage_type in ("test", "implementation", DOCS_KIND):
+            elif stage_type in ("test", "implementation", DOCS_KIND, CROSSCHECK):
                 # A Stage whose commit is part of the Task's product reaches the
                 # branch as soon as its gate passes; the report Stage commits
                 # nothing, and a docs Stage's unit is the whole product.
@@ -1867,11 +1899,19 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             # How red is proven beyond the plain run, so a test Worker is told
             # what the gate accepts (briefing.ASSERTION_NOTE_STUBBED).
             "red_proof": _red_proof(facts),
+            # The round after a cross-check is told what it finds: tests in the
+            # frozen files that fail on the implementation as it stands.
+            "after_crosscheck": run.after_crosscheck,
             # The project's own gates for this Stage, stated as the
             # Acceptance Command is, so a Worker can meet one before it refuses.
             "checks": _settings_of(facts).checks(stage_type)},
         skills=tuple(run.skills or ()),
-        frozen=tuple(sorted(_frozen(facts))),
+        # The cross-check appends to the test files it is handed: they are
+        # frozen for everybody else, and not listed as forbidden to it.
+        frozen=tuple(sorted(
+            path for path in _frozen(facts)
+            if not (stage_type == CROSSCHECK and any(
+                gates.matches(path, pattern) for pattern in worker.get("paths") or ())))),
         # What the owner allowed this Task is not listed as forbidden to it.
         protected=tuple(pattern for pattern in facts.protected
                         if not any(gates.matches(entry, pattern)
@@ -2036,6 +2076,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
         _judge_docs(conn, checkout, facts, run)
         return attempt.AttemptGate()
 
+    if stage_type == CROSSCHECK:
+        return _judge_crosscheck(conn, view, facts, run)
+
     if stage_type == "test":
         _check(facts, run, "paths",
                lambda: gates.check_paths(changes, run.worker["paths"],
@@ -2137,6 +2180,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                               **limits})
                 # The project's own gates, once the Stage is green.
                 _project_checks(facts, run, tree, image, labels, limits)
+                # What a cross-check is made against: this green run, test by
+                # test — kept whether or not the matrix is read.
+                facts.matrix["green"] = _details(acceptance)
                 _matrix_green(facts, run, acceptance)
                 gate = {"image": image, "labels": labels, "timeout": timeout,
                         **limits}
@@ -2565,7 +2611,13 @@ def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
         if mode == "off":
             _gate_skipped(facts, run, "matrix", "gates.matrix.mode")
         return
-    rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"],
+    # The tests a cross-check added have their red run on the cross-check
+    # commit; every other test has it on the test commit, as always.
+    cross = (facts.matrix.get("cross") or {}).get("details")
+    red = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"), cross,
+                             facts.matrix.get("base"))
+           if cross else facts.matrix["red"])
+    rows = matrix.build(facts.matrix.get("base"), red,
                         _details(acceptance), stubbed=facts.matrix.get("stubbed"),
                         pattern=_assertion(facts))
     _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
@@ -2592,8 +2644,10 @@ def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
     pattern = resolved.get("gates.criteria.pattern")
     stubbed = (facts.matrix.get("stubbed")
                if facts.matrix.get("red_attempt") == run.attempt_id else None)
+    # The tests the base commit already held are another Task's: they are no
+    # part of this Task's trace (criteria.trace).
     traced = criteria.trace(known, matrix.collected(_details(acceptance), stubbed),
-                            pattern=pattern)
+                            pattern=pattern, existing=facts.matrix.get("base") or ())
     _advise(facts, run, "criteria", criteria.problems(traced), mode,
             detail=f"{len(known)} criteria, each with a test")
     facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}
@@ -2723,6 +2777,250 @@ def _proofs_section(facts: _Facts) -> str:
         return ""
     return "\n\nProofs on the changed lines — advisory unless the project sets a" \
            " minimum:\n\n" + "\n".join(lines) + "\n"
+
+
+# --- the cross-check ------------------------------------------------------------------
+#
+# Tests and implementation come from one specification, and the implementation
+# is held to its tests: what the test Worker did not show, nobody is asked for.
+# In the bmd comparison of 2026-12-09 that cost every lost point — a reader
+# narrower than its contract, and every gate green — and measured again the
+# same Task read 8, 12 and 9 of 12 hidden documents, narrow somewhere else each
+# time. The cross-check is the Worker that looks: against the green
+# implementation it tries inputs the specification allows, and what the
+# implementation gets wrong it appends, as tests, to the Task's test files.
+#
+# Its tests are held to what a test Worker's are, read against real code
+# instead of a stub: each fails at an assertion on the implementation as it is,
+# and nothing that was green is disturbed. The files then freeze as they stand
+# — the bytes that were frozen stay a prefix of them — and the implementation
+# Stage's Workers run once more. One round: what a second look would find is
+# the next Task's.
+#
+# The cross-check's own failure is its own. A Worker that could not write a
+# test that holds is no reason to refuse an implementation that was green; the
+# pull request says it did not finish. The round after it is the
+# implementation's: tests it cannot make pass refuse the Task like any red
+# green gate.
+
+
+def _cross_check(conn, claim, project, deps, checkout, facts: _Facts, stage) -> None:
+    """Run the cross-check of a Task that asks for one, and the round after it."""
+    worker = next((entry for entry in stage["workers"]
+                   if entry["profile"] == stages.CROSSCHECK_PROFILE), None)
+    tested = next((entry for entry in facts.plan["stages"]
+                   if entry["type"] == "test"), None)
+    built = next((entry for entry in facts.plan["stages"]
+                  if entry["type"] == "implementation"), None)
+    if worker is None or tested is None or built is None:
+        return
+    against = checkout.head()
+    paths = list(dict.fromkeys(path for entry in tested["workers"]
+                               for path in entry.get("paths") or ()))
+    position = {**worker, "paths": paths}
+    try:
+        _position(conn, claim, project, deps, checkout, facts,
+                  {**stage, "type": CROSSCHECK, "workers": [position]}, position)
+    except _Refused as refused:
+        # Its own failure: the implementation stays as it was accepted, and
+        # the pull request says the cross-check did not finish.
+        checkout.reset_to(against)
+        run = refused.run
+        facts.matrix["cross"] = {
+            "attempt": run.attempt_id, "added": [], "files": [],
+            "problem": f"{run.gate}: {run.detail}".strip(": ") or "did not finish"}
+        debuglog.emit(COMPONENT, "crosscheck.unfinished", **facts.correlation,
+                      attempt=run.attempt_id, reason=facts.matrix["cross"]["problem"])
+        return
+    cross = facts.matrix.setdefault("cross", {"added": [], "files": []})
+    cross["against"] = against
+    if not cross.get("added"):
+        return
+    for entry in built["workers"]:
+        counted = _attempt_counts(conn, facts.task["id"], claim.epoch, entry["id"])
+        _position(conn, claim, project, deps, checkout, facts, built, entry,
+                  first_attempt=counted["total"], after_crosscheck=True)
+
+
+def _judge_crosscheck(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The cross-check's gate: appended tests, each red on the implementation."""
+    checkout = view.checkout
+    task_id = facts.task["id"]
+    epoch = facts.correlation["epoch"]
+    changes = run.changes
+    labels, image = _labels(facts, "gate"), view.image
+    limits = {} if _limits(facts) is None else {"limits": _limits(facts)}
+    timeout = _settings_of(facts).get("limits.acceptance_timeout")
+    cross = {"attempt": run.attempt_id, "added": [], "files": [], "problem": ""}
+
+    if not changes:
+        # Nothing found is an answer: no commit, and no further round.
+        _check(facts, run, CROSSCHECK, lambda: None, detail="no test added")
+        facts.matrix["cross"] = cross
+        return attempt.AttemptGate()
+
+    _check(facts, run, "paths",
+           lambda: gates.check_paths(changes, run.worker["paths"],
+                                     protected=facts.docs_protected))
+    _check_units(facts, checkout, run)
+    frozen = _frozen(facts)
+    run.head_sha = checkout.commit(f"Task {task_id}: cross-check tests")
+    changed = [path for _status, path in changes]
+    _check(facts, run, "append",
+           lambda: _appended_only(checkout, run.start, run.head_sha, changes, frozen),
+           detail=", ".join(changed))
+    with _tree(checkout, run.head_sha) as tree:
+        # Every frozen file the cross-check was not handed is as frozen for it
+        # as for anybody.
+        others = {path: digest for path, digest in frozen.items()
+                  if path not in changed}
+        _check(facts, run, "frozen", lambda: gates.check_frozen(tree, others),
+               detail=_frozen_detail(others))
+        parsed = [path for path in changed if path.endswith(_PARSED_SUFFIXES)]
+        if _settings_of(facts).get("gates.parse"):
+            _check(facts, run, "parse",
+                   lambda: gates.check_parse(tree, parsed, image=image,
+                                             labels=labels, **limits),
+                   detail=", ".join(parsed))
+        acceptance = gates.run_acceptance(tree, facts.plan["acceptance"],
+                                          image=image, labels=labels,
+                                          timeout=timeout, **limits)
+        run.exit_code, run.tests, run.output = _summarise(acceptance)
+        _record_report(facts, run, acceptance)
+        _offline(facts, run, acceptance)
+        now = _details(acceptance)
+        before = facts.matrix.get("green") or {}
+        # What no earlier run of the Task held, the cross-check added. Where
+        # the matrix was not read, the implementation's green run says what
+        # was there.
+        added = (matrix.cross_added(facts.matrix["red"], facts.matrix.get("stubbed"),
+                                    now, facts.matrix.get("base"))
+                 if "red" in facts.matrix else
+                 matrix.cross_added(before, None, now))
+        _advise(facts, run, CROSSCHECK,
+                matrix.cross_problems(before, now, added, pattern=_assertion(facts)),
+                "required", detail=f"{len(added)} tests added, each red at an assertion")
+        known = criteria.of_body(facts.task.get("body"))
+        mode = _settings_of(facts).get("gates.criteria.mode")
+        if known and mode != "off":
+            traced = criteria.trace(known, added,
+                                    pattern=_settings_of(facts).get(
+                                        "gates.criteria.pattern"))
+            _advise(facts, run, "criteria",
+                    [f"{test} names {', '.join(ids)}, which the Task does not have"
+                     for test, ids in traced["unknown"].items()]
+                    + [f"{test} names no criterion: a cross-check test carries the"
+                       f" id of the criterion it rests on"
+                       for test in traced["untraced"]], mode,
+                    detail=f"{len(added)} cross-check tests, each naming a criterion")
+    # The files as they now stand are the frozen ones: a second record beside
+    # the test gate's, and the newer one is what every later gate reads.
+    queue.freeze(conn, task_id, epoch, run.attempt_id,
+                 {path: checkout.file_hash(path) for path in changed})
+    appended = "".join(
+        (_text_at(checkout, run.head_sha, path) or "")[
+            len(_text_at(checkout, run.start, path) or ""):]
+        for path in changed)
+    cross.update(added=sorted(added), files=changed, details=now,
+                 commit=run.head_sha, rests_on=_rests_on_tests(appended))
+    facts.matrix["cross"] = cross
+    return attempt.AttemptGate(exit_code=run.exit_code, junit=acceptance.junit)
+
+
+def _appended_only(checkout, start: str, head: str, changes, frozen) -> None:
+    """Every change of a cross-check is an append to a frozen test file.
+
+    The file as it was frozen is a prefix of the file as it now stands, so no
+    test that was proven red and green has moved by a byte. For a Python file
+    the appended part may not define a name the file already holds — a later
+    ``def test_x`` replaces the earlier one, which a prefix cannot see.
+    """
+    problems = []
+    for status, path in changes:
+        if status != "M" or path not in frozen:
+            problems.append(f"{path} is not one of the Task's frozen test files — a"
+                            f" cross-check appends to those and adds no file")
+            continue
+        before = _text_at(checkout, start, path) or ""
+        after = _text_at(checkout, head, path) or ""
+        if not after.startswith(before):
+            problems.append(f"{path} was changed above its end — a cross-check"
+                            f" appends, and what the file held stays as it was")
+            continue
+        if not after[len(before):].strip():
+            problems.append(f"{path} gained nothing but white space")
+            continue
+        if path.endswith(".py"):
+            problems += [f"{path} defines {name} again — the file already holds"
+                         f" it, and the later definition would replace it"
+                         for name in _redefined(before, after)]
+    if problems:
+        said = "; ".join(problems[:3])
+        raise gates.StageFailure(said, {"gate": "append", "detail": said})
+
+
+def _redefined(before: str, after: str) -> list:
+    """The top-level names of ``before`` that the appended part defines again."""
+    import ast
+    try:
+        old, new = ast.parse(before), ast.parse(after)
+    except SyntaxError:
+        return []                   # the parse gate says so, in its own words
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    held = {node.name for node in old.body if isinstance(node, kinds)}
+    cut = before.count("\n")
+    return sorted({node.name for node in new.body
+                   if isinstance(node, kinds) and node.lineno > cut
+                   and node.name in held})
+
+
+#: A test with the comment lines that stand directly above it.
+_RESTS_ON = re.compile(r"((?:^[ \t]*#[^\n]*\n)+)(?:^[ \t]*@[^\n]*\n)*"
+                       r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test\w*)", re.MULTILINE)
+#: How much of one test's comment the pull request quotes.
+RESTS_ON_CHARS = 400
+
+
+def _rests_on_tests(appended: str) -> dict:
+    """``{test name: the comment above it}`` for the appended tests that have one.
+
+    The cross-check is told to quote, above each test, the sentence of the
+    specification it rests on. It is model text and proves nothing: it is what
+    the human reads to see whether a test asks for what the specification says.
+    """
+    found = {}
+    for comment, name in _RESTS_ON.findall(appended):
+        lines = [line.strip().lstrip("#").strip() for line in comment.splitlines()]
+        found[name] = " ".join(line for line in lines if line)[:RESTS_ON_CHARS]
+    return found
+
+
+def _crosscheck_section(facts: _Facts) -> str:
+    """The cross-check as the pull request shows it; '' for a Task without one."""
+    cross = facts.matrix.get("cross")
+    if cross is None:
+        return ""
+    head = ("\n\nCross-check — tests appended against the green implementation,"
+            " then one more implementation round:\n\n")
+    if cross.get("problem"):
+        return head + (f"- not finished: {cross['problem']}. The implementation is"
+                       f" the one its own tests accepted.\n")
+    added = cross.get("added") or []
+    if not added:
+        return head + "- no test added: the cross-check found nothing.\n"
+    rests = cross.get("rests_on") or {}
+    lines = [f"- {len(added)} tests appended to {', '.join(cross.get('files') or [])};"
+             f" each was red at an assertion and is green now. What each rests on"
+             f" is the cross-check's own words — read them against the"
+             f" specification:"]
+    for test in added[:40]:
+        name = test.rsplit("::", 1)[-1].split("[", 1)[0]
+        quoted = rests.get(name)
+        lines.append(f"  - `{test}`" + (f" — {quoted}" if quoted else
+                                        " — (no sentence quoted)"))
+    if len(added) > 40:
+        lines.append(f"  - … {len(added) - 40} more")
+    return head + "\n".join(lines) + "\n"
 
 
 # --- the holdout suite -----------------------------------------------------------
@@ -2985,7 +3283,11 @@ def _matrix_fact(facts: _Facts):
             "mode": _settings_of(facts).get("gates.matrix.mode"),
             "stub_paths": facts.matrix.get("stub_paths"),
             "base": reports.get("base"),
-            "stubbed": reports.get(f"stubbed-{facts.matrix.get('red_attempt')}")}
+            "stubbed": reports.get(f"stubbed-{facts.matrix.get('red_attempt')}"),
+            # The run on the cross-check commit, where one was made: the red
+            # run of the tests the cross-check added.
+            "cross": reports.get((facts.matrix.get("cross") or {}).get("attempt"))
+                     if (facts.matrix.get("cross") or {}).get("added") else None}
 
 
 def _matrix_section(facts: _Facts) -> str:
@@ -3878,6 +4180,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body += _matrix_section(facts)
     body += _type_section(facts, checkout)
     body += _proofs_section(facts)
+    body += _crosscheck_section(facts)
     body += _holdout_section(facts)
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):

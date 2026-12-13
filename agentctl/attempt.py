@@ -289,6 +289,7 @@ def render_briefing(request: AttemptRequest, *, compact: bool = False) -> str:
         checks=inputs.get("checks"),
         compact=compact,
         red_proof=inputs.get("red_proof"),
+        after_crosscheck=bool(inputs.get("after_crosscheck")),
         # The briefing names the values this attempt runs under, from
         # the one profile the request already carries — the same resolution
         # ``queue.start_attempt`` pins on the row it writes.

@@ -74,7 +74,8 @@ _RESULT_KINDS = frozenset({"tool_result", "answer"})
 
 #: The keyword arguments :func:`append` accepts, and the only ones — the
 #: usage columns ``planner_events`` carries beside ``kind`` and ``payload``.
-_USAGE_KEYS = frozenset({"tokens_in", "tokens_out", "model_id"})
+_USAGE_KEYS = frozenset({"tokens_in", "tokens_out", "model_id",
+                         "tokens_cache_read", "tokens_cache_write"})
 
 #: The per-session advisory lock's key prefix (mirrors
 #: ``agentctl/queue.py``'s ``CLAIM_LOCK_KEY``): two appends to the same
@@ -117,9 +118,12 @@ def create(conn, project, title) -> uuid.UUID:
 def append(conn, session, kind: str, payload: dict, **usage) -> int:
     """Insert one event, its ``seq`` assigned inside the insert; return it.
 
-    ``usage`` is zero or more of ``tokens_in``, ``tokens_out``, ``model_id`` —
-    the columns a model's own reply carries; every other event kind leaves
-    them ``NULL``. An unknown keyword, or a ``kind`` outside :data:`KINDS`, is
+    ``usage`` is zero or more of ``tokens_in``, ``tokens_out``, ``model_id``,
+    ``tokens_cache_read`` and ``tokens_cache_write`` — the columns a model's
+    own reply carries; every other event kind leaves them ``NULL``. The two
+    cache counts are the part of ``tokens_in`` the provider's prompt cache
+    served and stored; a caller that does not know them leaves them out, and
+    the row is then priced as uncached (``agentctl/cost.py``). An unknown keyword, or a ``kind`` outside :data:`KINDS`, is
     refused before any statement runs.
 
     The per-session advisory lock orders two appends to the same session so
@@ -141,11 +145,13 @@ def append(conn, session, kind: str, payload: dict, **usage) -> int:
                  (f"{_LOCK_KEY_PREFIX}:{session_id}",))
     row = conn.execute(
         "INSERT INTO planner_events (session, seq, kind, payload, tokens_in,"
-        " tokens_out, model_id) VALUES (%s::uuid, (SELECT COALESCE(MAX(seq), 0)"
-        " + 1 FROM planner_events WHERE session = %s::uuid), %s, %s, %s, %s, %s)"
-        " RETURNING seq",
+        " tokens_out, model_id, tokens_cache_read, tokens_cache_write)"
+        " VALUES (%s::uuid, (SELECT COALESCE(MAX(seq), 0)"
+        " + 1 FROM planner_events WHERE session = %s::uuid), %s, %s, %s, %s, %s,"
+        " %s, %s) RETURNING seq",
         (session_id, session_id, kind, Jsonb(payload if payload is not None else {}),
-         usage.get("tokens_in"), usage.get("tokens_out"), usage.get("model_id")),
+         usage.get("tokens_in"), usage.get("tokens_out"), usage.get("model_id"),
+         usage.get("tokens_cache_read"), usage.get("tokens_cache_write")),
     ).fetchone()
     conn.commit()
     seq = row[0]
@@ -158,20 +164,24 @@ def events(conn, session, after: int = 0) -> list[dict]:
     """Every event of ``session`` with ``seq > after``, in order.
 
     Each row is ``{"seq", "kind", "payload", "tokens_in", "tokens_out",
-    "model_id", "created_at"}``; ``payload`` is the parsed jsonb (a dict), not
-    its text.
+    "model_id", "created_at", "tokens_cache_read", "tokens_cache_write"}``;
+    ``payload`` is the parsed jsonb (a dict), not its text.
     """
     rows = conn.execute(
-        "SELECT seq, kind, payload, tokens_in, tokens_out, model_id, created_at"
+        "SELECT seq, kind, payload, tokens_in, tokens_out, model_id, created_at,"
+        " tokens_cache_read, tokens_cache_write"
         " FROM planner_events WHERE session = %s::uuid AND seq > %s ORDER BY seq",
         (str(session), after)).fetchall()
     conn.commit()
     result = []
-    for seq, kind, payload, tokens_in, tokens_out, model_id, created_at in rows:
+    for (seq, kind, payload, tokens_in, tokens_out, model_id, created_at,
+         cache_read, cache_write) in rows:
         rendered = payload if isinstance(payload, dict) else json.loads(payload or "{}")
         result.append({"seq": seq, "kind": kind, "payload": rendered,
                        "tokens_in": tokens_in, "tokens_out": tokens_out,
-                       "model_id": model_id, "created_at": created_at})
+                       "model_id": model_id, "created_at": created_at,
+                       "tokens_cache_read": cache_read,
+                       "tokens_cache_write": cache_write})
     return result
 
 

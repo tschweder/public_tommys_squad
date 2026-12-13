@@ -82,6 +82,7 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION) -> list:
             "green": (None if green is None
                       else green[name]["outcome"] if name in green else "missing")})
         rows.said[name] = (red.get(name) or {}).get("message", "")
+        rows.stub_said[name] = ((stubbed or {}).get(name) or {}).get("message", "")
     return rows
 
 
@@ -113,13 +114,82 @@ def collected(red, stubbed) -> dict:
     return merged
 
 
+# --- the cross-check -----------------------------------------------------------------
+#
+# After the implementation is green, a cross-check Worker may append tests to
+# the Task's test files: inputs the specification allows that the implementation
+# handles against it. Such a test is red against real code, not against a stub,
+# and the implementation is then made green once more. Two things follow for
+# the matrix: the tests the cross-check added have their red run on the
+# cross-check commit, and that run must leave every earlier test as green as
+# the implementation had made it.
+
+
+def cross_added(red, stubbed, cross, base=None) -> dict:
+    """The tests the cross-check run holds that no earlier run of the Task did.
+
+    ``red`` and ``stubbed`` are the test Stage's two runs, ``base`` the base
+    commit's; what none of them held, the cross-check added.
+    """
+    earlier = set(collected(red or {}, stubbed)) | set(base or {})
+    return {name: detail for name, detail in (cross or {}).items()
+            if name not in earlier and not name.startswith("::")}
+
+
+def with_cross(red, stubbed, cross, base=None) -> dict:
+    """The red run the green matrix is read against, once a cross-check ran:
+    the test Stage's own, and for each test the cross-check added, how it ended
+    on the cross-check commit."""
+    return {**(red or {}), **cross_added(red, stubbed, cross, base)}
+
+
+def cross_problems(before, cross, added, *, pattern: str = ASSERTION) -> list:
+    """Why a cross-check run does not show what it should; ``[]`` when it does.
+
+    ``before`` is the green run of the implementation the cross-check was made
+    against, ``cross`` the run on the cross-check commit, ``added``
+    :func:`cross_added`'s answer. Three rules: it added a test; every test it
+    added fails at an assertion on the implementation as it is — one that
+    passes shows nothing the implementation gets wrong; and every test that
+    was green before is still there and still green — appending may not
+    disturb what was proven.
+    """
+    problems = []
+    if not added:
+        problems.append("the cross-check changed a test file and added no test")
+    for name in sorted(added):
+        kind = red_kind(added[name], pattern=pattern)
+        if kind == "assertion":
+            continue
+        if kind == "passed":
+            problems.append(f"{name} passes on the implementation as it is: it"
+                            f" shows nothing the implementation gets wrong")
+        elif kind == "skipped":
+            problems.append(f"{name} was skipped, so it shows nothing")
+        else:
+            problems.append(f"{name} failed, but not at an assertion"
+                            + _quoted(added[name].get("message")))
+    for name, detail in sorted((before or {}).items()):
+        if detail["outcome"] != "passed" or name.startswith("::"):
+            continue
+        now = (cross or {}).get(name)
+        if now is None:
+            problems.append(f"{name} was green before the cross-check and is gone")
+        elif now["outcome"] != "passed":
+            problems.append(f"{name} was green before the cross-check and ends in"
+                            f" {now['outcome']} now")
+    return problems
+
+
 class Rows(list):
-    """The rows, with what each red failure said kept beside them — for the
-    sentence a refusal is written in, and never part of the stored matrix."""
+    """The rows, with what each red failure said kept beside them — in the plain
+    run and in the stubbed one — for the sentence a refusal is written in, and
+    never part of the stored matrix."""
 
     def __init__(self, rows=()):
         super().__init__(rows)
         self.said: dict = {}
+        self.stub_said: dict = {}
 
 
 def _proven_red(row) -> bool:
@@ -129,6 +199,7 @@ def _proven_red(row) -> bool:
 def red_problems(rows) -> list:
     """Why the red run does not prove what it should; ``[]`` when it does."""
     said = getattr(rows, "said", {})
+    stub_said = getattr(rows, "stub_said", {})
     problems = []
     for row in rows:
         name = row["test"]
@@ -145,13 +216,27 @@ def red_problems(rows) -> list:
             problems.append(f"{name} passes on an implementation that does nothing")
         elif row["red"] == "skipped":
             problems.append(f"{name} was skipped, so it proves nothing")
+        elif row["stubbed"] == "skipped":
+            problems.append(f"{name} was skipped in the stubbed run, so it proves"
+                            f" nothing")
+        elif row["stubbed"] == "error":
+            # The stubbed run is the one that reached the test: what it said
+            # is the reason, and the plain run's "missing" or "could not
+            # import" is not.
+            problems.append(f"{name} failed in the stubbed run, but not at an"
+                            f" assertion" + _quoted(stub_said.get(name)))
         elif row["red"] == "missing":
             problems.append(f"{name} is not in the red run")
         else:
-            words = (said.get(name) or "").splitlines()[0:1]
             problems.append(f"{name} failed, but not at an assertion"
-                            + (f" ({words[0][:160]})" if words else ""))
+                            + _quoted(said.get(name)))
     return problems
+
+
+def _quoted(message) -> str:
+    """The first line of what a run said, bounded, in brackets — or nothing."""
+    words = (message or "").splitlines()[0:1]
+    return f" ({words[0][:160]})" if words else ""
 
 
 def green_problems(rows) -> list:

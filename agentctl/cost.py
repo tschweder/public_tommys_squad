@@ -497,3 +497,90 @@ def period_breakdown(conn, prices, *, since) -> list[dict]:
     for key, stage in stages.items():
         stage["models"] = _by_model(models[key])
     return list(projects.values())
+
+
+# --- the Planner -------------------------------------------------------------------
+#
+# A Planner session is no Task and has no attempt: its requests are the rows of
+# ``planner_events`` that carry tokens (an ``assistant`` step, a ``compaction``).
+# They are priced by the same rule as a Worker's requests and reported beside
+# the Tasks, never added into them: a Task's cost stays what its attempts cost.
+
+_PLANNER_STEPS = """
+SELECT p.slug, e.session, e.model_id, e.tokens_in, e.tokens_out,
+       e.tokens_cache_read, e.tokens_cache_write
+FROM planner_events e
+JOIN planner_sessions s ON s.id = e.session
+JOIN projects p ON p.id = s.project_id
+WHERE e.tokens_in IS NOT NULL AND {where}
+ORDER BY p.slug, e.session, e.seq
+"""
+
+
+def _planner_step(model_id, tokens_in, tokens_out, cache_read, cache_write) -> tuple:
+    """One step as the mapping an attempt is priced from, and whether its cache
+    share is known.
+
+    A row with no cache share was recorded before the columns existed: every
+    input token is priced as uncached, which can only be too much.
+    """
+    if cache_read is None and cache_write is None:
+        return {"model_id": model_id, "tokens_in": tokens_in,
+                "tokens_out": tokens_out}, False
+    return {"model_id": model_id, "model_usage": {model_id: {
+        "tokens_in": tokens_in, "tokens_out": tokens_out,
+        "tokens_cache_read": cache_read, "tokens_cache_write": cache_write}}}, True
+
+
+def _planner_total() -> dict:
+    return {**_counted(), "steps": 0, "upper_bound": False}
+
+
+def _planner_counted(rows, prices) -> dict:
+    """The rows of :data:`_PLANNER_STEPS` as one total with its projects."""
+    total = {**_planner_total(), "sessions": 0, "projects": []}
+    projects: dict[str, dict] = {}
+    seen: dict[str, set] = {}
+    for slug, session, model_id, tokens_in, tokens_out, cache_read, cache_write in rows:
+        step, known = _planner_step(model_id, _count(tokens_in), _count(tokens_out),
+                                    cache_read, cache_write)
+        entry = projects.get(slug)
+        if entry is None:
+            entry = projects[slug] = {"project": slug, **_planner_total(),
+                                      "sessions": 0}
+            seen[slug] = set()
+        seen[slug].add(str(session))
+        for counted in (total, entry):
+            _add(counted, step, prices)
+            counted["steps"] += 1
+            counted["upper_bound"] = counted["upper_bound"] or not known
+    for slug, entry in projects.items():
+        entry["sessions"] = len(seen[slug])
+    total["sessions"] = sum(entry["sessions"] for entry in projects.values())
+    total["projects"] = [projects[slug] for slug in sorted(projects)]
+    return total
+
+
+def planner_period(conn, prices, *, since) -> dict:
+    """What the Planner's sessions cost in every step recorded at or after
+    ``since``.
+
+    ``{"tokens_in", "tokens_out", "unpriced_tokens", "cost", "steps",
+    "sessions", "upper_bound", "projects"}`` — ``cost`` per currency as
+    :func:`task_cost` answers it, ``projects`` the same keys per project in
+    slug order. ``upper_bound`` is true when a step in the total recorded no
+    cache share and was therefore priced as uncached.
+    """
+    rows = conn.execute(_PLANNER_STEPS.format(where="e.created_at >= %s"),
+                        (since,)).fetchall()
+    conn.commit()
+    return _planner_counted(rows, prices)
+
+
+def planner_session(conn, session, prices) -> dict:
+    """The same total for one session; ``projects`` holds its one project."""
+    rows = conn.execute(_PLANNER_STEPS.format(where="e.session = %s::uuid"),
+                        (str(session),)).fetchall()
+    conn.commit()
+    return _planner_counted(rows, prices)
+

@@ -121,7 +121,20 @@ def _human_token() -> str:
 
 
 def _merge(args: argparse.Namespace, connect) -> int:
-    """`agentctl merge <project> <number>` — the human's own merge route."""
+    """`agentctl merge <project> <number>` — the human's own merge route.
+
+    `agentctl merge <project> --plan <session> [--follow]` is the same route
+    over a plan: the pull requests of the Tasks one Planner session filed, in
+    dependency order, each behind the guard; `--follow` waits for the builder.
+    """
+    if (args.number is None) == (args.plan is None):
+        print("usage: give a pull request number or --plan <session>, not both",
+              file=sys.stderr)
+        return 2
+    if args.follow and args.plan is None:
+        print("usage: --follow follows a plan — give --plan <session>",
+              file=sys.stderr)
+        return 2
     try:
         root_url = config.require("FORGEJO_ROOT_URL")
     except config.ConfigError as error:
@@ -139,6 +152,16 @@ def _merge(args: argparse.Namespace, connect) -> int:
             print(f"refused: no project {args.project!r} in the queue")
             return 1
         forge = forgejo.ForgejoClient(root_url, token)
+        if args.plan is not None:
+            try:
+                merged = merge.follow(connection, forge, project, args.plan,
+                                      token=token, wait=args.follow)
+            except merge.MergeRefused as stopped:
+                print(f"stopped: {stopped}")
+                return 1
+            print(f"the plan is merged: {len(merged)} pull request"
+                  f"{'' if len(merged) == 1 else 's'} now")
+            return 0
         try:
             merge.merge(connection, forge, project, args.number, token=token)
         except merge.MergeRefused as refused:
@@ -457,7 +480,13 @@ def main(argv: list | None = None, *, connect=None) -> int:
         help="Merge a Task's pull request, as the human, with the human's token.",
     )
     merge_p.add_argument("project", help="Project slug (config/projects/<slug>.yaml).")
-    merge_p.add_argument("number", type=int, help="Pull request number.")
+    merge_p.add_argument("number", type=int, nargs="?", default=None,
+                         help="Pull request number.")
+    merge_p.add_argument("--plan", default=None, metavar="SESSION",
+                         help="Merge the pull requests of the Tasks one Planner"
+                              " session filed, in dependency order.")
+    merge_p.add_argument("--follow", action="store_true",
+                         help="With --plan: wait for the builder between merges.")
     for action in HUMAN_ACTIONS:
         if action == "release":
             # One command name, two meanings, and two parsers for it, so

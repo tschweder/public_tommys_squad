@@ -222,7 +222,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         changes = _name_status(checkout, start, head)
         protected = (config.get("protected") if position["stage"] == "implementation"
                      else config.get("docs_protected")) or ()
-        if position["stage"] in ("test", "implementation"):
+        if position["stage"] in ("test", "implementation", "crosscheck"):
             judged.check("paths", lambda: gates.check_paths(
                 [tuple(pair) for pair in changes], position.get("paths") or (),
                 protected=protected,
@@ -252,6 +252,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     base_run = at(mapping[old["base"]])
     keep("base", base_run, mapping[old["base"]])
     base, red, stubbed, stub_paths, traced = details(base_run), None, None, None, None
+    cross = None
     red_tests = red_skipped = 0
     suite = (previous.get("tests") or {}).get("suite")
     if suite:
@@ -278,10 +279,25 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
         judged.problems("matrix", matrix.red_problems(rows), mode)
 
+        if old.get("crosscheck") and old.get("crosschecked"):
+            # The cross-check, made again: its tests red on the commit they
+            # were appended in, and everything the implementation before it
+            # had made green still green there.
+            before_run = at(mapping[old["crosschecked"]])
+            cross_run = at(mapping[old["crosscheck"]])
+            keep("cross", cross_run, mapping[old["crosscheck"]])
+            cross = details(cross_run)
+            added = matrix.cross_added(red, stubbed, cross, base)
+            judged.problems("crosscheck", matrix.cross_problems(
+                details(before_run), cross, added, pattern=pattern), "required",
+                detail=f"{len(added)} cross-check tests, each red at an assertion")
+
         known = criteria.of_body((previous.get("spec_body") or ""))
         if known and resolved.get("gates.criteria.mode") != "off":
             wanted = resolved.get("gates.criteria.pattern")
-            traced = {**criteria.trace(known, red, pattern=wanted), "pattern": wanted,
+            traced = {**criteria.trace(known, matrix.collected(red, stubbed),
+                                       pattern=wanted, existing=base or ()),
+                      "pattern": wanted,
                       "mode": resolved.get("gates.criteria.mode")}
             judged.problems("criteria", criteria.problems(traced), traced["mode"])
 
@@ -305,12 +321,14 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         repeats = {"runs": wanted, "reports": kept}
     held = None
     if mode != "off" and red is not None:
-        rows = matrix.build(base, red, details(green_run), stubbed=stubbed,
+        rows = matrix.build(base, matrix.with_cross(red, stubbed, cross, base)
+                            if cross else red, details(green_run), stubbed=stubbed,
                             pattern=pattern)
         judged.problems("matrix", matrix.green_problems(rows), mode)
         held = {"rows": list(rows), "summary": matrix.summary(rows),
                 "assertion": pattern, "mode": mode, "stub_paths": stub_paths,
-                "base": reports.get("base"), "stubbed": reports.get("stubbed")}
+                "base": reports.get("base"), "stubbed": reports.get("stubbed"),
+                "cross": reports.get("cross")}
     earlier = previous.get("tests") or {}
     proved = {"suite": None, "interface": None, "refactor": None, "protected": None}
     if suite:
@@ -353,9 +371,16 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     return {"positions": positions,
             "tests": {"red": reports.get("red"), "green": reports.get("green"),
                       "matrix": held, "repeats": repeats, "criteria": traced,
-                      "coverage": None, "mutation": None, "holdout": None, **proved},
+                      "coverage": None, "mutation": None, "holdout": None,
+                      # What the cross-check added is what it added: the
+                      # commits are the same ones, replayed.
+                      "crosscheck": (previous.get("tests") or {}).get("crosscheck"),
+                      **proved},
             "commits": {"base": mapping[old["base"]], "branch": old["branch"],
-                        "head": head, "test": test, "implementation": implementation}}
+                        "head": head, "test": test, "implementation": implementation,
+                        **{role: mapping[old[role]]
+                           for role in ("crosscheck", "crosschecked")
+                           if old.get(role)}}}
 
 
 def _text_at(checkout, commit: str, path: str):

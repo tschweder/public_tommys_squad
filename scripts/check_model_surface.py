@@ -112,12 +112,22 @@ SURFACES: dict[str, dict] = {
         # the Task's first attempt. The Task types raised it again (→ 11,811): a
         # Planner that does not know `refactor` and `protected` files a refactor
         # with tests it may not change, and a protected change that is refused.
+        # Reading in pieces and filing a larger plan in parts raised it again
+        # (→ 12,325): in the bmd comparison of 2026-12-09 the Planner saw a
+        # contract's head and tail only, and wrote a ten-Task plan three times
+        # because the one call that filed it was cut off at the output limit.
+        # How the requester accepts the work raised it once more (→ 12,873):
+        # the brief of that comparison said how the result would be checked,
+        # none of the ten Specifications carried it, and the Workers built for
+        # the examples they were shown. When to ask for a cross-check raised
+        # it last (→ 13,244): the Planner is the one who knows which Task reads
+        # input the project does not produce itself.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 11811 + HEADROOM,
-        "recorded": 11811,
+        "ceiling": 13244 + HEADROOM,
+        "recorded": 13244,
     },
 }
 

@@ -477,7 +477,10 @@ def _worked_intent(profiles_by_stage: dict[str, list[str]],
     pinned: dict[str, str] = {}
     for stage_type in stages.PLAN_STAGE_TYPES:
         names = [name for name in profiles_by_stage.get(stage_type) or []
-                 if name in active_built_in]
+                 if name in active_built_in
+                 # The Workers that stand before the Reporter are never the
+                 # profile a report Stage is pinned to.
+                 and name not in stages.BEFORE_REPORTER]
         if not names:
             return None
         pinned[stage_type] = names[0]
@@ -722,6 +725,14 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "default": False,
             "description": "true adds the reviewer before the Reporter",
         },
+        "crosscheck": {
+            "type": "boolean",
+            "default": False,
+            "description": "true adds a cross-check: against the green"
+                           " implementation a Worker appends tests for inputs"
+                           " the goal allows, and the implementation runs once"
+                           " more",
+        },
         "acceptance": {
             "type": "string",
             "description": "the code Task's Acceptance Command; it must"
@@ -844,6 +855,7 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         },
         "size": dict(base["size"]),
         "review": dict(base["review"]),
+        "crosscheck": dict(base["crosscheck"]),
         "acceptance": {
             "type": "string",
             "description": "the Task's new Acceptance Command; it must write its"
@@ -870,6 +882,9 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
     arguments["review"]["description"] = (
         "true adds the reviewer before the Reporter; omit it to keep the Task's"
         " own plan")
+    arguments["crosscheck"]["description"] = (
+        "true adds the cross-check after the implementation; omit it to keep"
+        " the Task's own plan")
     arguments["profiles"]["description"] = (
         "the Agent Profiles this Task's Stages run, for the case that pins them:"
         " {\"test\": <a test profile>, \"implementation\": <an implementation"
@@ -1373,13 +1388,17 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
         {
             "name": "read_file",
             "description": (
-                "Read one small file of a project's default branch, at the commit"
+                "Read one file of a project's default branch, at the commit"
                 " of its latest Project Outline. You hold no repository and no"
                 " checkout: the builder exports that commit and answers with the"
                 f" file's text, at most {planner_requests.READ_LIMIT_BYTES} bytes"
                 f" of it, at most {planner_requests.READS_PER_SESSION} reads per"
-                " session. It is refused, with its reason, for a path under"
-                " `.git/` or `.tomsquad/`, one the project protects, one its"
+                f" session. A file over {READ_PIECE_CHARS} characters comes in"
+                " pieces: each names the `offset` of the next, and reading on"
+                " is the same read. It is refused, with its reason, for a path"
+                " under `.git/` or `.tomsquad/`, built-in protected runner"
+                " configuration (the project's own protected paths are"
+                " readable), one its"
                 " `.gitignore` or `.plannerignore` matches, a path with `..`, an"
                 " absolute path, a symlink, a binary file, a file over the cap"
                 " (the reason names the size and the cap) and a path that commit"
@@ -1397,6 +1416,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                         "type": "string",
                         "description": "one file's path in that project's"
                                        " repository, relative to its root",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "where to read on: the offset the"
+                                       " previous piece named",
                     },
                 },
                 "required": ["project", "path"],
@@ -1937,6 +1961,7 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
         "impl_paths": args.get("impl_paths"),
         "size": args.get("size"),
         "review": args.get("review"),
+        "crosscheck": args.get("crosscheck"),
         "profiles": args.get("profiles"),
         "acceptance": args.get("acceptance"),
         "selector": args.get("selector"),
@@ -2381,8 +2406,8 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 #: them — an update moves no Task to another project, changes no Task's kind, and
 #: claims no duplicate guard.
 UPDATE_FIELDS = ("title", "type", "goal", "acceptance_criteria", "test_paths",
-                 "impl_paths", "size", "review", "acceptance", "selector",
-                 "profiles", "skills", "priority")
+                 "impl_paths", "size", "review", "crosscheck", "acceptance",
+                 "selector", "profiles", "skills", "priority")
 
 
 def _given(args: dict, name: str, current):
@@ -2464,12 +2489,11 @@ def _parked_task_intent(conn, task: int) -> dict:
         report_workers = by_stage["report"]
         if len(test_workers) != 1 or len(impl_workers) != 1:
             trouble = "a Stage holds more than one Worker"
-        elif len(report_workers) not in (1, 2):
-            trouble = f"its report Stage holds {len(report_workers)} Workers"
-        elif len(report_workers) == 2 \
-                and report_workers[0][0] != stages.REVIEWER_PROFILE:
-            trouble = "its report Stage is not the reviewer before the Reporter"
+        elif stages.report_roles(worker[0] for worker in report_workers) is None:
+            trouble = ("its report Stage is not the cross-check and the reviewer"
+                       " before the one Reporter")
         else:
+            roles = stages.report_roles(worker[0] for worker in report_workers)
             return {
                 "test_paths": list(test_workers[0][1]),
                 "impl_paths": list(impl_workers[0][1]),
@@ -2477,7 +2501,8 @@ def _parked_task_intent(conn, task: int) -> dict:
                     ("test", test_workers[0][0]),
                     ("implementation", impl_workers[0][0]),
                     ("report", report_workers[-1][0])) if profile is not None},
-                "review": len(report_workers) == 2,
+                "review": roles["review"],
+                "crosscheck": roles["crosscheck"],
             }
 
     raise ToolError(
@@ -2554,6 +2579,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         # choose one: it is handed on as the value it was given (or absent).
         "size": args.get("size"),
         "review": _given(args, "review", implied["review"]),
+        "crosscheck": _given(args, "crosscheck", implied["crosscheck"]),
         "profiles": overrides,
         "acceptance": _optional_string(args, "acceptance") or current["acceptance"],
         "selector": args.get("selector"),
@@ -3503,6 +3529,19 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
     """
     project = _string(args, "project")
     path = _string(args, "path")
+    offset = args.get("offset", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        raise ToolError("`offset` is a whole number of characters: the one the"
+                        " previous piece named, or 0 for the start")
+    if offset < 0:
+        raise ToolError("`offset` is 0 or more")
+
+    # A later piece is the same read: the answered row this session already
+    # holds, at the commit it was read at — no second export, and no second
+    # count against the session's cap.
+    answer = _answered_read(conn, project, path, ctx.session) if offset else None
+    if answer is not None:
+        return _read_piece(project, path, answer, offset)
 
     try:
         request_id = planner_requests.request_read(
@@ -3528,10 +3567,57 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
     debuglog.emit(COMPONENT, "mcp.file_read", project=answer["project_id"],
                   commit=answer["commit_sha"], path=path,
                   bytes=len(text.encode("utf-8")))
-    return _text(
-        f"{UNTRUSTED_HEADER}\nproject: {project}  path: {path}"
-        f"  commit: {answer['commit_sha']}"
-        f"  bytes: {len(text.encode('utf-8'))}\n{text}")
+    return _read_piece(project, path, answer, offset)
+
+
+#: How many characters of a file one answer carries. A file up to this long
+#: is one answer, as it always was; a longer one comes in pieces, each naming
+#: the offset of the next. The number is below what the Planner's harness
+#: keeps of a tool result whole (``agentctl/tph/prune.py``): in the bmd
+#: comparison of 2026-12-09 a contract of 14,314 bytes reached the Planner as
+#: its first 4,096 and last 1,024 characters, twice, and the owner had to
+#: paste the middle into the conversation.
+READ_PIECE_CHARS = 6000
+
+
+def _answered_read(conn, project: str, path: str, session):
+    """The newest answered read of this path in this session, or ``None``."""
+    if not session:
+        return None
+    row = conn.execute(
+        "SELECT r.project_id, r.commit_sha, r.text FROM planner_reads r"
+        " JOIN projects p ON p.id = r.project_id"
+        " WHERE p.slug = %s AND r.session = %s AND r.path = %s AND r.state = %s"
+        " ORDER BY r.id DESC LIMIT 1",
+        (project, str(session), path, planner_requests.ANSWERED)).fetchone()
+    conn.commit()
+    if row is None:
+        return None
+    return {"project_id": row[0], "commit_sha": row[1], "text": row[2]}
+
+
+def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
+    """One piece of an answered read, under the untrusted header.
+
+    The first line names the project, the path, the commit and the size, as it
+    always did; for a file longer than one piece it also names which characters
+    these are, and the piece ends with the offset the next call passes.
+    """
+    text = answer["text"] or ""
+    if offset and offset >= len(text):
+        raise ToolError(f"offset {offset} is past the end of {path!r}: the file"
+                        f" has {len(text)} characters")
+    piece = text[offset:offset + READ_PIECE_CHARS]
+    end = offset + len(piece)
+    first = (f"project: {project}  path: {path}  commit: {answer['commit_sha']}"
+             f"  bytes: {len(text.encode('utf-8'))}")
+    if offset or end < len(text):
+        first += f"  characters {offset}–{end} of {len(text)}"
+    note = ""
+    if end < len(text):
+        note = (f"\n[{len(text) - end} more characters of this file: read on with"
+                f" read_file(project, path, offset={end}).]")
+    return _text(f"{UNTRUSTED_HEADER}\n{first}\n{piece}{note}")
 
 
 # One Acceptance Probe. The Planner

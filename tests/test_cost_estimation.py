@@ -663,7 +663,7 @@ def test_the_cost_route_answers_the_period_per_currency(panel, conn, monkeypatch
     status, data = _get(port, "/api/cost", _login(port))
 
     assert status == 200
-    assert set(data) == {"days", "cost", "unpriced_tokens", "projects"}
+    assert set(data) == {"days", "cost", "unpriced_tokens", "projects", "planner"}
     assert data["days"] == 7
     assert data["cost"] == {"USD": EXACT_USD, "EUR": "1.5"}
     assert data["unpriced_tokens"] == 15
@@ -968,3 +968,153 @@ def test_the_metrics_route_prices_a_task_by_the_models_that_served_it(
 
     assert data["tasks"][0]["cost"] == {"USD": "20.2"}
     assert data["tasks"][0]["unpriced"] is True
+
+
+# --- the Planner's own cost -------------------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-09: the Planner spent 1,364,893 input
+# and 132,713 output tokens and nothing booked them — the panel and the benchmark
+# price Task attempts only. Its rows also said nothing about the prompt cache, so
+# the one figure anyone could give (8.11 $) was an upper bound.
+
+CACHE_PRICES = """\
+models:
+  cache-model:
+    input_per_million: 4
+    output_per_million: 20
+    cache_read_per_million: 0.20
+    cache_write_per_million: 5
+    currency: USD
+"""
+
+
+def make_session(conn, project_id, title="plan") -> str:
+    session = conn.execute(
+        "INSERT INTO planner_sessions (project_id, title) VALUES (%s, %s) RETURNING id",
+        (project_id, title)).fetchone()[0]
+    conn.commit()
+    return str(session)
+
+
+def make_step(conn, session, seq, *, model="cache-model", tokens_in=0, tokens_out=0,
+              cache_read=None, cache_write=None, when=None) -> None:
+    conn.execute(
+        "INSERT INTO planner_events (session, seq, kind, payload, tokens_in, tokens_out,"
+        " model_id, tokens_cache_read, tokens_cache_write, created_at)"
+        " VALUES (%s::uuid, %s, 'assistant', '{}', %s, %s, %s, %s, %s, %s)",
+        (session, seq, tokens_in, tokens_out, model, cache_read, cache_write,
+         when or ago(0.5)))
+    conn.commit()
+
+
+def test_a_planner_step_is_priced_with_its_cache_share(conn, tmp_path):
+    """One step, every kind of token: 100,000 uncached at 4, 800,000 read at
+    0.20, 100,000 written at 5 and 50,000 out at 20 per million."""
+    prices = prices_from(tmp_path, CACHE_PRICES)
+    session = make_session(conn, make_project(conn))
+    make_step(conn, session, 1, tokens_in=1_000_000, tokens_out=50_000,
+              cache_read=800_000, cache_write=100_000)
+
+    counted = cost.planner_period(conn, prices, since=ago(7))
+
+    # 0.4 + 0.16 + 0.5 + 1.0
+    assert counted["cost"] == {"USD": Decimal("2.06")}
+    assert counted["tokens_in"] == 1_000_000 and counted["tokens_out"] == 50_000
+    assert counted["unpriced_tokens"] == 0
+    assert counted["upper_bound"] is False
+    assert counted["steps"] == 1 and counted["sessions"] == 1
+
+
+def test_a_step_recorded_without_a_cache_share_is_priced_uncached_and_said_so(
+        conn, tmp_path):
+    """A row written before the columns existed: every input token at the full
+    price, and the total marked as the upper bound it is."""
+    prices = prices_from(tmp_path, CACHE_PRICES)
+    session = make_session(conn, make_project(conn))
+    make_step(conn, session, 1, tokens_in=1_000_000, tokens_out=0)
+    make_step(conn, session, 2, tokens_in=1_000_000, tokens_out=0,
+              cache_read=1_000_000, cache_write=0)
+
+    counted = cost.planner_period(conn, prices, since=ago(7))
+
+    assert counted["cost"] == {"USD": Decimal("4.2")}
+    assert counted["upper_bound"] is True
+
+
+def test_the_planner_s_period_is_per_project_and_leaves_out_what_is_older(
+        conn, tmp_path):
+    prices = prices_from(tmp_path, CACHE_PRICES)
+    first = make_session(conn, make_project(conn, "alpha"))
+    second = make_session(conn, make_project(conn, "beta"))
+    make_step(conn, first, 1, tokens_in=500_000, cache_read=0, cache_write=0)
+    make_step(conn, first, 2, tokens_in=500_000, cache_read=0, cache_write=0,
+              when=ago(30))
+    make_step(conn, second, 1, tokens_in=250_000, cache_read=0, cache_write=0)
+    make_step(conn, second, 2, model="ghost-model", tokens_in=70, tokens_out=30,
+              cache_read=0, cache_write=0)
+
+    counted = cost.planner_period(conn, prices, since=ago(7))
+
+    assert counted["cost"] == {"USD": Decimal("3")}
+    assert counted["unpriced_tokens"] == 100
+    assert [(entry["project"], entry["cost"], entry["sessions"])
+            for entry in counted["projects"]] == [
+        ("alpha", {"USD": Decimal("2")}, 1), ("beta", {"USD": Decimal("1")}, 1)]
+
+
+def test_one_session_s_cost_is_the_sum_of_its_steps(conn, tmp_path):
+    prices = prices_from(tmp_path, CACHE_PRICES)
+    project_id = make_project(conn)
+    session, other = make_session(conn, project_id), make_session(conn, project_id)
+    make_step(conn, session, 1, tokens_in=100_000, tokens_out=10_000,
+              cache_read=90_000, cache_write=10_000)
+    make_step(conn, session, 2, tokens_in=110_000, tokens_out=0,
+              cache_read=100_000, cache_write=10_000)
+    make_step(conn, other, 1, tokens_in=1_000_000, cache_read=0, cache_write=0)
+
+    counted = cost.planner_session(conn, session, prices)
+
+    # 0.018 + 0.05 + 0.2  and  0.02 + 0.05
+    assert counted["cost"] == {"USD": Decimal("0.338")}
+    assert counted["steps"] == 2 and counted["upper_bound"] is False
+
+
+def test_the_cost_route_names_the_planner_beside_the_tasks(panel, conn, monkeypatch,
+                                                           tmp_path):
+    """The Task figures keep their place and their meaning; the Planner has a
+    block of its own, so the two are never silently added."""
+    price(monkeypatch, tmp_path, CACHE_PRICES)
+    project_id = make_project(conn)
+    task_id = make_task(conn, project_id, state="done")
+    make_attempt(conn, task_id, epoch=1, attempt_no=1, model_id="cache-model",
+                 tokens_in=1_000_000, tokens_out=0,
+                 started=ago(0.6), finished=ago(0.5))
+    session = make_session(conn, project_id)
+    make_step(conn, session, 1, tokens_in=1_000_000, tokens_out=50_000,
+              cache_read=800_000, cache_write=100_000)
+    port = panel.server_address[1]
+
+    status, data = _get(port, "/api/cost", _login(port))
+
+    assert status == 200
+    assert data["cost"] == {"USD": "4"}
+    assert data["planner"]["cost"] == {"USD": "2.06"}
+    assert data["planner"]["upper_bound"] is False
+    assert data["planner"]["sessions"] == 1
+    assert [(entry["project"], entry["cost"]) for entry in data["planner"]["projects"]] \
+        == [("cost", {"USD": "2.06"})]
+
+
+def test_the_benchmark_can_count_a_planner_session(conn, tmp_path):
+    from scripts.bench import costs as bench_costs
+
+    prices = prices_from(tmp_path, CACHE_PRICES)
+    session = make_session(conn, make_project(conn))
+    make_step(conn, session, 1, tokens_in=1_000_000, tokens_out=50_000,
+              cache_read=800_000, cache_write=100_000)
+
+    spent = bench_costs.planner_spent(conn, [session], prices)
+
+    assert spent["usd"] == Decimal("2.06")
+    assert spent["upper_bound"] is False and spent["unpriced"] == []
+

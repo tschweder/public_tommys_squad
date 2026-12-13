@@ -26,7 +26,7 @@
     /^\/api\/(login|logout|whoami)$/,
     /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve)$/,
     /^\/api\/tasks\/\d+\/edit$/,
-    /^\/api\/planning\/sessions\/[^/]+\/tasks$/,
+    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release)$/,
     /^\/api\/builder(\/|$)/,
     /^\/api\/projects$/,
     /^\/api\/board$/,
@@ -350,6 +350,11 @@
     // `plan_from_intent` exactly as `create_task` is, and changes nothing when
     // it is refused.
     planningTasks: (session) => call('GET', `/api/planning/sessions/${enc(session)}/tasks`),
+    // The plan's two actions: one approval that names every draft of the
+    // session with the hash that was read, and one release of every approved
+    // Task. Each Task still passes the human's own function, once.
+    planApprove: (session, specs) => call('POST', `/api/planning/sessions/${enc(session)}/approve`, null, { specs }),
+    planRelease: (session) => call('POST', `/api/planning/sessions/${enc(session)}/release`, null, {}),
     editTask: (id, fields) => call('POST', `/api/tasks/${enc(id)}/edit`, null, fields),
 
     // Builder control

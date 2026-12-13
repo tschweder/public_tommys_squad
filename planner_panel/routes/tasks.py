@@ -390,6 +390,10 @@ _SESSION = ("SELECT ps.project_id, ps.title, ps.archived_at, p.slug"
 _FILED_TASKS = ("SELECT id, title, state, body, acceptance, priority"
                 " FROM tasks WHERE planner_session = %s ORDER BY id DESC")
 
+#: The Tasks a Task waits on, by id: the order a plan is built and merged in.
+_BLOCKER_IDS = ("SELECT blocker_id FROM task_dependencies WHERE blocked_id = %s"
+                " ORDER BY blocker_id")
+
 _FILED_PLAN = ("SELECT s.ordinal, s.type, w.profile, w.paths FROM task_stages s"
                " JOIN task_workers w ON w.stage_id = s.id WHERE s.task_id = %s"
                " ORDER BY s.ordinal, w.ordinal")
@@ -552,11 +556,9 @@ def _current_intent(connection, task_id) -> dict:
         trouble = "its Stages are " + (" and ".join(order) or "none")
     elif (len(by_stage["test"]) != 1 or len(by_stage["implementation"]) != 1):
         trouble = "a Stage holds more than one Worker"
-    elif len(by_stage["report"]) not in (1, 2):
-        trouble = f"its report Stage holds {len(by_stage['report'])} Workers"
-    elif (len(by_stage["report"]) == 2
-          and by_stage["report"][0][0] != stages.REVIEWER_PROFILE):
-        trouble = "its report Stage is not the reviewer before the Reporter"
+    elif stages.report_roles(worker[0] for worker in by_stage["report"]) is None:
+        trouble = ("its report Stage is not the cross-check and the reviewer"
+                   " before the one Reporter")
     if trouble is not None:
         raise _Refused(
             f"Task {task_id}'s plan is not the three Stages `plan_from_intent`"
@@ -569,7 +571,12 @@ def _current_intent(connection, task_id) -> dict:
             ("test", by_stage["test"][0][0]),
             ("implementation", by_stage["implementation"][0][0]),
             ("report", by_stage["report"][-1][0])) if profile is not None},
-        "review": len(by_stage["report"]) == 2,
+        "review": stages.report_roles(
+            worker[0] for worker in by_stage["report"])["review"],
+        # The editor has no field for it: an edit keeps the cross-check the
+        # Task's plan holds.
+        "crosscheck": stages.report_roles(
+            worker[0] for worker in by_stage["report"])["crosscheck"],
     }
 
 
@@ -663,6 +670,7 @@ def _edited(connection, task_id, row, data: dict):
         # one: it is handed on as absent.
         "size": None,
         "review": (implied["review"] if new_review is None else new_review),
+        "crosscheck": implied["crosscheck"],
         "profiles": implied["profiles"],
         "acceptance": acceptance if new_acceptance is None else new_acceptance,
         "selector": None,
@@ -691,6 +699,11 @@ def _filed(connection, session: str) -> list[dict]:
                 {"profile": profile, "paths": list(paths)})
         review = any(entry["profile"] == stages.REVIEWER_PROFILE
                      for entry in by_stage.get("report", []))
+        crosscheck = any(entry["profile"] == stages.CROSSCHECK_PROFILE
+                         for entry in by_stage.get("report", []))
+        # Where the specification stands, so the rail can offer the plan's one
+        # approval with the hash of every draft the owner read.
+        standing = spec.state(connection, task_id)
         tasks.append({
             "id": task_id,
             "title": title,
@@ -700,6 +713,12 @@ def _filed(connection, session: str) -> list[dict]:
             "test_paths": by_stage.get("test", []),
             "impl_paths": by_stage.get("implementation", []),
             "review": review,
+            "crosscheck": crosscheck,
+            "type": standing["type"],
+            "spec": {"sha256": standing["sha256"],
+                     "approved": standing["approved"]},
+            "blockers": [row[0] for row in connection.execute(
+                _BLOCKER_IDS, (task_id,)).fetchall()],
         })
     return tasks
 
@@ -731,6 +750,173 @@ def _session_tasks_handler(deps):
             "project": slug,
             "tasks": tasks,
         })
+
+    return handle
+
+
+# --- the plan's two actions ---------------------------------------------------
+#
+# A plan is the Tasks one Planner session filed. Approving and releasing a plan
+# of N Tasks is two actions of the owner instead of 2 × N, and nothing else
+# changes: each Task is approved by ``queue.approve`` and released by
+# ``queue.release``, the functions a single approval and a single release call,
+# so the queue's own refusals and the audit are those of N single actions.
+
+_PLAN_PARKED = ("SELECT id FROM tasks WHERE planner_session = %s"
+                " AND state = 'parked' ORDER BY id")
+
+
+def _session_or_404(connection, session):
+    """``(found, refusal)``: the session's row, or this route's own 404."""
+    if not _UUID.match(session or ""):
+        return None, _refusal(f"Session {session} not found", 404)
+    found = connection.execute(_SESSION, (session,)).fetchone()
+    if found is None:
+        return None, _refusal(f"Session {session} not found", 404)
+    return found, None
+
+
+def _plan_refusal(problems: list[str]) -> Response:
+    return Response.json({"ok": False, "error": problems[0],
+                          "problems": problems}, 409)
+
+
+def _plan_approve_handler(deps):
+    """``POST /api/planning/sessions/<id>/approve`` — one approval for a plan.
+
+    The body's ``specs`` names every parked draft of the plan with the
+    ``sha256`` of the specification that was read: ``{"<task id>": "<sha256>"}``.
+    It does not replace the reading — it is the proof of it, Task by Task, as a
+    single approval's hash is. Every problem refuses the whole approval and
+    names itself: a draft that is not named, a hash that is no longer the
+    queue's, a Task that is not a parked draft of this plan, an open question of
+    the Planner, and a `protected` Task, whose approval says its Protected Paths
+    back and is therefore never part of a plan's.
+    """
+
+    def handle(request) -> Response:
+        session = request.params["session"]
+        data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        read = data.get("specs")
+        if not isinstance(read, dict) or not all(
+                isinstance(value, str) for value in read.values()):
+            return _refusal("`specs` is required: the hash of every draft that was"
+                            " read, as {\"<task id>\": \"<sha256>\"}")
+        with deps.db() as connection:
+            _found, refusal = _session_or_404(connection, session)
+            if refusal is not None:
+                return refusal
+            drafts = {}
+            for (task_id,) in connection.execute(_PLAN_PARKED, (session,)).fetchall():
+                standing = spec.state(connection, task_id)
+                if not standing["approved"]:
+                    drafts[task_id] = standing
+            problems = _plan_approval_problems(connection, drafts, read)
+            approved = []
+            if not drafts and not problems:
+                response = _refusal("nothing to approve: no Task of this plan is a"
+                                    " parked draft", 409)
+            elif problems:
+                response = _plan_refusal(problems)
+            else:
+                response = None
+                for task_id in sorted(drafts):
+                    try:
+                        version = queue.approve(connection, task_id, "panel")
+                    except queue.SpecRefused as refused:
+                        response = Response.json(
+                            {"ok": False, "error": str(refused),
+                             "problems": [str(refused)], "approved": approved}, 409)
+                        break
+                    approved.append({"task": task_id, "version": version,
+                                     "sha256": drafts[task_id]["sha256"]})
+                if response is None:
+                    response = Response.json({"ok": True, "approved": approved})
+        debuglog.emit(COMPONENT, "panel.action", action="plan_approve",
+                      session=session, tasks=[entry["task"] for entry in approved],
+                      ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def _plan_approval_problems(connection, drafts: dict, read: dict) -> list[str]:
+    """Everything that refuses a plan's approval, each in one sentence."""
+    problems = []
+    for name in sorted(read):
+        if not name.isdigit() or int(name) not in drafts:
+            problems.append(f"Task {name} is not a parked draft of this plan")
+    questions: list[str] = []
+    for task_id, standing in sorted(drafts.items()):
+        named = read.get(str(task_id))
+        if named is None:
+            problems.append(
+                f"Task {task_id} is not named — the approval names every draft of"
+                f" the plan with the hash of the specification that was read")
+        elif named.strip() != standing["sha256"]:
+            problems.append(f"the specification of Task {task_id} changed since it"
+                            f" was read — read it again")
+        if standing["type"] == spec.PROTECTED:
+            problems.append(
+                f"Task {task_id} changes protected paths — approve it by itself,"
+                f" where the approval names exactly those paths")
+        for question in spec.open_questions(connection, task_id):
+            if question not in questions:
+                questions.append(question)
+    if questions:
+        problems.append("the Planner has open questions — answer them first: "
+                        + "; ".join(questions))
+    return problems
+
+
+def _plan_release_handler(deps):
+    """``POST /api/planning/sessions/<id>/release`` — one release for a plan.
+
+    Every parked Task of the plan is released, in Task order, and only when all
+    of them are approved: a plan with a draft in it is refused whole, so a
+    release never queues half of what was planned together. Which Task runs
+    when is the queue's own rule — a Task that waits on another is queued and
+    not workable until its blocker is done.
+    """
+
+    def handle(request) -> Response:
+        session = request.params["session"]
+        released: list[int] = []
+        with deps.db() as connection:
+            _found, refusal = _session_or_404(connection, session)
+            if refusal is not None:
+                return refusal
+            parked = [row[0] for row in
+                      connection.execute(_PLAN_PARKED, (session,)).fetchall()]
+            drafts = [task_id for task_id in parked
+                      if not spec.state(connection, task_id)["approved"]]
+            if not parked:
+                response = _refusal("nothing to release: no Task of this plan is"
+                                    " parked", 409)
+            elif drafts:
+                response = _refusal(
+                    f"Task{'s' if len(drafts) > 1 else ''}"
+                    f" {', '.join(map(str, drafts))} of this plan"
+                    f" {'are drafts' if len(drafts) > 1 else 'is a draft'} —"
+                    f" approve the plan first, and again after every change", 409)
+            else:
+                response = None
+                for task_id in parked:
+                    if not queue.release(connection, task_id, "panel"):
+                        current = _state(connection, task_id)
+                        response = Response.json(
+                            {"ok": False, "released": released,
+                             "error": _release_refusal(connection, task_id, current)},
+                            409)
+                        break
+                    released.append(task_id)
+                if response is None:
+                    response = Response.json({"ok": True, "released": released})
+        debuglog.emit(COMPONENT, "panel.action", action="plan_release",
+                      session=session, tasks=released, ok=response.status == 200)
+        return response
 
     return handle
 
@@ -782,3 +968,9 @@ def register(router, deps) -> None:
     router.add("POST", "/api/tasks/<int:id>/approve", _approve_handler(deps))
     router.add("GET", "/api/planning/sessions/<session>/tasks",
                _session_tasks_handler(deps))
+    # The plan's two actions: every draft approved at once, every approved Task
+    # released at once. Each Task still goes through the human's own function.
+    router.add("POST", "/api/planning/sessions/<session>/approve",
+               _plan_approve_handler(deps))
+    router.add("POST", "/api/planning/sessions/<session>/release",
+               _plan_release_handler(deps))

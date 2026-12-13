@@ -93,6 +93,144 @@ def test_docstring():
                     "test_container": "assertion", "test_docstring": "assertion"}
 
 
+# --- a class that does not exist yet -------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-09: a test that uses the class the
+# implementation will define *as a class* — `isinstance(x, Rules)`,
+# `dataclasses.fields(Record)` — ended the stubbed run with a TypeError, because
+# every missing name was the same stub object. Three Tasks lost attempts to it.
+# A missing name in class spelling is now a class: nothing is an instance of
+# it, it has no fields, and calling it gives the stub.
+
+
+def test_isinstance_against_a_missing_class_fails_at_the_assertion(tmp_path):
+    ends = _run(tmp_path, """
+from rules import Rules, load
+
+
+def test_load_returns_rules():
+    assert isinstance(load("rules.json"), Rules)
+
+
+def test_a_dict_is_no_rules():
+    assert isinstance({}, Rules)
+
+
+def test_helper_passes_through_isinstance():
+    value = load("rules.json")
+    if not isinstance(value, Rules):
+        assert value.partner == ["a"]
+""", paths=["rules.py"])
+
+    assert ends == {"test_load_returns_rules": "assertion",
+                    "test_a_dict_is_no_rules": "assertion",
+                    "test_helper_passes_through_isinstance": "assertion"}
+
+
+def test_the_fields_of_a_missing_dataclass_are_none_and_no_error(tmp_path):
+    ends = _run(tmp_path, """
+import dataclasses
+from model import Record
+
+
+def test_field_names():
+    assert [field.name for field in dataclasses.fields(Record)] == ["file", "total"]
+
+
+def test_a_record_is_built_and_read():
+    record = Record(file="a.pdf", total=3)
+    assert record.total == 3
+""", paths=["model.py"])
+
+    assert ends == {"test_field_names": "assertion",
+                    "test_a_record_is_built_and_read": "assertion"}
+
+
+def test_a_missing_class_is_used_like_one(tmp_path):
+    """Subclassed, read as an enumeration, called through a classmethod: every
+    use runs on to the assertion."""
+    ends = _run(tmp_path, """
+from model import Record, Kind
+
+
+class Local(Record):
+    pass
+
+
+def test_a_subclass_can_be_declared_and_built():
+    assert Local(file="a").file == "a"
+
+
+def test_a_member_is_read():
+    assert Kind.INVOICE == "invoice"
+
+
+def test_a_classmethod_is_called():
+    assert Record.from_text("x").file == "x"
+
+
+def test_members_are_listed():
+    assert [kind for kind in Kind] == ["invoice", "credit"]
+""", paths=["model.py"])
+
+    assert set(ends.values()) == {"assertion"}, ends
+
+
+def test_an_exception_class_is_still_an_exception_and_a_constant_still_a_stub(tmp_path):
+    ends = _run(tmp_path, """
+import pytest
+from rules import RulesError, MAX_PARTNERS, load
+
+
+def test_raises():
+    with pytest.raises(RulesError):
+        load("broken.json")
+
+
+def test_constant():
+    assert MAX_PARTNERS == 500
+""", paths=["rules.py"])
+
+    assert ends == {"test_raises": "assertion", "test_constant": "assertion"}
+
+
+def test_a_test_a_missing_class_satisfies_is_still_shown_as_passing(tmp_path):
+    """The rule the stub exists for holds for classes too: a test that only
+    asserts a negative about one passes on nothing."""
+    ends = _run(tmp_path, """
+from rules import Rules
+
+
+def test_negative():
+    assert not isinstance(3, Rules)
+""", paths=["rules.py"])
+
+    assert ends == {"test_negative": "passed"}
+
+
+def test_a_data_file_the_implementation_will_write_is_named_in_the_refusal(tmp_path):
+    """A file is not stubbed. The test ends in an error — and the matrix's
+    sentence quotes it, so the Worker reads which file was missing."""
+    tree_tests = """
+import json
+from rules import load
+
+
+def test_example_file_loads():
+    with open("rules.example.json") as source:
+        assert load(json.load(source)).partner
+"""
+    _run(tmp_path, tree_tests, paths=["rules.py", "rules.example.json"])
+    stubbed = junit.details((tmp_path / "junit.xml").read_bytes())
+    plain = {"::tests.test_it": {"outcome": "error", "message": "collection failure",
+                                 "type": ""}}
+
+    (problem,) = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
+
+    assert "failed in the stubbed run, but not at an assertion" in problem
+    assert "FileNotFoundError" in problem and "rules.example.json" in problem
+
+
 def test_a_missing_name_of_an_existing_module_is_stubbed_too(tmp_path):
     ends = _run(tmp_path, """
 from shop.pricing import net, gross

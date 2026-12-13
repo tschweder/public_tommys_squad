@@ -623,8 +623,15 @@ def _image_for(project) -> str:
     it), so the two facts it needs are handed over as one: the project's slug and
     its overlay, if it has one.
     """
-    return sandbox.image_for({"slug": project.slug,
-                              "worker_image": project.worker_image})
+    row = {"slug": project.slug, "worker_image": project.worker_image}
+    if not row["worker_image"]:
+        return sandbox.image_for(row)
+    # A project with an overlay of its own: `image_for` only names its image,
+    # and the project's loop builds it before its first claim. A probe may come
+    # before that — the Planner's first probe of the bmd comparison of
+    # 2026-12-09 ended in "Unable to find image" — so it is built here if the
+    # daemon does not hold it yet.
+    return sandbox.ensure_project_image(row)
 
 
 @contextlib.contextmanager
@@ -781,11 +788,11 @@ def refusal_reason(tree, project, path) -> str | None:
        directory), whatever the ignore files say;
     3. a path the commit's ``.gitignore`` or ``.plannerignore`` matches, through
        the Project Outline's own predicate (``outline.ignored``);
-    4. a Protected Path of the project — CONTEXT.md's term: the defaults
-       plus the project's own list, through the one definition
-       (``projects.protected_paths``) every other reader uses. A file a Worker
-       may not change is not one the Planner reads either; the Acceptance
-       convention is where it learns how the tests run;
+    4. a built-in Protected Path — the runner configuration every project
+       has (``projects.DEFAULT_PROTECTED_PATHS``): the Acceptance convention
+       is where the Planner learns how the tests run. A path the project's own
+       list protects is read: no Worker may change it, and the Planner has to
+       know it;
     5. a symlink, a directory, or a path the commit does not hold;
     6. a file over ``READ_LIMIT_BYTES`` — the reason names the size and the cap,
        because the Planner must know it saw a refusal and not the whole file —
@@ -811,9 +818,10 @@ def refusal_reason(tree, project, path) -> str | None:
         return (f"a path `.gitignore` or `.plannerignore` matches ({name!r}): the"
                 " project's own ignore files are honoured")
     if _protected(project, name):
-        return (f"a Protected Path of this project ({name!r}): the runner"
-                " configuration is the human's, and the Acceptance convention is"
-                " where its command is read")
+        return (f"a built-in Protected Path ({name!r}): the runner configuration"
+                " is the human's, and the Acceptance convention is where its"
+                " command is read. A path the project's own list protects is"
+                " readable")
 
     target = Path(tree) / name
     if target.is_symlink():
@@ -872,10 +880,16 @@ def _ignored(tree, name: str) -> bool:
 
 
 def _protected(project, name: str) -> bool:
-    """Whether one path is a Protected Path of the project."""
-    patterns = projects.protected_paths(
-        {"protected_paths": list(getattr(project, "protected_paths", ()) or ())})
-    return any(gates.matches(name, pattern) for pattern in patterns)
+    """Whether one path is a built-in Protected Path — runner configuration.
+
+    The project's own list is not asked. What a project protects no Worker may
+    change, and the path gates see to that; the Planner still has to read it.
+    In the bmd comparison of 2026-12-09 the owner protected the contract and
+    the examples, and the Planner could then read none of what it was to plan
+    against.
+    """
+    return any(gates.matches(name, pattern)
+               for pattern in projects.DEFAULT_PROTECTED_PATHS)
 
 
 def _head(target: Path) -> bytes:

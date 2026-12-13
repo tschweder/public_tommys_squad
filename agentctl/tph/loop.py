@@ -50,7 +50,8 @@ from dataclasses import dataclass
 
 from .. import debuglog, planner_tools
 from ..agent.history import estimate_tokens, render
-from ..agent.model import EndpointError, EndpointRefused, ModelError
+from ..agent.model import (CUT_OFF, EndpointError, EndpointRefused, ModelError,
+                           cut_off_note)
 from . import compact as tph_compact
 from . import prune
 from . import sessions
@@ -129,13 +130,27 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
     # compacts and retries, a second ends the turn.
     recovered_from_overflow = False
 
+    # What the longest step of this turn has taken. The deadline is looked at
+    # before a step begins, so a step that cannot finish in what is left is
+    # the one thing that runs a turn past it: turn 3 of the bmd comparison of
+    # 2026-12-09 ran 12:20 min under 600 s, because a step that began with
+    # 2:19 left took 4:39. A step is therefore not begun when less is left than
+    # a step has already taken here.
+    longest_step_s = 0.0
+
     while steps < max_steps:
-        if time.monotonic() >= deadline:
-            _notice(conn, session, "the deadline ended this turn")
+        left = deadline - time.monotonic()
+        if left <= 0 or left < longest_step_s:
+            _notice(conn, session, "the deadline ended this turn" if left <= 0 else (
+                f"the deadline ended this turn: {left:.0f} s are left of it and a"
+                f" step of this turn has taken {longest_step_s:.0f} s — say"
+                f" \"continue\" for the next turn"))
             debuglog.emit(COMPONENT, "turn.deadline", session=str(session),
-                          steps=steps)
+                          steps=steps, left_s=round(left, 1),
+                          longest_step_s=round(longest_step_s, 1))
             return TurnResult(steps, tokens_in_total, tokens_out_total, "deadline")
         steps += 1
+        step_began = time.monotonic()
 
         # Resolved before *every* request, so a save
         # from the panel reaches this turn's next step with no restart.
@@ -205,11 +220,28 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
         tokens_out_total += reply.tokens_out
         sessions.append(conn, session, "assistant", {"content": reply.content},
                         tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
-                        model_id=model or None)
+                        model_id=model or None,
+                        # What the prompt cache served of this step: priced
+                        # apart from the rest of its prompt (agentctl/cost.py).
+                        tokens_cache_read=getattr(reply, "cache_read", 0),
+                        tokens_cache_write=getattr(reply, "cache_write", 0))
         debuglog.emit(COMPONENT, "turn.response", session=str(session),
                       step=steps, model=model, tool_calls=len(reply.tool_calls))
 
+        # A reply the provider stopped at the output limit: its last call may
+        # end anywhere, so no call of it is run and each is answered with
+        # that fact — never with the tool's own refusal of half its arguments.
+        cut = getattr(reply, "finish_reason", "") == CUT_OFF
+        if cut:
+            debuglog.emit(COMPONENT, "turn.cut_off", session=str(session),
+                          step=steps, tokens_out=reply.tokens_out,
+                          tool_calls=len(reply.tool_calls))
+
         if not reply.tool_calls:
+            if cut:
+                _notice(conn, session,
+                        f"the answer was cut off at the output limit after"
+                        f" {reply.tokens_out} output tokens")
             return TurnResult(steps, tokens_in_total, tokens_out_total, "answered")
 
         for index, call in enumerate(reply.tool_calls):
@@ -218,6 +250,13 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
             # TPH's own canonical id — never a provider's own, which can
             # run to hundreds of characters or outlive the provider that sent it.
             call_id = f"call_{steps}_{index}"
+
+            if cut:
+                sessions.append(conn, session, "tool_call",
+                                {"id": call_id, "name": name, "arguments": arguments})
+                sessions.append(conn, session, "tool_result",
+                                {"id": call_id, "content": cut_off_note(reply)})
+                continue
 
             if name == ASK_USER_QUESTION:
                 sessions.append(conn, session, "question",
@@ -245,6 +284,8 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                             {"id": call_id, "name": name, "arguments": arguments})
             sessions.append(conn, session, "tool_result",
                             {"id": call_id, "content": result_text})
+
+        longest_step_s = max(longest_step_s, time.monotonic() - step_began)
 
     _notice(conn, session, f"{max_steps} steps ended this turn")
     debuglog.emit(COMPONENT, "turn.max_steps", session=str(session), steps=steps)

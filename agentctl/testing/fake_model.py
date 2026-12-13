@@ -86,7 +86,10 @@ class FakeModel:
                             "content": body.get("content", ""),
                             "tool_calls": tool_calls,
                         },
-                        "finish_reason": "tool_calls" if tool_calls else "stop",
+                        # A responder may say how the reply ended — "length"
+                        # is a reply cut off at the output limit.
+                        "finish_reason": body.get("finish_reason") or (
+                            "tool_calls" if tool_calls else "stop"),
                     }],
                     "usage": body.get("usage") or {"prompt_tokens": 10,
                                                    "completion_tokens": 5},

@@ -26,7 +26,12 @@ sys.path.insert(0, str(ROOT))
 from scripts import check_prompts  # noqa: E402
 
 PLANNER_PROMPT = ROOT / "prompts" / "planner.md"
-MAX_BYTES = 12 * 1024
+#: Raised from 12 KiB with the bmd comparison of 2026-12-09: reading a long file
+#: in pieces, filing a larger plan in parts and carrying how the requester
+#: accepts the work are each a thing the Planner got wrong for want of being
+#: told. The model surface ratchet (scripts/check_model_surface.py) still holds
+#: the exact size.
+MAX_BYTES = 13 * 1024
 
 REQUIRED_SECTIONS = ("Role", "How you work", "A good Task", "Specialists",
                      "Research", "When to ask", "Helping review", "Limits",

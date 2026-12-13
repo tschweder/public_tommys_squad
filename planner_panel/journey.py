@@ -1085,6 +1085,23 @@ def _learn_endpoints(answer: dict) -> dict:
     return learned
 
 
+def _learn_plan(answer: dict) -> dict:
+    """A plan a person can open: a session the list already holds, before the
+    walk starts one of its own. Its Tasks are what the rail's two plan actions
+    approve and release."""
+    return {"plan_session": _first(answer.get("sessions"), "id")}
+
+
+def _learn_plan_drafts(answer: dict) -> dict:
+    """The hash of every draft the plan's rail showed — what the plan's one
+    approval names back, Task by Task. Absent when the plan holds no draft."""
+    drafts = {str(task["id"]): task["spec"]["sha256"]
+              for task in answer.get("tasks") or []
+              if task.get("state") == "parked" and task.get("spec")
+              and not task["spec"].get("approved")}
+    return {"plan_specs": drafts or None}
+
+
 def _learn_planning_session(answer: dict) -> dict:
     """The session the chat sends its first message to and reads its stream
     from — the id TPH's own ``POST /sessions`` answers with."""
@@ -1232,6 +1249,9 @@ LEARNS = {
     # project next, from its own answer.
     ("POST", "/api/projects"): _learn_made_project,
     ("POST", "/tph/sessions"): _learn_planning_session,
+    # A plan that is already there, and the hashes of its drafts.
+    ("GET", "/tph/sessions"): _learn_plan,
+    ("GET", "/api/planning/sessions/<plan_session>/tasks"): _learn_plan_drafts,
     ("GET", "/api/board"): _learn_board,
     # The hash of the specification the Task view showed, which the approval
     # names back.
@@ -1395,6 +1415,19 @@ STEPS = (
     Step("Edit a parked Task", "POST", "/api/tasks/<edit_task>/edit",
          body={"title": "a journey edit"}, expect=expects.true("ok"),
          writes=True),
+    # A plan — the Tasks one session filed — approved and released with one
+    # action each. The rail's read of it shows every draft with its hash; the
+    # approval names all of them back, and the release queues what is approved.
+    Step("A plan's Tasks", "GET", "/api/planning/sessions/<plan_session>/tasks",
+         expect=expects.has_keys("session", "project", "tasks"),
+         needs="plan_session"),
+    Step("Approve a plan", "POST", "/api/planning/sessions/<plan_session>/approve",
+         body={"specs": "<plan_specs>"},
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("approved")),
+         writes=True, needs="plan_specs"),
+    Step("Release a plan", "POST", "/api/planning/sessions/<plan_session>/release",
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("released")),
+         writes=True, needs="plan_specs"),
 
     # builder
     Step("The builder", "GET", "/api/builder",

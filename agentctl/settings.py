@@ -140,6 +140,8 @@ CATALOG = (
             nullable=True),
     Setting("stages.review", "bool", False,
             "Whether a Task that does not say gets an advisory review before its report."),
+    Setting("stages.crosscheck", "bool", False,
+            "Whether a Task that does not say gets a cross-check once its implementation is green: a Worker tries inputs the specification allows and appends what the implementation gets wrong as tests, and the implementation runs once more.",),
     Setting("roles.*.max_turns", "int", None,
             "The turn limit of this Worker in this project; empty means its profile's.",
             low=1, high=200, nullable=True),

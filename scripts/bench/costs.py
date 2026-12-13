@@ -86,3 +86,26 @@ def spent(conn, task_ids, prices) -> dict:
     rows = conn.execute(EVENTS, (list(task_ids),)).fetchall()
     conn.commit()
     return priced(rows, prices)
+
+
+def planner_spent(conn, sessions, prices) -> dict:
+    """What the Planner sessions ``sessions`` cost: ``{"usd", "tokens_in",
+    "tokens_out", "steps", "upper_bound", "unpriced"}``.
+
+    The benchmark runs no Planner, but a comparison that drives one names its
+    sessions here, so the Planner's cost stands beside the Tasks'. ``unpriced``
+    lists what could not be priced (as :func:`priced` does, by name where one
+    is known); ``upper_bound`` is true when a step recorded no cache share.
+    """
+    total = {"usd": ZERO, "tokens_in": 0, "tokens_out": 0, "steps": 0,
+             "upper_bound": False, "unpriced": []}
+    for session in sessions:
+        counted = cost.planner_session(conn, session, prices)
+        total["usd"] += sum(counted["cost"].values(), ZERO)
+        for key in ("tokens_in", "tokens_out", "steps"):
+            total[key] += counted[key]
+        total["upper_bound"] = total["upper_bound"] or counted["upper_bound"]
+        if counted["unpriced_tokens"]:
+            total["unpriced"].append(str(session))
+    return total
+

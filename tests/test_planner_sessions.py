@@ -180,6 +180,30 @@ def test_append_records_the_usage_columns(conn, planner):
     assert row == (12, 34, "a-model")
 
 
+def test_append_records_what_the_prompt_cache_served(conn, planner):
+    """A Planner request is priced like a Worker's: the part of its prompt read
+    from and written to the provider's cache has its own price, so it has its
+    own columns. A row that says nothing about the cache stays NULL — it was
+    not recorded, which is not the same as nothing cached."""
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+
+    sessions.append(planner, session_id, "assistant", {"content": "hi"},
+                    tokens_in=1_000, tokens_out=34, model_id="a-model",
+                    tokens_cache_read=900, tokens_cache_write=60)
+    sessions.append(planner, session_id, "assistant", {"content": "old"},
+                    tokens_in=12, tokens_out=3, model_id="a-model")
+
+    rows = conn.execute(
+        "SELECT tokens_cache_read, tokens_cache_write FROM planner_events"
+        " WHERE session = %s ORDER BY seq", (str(session_id),)).fetchall()
+    assert rows == [(900, 60), (None, None)]
+    read = sessions.events(planner, session_id)
+    assert (read[0]["tokens_cache_read"], read[0]["tokens_cache_write"]) == (900, 60)
+    assert read[1]["tokens_cache_read"] is None
+
+
 def test_two_concurrent_appends_never_share_a_seq(conn, fresh_db):
     """Two real connections, not two cursors on one: a genuine race."""
     make_project(conn, "trivia-game")
@@ -406,8 +430,8 @@ def test_the_migration_grants_exactly_the_contracts_shape():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 56
-    assert db.schema_version(conn) == 56
+    assert db.EXPECTED_SCHEMA_VERSION == 58
+    assert db.schema_version(conn) == 58
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

@@ -267,6 +267,46 @@ def test_clearing_a_roles_model_asks_nobody(root, deps, monkeypatch):
     assert projects.load_project(_file(root))["settings"] == {}
 
 
+# --- the holdout suite needs an endpoint of its own ---------------------------------
+#
+# Found on the test bench of the bmd comparison (2026-12-10, Tasks 87 and 88):
+# `proof.holdout.mode: advisory` was saved for a deployment whose `holdout`
+# profile had no Endpoint Settings. The hidden suite then never ran — its
+# attempt ended as an `infra_error`, "the endpoint's locality is undeclared" —
+# and the owner who had switched it on learned of it from a pull request.
+
+
+def _save_holdout(deps, mode="advisory"):
+    _, before = call(deps, "GET", "/api/projects/demo/settings")
+    return call(deps, "PUT", "/api/projects/demo/settings",
+                {"revision": before["revision"],
+                 "changes": {"proof.holdout.mode": mode}})
+
+
+def test_the_holdout_suite_is_not_switched_on_without_its_own_endpoint(root, deps):
+    status, data = _save_holdout(deps)
+
+    assert status == 422, data
+    assert "holdout" in data["error"] and "Endpoint Settings" in data["error"]
+    assert _file(root).read_text(encoding="utf-8") == FILE
+
+
+def test_the_holdout_suite_is_switched_on_once_the_profile_has_an_endpoint(root, deps):
+    _endpoint_file(root, "holdout")
+
+    status, data = _save_holdout(deps)
+
+    assert status == 200, data
+    assert projects.load_project(_file(root))["settings"] == {
+        "proof.holdout.mode": "advisory"}
+
+
+def test_switching_the_holdout_suite_off_asks_for_nothing(root, deps):
+    status, data = _save_holdout(deps, "off")
+
+    assert status == 200, data
+
+
 def test_a_stale_save_is_a_conflict_by_name_and_writes_nothing(root, deps):
     _, before = call(deps, "GET", "/api/projects/demo/settings")
     call(deps, "PUT", "/api/projects/demo/settings",

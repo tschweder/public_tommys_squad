@@ -455,6 +455,117 @@
       ...paths.map((path) => TS.ui.chip(path, 'mono')));
   }
 
+  /** The drafts of a plan: parked, and not approved as they stand now. */
+  function planDrafts(filed) {
+    return (filed || []).filter((task) =>
+      task.state === 'parked' && task.spec && !task.spec.approved);
+  }
+
+  /** The Tasks one release would queue: parked and approved. */
+  function planReleasable(filed) {
+    return (filed || []).filter((task) =>
+      task.state === 'parked' && task.spec && task.spec.approved);
+  }
+
+  /**
+   * How many of the plan's Tasks can run side by side: the widest layer of its
+   * Blocking Relations among the Tasks that have not run yet. Said to the owner,
+   * who sets the project's concurrency limit; nothing here changes it.
+   */
+  function planWidth(filed) {
+    const open = (filed || []).filter((task) => task.state === 'parked' || task.state === 'queued');
+    const byId = new Map(open.map((task) => [task.id, task]));
+    const depth = new Map();
+    const depthOf = (task, seen) => {
+      if (depth.has(task.id)) return depth.get(task.id);
+      if (seen.has(task.id)) return 1;
+      seen.add(task.id);
+      const above = (task.blockers || []).filter((id) => byId.has(id))
+        .map((id) => depthOf(byId.get(id), seen));
+      const value = 1 + Math.max(0, ...above);
+      depth.set(task.id, value);
+      return value;
+    };
+    const layers = new Map();
+    for (const task of open) {
+      const level = depthOf(task, new Set());
+      layers.set(level, (layers.get(level) || 0) + 1);
+    }
+    return Math.max(0, ...layers.values());
+  }
+
+  /** One draft as the plan's approval shows it: everything the hash covers
+   * that the owner reads — title, type, body, paths, Acceptance Command. */
+  function draftSheet(task) {
+    return h('section', { class: 'planning-plan-draft', 'aria-label': `Task ${task.id}` },
+      h('p', {}, h('span', { class: 'id', text: `#${task.id}` }), ' ',
+        h('b', { text: task.title }), ' ', TS.ui.chip(task.type || 'feature'),
+        (task.blockers || []).length
+          ? h('span', { class: 'muted', text: ` after ${task.blockers.map((id) => `#${id}`).join(', ')}` })
+          : null),
+      task.body ? h('pre', { class: 'code', text: task.body }) : null,
+      pathsLine('Tests', task.test_paths),
+      pathsLine('Implementation', task.impl_paths),
+      h('div', { class: 'planning-rail-line' },
+        h('span', { class: 'planning-rail-key', text: 'Acceptance' }),
+        h('code', { class: 'mono planning-rail-command', text: task.acceptance || '\u2014' })),
+      task.review ? h('p', { class: 'muted', text: 'The reviewer runs before the Reporter.' }) : null,
+      task.crosscheck ? h('p', { class: 'muted', text: 'The cross-check runs after the implementation is green.' }) : null,
+      h('p', { class: 'muted mono', text: `sha256 ${task.spec.sha256}` }));
+  }
+
+  /**
+   * The plan's one approval. The rail is read again first, so the dialog shows
+   * what the queue holds now, and the approval names every draft with the hash
+   * of exactly that text: a specification that moved in between, an open
+   * question of the Planner or a `protected` Task refuses all of it.
+   */
+  async function approvePlan(session) {
+    let drafts;
+    try {
+      drafts = planDrafts((await TS.api.planningTasks(session)).tasks);
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+      return;
+    }
+    if (!drafts.length) {
+      TS.ui.toast('error', 'No Task of this plan is a parked draft.');
+      return;
+    }
+    drafts.sort((a, b) => a.id - b.id);
+    const ok = await TS.ui.confirm({
+      title: `Approve ${drafts.length} specification${drafts.length > 1 ? 's' : ''}?`,
+      icon: 'shield',
+      body: h('div', { class: 'stack-s planning-plan-sheet' },
+        h('p', { class: 'muted', text: 'One approval for the whole plan. Read each specification: the approval names every one with the hash of the text shown here.' }),
+        ...drafts.map(draftSheet)),
+      confirm: { label: `Approve ${drafts.length === 1 ? 'this specification' : `these ${drafts.length} specifications`}` },
+      cancel: 'Not yet',
+    });
+    if (!ok) return;
+    const specs = {};
+    for (const task of drafts) specs[String(task.id)] = task.spec.sha256;
+    try {
+      const answer = await TS.api.planApprove(session, specs);
+      TS.ui.toast('success', `${answer.approved.length} specification${answer.approved.length > 1 ? 's' : ''} approved \u2014 the plan can be released now.`);
+    } catch (err) {
+      const problems = (err.data && err.data.problems) || [err.message];
+      TS.ui.toast('error', problems.join(' \u00b7 '));
+    }
+    TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'approve' } }));
+  }
+
+  /** The plan's one release: every approved parked Task of the session. */
+  async function releasePlan(session) {
+    try {
+      const answer = await TS.api.planRelease(session);
+      TS.ui.toast('success', `${answer.released.length} Task${answer.released.length > 1 ? 's' : ''} released \u2014 queued now.`);
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+    }
+    TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
+  }
+
   function filedCard(task, { onChanged }) {
     const foot = h('div', { class: 'planning-rail-foot' });
     for (const action of RAIL_ACTIONS) {
@@ -479,6 +590,8 @@
       h('div', { class: 'planning-rail-top' },
         h('span', { class: 'id', text: `#${task.id}` }),
         TS.ui.stateBadge(task.state),
+        task.state === 'parked' && task.spec
+          ? TS.ui.chip(task.spec.approved ? 'approved' : 'draft') : null,
         h('span', { class: 'planning-rail-title', text: task.title })),
       pathsLine('Tests', task.test_paths),
       pathsLine('Implementation', task.impl_paths),
@@ -799,6 +912,28 @@
           small: true, kind: 'ghost', icon: 'refresh',
           onClick: () => this.loadFiled(this.sessionId),
         }));
+      // The plan's two actions, offered only when they can work: an approval
+      // while a draft is parked, a release once none is left.
+      const drafts = planDrafts(this.filed);
+      const releasable = planReleasable(this.filed);
+      const session = this.sessionId;
+      const reload = () => this.loadFiled(session);
+      let planBar = null;
+      if (drafts.length || releasable.length) {
+        const approveBtn = drafts.length ? TS.ui.button(`Approve all (${drafts.length})`, {
+          small: true, kind: 'primary', icon: 'shield',
+          onClick: async () => { await TS.ui.busy(approveBtn, () => approvePlan(session)); reload(); },
+        }) : null;
+        const releaseBtn = !drafts.length ? TS.ui.button(`Release all (${releasable.length})`, {
+          small: true, kind: 'primary', icon: 'send',
+          onClick: async () => { await TS.ui.busy(releaseBtn, () => releasePlan(session)); reload(); },
+        }) : null;
+        const width = planWidth(this.filed);
+        planBar = h('div', { class: 'planning-rail-plan' },
+          h('span', { class: 'planning-rail-key', text: 'Plan' }), approveBtn, releaseBtn,
+          width > 1 ? h('span', { class: 'muted planning-rail-width',
+            text: `Up to ${width} of these Tasks do not wait on each other \u2014 the project's concurrency limit decides how many run at once.` }) : null);
+      }
       let body;
       if (this.filedError) {
         body = TS.ui.errorState(this.filedError, 'The filed Tasks',
@@ -816,7 +951,7 @@
             onChanged: () => this.loadFiled(this.sessionId),
           })));
       }
-      replace(this.rail, head, body);
+      replace(this.rail, head, planBar, body);
     },
 
     async sendMessage() {

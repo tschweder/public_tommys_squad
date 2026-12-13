@@ -74,7 +74,26 @@ STAGE_LINES = {
     "implementation": "Make the tests pass without changing them.",
     "report": "Read .tomsquad/facts.md, write one line about this Task to "
               ".tomsquad/note.md, change no file.",
+    # The cross-check, a Worker of the report Stage that runs before the
+    # others (agentctl/carry.py): it may append to the Task's test files.
+    "crosscheck": "The implementation passes its tests. Append to the test files "
+                  "under 'You may change' a test for every input the goal allows "
+                  "that the implementation handles against it. Each must fail "
+                  "now, at an assertion; nothing already in a file may change, "
+                  "and no file is added. If you find none, change nothing.",
 }
+
+# What the cross-check is told about the criteria: its tests are traced like
+# the test Stage's, and one that names no criterion rests on nothing.
+CROSSCHECK_CRITERIA_NOTE = ("Put the id of the criterion a test rests on into its "
+                            "name — `test_k4_…`; a test may not name an id the "
+                            "Task does not have, and must name one.")
+
+# What the implementation Worker is told in the round after a cross-check: the
+# frozen test files hold tests that fail on the implementation as it stands.
+AFTER_CROSSCHECK_LINE = ("A cross-check appended tests to the frozen test files "
+                         "after the implementation passed; they fail now. Make "
+                         "every test pass without changing a test.")
 
 # What the implementation Worker of a Task that is not a feature is told
 # instead: there are no new tests to make pass, and what must not move is said.
@@ -556,7 +575,7 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                     frozen=(), protected=(), failure=None, skills=(),
                     repomap="", architecture=None, profile=None,
                     guidance=None, messages=None, checks=None,
-                    compact=False, red_proof=None) -> str:
+                    compact=False, red_proof=None, after_crosscheck=False) -> str:
     """The one briefing a Worker receives, rendered from the Task's own facts.
 
     ``task`` is the queue's Task row, ``plan`` the queue's plan — the Stages and
@@ -615,6 +634,10 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
         stage_line = f"{stage_line} {note}"
         if criteria.of_body(task.get("body")):
             stage_line = f"{stage_line} {CRITERIA_NOTE}"
+    if stage_type == "crosscheck" and criteria.of_body(task.get("body")):
+        stage_line = f"{stage_line} {CROSSCHECK_CRITERIA_NOTE}"
+    if stage_type == "implementation" and after_crosscheck:
+        stage_line = AFTER_CROSSCHECK_LINE
 
     may_change = _bullets(worker["paths"]) or "(nothing — you may change no file)"
     forbidden = list(dict.fromkeys([*_others(stages, worker), *sorted(frozen),
