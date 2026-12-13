@@ -20,8 +20,12 @@ The stub absorbs every use — a call, an attribute, an index — and is falsy,
 empty and equal to nothing, so ``assert total(cart) == 3`` runs to its
 assertion and fails there. A name that reads like an exception class resolves
 to a real exception class, so ``pytest.raises(PriceError)`` fails with *did not
-raise* rather than a ``TypeError``. A test that still passes on the stub
-asserts nothing the implementation has to provide.
+raise* rather than a ``TypeError``. Any other name in class spelling
+(``Rules``, ``LineItem``) resolves to a class: nothing is an instance of it, it
+is a dataclass with no fields, and calling it or reading a member gives the
+stub — so ``isinstance(load(path), Rules)`` and ``dataclasses.fields(Record)``
+run to the assertion instead of ending in a ``TypeError``. A test that still
+passes on the stub asserts nothing the implementation has to provide.
 
 The run proves red, never green: its report feeds the matrix
 (``agentctl/matrix.py``) and nothing else, and the red verdict is still the
@@ -178,6 +182,51 @@ NotImplementedYet.__doc__ = None
 
 _STUB = NotImplementedYet()
 _ERRORS = {}
+_CLASSES = {}
+
+
+class _MissingClass(type):
+    """The type of a class that does not exist yet.
+
+    A test uses the class the implementation will define *as a class*:
+    ``isinstance(value, Rules)``, ``dataclasses.fields(Record)``,
+    ``class Local(Record)``. The one stub object ends each of those in a
+    ``TypeError`` — an error, not red. A class of this type is a real class
+    nothing is an instance of; called, or asked for a member, it gives the
+    stub, so the test runs on to its assertion.
+    """
+
+    def __call__(cls, *args, **kwargs):
+        return _STUB
+
+    def __getattr__(cls, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return _STUB
+
+    def __iter__(cls):
+        return iter(())
+
+    def __len__(cls):
+        return 0
+
+    def __contains__(cls, item):
+        return False
+
+    def __getitem__(cls, key):
+        return _STUB
+
+
+def _missing_class(name):
+    # No fields yet: `dataclasses.fields` answers `()` where it would raise.
+    return _MissingClass(name, (), {"__dataclass_fields__": {}, "__doc__": None})
+
+
+def _reads_as_class(name):
+    """`Rules`, `LineItem`: an upper-case first letter and a lower-case one
+    somewhere. `MAX_PARTNERS` is a constant, and the stub stands for it."""
+    return (name[:1].isupper() and "_" not in name
+            and any(char.islower() for char in name))
 
 
 def _missing(name):
@@ -185,6 +234,8 @@ def _missing(name):
         raise AttributeError(name)
     if name[:1].isupper() and name.endswith(("Error", "Exception", "Warning")):
         return _ERRORS.setdefault(name, type(name, (Exception,), {}))
+    if _reads_as_class(name):
+        return _CLASSES.setdefault(name, _missing_class(name))
     return _STUB
 
 

@@ -82,6 +82,7 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION) -> list:
             "green": (None if green is None
                       else green[name]["outcome"] if name in green else "missing")})
         rows.said[name] = (red.get(name) or {}).get("message", "")
+        rows.stub_said[name] = ((stubbed or {}).get(name) or {}).get("message", "")
     return rows
 
 
@@ -114,12 +115,14 @@ def collected(red, stubbed) -> dict:
 
 
 class Rows(list):
-    """The rows, with what each red failure said kept beside them — for the
-    sentence a refusal is written in, and never part of the stored matrix."""
+    """The rows, with what each red failure said kept beside them — in the plain
+    run and in the stubbed one — for the sentence a refusal is written in, and
+    never part of the stored matrix."""
 
     def __init__(self, rows=()):
         super().__init__(rows)
         self.said: dict = {}
+        self.stub_said: dict = {}
 
 
 def _proven_red(row) -> bool:
@@ -129,6 +132,7 @@ def _proven_red(row) -> bool:
 def red_problems(rows) -> list:
     """Why the red run does not prove what it should; ``[]`` when it does."""
     said = getattr(rows, "said", {})
+    stub_said = getattr(rows, "stub_said", {})
     problems = []
     for row in rows:
         name = row["test"]
@@ -145,13 +149,27 @@ def red_problems(rows) -> list:
             problems.append(f"{name} passes on an implementation that does nothing")
         elif row["red"] == "skipped":
             problems.append(f"{name} was skipped, so it proves nothing")
+        elif row["stubbed"] == "skipped":
+            problems.append(f"{name} was skipped in the stubbed run, so it proves"
+                            f" nothing")
+        elif row["stubbed"] == "error":
+            # The stubbed run is the one that reached the test: what it said
+            # is the reason, and the plain run's "missing" or "could not
+            # import" is not.
+            problems.append(f"{name} failed in the stubbed run, but not at an"
+                            f" assertion" + _quoted(stub_said.get(name)))
         elif row["red"] == "missing":
             problems.append(f"{name} is not in the red run")
         else:
-            words = (said.get(name) or "").splitlines()[0:1]
             problems.append(f"{name} failed, but not at an assertion"
-                            + (f" ({words[0][:160]})" if words else ""))
+                            + _quoted(said.get(name)))
     return problems
+
+
+def _quoted(message) -> str:
+    """The first line of what a run said, bounded, in brackets — or nothing."""
+    words = (message or "").splitlines()[0:1]
+    return f" ({words[0][:160]})" if words else ""
 
 
 def green_problems(rows) -> list:

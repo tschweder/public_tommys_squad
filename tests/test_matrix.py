@@ -339,3 +339,80 @@ def test_pytest_fail_in_an_except_is_red_at_an_assertion():
     failed = {"outcome": "failure", "message": "Failed: load raised KeyError: 'sku'",
               "type": ""}
     assert matrix.red_kind(failed) == "assertion"
+
+
+# --- what the stubbed run said ----------------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-09: five of fifteen test attempts were
+# refused with "<test> is not in the red run". The tests *were* in the stubbed
+# run and had ended there with a TypeError (`isinstance` and `dataclasses.fields`
+# against a class that did not exist yet) or a FileNotFoundError. The Worker was
+# told the one thing that was not the reason, and one Task needed a diagnosis
+# from outside. The sentence now quotes the run that reached the test.
+
+ISINSTANCE = "TypeError: isinstance() arg 2 must be a type, a tuple of types, or a union"
+
+
+def test_a_test_only_the_stubbed_run_reached_is_refused_in_that_run_s_words():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("test_reads", "failure", ASSERT),
+                      ("test_kind", "failure", ISINSTANCE))
+
+    rows = matrix.build({}, plain, None, stubbed=stubbed)
+
+    (problem,) = matrix.red_problems(rows)
+    assert problem.startswith("tests.test_x::test_kind failed in the stubbed run,"
+                              " but not at an assertion")
+    assert "isinstance() arg 2 must be a type" in problem
+    assert "is not in the red run" not in problem
+
+
+def test_where_both_runs_failed_the_stubbed_run_is_the_one_quoted():
+    """The plain run only says the module is missing; the stubbed run says why
+    the test still did not reach its assertion."""
+    red = details(("new", "error", "collection failure"))
+    stubbed = details(("new", "failure", "FileNotFoundError: [Errno 2] No such file"
+                                         " or directory: '/workspace/rules.json'"))
+
+    (problem,) = matrix.red_problems(matrix.build({}, red, None, stubbed=stubbed))
+
+    assert "failed in the stubbed run, but not at an assertion" in problem
+    assert "FileNotFoundError" in problem and "/workspace/rules.json" in problem
+    assert "collection failure" not in problem
+
+
+def test_a_test_skipped_in_the_stubbed_run_alone_is_said_to_be_skipped():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("test_reads", "failure", ASSERT), ("test_later", "skipped"))
+
+    (problem,) = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
+
+    assert "tests.test_x::test_later was skipped in the stubbed run" in problem
+
+
+def test_a_test_no_red_run_reached_is_still_not_in_the_red_run():
+    red = details(("there", "failure", ASSERT))
+    green = details(("there", "passed"), ("late", "passed"))
+
+    rows = matrix.build({}, red, green, stubbed=details(("there", "failure", ASSERT)))
+
+    assert matrix.red_problems(rows) == ["tests.test_x::late is not in the red run"]
+
+
+def test_what_the_stubbed_run_said_is_cut_to_one_bounded_line():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("new", "failure", "TypeError: " + "x" * 400))
+
+    (problem,) = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
+
+    assert len(problem) < 260
+
+
+def test_what_a_run_said_is_no_part_of_the_stored_matrix():
+    """`verify` rebuilds the rows from the stored reports; the sentences come
+    from the same reports, never from a stored row."""
+    rows = matrix.build({}, {"::tests.test_x": COLLECTION}, None,
+                        stubbed=details(("new", "failure", ISINSTANCE)))
+
+    assert all(set(row) == {"test", "kind", "base", "red", "stubbed", "green"}
+               for row in rows)

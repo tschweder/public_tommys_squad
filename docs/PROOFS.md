@@ -142,9 +142,24 @@ an implementation path could hold becomes importable as a stub, and a missing
 name of an existing module under those paths resolves to one. The stub absorbs
 every use and equals nothing, so `assert total(cart) == 3` fails at the
 assertion; a name that reads like an exception class is a real exception
-class, so `pytest.raises(PriceError)` fails with *did not raise*. A test that
+class, so `pytest.raises(PriceError)` fails with *did not raise*. Any other
+name in class spelling (`Rules`, `LineItem`) is a class nothing is an instance
+of, a dataclass with no fields, so `isinstance(load(path), Rules)` and
+`dataclasses.fields(Record)` fail at the assertion too. A test that
 still passes on the stub asserts nothing the implementation has to provide —
 `assert not is_valid("")` is the usual one — and is refused.
+
+**What a refusal says.** A new test that ended the stubbed run in an error is
+refused in that run's words: `<test> failed in the stubbed run, but not at an
+assertion (<its first line>)`. The plain run's "could not import" is not the
+reason once the stubbed run reached the test, and "is not in the red run" is
+kept for a test neither run held. In the bmd comparison of 2026-12-09 five of
+fifteen test attempts were refused with that sentence while the stubbed run
+held the cause — a `TypeError` from `isinstance` and `dataclasses.fields`
+against a class that did not exist yet, a `FileNotFoundError` for a data file
+the implementation was to write — and one Task needed a diagnosis from
+outside. A file is not stubbed: a test that opens one the implementation will
+write asserts that it exists first.
 
 The stubbed run proves red and never green: the red verdict is the plain
 run's, and the green run has no hook.
