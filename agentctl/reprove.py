@@ -281,7 +281,9 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         known = criteria.of_body((previous.get("spec_body") or ""))
         if known and resolved.get("gates.criteria.mode") != "off":
             wanted = resolved.get("gates.criteria.pattern")
-            traced = {**criteria.trace(known, red, pattern=wanted), "pattern": wanted,
+            traced = {**criteria.trace(known, matrix.collected(red, stubbed),
+                                       pattern=wanted, existing=base or ()),
+                      "pattern": wanted,
                       "mode": resolved.get("gates.criteria.mode")}
             judged.problems("criteria", criteria.problems(traced), traced["mode"])
 

@@ -614,6 +614,30 @@ def test_a_refused_probe_reaches_the_tool_as_one_line(
 # ---------------------------------------------------------------------------
 
 
+def test_a_probe_of_a_project_with_its_own_image_builds_it_first(
+        conn, roles, tmp_path, monkeypatch):
+    """Found with the bmd comparison of 2026-12-09: the Planner's first probe
+    ended in "Unable to find image" — the project's overlay image is built by
+    its loop before the first claim, and the probe came before any Task."""
+    make_project(conn, "trivia-game")
+    conn.execute("UPDATE projects SET worker_image = %s WHERE slug = %s",
+                 ("docker/worker/overlays/trivia.Dockerfile", "trivia-game"))
+    conn.commit()
+    ensured = []
+    monkeypatch.setattr(sandbox, "ensure_project_image",
+                        lambda row: ensured.append(dict(row)) or "tomsquad-worker-trivia:built")
+    factory = a_factory(FAILING_REPORT, exit_code=1, output="1 failed\n")
+    monkeypatch.setattr(planner_requests, "export", fake_export())
+    planner_requests.request_probe(roles.planner, project="trivia-game",
+                                   command=ACCEPTANCE, session=SESSION)
+
+    answer_once(roles, tmp_path, factory=factory)
+
+    assert ensured == [{"slug": "trivia-game",
+                        "worker_image": "docker/worker/overlays/trivia.Dockerfile"}]
+    assert factory.created[0]["image"] == "tomsquad-worker-trivia:built"
+
+
 def test_the_probe_uses_the_gates_own_factory_and_arguments(
         conn, roles, tmp_path, monkeypatch):
     """Same factory, same arguments: the Sandbox is the gate's own."""

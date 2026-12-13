@@ -130,3 +130,46 @@ def test_a_complete_trace_has_no_problem_and_a_table():
 
     assert criteria.problems(trace) == []
     assert "| K1 | adds | `t::test_k1_adds` |" in criteria.table(trace)
+
+
+# --- the tests a Task did not write --------------------------------------------------
+#
+# Found on the test bench of the bmd comparison (2026-12-10, Tasks 85 and 86): the
+# Acceptance Command ran the whole suite, and the criteria gate refused both Tasks
+# twice with "tests.test_regeln::test_k10_… names K10, which the Task does not
+# have". The tests were an earlier Task's, written for that Task's own K10.
+
+
+def test_a_test_that_was_there_before_the_task_is_no_part_of_its_trace():
+    known = {"K1": "reads the total", "K2": "reads the date"}
+    tests = ["tests.test_reader::test_k1_total", "tests.test_reader::test_k2_date",
+             "tests.test_rules::test_k10_uid_wins", "tests.test_rules::test_k1_loads",
+             "tests.test_format::test_rounding"]
+    existing = ["tests.test_rules::test_k10_uid_wins", "tests.test_rules::test_k1_loads",
+                "tests.test_format::test_rounding"]
+
+    traced = criteria.trace(known, tests, existing=existing)
+
+    assert traced["unknown"] == {} and traced["untraced"] == []
+    # An earlier Task's K1 is not this Task's K1 either.
+    assert traced["criteria"]["K1"]["tests"] == ["tests.test_reader::test_k1_total"]
+    assert criteria.problems(traced) == []
+
+
+def test_a_new_test_still_may_not_name_an_id_the_task_does_not_have():
+    traced = criteria.trace({"K1": "reads the total"},
+                            ["tests.test_reader::test_k1_total",
+                             "tests.test_reader::test_k9_extra"],
+                            existing=["tests.test_rules::test_k10_uid_wins"])
+
+    assert criteria.problems(traced) == [
+        "tests.test_reader::test_k9_extra names K9, which the Task does not have"]
+
+
+def test_an_existing_test_cannot_stand_in_for_a_criterion_no_new_test_proves():
+    traced = criteria.trace({"K1": "reads the total"},
+                            ["tests.test_rules::test_k1_loads"],
+                            existing=["tests.test_rules::test_k1_loads"])
+
+    assert criteria.problems(traced) == ["criterion K1 (reads the total) has no test"]
+

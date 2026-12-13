@@ -103,10 +103,24 @@ class Deps:
     clone: Callable[..., Any]
     grade: Callable[..., dict]
     prices: dict
-    image: Callable[[dict], str] = sandbox.image_for
+    image: Callable[[dict], str] = field(default=lambda project: project_image(project))
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     say: Callable[[str], None] = field(default=lambda text: print(text, flush=True))
+
+
+def project_image(project: dict) -> str:
+    """The image a project's hidden checks are graded in.
+
+    The base image, or — for a project with an overlay of its own — the
+    overlay's image, built here when the daemon does not hold it under the
+    name this process computes. Found on the test bench of the bmd comparison
+    (2026-12-10): the grading ended in "Unable to find image
+    'tomsquad-worker-bmd79:…'" after every Task of the run had gone green.
+    """
+    if not project.get("worker_image"):
+        return sandbox.image_for(project)
+    return sandbox.ensure_project_image(project)
 
 
 # --- the project and its seed ---------------------------------------------------------

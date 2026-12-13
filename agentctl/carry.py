@@ -2592,8 +2592,10 @@ def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
     pattern = resolved.get("gates.criteria.pattern")
     stubbed = (facts.matrix.get("stubbed")
                if facts.matrix.get("red_attempt") == run.attempt_id else None)
+    # The tests the base commit already held are another Task's: they are no
+    # part of this Task's trace (criteria.trace).
     traced = criteria.trace(known, matrix.collected(_details(acceptance), stubbed),
-                            pattern=pattern)
+                            pattern=pattern, existing=facts.matrix.get("base") or ())
     _advise(facts, run, "criteria", criteria.problems(traced), mode,
             detail=f"{len(known)} criteria, each with a test")
     facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}

@@ -227,6 +227,12 @@ Scheduler reads the names:
 1. **every criterion has at least one test**;
 2. **no test names a criterion the Task does not have**.
 
+Both rules read the tests the Task added. A test the base commit already held
+is another Task's: its `k10` names that Task's tenth criterion, so it neither
+proves one of this Task's nor is it refused. (Before this, a project whose
+Acceptance Command ran the whole suite had every later Task refused by the
+ids of the Tasks before it.)
+
 A test that names none is listed (`untraced`) and is no problem. The trace is
 in the pull request, criterion by criterion, and in the Evidence Package;
 `verify` makes it again from the stored specification and the red report.
@@ -323,7 +329,7 @@ less.
 
 | Setting | Default | |
 |---|---|---|
-| `proof.holdout.mode` | `off` | `advisory` switches it on. It is off by default because it spends tokens on every Task and needs an endpoint of its own |
+| `proof.holdout.mode` | `off` | `advisory` switches it on. It is off by default because it spends tokens on every Task and needs an endpoint of its own: the panel refuses to switch it on while the profile `holdout` has no Endpoint Settings |
 | `proof.holdout.command` | pytest on `.tomsquad/holdout` | the command for another language; it writes JUnit to `$TOMSQUAD_JUNIT` |
 
 ## The merge queue — a proof is for one base commit

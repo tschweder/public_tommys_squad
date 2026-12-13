@@ -642,10 +642,16 @@ def _criteria(package, manifest, traced) -> Point:
         tests = matrix.collected(
             _stored(package, (manifest.get("tests") or {}).get("red")),
             _stored(package, held["stubbed"]) if held.get("stubbed") else None)
+        base = _stored(package, held["base"]) if held.get("base") else {}
     except (OSError, ValueError, KeyError) as error:
         return Point("criteria", REFUTED, f"cannot be read: {error}")
     again = criteria.trace(criteria.of_body(body), tests,
-                           pattern=traced.get("pattern"))
+                           pattern=traced.get("pattern"), existing=base or ())
+    if any(again[key] != traced.get(key) for key in again):
+        # A package sealed before the base run's tests were left out of the
+        # trace is checked by the rule it was sealed under.
+        again = criteria.trace(criteria.of_body(body), tests,
+                               pattern=traced.get("pattern"))
     if any(again[key] != traced.get(key) for key in again):
         return Point("criteria", REFUTED,
                      "the trace is not the one the specification and the red"

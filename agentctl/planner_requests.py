@@ -623,8 +623,15 @@ def _image_for(project) -> str:
     it), so the two facts it needs are handed over as one: the project's slug and
     its overlay, if it has one.
     """
-    return sandbox.image_for({"slug": project.slug,
-                              "worker_image": project.worker_image})
+    row = {"slug": project.slug, "worker_image": project.worker_image}
+    if not row["worker_image"]:
+        return sandbox.image_for(row)
+    # A project with an overlay of its own: `image_for` only names its image,
+    # and the project's loop builds it before its first claim. A probe may come
+    # before that — the Planner's first probe of the bmd comparison of
+    # 2026-12-09 ended in "Unable to find image" — so it is built here if the
+    # daemon does not hold it yet.
+    return sandbox.ensure_project_image(row)
 
 
 @contextlib.contextmanager

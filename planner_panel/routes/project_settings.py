@@ -230,6 +230,31 @@ def _endpoint_settings(profile: str):
     return {key: data[key] for key in endpoints.ENDPOINT_KEYS if key in data}
 
 
+#: The profile the holdout suite's Worker runs under (``agentctl/carry.py``).
+HOLDOUT_PROFILE = "holdout"
+
+
+def _holdout_without_endpoint(changes: dict):
+    """A refusal when a save switches the holdout suite on for a deployment
+    whose ``holdout`` profile has no Endpoint Settings of its own; else None.
+
+    The hidden suite is a second opinion and wants a model of its own
+    (docs/PROOFS.md). Without the file the Worker falls to the deployment's
+    default endpoint, which a project that sends nothing off this host refuses
+    — the suite then never runs, and says so only in a pull request.
+    """
+    if changes.get("proof.holdout.mode") in (None, "off"):
+        return None
+    if _endpoint_settings(HOLDOUT_PROFILE) is not None:
+        return None
+    debuglog.emit(COMPONENT, "panel.settings_refused", status=422,
+                  keys=["proof.holdout.mode"], reason="holdout has no endpoint")
+    return _refusal(
+        "proof.holdout.mode: the profile `holdout` has no Endpoint Settings of its"
+        " own, so the hidden suite would not run. Give it one first (Settings →"
+        " holdout) — a model other than the test writer's — and save again.", 422)
+
+
 def _probe_role_models(deps, changes: dict):
     """Probe every role model a save sets; ``(refusal or None, warnings)``.
 
@@ -279,6 +304,9 @@ def _save_handler(deps):
                             " again and repeat the change")
         if not isinstance(changes, dict):
             return _refusal("`changes` must be an object of setting keys and values")
+        refusal = _holdout_without_endpoint(changes)
+        if refusal is not None:
+            return refusal
         refusal, warnings = _probe_role_models(deps, changes)
         if refusal is not None:
             return refusal

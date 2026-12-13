@@ -768,3 +768,28 @@ def test_the_benchmark_is_not_run_on_a_protected_target_or_another_host():
 def test_an_argument_cannot_become_a_second_command():
     argv = host.command(a_target(), ["run", "--project", "x; rm -rf /"])
     assert argv[-1].endswith("--project 'x; rm -rf /'")
+
+
+# --- the image the hidden checks run in ---------------------------------------------
+
+
+def test_a_project_with_its_own_worker_image_is_graded_in_an_image_that_exists(
+        monkeypatch):
+    """Found on the test bench of the bmd comparison (2026-12-10): `image_for`
+    only names a project's overlay image. The grading asked the daemon for that
+    name and it was not there, after every Task had gone green."""
+    from agentctl import sandbox
+
+    built = []
+    monkeypatch.setattr(sandbox, "ensure_project_image",
+                        lambda project: built.append(project["slug"]) or "built:tag")
+    monkeypatch.setattr(sandbox, "image_for", lambda project: "named:tag")
+
+    assert bench.project_image({"slug": "bmd", "worker_image": "docker/x.Dockerfile"}) \
+        == "built:tag"
+    assert bench.project_image({"slug": "shop", "worker_image": None}) == "named:tag"
+    assert built == ["bmd"]
+    # ... and that is what a run uses unless a test hands it another.
+    default = bench.Deps.__dataclass_fields__["image"].default
+    assert default({"slug": "bmd", "worker_image": "docker/x.Dockerfile"}) == "built:tag"
+
