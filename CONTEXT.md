@@ -205,7 +205,7 @@ The capped text a Worker's Task Briefing carries from the Architecture Snapshot:
 _Avoid_: blast radius (as a noun), architecture context
 
 **Decision Record**:
-The one Markdown file an opted-in Target Project keeps in its own repository for its decisions, each entry with a link to the place the decision lives. Every Worker's Task Briefing and the Planner's system message carry its text, and the links are checked without a model. Written by the human or by a `protected` Task; a Protected Path for every Worker.
+The one Markdown file an opted-in Target Project keeps in its own repository for its decisions, each entry with a link to the place the decision lives. Every Worker's Task Briefing and the Planner's system message carry its text, and the links are checked without a model. Written by the human — by a commit, by merging the pull request the builder opens for an entry the Planner proposed, or by a `protected` Task; a Protected Path for every Worker.
 _Avoid_: wiki, ADR folder, glossary, memory, single source of truth (say what it is)
 
 **Evidence Package**:

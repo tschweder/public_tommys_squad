@@ -51,6 +51,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.criteria` | `agentctl/criteria.py` | acceptance criteria with stable ids, and their tests |
 | `agentctl.db` | `agentctl/db.py` | connections, the migration runner, the schema-version check |
 | `agentctl.debuglog` | `agentctl/debuglog.py` | the event API |
+| `agentctl.decision_proposals` | `agentctl/decision_proposals.py` | the Planner's Decision Record proposals: the entry filed as a row, and the builder's branch and pull request by the bot account |
 | `agentctl.decision_store` | `agentctl/decision_store.py` | the Decision Record in the Queue: a project's opt-in and the one insert-only row per default-branch head |
 | `agentctl.decisions` | `agentctl/decisions.py` | the Decision Record: one file's entries, links and the text every agent is given, read from a tree |
 | `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |
@@ -230,6 +231,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | GET | `/api/docs/search` | `planner_panel/routes/docs.py` |
 | GET | `/api/projects/<slug>/architecture` | `planner_panel/routes/docs.py` |
 | GET | `/api/projects/<slug>/codegraph` | `planner_panel/routes/docs.py` |
+| GET | `/api/projects/<slug>/decisions` | `planner_panel/routes/docs.py` |
 | GET | `/api/replay` | `planner_panel/routes/replay.py` |
 | POST | `/api/replay/promote` | `planner_panel/routes/replay.py` |
 | GET | `/api/endpoints` | `planner_panel/routes/endpoints.py` |

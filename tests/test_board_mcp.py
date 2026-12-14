@@ -44,7 +44,8 @@ TOOL_NAMES = {"create_task", "preview_task", "create_plan", "update_parked_task"
               "board_status", "skill_suggestions", "propose_skill", "propose_worker",
               "propose_setting", "architecture", "code_graph", "lessons",
               "list_projects", "get_task", "project_outline", "read_file",
-              "probe_acceptance", "board_messages", "send_message"}
+              "probe_acceptance", "propose_decision", "board_messages",
+              "send_message"}
 
 # The reserved-name root the deployed server reads (the read-only
 # mount of the Manager Repo's own skills).

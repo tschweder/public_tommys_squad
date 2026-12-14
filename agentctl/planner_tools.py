@@ -88,6 +88,11 @@ The tools:
   at most 5 probes per Planner session, and only for a command that references
   ``$TOMSQUAD_JUNIT``. The answer states plainly that red before the tests exist
   is expected and that **the probe decides nothing**.
+- ``propose_decision`` — one Decision Record entry (a heading, its text and the
+  path it links), filed as a queue row the builder answers with a branch and a
+  pull request opened by the bot account (``agentctl/decision_proposals.py``).
+  A link to a file the default branch does not hold is refused at filing. No
+  Worker, no model and no merge: the human merges the pull request or closes it.
 - ``board_messages`` — the exchange with an External Client, read forward from
   an id: the Board Messages newer than it, oldest first, capped.
 - ``send_message`` — the answer: one Board Message appended as **this door's own
@@ -170,8 +175,9 @@ import yaml
 from psycopg.types.json import Jsonb
 
 from . import (architecture, board_messages, codegraph, codegraph_store, config,
-               conflicts, debuglog, gates, outline, planner_requests, setting_proposals,
-               skills, stages, status, textscan, worker_proposals, worker_registry)
+               conflicts, debuglog, decision_proposals, gates, outline,
+               planner_requests, setting_proposals, skills, stages, status,
+               textscan, worker_proposals, worker_registry)
 from . import criteria as criteria_ids
 from . import profiles as profiles_module
 from . import projects as projects_module
@@ -184,7 +190,7 @@ TOOL_NAMES = ("create_task", "preview_task", "create_plan", "update_parked_task"
               "propose_worker", "propose_setting",
               "architecture", "code_graph", "lessons", "list_projects",
               "get_task", "project_outline", "read_file", "probe_acceptance",
-              "board_messages", "send_message")
+              "propose_decision", "board_messages", "send_message")
 
 # The board's tool **profiles**. The Planner's profile is the whole
 # board — the harness's stdio door, unchanged — and the External Client's holds
@@ -1503,6 +1509,55 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                     },
                 },
                 "required": ["project", "command"],
+            },
+        },
+        {
+            "name": "propose_decision",
+            "description": (
+                "Propose one entry for a project's Decision Record: a heading, the"
+                " text of what is decided, and the path in the repository the"
+                " decision lives at. The builder appends exactly that entry to the"
+                " record on a branch of its own and opens a pull request with the"
+                " bot account; no Worker and no model touch it, and nothing here"
+                " merges it — the human accepts the entry by merging the pull"
+                " request in the forge, or declines it by closing it. It changes"
+                " the record and no other file: a change to a file an entry links,"
+                " such as a glossary, is an ordinary Task's or the human's. It is"
+                " refused, with every reason at once, for a project that keeps no"
+                " record or whose record the builder has not read yet, a `text`"
+                " with a `##` heading of its own, an id in the heading the record"
+                " already holds, a record that would grow past its limit, and a"
+                " link — `link` or one inside `text`, resolved as Markdown resolves"
+                " it from the record's directory — to a file the default branch"
+                f" does not hold. At most {decision_proposals.PROPOSALS_PER_SESSION}"
+                " proposals per session. The answer names the pull request, or"
+                " says the proposal is filed and waits for the builder's next"
+                " pass."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string",
+                                "description": "the project slug"},
+                    "title": {
+                        "type": "string",
+                        "description": "the entry's heading without `##`, with"
+                                       " the next free id first when the record"
+                                       " numbers its entries, e.g. \"E9 — Cost"
+                                       " centres come from the partner\"",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "what is decided, in the record's"
+                                       " language and Markdown, short: detail"
+                                       " belongs in the file it links",
+                    },
+                    "link": {
+                        "type": "string",
+                        "description": "the path, relative to the repository"
+                                       " root, where the decision lives",
+                    },
+                },
+                "required": ["project", "title", "text", "link"],
             },
         },
         {
@@ -3860,6 +3915,45 @@ def _probe_text(project: str, answer: dict) -> str:
     return "\n\n".join(blocks)
 
 
+def tool_propose_decision(args: dict, conn, *, ctx: ToolContext) -> dict:
+    """One Decision Record entry, proposed as a pull request the human merges.
+
+    The Planner files the entry (:func:`agentctl.decision_proposals.propose`);
+    every refusal is judged from the Queue before a row exists. The builder
+    answers the row with a branch and a pull request opened by the bot account,
+    and this waits for that answer. An answer that has not come yet is not a
+    refusal: the proposal is filed and stays queued for the builder's next pass.
+    """
+    project = _string(args, "project")
+    title = _string(args, "title")
+    text = _string(args, "text")
+    link = _string(args, "link")
+    try:
+        proposal_id = decision_proposals.propose(
+            conn, project=project, title=title, text=text, link=link,
+            session=None if ctx.session is None else str(ctx.session))
+    except decision_proposals.ProposalRefused as error:
+        raise ToolError(_one_line(error)) from None
+
+    answer = decision_proposals.wait(conn, proposal_id, decision_proposals.WAIT_S)
+    if answer["state"] == decision_proposals.REFUSED:
+        raise ToolError(f"proposal {proposal_id} for `{answer['path']}` of"
+                        f" {project!r} was not opened: {answer['refused']}")
+    if answer["state"] == decision_proposals.PENDING:
+        return _text(
+            f"proposal {proposal_id} for `{answer['path']}` of {project!r} is"
+            f" filed; the builder did not open its pull request within"
+            f" {decision_proposals.WAIT_S:g} s and opens it on its next pass."
+            " Tell the human it is coming; do not file it again.")
+    return _text(
+        f"proposal {proposal_id}: pull request #{answer['pr_number']}"
+        f" ({answer['pr_url'] or 'no address'}) on branch {answer['branch']}"
+        f" appends the entry to `{answer['path']}` at base commit"
+        f" {str(answer['base_commit'])[:12]}. The human merges it in the forge to"
+        " accept the entry, or closes it to decline; until then the record is"
+        " unchanged and no agent is given the entry.")
+
+
 def tool_get_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     """One Task's whole history, read from the Queue.
 
@@ -4428,6 +4522,7 @@ TOOL_FUNCTIONS = {
     "project_outline": tool_project_outline,
     "read_file": tool_read_file,
     "probe_acceptance": tool_probe_acceptance,
+    "propose_decision": tool_propose_decision,
     "board_messages": tool_board_messages,
     "send_message": tool_send_message,
 }

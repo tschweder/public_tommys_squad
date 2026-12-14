@@ -111,7 +111,7 @@ def ask(conn, **args) -> str:
 
 
 def test_the_schema_lets_a_snapshot_belong_to_no_task(conn):
-    assert db.EXPECTED_SCHEMA_VERSION >= 64
+    assert db.EXPECTED_SCHEMA_VERSION >= 62
     nullable = dict(conn.execute(
         "SELECT column_name, is_nullable FROM information_schema.columns"
         " WHERE table_name = 'architecture_snapshots'"

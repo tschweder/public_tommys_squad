@@ -53,7 +53,7 @@ PREVIOUS_TOOLS = ("create_task", "preview_task", "create_plan", "update_parked_t
                   "skill_suggestions", "propose_skill", "propose_worker",
                   "propose_setting", "architecture", "code_graph", "lessons",
                   "list_projects", "get_task", "project_outline", "read_file",
-                  "probe_acceptance")
+                  "probe_acceptance", "propose_decision")
 
 #: The two exchange tools, in the order both profiles hold them.
 EXCHANGE_TOOLS = ("board_messages", "send_message")
@@ -65,7 +65,7 @@ EXCHANGE_TOOLS = ("board_messages", "send_message")
 #: they write the Queue, and the client holds neither.
 QUEUE_WRITES = ("create_task", "update_parked_task", "withdraw_parked_task",
                 "link_blocking", "unlink_blocking", "propose_skill",
-                "propose_worker")
+                "propose_worker", "propose_decision")
 
 #: The client's own reads, before the exchange's two.
 #: ``list_projects`` and ``get_task`` sit where the tool list serves them, after

@@ -195,7 +195,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: Planner sees a Task waiting on a cancelled one and can release it.
 #: → 41,839: `create_plan` says it takes at most four Tasks (its schema's
 #: `maxItems`), and `read_file` that every piece names the whole file's size.
-BOARD_TOOLS_RECORDED = 41839
+#: → 43,630: the new `propose_decision` tool, whose description lists every
+#: refusal so the Planner does not file an entry the builder turns away.
+BOARD_TOOLS_RECORDED = 43630
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

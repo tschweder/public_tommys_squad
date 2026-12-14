@@ -103,6 +103,7 @@ EXPECTED_TABLES = {
     # entered in and what the link check found — how the Planner, which holds no
     # repository, is given what every Worker reads in its briefing.
     "decision_records",
+    "decision_proposals",
     # Planner reads: one row per file the Planner asked to see, inserted
     # by the Planner's role and answered by the builder from a clean export of
     # the commit the row names — capped, screened and never a Task's checkout.

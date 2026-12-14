@@ -55,6 +55,16 @@ the units the human selected:
   with no element and for a row whose bytes do not agree with what it recorded.
   No id of the document is in it.
 
+- ``GET /api/projects/<slug>/decisions`` — the Decision Record section: the
+  record the builder read at the default branch's latest recorded head
+  (:func:`agentctl.decision_store.latest`) with its path, status, commit, hash,
+  text, its entries with each link marked broken or not, the links that name no
+  file and the files it should link and does not — and the Planner's latest
+  proposals with their pull requests. Read-only: the panel reads the Queue and
+  no repository, and an entry gets in by the human's merge in the forge. A
+  project that keeps no record answers ``enabled`` false; an unknown slug is the
+  route's own 404.
+
 **Nothing here releases a Task.** The Task this route creates is parked and
 stays parked: release is the human's action on the Board, and this module names none of the human functions — the only
 function it executes is the one that creates a parked docs Task, which the
@@ -79,7 +89,8 @@ import posixpath
 import psycopg
 from psycopg.types.json import Jsonb
 
-from agentctl import architecture, codegraph, codegraph_store, debuglog
+from agentctl import (architecture, codegraph, codegraph_store, debuglog,
+                      decision_store)
 
 from .. import markdown
 from ..app import Response
@@ -778,6 +789,98 @@ def _codegraph_handler(deps):
     return handle
 
 
+# --- the Decision Record ----------------------------------------------------
+#
+# The record the builder read at the default branch's head, and the Planner's
+# proposals beside it. Both are Queue rows: the panel reads no repository, and
+# nothing here writes — an entry gets in by the human's merge in the forge.
+
+_DECISIONS_PROJECT = "SELECT id, decisions_path FROM projects WHERE slug = %s"
+
+_DECISION_PROPOSALS = (
+    "SELECT id, title, link, state, branch, base_commit, pr_number, pr_url,"
+    " refused, requested_at, answered_at FROM decision_proposals"
+    " WHERE project_id = %s ORDER BY id DESC LIMIT %s")
+
+#: The most proposals the section lists, newest first.
+PROPOSALS_SHOWN = 20
+
+
+def _decisions_answer(path, stored, proposals) -> dict:
+    """The section's answer: every key in every answer.
+
+    ``path`` is the project's opt-in (``None`` for a project that keeps no
+    record), ``stored`` :func:`agentctl.decision_store.latest`'s answer or
+    ``None`` when the builder has not read the record yet. Each entry's links
+    carry whether they name a file at that commit, so the view marks a broken
+    one where it stands; ``broken`` and ``unlinked`` are the record's own lists.
+    """
+    answer = {"enabled": path is not None, "path": path, "status": None,
+              "commit": None, "recorded_at": None, "sha256": None, "bytes": None,
+              "entries": [], "broken": [], "unlinked": [], "error": None,
+              "text": None, "proposals": [_proposal(row) for row in proposals]}
+    if stored is None:
+        return answer
+    record = stored["record"]
+    broken = set(record["broken"])
+    answer.update({
+        "path": record["path"],
+        "status": record["status"],
+        "commit": stored["commit"],
+        "recorded_at": _ts(stored["recorded_at"]),
+        "sha256": record["sha256"],
+        "bytes": record["bytes"],
+        "entries": [{"id": entry.get("id"), "title": entry.get("title") or "",
+                     "links": [{"path": link, "broken": link in broken}
+                               for link in entry.get("links") or ()]}
+                    for entry in record["entries"]],
+        "broken": list(record["broken"]),
+        "unlinked": list(record["unlinked"]),
+        "error": record["error"],
+        "text": record["text"] if record["status"] == "valid" else None,
+    })
+    return answer
+
+
+def _proposal(row) -> dict:
+    (proposal_id, title, link, state, branch, base, number, url, refused,
+     requested_at, answered_at) = row
+    return {"id": proposal_id, "title": title, "link": link, "state": state,
+            "branch": branch, "base_commit": base, "pr_number": number,
+            "pr_url": url, "refused": refused,
+            "requested_at": _ts(requested_at), "answered_at": _ts(answered_at)}
+
+
+def _decisions_handler(deps):
+    def handle(request) -> Response:
+        slug = (request.params.get("slug") or "").strip()
+        if not slug:
+            return _refusal("project is required")
+        with deps.db() as connection:
+            project = connection.execute(_DECISIONS_PROJECT, (slug,)).fetchone()
+            if project is None:
+                return _refusal(f"project {slug} is unknown", 404)
+            project_id, path = project
+            stored = proposals = None
+            if path:
+                stored = decision_store.latest(connection, project_id)
+                # A row read under another path than the project names now is
+                # not this record: the builder reads the new path at its next head.
+                if stored is not None and stored["record"]["path"] != path:
+                    stored = None
+            proposals = connection.execute(
+                _DECISION_PROPOSALS, (project_id, PROPOSALS_SHOWN)).fetchall()
+        answer = _decisions_answer(path or None, stored, proposals)
+        debuglog.emit(COMPONENT, "panel.decisions", project=project_id,
+                      enabled=answer["enabled"], status=answer["status"],
+                      entries=len(answer["entries"]),
+                      broken=len(answer["broken"]),
+                      unlinked=len(answer["unlinked"]),
+                      proposals=len(answer["proposals"]))
+        return Response.json(answer)
+    return handle
+
+
 # --- the two reads a reader needs ----------------------------------------
 #
 # The Queue records what each unit says and ``markdown.blocks`` turns a body into
@@ -981,7 +1084,7 @@ def _search_handler(deps):
 
 def register(router, deps) -> None:
     """The Docs tab's routes: the units, the parked Task a Refresh asks for,
-    the Architecture section, and the reader's two reads."""
+    the Architecture and Decision Record sections, and the reader's two reads."""
     router.add("GET", "/api/docs/units", _units_handler(deps))
     router.add("POST", "/api/docs/refresh", _refresh_handler(deps))
     router.add("GET", "/api/docs/page", _page_handler(deps))
@@ -990,3 +1093,5 @@ def register(router, deps) -> None:
                _architecture_handler(deps))
     router.add("GET", "/api/projects/<slug>/codegraph",
                _codegraph_handler(deps))
+    router.add("GET", "/api/projects/<slug>/decisions",
+               _decisions_handler(deps))

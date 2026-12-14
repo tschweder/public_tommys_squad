@@ -50,7 +50,8 @@ Step.
 The docs surface clicks the Architecture section's route
 (``GET /api/projects/<slug>/architecture``) and, beside it, the Code graph
 section's route (``GET /api/projects/<slug>/codegraph``) — the computed
-model the Docs view shows beside the human's. A route nothing clicks is not a surface.
+model the Docs view shows beside the human's — and the Decision Record section's
+(``GET /api/projects/<slug>/decisions``). A route nothing clicks is not a surface.
 
 Three surfaces sit between Docs and Metrics, in the sidebar's order: the skill
 stocktake and the human's verdict on it, the human's own skill proposal and
@@ -1523,6 +1524,13 @@ STEPS = (
          "/api/projects/<project>/codegraph",
          expect=expects.has_keys("enabled", "status", "commit", "created_at",
                                  "errors", "elements", "relationships")),
+    # The Decision Record the builder read at the default branch's head, its
+    # link check and the Planner's proposals — the Docs view's fourth read.
+    Step("The decision record", "GET",
+         "/api/projects/<project>/decisions",
+         expect=expects.has_keys("enabled", "path", "status", "commit",
+                                 "entries", "broken", "unlinked",
+                                 "proposals")),
 
     # stocktake
     Step("Take the stocktake", "GET", "/api/skills/stocktake",

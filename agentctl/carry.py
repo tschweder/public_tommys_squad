@@ -1234,6 +1234,35 @@ def _decision_record(conn, facts, tree) -> dict | None:
         return None
 
 
+def _decisions_pull_section(facts) -> str:
+    """The Decision Record the Workers were given, as the pull request names it.
+
+    The path and the sha256 of exactly the text every Worker's briefing carried,
+    read at the base commit — the reviewer can open that file at that commit and
+    see what the Workers decided inside, and ``verify`` compares the same hash.
+    A project that keeps no record adds nothing; a record that was absent or
+    could not be read says so, because "no record" and "a record nobody got"
+    are different facts.
+    """
+    record = getattr(facts, "decisions", None)
+    if not record:
+        return ""
+    path, base = record["path"], str(getattr(facts, "base", "") or "")
+    at = f" at base commit {base}" if base else ""
+    if record["status"] == decisions.VALID:
+        line = (f"- `{path}`{at}, sha256 `{record['sha256']}`,"
+                f" {len(record['entries'])} entries")
+        if record["broken"]:
+            line += ("; links that name no file: "
+                     + ", ".join(f"`{link}`" for link in record["broken"]))
+    elif record["status"] == decisions.ABSENT:
+        line = f"- `{path}`{at}: the commit holds no such file"
+    else:
+        line = f"- `{path}`{at}: not read — {record.get('error') or 'invalid'}"
+    return ("\n\nDecision Record given to every Worker of this Task:\n\n"
+            + line + "\n")
+
+
 def _snapshot(conn, facts, checkout, tree=None) -> dict | None:
     """Take the Architecture Snapshot of the Task's starting commit.
 
@@ -4452,6 +4481,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body = reports.success_report(_success_facts(facts))
     if stale is not None:
         body += _stale_section(stale)
+    body += _decisions_pull_section(facts)
     body += _criteria_section(facts)
     body += _matrix_section(facts)
     body += _type_section(facts, checkout)
@@ -4494,6 +4524,7 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     run = refusal.run
     reason = f"{run.gate}: {run.detail}"
     body = reports.failure_report(_failure_facts(facts, run))
+    body += _decisions_pull_section(facts)
 
     debuglog.emit(COMPONENT, "scheduler.refused", **facts.correlation,
                   attempt=run.attempt_id, position=run.position, gate=run.gate,

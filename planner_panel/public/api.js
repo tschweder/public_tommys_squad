@@ -53,6 +53,7 @@
     /^\/api\/home$/,
     /^\/api\/projects\/[^/]+\/architecture$/,
     /^\/api\/projects\/[^/]+\/codegraph$/,
+    /^\/api\/projects\/[^/]+\/decisions$/,
     /^\/api\/projects\/[^/]+\/settings$/,
     /^\/api\/settings\/proposals(\/|$)/,
     /^\/api\/tasks\/\d+\/(messages|note)$/,
@@ -436,6 +437,10 @@
 
     // The Code graph section: the latest Code-Graph Snapshot's own facts
     codegraph: (slug) => call('GET', `/api/projects/${enc(slug)}/codegraph`),
+
+    // The Decision Record section: the record read at the default branch's
+    // head, its link check, and the Planner's proposals — read-only
+    decisions: (slug) => call('GET', `/api/projects/${enc(slug)}/decisions`),
 
     // The public-source pass's lessons, and the counts behind them
     lessons: (pass, project) => call('GET', '/api/lessons', { pass, project }),

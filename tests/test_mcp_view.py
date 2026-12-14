@@ -274,6 +274,8 @@ CONNECTION_CALLS = {
     "planner_requests.request_probe": "request",
     "board_messages.append": "write",
     "setting_proposals.propose": "write",
+    "decision_proposals.propose": "write",
+    "decision_proposals.wait": "read",
 }
 
 #: A statement that changes a row: a ``SELECT`` of one of the Queue's own
@@ -357,7 +359,8 @@ def test_the_tools_that_write_are_the_ones_whose_code_writes():
     assert writing == ["create_task", "create_plan", "update_parked_task",
                        "withdraw_parked_task", "link_blocking", "unlink_blocking",
                        "propose_skill",
-                       "propose_worker", "propose_setting", "send_message"]
+                       "propose_worker", "propose_setting", "propose_decision",
+                       "send_message"]
     assert mcp_servers.board()["writes"] == writing
     # The registry names the reads and derives the rest, so a tool nobody has
     # classified is described as one that writes, never as one that cannot.
