@@ -185,6 +185,21 @@ and it is read by four rules:
    run or the stubbed one — is refused at the test gate by name, unless the
    Specification names it under `## Tests it may remove`.
 
+**What a refusal says, and how the stubbed run names a test.** A failure
+that is not an assertion — a collection error above all — is quoted by the
+last line of the exception its report ends in (`AttributeError: __file__`),
+not by the report's one-word `message`, so the next attempt of the test Worker
+reads the reason it can fix. In the stubbed red run every stand-in carries the
+name it was asked for (`__name__`, `__qualname__`, `__module__`), a name a
+Worker's path names as its own file is a module, and a stubbed module has a
+`__file__` where the implementation will write it; so a test parametrized over
+missing functions gets the green run's ids. Where the ids still differ — a
+parameter that is a value the implementation computes, `add(1, 2)` named
+`total0` under the stub and `3` when green — the refusal says so in one
+sentence, *the same tests under other names*, and asks for fixed ids. A test
+that only checks that something exists passes on the stub and is refused as
+passing on an implementation that does nothing; the test briefing says so.
+
 **The tests that were there.** A Task may extend a test file that exists and
 change the tests in it that ask for a rule it replaces. Whether a test of the
 base run is still the same test is read from its definition, not its name:

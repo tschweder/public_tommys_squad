@@ -136,6 +136,10 @@ _Avoid_: prompt, context, spec
 A directed dependency between two Tasks: the blocked Task is not workable until the blocker is `done`.
 _Avoid_: dependency, blocker, precondition
 
+**Stalled Task**:
+A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human or the Planner unlinks the relation or cancels the Task.
+_Avoid_: stuck, orphaned, deadlocked
+
 **Acceptance Command**:
 A code Task's one machine-runnable command, which writes a JUnit report: it must fail after the tests are written and pass after the implementation. Written by the Planner, stored in the Queue, run by the Scheduler in a fresh Sandbox on a clean copy of the commit under judgment.
 _Avoid_: test, check, validation
