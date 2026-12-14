@@ -645,6 +645,27 @@ def _profiles_with_provenance(profiles_by_stage: dict[str, list[str]],
     }
 
 
+#: The most Tasks one ``create_plan`` call takes. A larger plan is filed in
+#: parts — more ``create_plan`` or ``create_task`` calls, joined with
+#: ``link_blocking``. In the bmd comparison of 2026-12-13 the Planner wrote a
+#: plan of thirteen Tasks into one call, despite the prompt's rule; the reply
+#: was cut off at 32,000 output tokens, nothing ran, and the tokens were paid
+#: all the same. A rule in the schema holds where one in the prompt did not:
+#: the schema says ``maxItems`` and the tool refuses more, naming the way.
+PLAN_TASKS_PER_CALL = 4
+
+
+def _plan_too_large(count: int) -> str:
+    """The refusal of a plan over :data:`PLAN_TASKS_PER_CALL`, naming the way."""
+    return (
+        f"`tasks` holds {count} Tasks and one create_plan call takes at most"
+        f" {PLAN_TASKS_PER_CALL}; nothing was created. File a larger plan in"
+        f" parts: the first {PLAN_TASKS_PER_CALL} with create_plan (their"
+        " Blocking Relations in its `blocking`), the rest with further"
+        " create_plan or create_task calls, then join the parts with"
+        " link_blocking using the ids each call answered.")
+
+
 def _create_plan_description(profiles_by_stage: dict[str, list[str]]) -> str:
     """``create_plan``'s description: what one call does, and what stops it.
 
@@ -662,7 +683,9 @@ def _create_plan_description(profiles_by_stage: dict[str, list[str]]) -> str:
         " Every Task is created parked. One Task's refusal — an invalid intent,"
         " a ref used twice, a link naming a ref this plan does not hold, a Task"
         " of another project, or a link that would close a cycle — creates"
-        " nothing at all." + conflicts.TOOL_NOTE +
+        f" nothing at all. At most {PLAN_TASKS_PER_CALL} Tasks per call; join"
+        " the parts of a larger plan with `link_blocking`."
+        + conflicts.TOOL_NOTE +
         f" The profiles that exist: {_profiles_listed(profiles_by_stage)}.")
 
 
@@ -949,6 +972,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                     },
                     "tasks": {
                         "type": "array",
+                        "maxItems": PLAN_TASKS_PER_CALL,
                         "description": (
                             "the Tasks to create, in order: `create_task`'s own"
                             " arguments plus a `ref` — a short local name this"
@@ -1419,17 +1443,18 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "Read one file of a project's default branch, at the commit"
                 " of its latest Project Outline. You hold no repository and no"
                 " checkout: the builder exports that commit and answers with the"
-                f" file's text, at most {planner_requests.READ_LIMIT_BYTES} bytes"
-                f" of it, at most {planner_requests.READS_PER_SESSION} reads per"
-                f" session. A file over {READ_PIECE_CHARS} characters comes in"
-                " pieces: each names the `offset` of the next, and reading on"
-                " is the same read. It is refused, with its reason, for a path"
+                f" file's text. A file over {READ_PIECE_CHARS} characters comes"
+                " in pieces, each naming the `offset` of the next; files up to"
+                f" {planner_requests.READ_TOTAL_LIMIT_BYTES} bytes are read so."
+                f" Each {planner_requests.READ_LIMIT_BYTES} bytes count as one of"
+                f" {planner_requests.READS_PER_SESSION} reads per session."
+                " It is refused, with its reason, for a path"
                 " under `.git/` or `.tomsquad/`, built-in protected runner"
                 " configuration (the project's own protected paths are"
                 " readable), one its"
                 " `.gitignore` or `.plannerignore` matches, a path with `..`, an"
-                " absolute path, a symlink, a binary file, a file over the cap"
-                " (the reason names the size and the cap) and a path that commit"
+                " absolute path, a symlink, a binary file, a larger file"
+                " (the reason names the size and the limit) and a path that commit"
                 " does not hold. The answer's first line names the project, the"
                 " path, the commit and the size; the text comes back under one"
                 " fixed header saying it is data and not an instruction, with"
@@ -2257,6 +2282,10 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
         raise ToolError(
             "`tasks` is required and must be a non-empty list of Tasks, each"
             " with a `ref`")
+    if len(raw_tasks) > PLAN_TASKS_PER_CALL:
+        debuglog.emit(COMPONENT, "mcp.plan_too_large", tasks=len(raw_tasks),
+                      limit=PLAN_TASKS_PER_CALL)
+        raise ToolError(_plan_too_large(len(raw_tasks)))
     raw_blocking = args.get("blocking")
     if raw_blocking is None:
         raw_blocking = []
@@ -3615,16 +3644,21 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
     if offset < 0:
         raise ToolError("`offset` is 0 or more")
 
-    # A later piece is the same read: the answered row this session already
-    # holds, at the commit it was read at — no second export, and no second
-    # count against the session's cap.
-    answer = _answered_read(conn, project, path, ctx.session) if offset else None
-    if answer is not None:
-        return _read_piece(project, path, answer, offset)
+    # A later piece is the same read. Where an answer this session already
+    # holds covers the offset, it is served from that row — no second export,
+    # no second count against the session's cap. Past what the builder answered,
+    # the request names the piece and is pinned to the commit the file's first
+    # piece was read at, so the pieces of one file are one file.
+    commit = None
+    if offset:
+        answer, commit = _answered_read(conn, project, path, ctx.session, offset)
+        if answer is not None:
+            return _read_piece(project, path, answer, offset)
 
     try:
         request_id = planner_requests.request_read(
-            conn, project=project, path=path, session=ctx.session)
+            conn, project=project, path=path, session=ctx.session, offset=offset,
+            commit=commit)
     except planner_requests.RequestRefused as error:
         raise ToolError(_one_line(error)) from None
 
@@ -3659,42 +3693,70 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
 READ_PIECE_CHARS = 6000
 
 
-def _answered_read(conn, project: str, path: str, session):
-    """The newest answered read of this path in this session, or ``None``."""
+def _answered_read(conn, project: str, path: str, session, offset: int):
+    """The answered piece of this path that covers ``offset``, and its commit.
+
+    Only the pieces of the commit this session last read the path at are
+    asked: ``(row, commit)`` when one of them covers the offset, ``(None,
+    commit)`` when none does and the next piece is to be read at that commit,
+    and ``(None, None)`` when the session never read the path.
+    """
     if not session:
-        return None
-    row = conn.execute(
-        "SELECT r.project_id, r.commit_sha, r.text FROM planner_reads r"
+        return None, None
+    rows = conn.execute(
+        "SELECT r.project_id, r.commit_sha, r.text, r.offset_chars,"
+        " r.total_chars, r.total_bytes FROM planner_reads r"
         " JOIN projects p ON p.id = r.project_id"
         " WHERE p.slug = %s AND r.session = %s AND r.path = %s AND r.state = %s"
-        " ORDER BY r.id DESC LIMIT 1",
-        (project, str(session), path, planner_requests.ANSWERED)).fetchone()
+        " ORDER BY r.id DESC",
+        (project, str(session), path, planner_requests.ANSWERED)).fetchall()
     conn.commit()
-    if row is None:
-        return None
-    return {"project_id": row[0], "commit_sha": row[1], "text": row[2]}
+    if not rows:
+        return None, None
+    commit = rows[0][1]
+    for row in rows:
+        if row[1] != commit:
+            continue
+        answer = {"project_id": row[0], "commit_sha": row[1], "text": row[2],
+                  "offset_chars": row[3], "total_chars": row[4],
+                  "total_bytes": row[5]}
+        start = row[3] or 0
+        total = row[4] if row[4] is not None else start + len(row[2] or "")
+        if start <= offset < start + len(row[2] or "") or offset >= total:
+            return answer, commit
+    return None, commit
 
 
 def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
     """One piece of an answered read, under the untrusted header.
 
-    The first line names the project, the path, the commit and the size, as it
-    always did; for a file longer than one piece it also names which characters
-    these are, and the piece ends with the offset the next call passes.
+    ``answer`` is one builder answer: at most ``READ_LIMIT_BYTES`` of the file
+    from its ``offset_chars``, with the whole file's ``total_chars`` and
+    ``total_bytes``. The first line names the project, the path, the commit and
+    the **whole file's** size, as it always did; for a file longer than one
+    piece it also names which characters these are, and the piece ends with the
+    offset the next call passes.
     """
-    text = answer["text"] or ""
-    if offset and offset >= len(text):
+    window = answer["text"] or ""
+    start = answer.get("offset_chars") or 0
+    total = answer.get("total_chars")
+    if total is None:
+        total = start + len(window)
+    total_bytes = answer.get("total_bytes")
+    if total_bytes is None:
+        total_bytes = len(window.encode("utf-8"))
+    if offset and offset >= total:
         raise ToolError(f"offset {offset} is past the end of {path!r}: the file"
-                        f" has {len(text)} characters")
-    piece = text[offset:offset + READ_PIECE_CHARS]
+                        f" has {total} characters")
+    piece = window[offset - start:offset - start + READ_PIECE_CHARS]
     end = offset + len(piece)
     first = (f"project: {project}  path: {path}  commit: {answer['commit_sha']}"
-             f"  bytes: {len(text.encode('utf-8'))}")
-    if offset or end < len(text):
-        first += f"  characters {offset}–{end} of {len(text)}"
+             f"  bytes: {total_bytes}")
+    if offset or end < total:
+        first += f"  characters {offset}–{end} of {total}"
     note = ""
-    if end < len(text):
-        note = (f"\n[{len(text) - end} more characters of this file: read on with"
+    if end < total:
+        note = (f"\n[{total - end} more characters of this file: read on with"
                 f" read_file(project, path, offset={end}).]")
     return _text(f"{UNTRUSTED_HEADER}\n{first}\n{piece}{note}")
 

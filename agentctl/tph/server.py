@@ -21,6 +21,7 @@ panel session already passed (``planner_panel/proxy.py``).
 - ``POST /sessions/<id>/messages`` ``{content}``    — starts a turn, returns at once
 - ``POST /sessions/<id>/answers``  ``{id, content}`` — resumes a turn that asked
 - ``POST /sessions/<id>/archive``                   — ``{"id", "archived_at"}``
+- ``POST /sessions/<id>/stop``                      — ``{"id", "stopping": true}``
 
 A message or an answer appends its own event (``agentctl/tph/sessions.py``)
 and then runs one ``agentctl.tph.loop.run_turn`` in a
@@ -30,6 +31,13 @@ Exactly one turn may run per session at a time: a second message or answer
 while one is already running is refused ``409`` before anything is appended,
 because ``run_turn`` is the only writer of a session's events while it runs
 and two at once would interleave them.
+
+**The human can stop a running turn**: ``POST /sessions/<id>/stop`` sets the
+turn's own stop flag, which ``run_turn`` asks before every step and before it
+continues a turn the deadline ended in the middle of tool work
+(``agentctl/tph/loop.py``). The turn ends at the next step boundary with a
+notice; a stop with no turn running is refused ``409``. Archiving a session
+whose turn is running stops that turn too.
 
 The stream is read by **polling** ``agentctl.tph.sessions.events`` — there is
 no ``LISTEN``/``NOTIFY`` trigger, so there is no second channel to wait
@@ -311,19 +319,33 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
     # its worker thread is even spawned, so a second request arriving right
     # after the first returns still sees it — there is no window in which the
     # flag is unset while a turn is actually starting.
+    # Each running turn holds its own stop flag, so a stop reaches exactly the
+    # turn it was meant for and a later turn of the same session starts unset.
     running_lock = threading.Lock()
-    running: set[str] = set()
+    running: dict[str, threading.Event] = {}
 
     def start_turn(key: str) -> bool:
         with running_lock:
             if key in running:
                 return False
-            running.add(key)
+            running[key] = threading.Event()
             return True
 
     def finish_turn(key: str) -> None:
         with running_lock:
-            running.discard(key)
+            running.pop(key, None)
+
+    def stop_flag(key: str) -> threading.Event | None:
+        with running_lock:
+            return running.get(key)
+
+    def stop_turn(key: str) -> bool:
+        """Ask the turn running for ``key`` to stop; ``False`` when none runs."""
+        flag = stop_flag(key)
+        if flag is None:
+            return False
+        flag.set()
+        return True
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -388,6 +410,9 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
                     return
                 if action == "archive":
                     self._post_archive(raw_id)
+                    return
+                if action == "stop":
+                    self._post_stop(raw_id)
                     return
             self._refuse(404, "not found")
 
@@ -511,7 +536,32 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
             if row is None:
                 self._refuse(404, "no such session")
                 return
+            # An archived session's running turn is stopped: nobody is
+            # following it any more.
+            if stop_turn(str(session_id)):
+                debuglog.emit(COMPONENT, "turn.stop_requested",
+                              session=str(session_id), by="archive")
             self._write_json(200, {"id": str(session_id), "archived_at": _iso(row[0])})
+
+        def _post_stop(self, raw_id: str) -> None:
+            session_id = _parse_uuid(raw_id)
+            if session_id is None:
+                self._refuse(404, "no such session")
+                return
+            conn = conn_factory()
+            try:
+                exists = _session_exists(conn, session_id)
+            finally:
+                conn.close()
+            if not exists:
+                self._refuse(404, "no such session")
+                return
+            if not stop_turn(str(session_id)):
+                self._refuse(409, "no turn is running for this session")
+                return
+            debuglog.emit(COMPONENT, "turn.stop_requested",
+                          session=str(session_id), by="human")
+            self._write_json(200, {"id": str(session_id), "stopping": True})
 
         def _begin_turn(self, raw_id: str, body: bytes, *, kind: str, extract) -> None:
             session_id = _parse_uuid(raw_id)
@@ -560,6 +610,8 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
             self._write_json(200, {"ok": True})
 
         def _spawn_turn(self, session_id, key: str) -> None:
+            flag = stop_flag(key)
+
             def worker() -> None:
                 conn = conn_factory()
                 try:
@@ -571,7 +623,8 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
                     tph_loop.run_turn(
                         conn=conn, session=session_id, client=client,
                         endpoint_for=endpoint_for, profile=profile, tools=tools,
-                        prompt=prompt_text, deadline_s=profile["deadline_s"])
+                        prompt=prompt_text, deadline_s=profile["deadline_s"],
+                        stop=flag.is_set if flag is not None else None)
                 except Exception as error:
                     debuglog.emit(COMPONENT, "turn.crashed", session=key,
                                   error=_one_line(error))

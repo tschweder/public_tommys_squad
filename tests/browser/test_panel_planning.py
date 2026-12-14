@@ -350,6 +350,26 @@ def test_archive_hides_a_session_and_a_reload_returns_to_the_same_one(
 
 
 @requires_browser
+def test_stop_reaches_tph_and_says_when_no_turn_is_running(
+        page, panel, expect, sign_in, open_view, titles, seeded):
+    """The Stop button is wired through the panel's proxy to TPH's own
+    ``POST /sessions/<id>/stop``: with the turn already answered there is
+    nothing to stop, and the page says so in TPH's words."""
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    _send(page, "Please plan the next Task.")
+    expect(page.get_by_role("heading", name=HEADING, exact=True)
+           ).to_be_visible(timeout=15_000)
+    _wait_for_tph_turns()
+
+    page.get_by_role("button", name="Stop", exact=True).click()
+    expect(page.get_by_text("no turn is running for this session", exact=False)
+           ).to_be_visible()
+    assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
 def test_a_web_read_card_shows_its_url_as_a_link_that_opens_a_new_tab(
         page, panel, expect, sign_in, open_view, titles, walked, seeded):
     """A research tool card is read by a person, so the query and the

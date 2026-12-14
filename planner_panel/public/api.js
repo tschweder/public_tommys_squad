@@ -289,6 +289,7 @@
     tphSendMessage: (id, content) => tphCall('POST', `/sessions/${enc(id)}/messages`, { content }),
     tphAnswer: (id, callId, content) => tphCall('POST', `/sessions/${enc(id)}/answers`, { id: callId, content }),
     tphArchive: (id) => tphCall('POST', `/sessions/${enc(id)}/archive`, {}),
+    tphStop: (id) => tphCall('POST', `/sessions/${enc(id)}/stop`, {}),
     tphStream: (id, after, handlers) => openTphStream(id, after, handlers),
 
     // Session

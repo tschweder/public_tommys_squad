@@ -753,6 +753,114 @@ def test_post_archive_for_an_unknown_session_is_404(conn, planner_conn_factory,
 
 
 # ---------------------------------------------------------------------------
+# POST /sessions/<id>/stop — the human stops a running turn
+# ---------------------------------------------------------------------------
+#
+# A turn the deadline ends in the middle of tool work now continues once on
+# its own (agentctl/tph/loop.py), so the human needs a stop that is not "do not
+# say continue": the stop ends the turn at its next step boundary.
+
+
+def _a_turn_held_in_its_first_step(conn, planner_conn_factory, tph_servers):
+    """A server whose turn is inside its first model request until released;
+    the request answers a tool call, so the turn would go on without a stop."""
+    make_project(conn, "trivia-game")
+    conn.commit()
+    released, entered = threading.Event(), threading.Event()
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        entered.set()
+        released.wait(timeout=10)
+        return _reply(tool_calls=[{"name": "board_status",
+                                   "arguments": {"project": "trivia-game"}}])
+
+    fake = FakeModel(responder)
+    endpoint = _endpoint(fake.start())
+    server = tph_servers(conn_factory=planner_conn_factory,
+                         endpoint_for=lambda: endpoint)
+    session_id = server.request(
+        "POST", "/sessions",
+        body=json.dumps({"project": "trivia-game", "title": "t"}).encode())[1]["id"]
+    assert server.request("POST", f"/sessions/{session_id}/messages",
+                          body=json.dumps({"content": "go"}).encode())[0] == 200
+    assert entered.wait(timeout=5), "the model was never asked"
+    return server, session_id, fake, responder, released
+
+
+def _ends_stopped(planner_conn_factory, session_id) -> list:
+    probe = planner_conn_factory()
+    try:
+        wait_until(lambda: [row["kind"] for row in sessions.events(probe, session_id)][-1:]
+                   == ["notice"], what="the turn to stop", timeout=10)
+        return sessions.events(probe, session_id)
+    finally:
+        probe.close()
+
+
+def test_post_stop_ends_a_running_turn_at_its_next_step(conn, planner_conn_factory,
+                                                        tph_servers):
+    server, session_id, fake, responder, released = _a_turn_held_in_its_first_step(
+        conn, planner_conn_factory, tph_servers)
+    try:
+        status, answer = server.request("POST", f"/sessions/{session_id}/stop",
+                                        body=b"{}")
+        assert status == 200 and answer == {"id": session_id, "stopping": True}
+        released.set()
+        rows = _ends_stopped(planner_conn_factory, session_id)
+    finally:
+        released.set()
+        fake.stop()
+
+    assert [row["kind"] for row in rows] == ["user", "assistant", "tool_call",
+                                             "tool_result", "notice"]
+    assert rows[-1]["payload"]["content"] == "the human stopped this turn"
+    assert responder.n == 1
+    # The turn is over: the session takes a message again.
+    wait_until(lambda: server.request("POST", f"/sessions/{session_id}/stop",
+                                      body=b"{}")[0] == 409,
+               what="the running flag to clear")
+
+
+def test_archiving_a_session_stops_its_running_turn(conn, planner_conn_factory,
+                                                    tph_servers):
+    server, session_id, fake, responder, released = _a_turn_held_in_its_first_step(
+        conn, planner_conn_factory, tph_servers)
+    try:
+        assert server.request("POST", f"/sessions/{session_id}/archive")[0] == 200
+        released.set()
+        rows = _ends_stopped(planner_conn_factory, session_id)
+    finally:
+        released.set()
+        fake.stop()
+
+    assert rows[-1]["payload"]["content"] == "the human stopped this turn"
+    assert responder.n == 1
+
+
+def test_post_stop_with_no_turn_running_is_409(conn, planner_conn_factory,
+                                               tph_servers):
+    make_project(conn, "trivia-game")
+    conn.commit()
+    server = tph_servers(conn_factory=planner_conn_factory)
+    session_id = server.request(
+        "POST", "/sessions",
+        body=json.dumps({"project": "trivia-game", "title": "t"}).encode())[1]["id"]
+
+    status, _answer = server.request("POST", f"/sessions/{session_id}/stop",
+                                     body=b"{}")
+    assert status == 409
+
+
+def test_post_stop_for_an_unknown_session_is_404(conn, planner_conn_factory,
+                                                 tph_servers):
+    server = tph_servers(conn_factory=planner_conn_factory)
+    status, _answer = server.request("POST", f"/sessions/{uuid.uuid4()}/stop",
+                                     body=b"{}")
+    assert status == 404
+
+
+# ---------------------------------------------------------------------------
 # The token: every route but /health
 # ---------------------------------------------------------------------------
 
@@ -773,6 +881,7 @@ def test_every_route_but_health_requires_the_token(conn, planner_conn_factory,
         ("POST", f"/sessions/{session_id}/messages"),
         ("POST", f"/sessions/{session_id}/answers"),
         ("POST", f"/sessions/{session_id}/archive"),
+        ("POST", f"/sessions/{session_id}/stop"),
     ]
     for method, path in cases:
         without = server.request(method, path, body=b"{}", token=None)

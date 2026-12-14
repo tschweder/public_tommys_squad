@@ -631,7 +631,8 @@ def test_the_migration_declares_the_function_and_its_grants():
                      "0057_planner_cache_tokens.sql",
                      "0058_frozen_extended.sql",
                      "0059_decision_record.sql",
-                     "0060_unlink_blocking.sql"]
+                     "0060_unlink_blocking.sql",
+                     "0061_planner_read_pieces.sql"]
 
 
 def test_the_schema_version_is_thirty_seven(conn):

@@ -730,6 +730,19 @@
       }
     },
 
+    /** Stop the Planner's running turn: it ends at its next step with a
+     * notice in the conversation. A session with no turn running answers 409,
+     * which is said as it is. */
+    async stopTurn() {
+      if (!this.sessionId) return;
+      try {
+        await TS.api.tphStop(this.sessionId);
+        TS.ui.toast('success', 'The Planner stops after its current step.');
+      } catch (err) {
+        TS.ui.toast('error', err.message);
+      }
+    },
+
     async archiveSession() {
       if (!this.sessionId) return;
       const id = this.sessionId;
@@ -1007,6 +1020,11 @@
       const head = h('div', { class: 'planning-conv-head' },
         h('span', { class: 'planning-conv-title', text: (session && session.title) || 'Session' }),
         h('span', { class: 'grow' }),
+        TS.ui.button('Stop', {
+          small: true, kind: 'ghost',
+          title: 'Stop the Planner\'s running turn after its current step',
+          onClick: () => this.stopTurn(),
+        }),
         TS.ui.button('Archive', {
           small: true, kind: 'ghost', icon: 'x',
           onClick: () => this.archiveSession(),

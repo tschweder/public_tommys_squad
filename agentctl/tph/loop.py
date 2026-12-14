@@ -12,8 +12,8 @@ question that ends the turn and waits for the human.
 **One turn**: read the session's transcript (``agentctl/tph/sessions.py``), ask
 the model, run every tool call the reply makes and append
 its result, and repeat — until the model answers in plain text
-(``"answered"``), asks a question (``"question"``), or a budget ends it
-(``"max_steps"``, ``"deadline"``). A model failure the Worker loop would
+(``"answered"``), asks a question (``"question"``), the human stops it
+(``"stopped"``), or a budget ends it (``"max_steps"``, ``"deadline"``). A model failure the Worker loop would
 spend a budget on ends a Planner turn the same honest way, as ``"error"``,
 with the reply's own words recorded as one more event; an unreachable
 endpoint (:class:`agentctl.agent.model.InfraError`) is not a Planner turn's
@@ -41,6 +41,25 @@ the endpoint's own threshold is preceded by one ``agentctl.tph.compact``
 reduction, and an endpoint that refuses a request for context is answered once —
 compact, then retry that same request — before a second refusal ends the turn as
 ``"error"`` with a notice. Compaction only ever appends; no event is updated.
+
+**A turn the deadline ends in the middle of tool work continues once on its
+own.** In the bmd comparison of 2026-12-13 three turns ended at the deadline
+while the Planner was still reading and filing, and each time the human had to
+write "continue". So when the deadline ends a turn whose last step made tool
+calls, TPH appends a notice saying so and runs **one** more leg with a fresh
+deadline — at most :data:`CONTINUATIONS` per message, each one a ``notice``
+event the human reads in the session and a ``turn.continued`` event in the
+sink. The step budget (``max_steps``) is shared by the legs, so the bound on a
+message's work stays where it was. A second deadline ends the turn as before,
+asking for "continue".
+
+**The human can stop a running turn.** ``stop`` is a zero-argument callable
+(``agentctl/tph/server.py`` answers it from ``POST /sessions/<id>/stop`` and
+from archiving the session); it is asked before every step and before the
+continuation, so a stopped turn ends at the next step boundary as
+``"stopped"``, with a notice, and is never continued. A request already sent
+to the model and a tool call already running finish first: nothing is cut off
+halfway.
 """
 
 from __future__ import annotations
@@ -63,13 +82,25 @@ COMPONENT = "tph.loop"
 #: builds its schema; this loop is the only thing that ever acts on its name).
 ASK_USER_QUESTION = tph_tools.ASK_USER_QUESTION
 
+#: How many times one message's turn continues on its own after the deadline
+#: ended it in the middle of tool work (the module docstring's reason). One:
+#: the human's next word is never more than two deadlines away.
+CONTINUATIONS = 1
+
+#: The notice the continuation appends. It is a ``notice`` event, so the
+#: model reads it as the next user message and the human reads it in the
+#: session — the one record that the turn went on without a message.
+CONTINUED = ("the deadline ended this turn in the middle of its tool work;"
+             " TPH continues it once on its own — carry on with the work you"
+             " had begun. The human can stop it.")
+
 
 @dataclass(frozen=True)
 class TurnResult:
     steps: int
     tokens_in: int
     tokens_out: int
-    stop_reason: str  # answered | question | max_steps | deadline | error
+    stop_reason: str  # answered | question | stopped | max_steps | deadline | error
 
 
 def _served_model(endpoint, client) -> str:
@@ -102,7 +133,7 @@ def _rendered(conn, session, prompt, endpoint):
 
 
 def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
-            deadline_s) -> TurnResult:
+            deadline_s, stop=None, continuations=CONTINUATIONS) -> TurnResult:
     """One Planner turn over ``session``'s own events.
 
     ``profile`` is ``profiles/planner.yaml``'s own validated dict
@@ -116,6 +147,10 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
     The caller appends the triggering ``user`` (or ``answer``) event before
     calling this function; ``run_turn`` reads the transcript as it finds it
     and keeps appending to the same session until it stops.
+
+    ``stop`` answers whether the human asked this turn to stop; ``continuations``
+    is how many more legs a deadline in the middle of tool work may start (the
+    module docstring's two paragraphs).
     """
     offered = _offered(tools)
     max_steps = int(profile["max_steps"])
@@ -137,9 +172,30 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
     # 2:19 left took 4:39. A step is therefore not begun when less is left than
     # a step has already taken here.
     longest_step_s = 0.0
+    # Whether the last step of this leg made tool calls: only then did the
+    # deadline end the turn "in the middle of its tool work".
+    working = False
+    continued = 0
 
     while steps < max_steps:
+        if stop is not None and stop():
+            _notice(conn, session, "the human stopped this turn")
+            debuglog.emit(COMPONENT, "turn.stopped", session=str(session),
+                          steps=steps)
+            return TurnResult(steps, tokens_in_total, tokens_out_total, "stopped")
         left = deadline - time.monotonic()
+        if (left <= 0 or left < longest_step_s) and working \
+                and continued < continuations:
+            continued += 1
+            _notice(conn, session, CONTINUED)
+            debuglog.emit(COMPONENT, "turn.continued", session=str(session),
+                          steps=steps, left_s=round(left, 1),
+                          longest_step_s=round(longest_step_s, 1),
+                          continuation=continued)
+            deadline = time.monotonic() + float(deadline_s)
+            longest_step_s = 0.0
+            working = False
+            continue
         if left <= 0 or left < longest_step_s:
             _notice(conn, session, "the deadline ended this turn" if left <= 0 else (
                 f"the deadline ended this turn: {left:.0f} s are left of it and a"
@@ -286,6 +342,7 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                             {"id": call_id, "content": result_text})
 
         longest_step_s = max(longest_step_s, time.monotonic() - step_began)
+        working = True
 
     _notice(conn, session, f"{max_steps} steps ended this turn")
     debuglog.emit(COMPONENT, "turn.max_steps", session=str(session), steps=steps)

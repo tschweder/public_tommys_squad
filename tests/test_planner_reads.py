@@ -92,9 +92,9 @@ FILES = {
     # A default Protected Path and this project's own.
     "pytest.ini": "[pytest]\n",
     "docs/architecture/workspace.dsl": "workspace {}\n",
-    # A binary file, a file over the cap, and a file with a credential in it.
+    # A binary file, a file over the total limit, and a file with a credential.
     "assets/logo.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00",
-    "big.txt": "x" * (16384 + 1),
+    "big.txt": "x" * (4 * 16384 + 1),
     "src/settings.py": 'API_TOKEN = "s3cr3t-value"\n',
 }
 
@@ -200,16 +200,18 @@ def one_line(error) -> str:
     return " ".join(str(error).split()) or error.__class__.__name__
 
 
-def read(roles, *, project: str, path: str, session=SESSION):
+def read(roles, *, project: str, path: str, session=SESSION, offset=None):
     """One ``read_file``, answered as the door answers it.
 
     The tool raises :class:`planner_tools.ToolError` for a refusal and
     ``board_mcp`` turns that into the one-line ``isError`` result a model reads,
     so this returns the shape the Planner actually sees.
     """
+    args = {"project": project, "path": path}
+    if offset is not None:
+        args["offset"] = offset
     try:
-        return tool_call(roles.planner, "read_file",
-                         {"project": project, "path": path}, session=session)
+        return tool_call(roles.planner, "read_file", args, session=session)
     except planner_tools.ToolError as error:
         return {"content": [{"type": "text", "text": one_line(error)}],
                 "isError": True}
@@ -217,7 +219,7 @@ def read(roles, *, project: str, path: str, session=SESSION):
 
 def read_with_a_builder(roles, monkeypatch, workspace, *, project: str,
                         path: str, session=SESSION, files=None, symlinks=(),
-                        raises=None, builder=True, export=None):
+                        raises=None, builder=True, export=None, offset=None):
     """One ``read_file``, with the builder answering it on its own connection.
 
     ``read_file`` inserts the row and waits for the answer, so the builder's
@@ -238,7 +240,8 @@ def read_with_a_builder(roles, monkeypatch, workspace, *, project: str,
     answered: list = []
 
     if not builder:
-        return read(roles, project=project, path=path, session=session), answered
+        return (read(roles, project=project, path=path, session=session,
+                     offset=offset), answered)
 
     def builder_side():
         deadline = time.monotonic() + 8.0
@@ -253,7 +256,8 @@ def read_with_a_builder(roles, monkeypatch, workspace, *, project: str,
     thread = threading.Thread(target=builder_side, daemon=True)
     thread.start()
     try:
-        result = read(roles, project=project, path=path, session=session)
+        result = read(roles, project=project, path=path, session=session,
+                      offset=offset)
     finally:
         thread.join(timeout=15)
     return result, answered
@@ -326,6 +330,7 @@ def test_the_module_declares_its_registered_component_and_emits():
 def test_the_limits_are_the_contracts_own():
     """Every cap the contract fixes, read from the module rather than restated."""
     assert planner_requests.READ_LIMIT_BYTES == 16384
+    assert planner_requests.READ_TOTAL_LIMIT_BYTES == 4 * 16384
     assert planner_requests.READS_PER_SESSION == 20
     assert planner_requests.WAIT_S == 60
     assert planner_requests.PROBES_PER_SESSION == 5
@@ -566,9 +571,10 @@ def test_a_refused_read_carries_its_reason_and_no_text(
                 if kind == "planner.read_answered"]
 
 
-def test_a_file_over_the_cap_names_the_size_and_the_cap(
+def test_a_file_over_the_total_limit_names_the_size_and_the_limit(
         conn, roles, tmp_path, monkeypatch):
-    """The Planner is told how big the file is and what the cap is."""
+    """A file over the total limit stays refused, and the refusal names its
+    size and the limit — not the per-answer cap, which no longer refuses."""
     make_project(conn, "trivia-game")
 
     result, _answered = read_with_a_builder(
@@ -576,7 +582,9 @@ def test_a_file_over_the_cap_names_the_size_and_the_cap(
 
     assert result["isError"] is True, result
     text = result["content"][0]["text"]
-    assert str(16384 + 1) in text and str(planner_requests.READ_LIMIT_BYTES) in text
+    assert str(4 * 16384 + 1) in text
+    assert str(planner_requests.READ_TOTAL_LIMIT_BYTES) in text
+    assert "total read limit" in text
     assert "x" * 1000 not in text
     assert latest_row(conn)["text"] is None
 
@@ -892,9 +900,11 @@ def test_the_privileges_are_the_ones_the_contract_names(conn):
         assert granted is allowed, (role, privilege)
 
     for column, allowed in (("state", True), ("text", True), ("refused", True),
-                            ("answered_at", True), ("path", False),
+                            ("answered_at", True), ("total_chars", True),
+                            ("total_bytes", True), ("path", False),
                             ("commit_sha", False), ("project_id", False),
-                            ("session", False), ("requested_at", False)):
+                            ("session", False), ("requested_at", False),
+                            ("offset_chars", False)):
         granted = conn.execute(
             "SELECT has_column_privilege('tomsquad_builder', 'planner_reads',"
             " %s, 'UPDATE')", (column,)).fetchone()[0]
@@ -953,8 +963,8 @@ def test_the_migration_declares_the_table_and_the_grants():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 60
-    assert db.schema_version(conn) == 60
+    assert db.EXPECTED_SCHEMA_VERSION == 61
+    assert db.schema_version(conn) == 61
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 
@@ -1235,3 +1245,187 @@ def test_an_offset_past_the_end_says_how_long_the_file_is(conn, roles, tmp_path,
 
     assert str(len(THING)) in str(caught.value) and "past the end" in str(caught.value)
 
+
+
+
+# ---------------------------------------------------------------------------
+# A file over one answer is read in pieces the request names
+# ---------------------------------------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-13 (vm/squad/turn1.json, events 11
+# and 29): `read_file` on docs/FORMAT.md, 21,408 bytes, answered "21408 bytes,
+# over the read cap: one read returns at most 16384 bytes" — twice, and reading
+# on by `offset` could not help, because it only sliced a text the builder had
+# already answered. The owner pasted the contract into the conversation twice.
+# The file below has that size; its text is the contract's kind (German, with
+# umlauts and section signs, so a piece boundary can fall inside a character).
+
+
+def _contract(size: int = 21408) -> str:
+    lines, number = [], 0
+    while sum(len(line.encode("utf-8")) for line in lines) < size - 200:
+        number += 1
+        lines.append(f"§ {number:03d} Eine Eingangsrechnung wird nur gebucht, wenn"
+                     f" die Prüfung grün ist; Skonto und Fälligkeit stehen in"
+                     f" der Zahlungsliste.\n")
+    text = "".join(lines)
+    text += "x" * (size - len(text.encode("utf-8")))
+    assert len(text.encode("utf-8")) == size
+    return text
+
+
+CONTRACT = _contract()
+
+
+class a_builder:
+    """The builder's loop, answering every pending read until the block ends."""
+
+    def __init__(self, roles, monkeypatch, workspace, files):
+        monkeypatch.setattr(planner_requests, "export", fake_export(files))
+        monkeypatch.setattr(planner_requests, "WAIT_S", 10.0)
+        self.roles, self.workspace = roles, workspace
+        self.answered = 0
+        self.done = threading.Event()
+
+    def _run(self):
+        while not self.done.is_set():
+            as_role(self.roles.builder, BUILDER_ROLE)
+            self.answered += planner_requests.answer_reads(self.roles.builder,
+                                                           self.workspace)
+            time.sleep(0.02)
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join(timeout=15)
+
+
+def _read_whole(roles, path: str) -> tuple[str, list[str], int]:
+    """Read ``path`` piece by piece as the Planner would; the text, the first
+    lines and the number of calls."""
+    read_back, offset, firsts, calls = "", 0, [], 0
+    while True:
+        calls += 1
+        result = read(roles, project="trivia-game", path=path,
+                      offset=offset or None)
+        assert result["isError"] is False, result
+        first, body = _piece(result)
+        firsts.append(first)
+        note = body.rsplit("\n[", 1)
+        if len(note) == 1:
+            return read_back + body, firsts, calls
+        piece, tail = note
+        read_back += piece
+        offset += len(piece)
+        assert f"offset={offset}" in tail, tail
+
+
+def full_rows(conn, session=SESSION) -> list[dict]:
+    conn.rollback()
+    cursor = conn.execute(
+        "SELECT commit_sha, offset_chars, text, total_chars, total_bytes, state"
+        " FROM planner_reads WHERE session = %s ORDER BY id", (session,))
+    keys = [column.name for column in cursor.description]
+    return [dict(zip(keys, row)) for row in cursor.fetchall()]
+
+
+def test_the_bmd_contract_of_21408_bytes_is_read_whole_in_pieces(
+        conn, roles, tmp_path, monkeypatch):
+    make_project(conn, "trivia-game")
+    files = {**FILES, "docs/FORMAT.md": CONTRACT}
+
+    with a_builder(roles, monkeypatch, tmp_path, files):
+        read_back, firsts, calls = _read_whole(roles, "docs/FORMAT.md")
+
+    assert read_back == CONTRACT
+    assert calls > 2
+    # Every piece names the whole file's size, never only its own.
+    assert all("bytes: 21408" in first and f"of {len(CONTRACT)}" in first
+               for first in firsts), firsts
+    # The builder answered two pieces — each within the per-answer cap, both
+    # at the one commit — and each counts as one read of the session's twenty.
+    rows = full_rows(conn)
+    assert [row["state"] for row in rows] == ["answered", "answered"]
+    assert all(len(row["text"].encode("utf-8")) <= planner_requests.READ_LIMIT_BYTES
+               for row in rows)
+    assert [row["offset_chars"] for row in rows] == [0, len(rows[0]["text"])]
+    assert {row["total_bytes"] for row in rows} == {21408}
+    assert {row["commit_sha"] for row in rows} == {COMMIT}
+
+
+def test_the_builder_answers_the_piece_the_request_names_and_the_whole_size(
+        conn, fresh_db, tmp_path, monkeypatch):
+    make_project(conn, "trivia-game")
+    monkeypatch.setattr(planner_requests, "export",
+                        fake_export({"docs/FORMAT.md": CONTRACT}))
+    builder = as_role(db.connect_dsn(fresh_db), BUILDER_ROLE)
+    try:
+        planner_requests.request_read(conn, project="trivia-game",
+                                      path="docs/FORMAT.md", session=SESSION,
+                                      offset=16000)
+        assert planner_requests.answer_reads(builder, tmp_path) == 1
+    finally:
+        builder.close()
+
+    (row,) = full_rows(conn)
+    assert row["state"] == "answered"
+    assert row["offset_chars"] == 16000
+    assert CONTRACT[16000:].startswith(row["text"]) and row["text"]
+    assert row["total_chars"] == len(CONTRACT) and row["total_bytes"] == 21408
+
+
+def test_a_piece_past_the_end_is_refused_naming_the_files_length(
+        conn, fresh_db, tmp_path, monkeypatch):
+    make_project(conn, "trivia-game")
+    monkeypatch.setattr(planner_requests, "export", fake_export())
+    builder = as_role(db.connect_dsn(fresh_db), BUILDER_ROLE)
+    try:
+        planner_requests.request_read(conn, project="trivia-game",
+                                      path="src/thing.py", session=SESSION,
+                                      offset=5000)
+        planner_requests.answer_reads(builder, tmp_path)
+    finally:
+        builder.close()
+
+    row = latest_row(conn)
+    assert row["state"] == "refused" and row["text"] is None
+    assert "past the end" in row["refused"] and str(len(THING)) in row["refused"]
+
+
+def test_the_pieces_of_one_file_are_read_at_the_commit_of_the_first(
+        conn, roles, tmp_path, monkeypatch):
+    """A new outline between two pieces does not splice two commits."""
+    project_id = make_project(conn, "trivia-game")
+    files = {**FILES, "docs/FORMAT.md": CONTRACT}
+
+    with a_builder(roles, monkeypatch, tmp_path, files):
+        first = read(roles, project="trivia-game", path="docs/FORMAT.md")
+        as_owner(conn)
+        conn.execute(
+            "INSERT INTO project_outlines (project_id, commit_sha, body, bytes)"
+            " VALUES (%s, %s, %s, 0)",
+            (project_id, OTHER_COMMIT, Jsonb(an_outline(OTHER_COMMIT))))
+        conn.commit()
+        window = len(full_rows(conn)[0]["text"])
+        later = read(roles, project="trivia-game", path="docs/FORMAT.md",
+                     offset=window)
+
+    assert first["isError"] is False and later["isError"] is False, later
+    assert [row["commit_sha"] for row in full_rows(conn)] == [COMMIT, COMMIT]
+
+
+def test_the_migration_adds_the_piece_and_the_size_columns():
+    migration = ROOT / "agentctl" / "migrations" / "0061_planner_read_pieces.sql"
+    statements = _statements(migration)
+    assert statements[0].startswith("ALTER TABLE planner_reads")
+    for column in ("ADD COLUMN offset_chars integer NOT NULL DEFAULT 0",
+                   "ADD COLUMN total_chars integer",
+                   "ADD COLUMN total_bytes integer"):
+        assert column in statements[0], (column, statements[0])
+    grants = [statement for statement in statements if statement.startswith("GRANT")]
+    assert grants == ["GRANT UPDATE (total_chars, total_bytes) ON planner_reads"
+                      " TO tomsquad_builder"]
