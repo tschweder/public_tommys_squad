@@ -15,6 +15,12 @@
  * human, the code graph is computed. Neither is derived from the other, the view
  * asks no service for either, and every value is set as text.
  *
+ * The Decision Record section above them: GET /api/projects/<slug>/decisions,
+ * the record the builder read at the default branch's head — its commit, its
+ * entries with their links, the links that name no file and the files it should
+ * link and does not — and the Planner's proposals with their pull requests.
+ * Read-only: an entry gets in by the human's merge in the forge.
+ *
  * The view draws that same graph: the answer's `diagram` is the panel's own layout,
  * built here as SVG nodes whose every text is a text node, never markup.
  *
@@ -48,6 +54,7 @@
     data: null,
     architecture: null,
     codegraph: null,
+    decisions: null,
     filter: 'all',
     selected: new Set(),
     // The reader's own state — the unit the address names, its answer and
@@ -82,6 +89,7 @@
       this.data = null;
       this.architecture = null;
       this.codegraph = null;
+      this.decisions = null;
       this.selected = new Set();
       if (!this.followingAddress) {
         // The human changed the project: the unit that was open belongs to the
@@ -394,15 +402,17 @@
       if (!slug) return;
       if (skeleton) replace(this.host, TS.ui.skeletons('row', 6));
       try {
-        const [data, architecture, codegraph] = await Promise.all([
+        const [data, architecture, codegraph, decisions] = await Promise.all([
           TS.api.docUnits(slug),
           this.architectureAnswer(slug),
           this.codeGraphAnswer(slug),
+          this.decisionsAnswer(slug),
         ]);
         if (TS.app.project() !== slug) return;
         this.data = data;
         this.architecture = architecture;
         this.codegraph = codegraph;
+        this.decisions = decisions;
         const known = new Set((data.units || []).map((u) => u.path));
         for (const p of [...this.selected]) if (!known.has(p)) this.selected.delete(p);
         this.render();
@@ -436,6 +446,18 @@
       }
     },
 
+    /**
+     * The Decision Record section's own answer, or a sentence saying why it
+     * has none — a fourth read on the same tab, which must not blank the others.
+     */
+    async decisionsAnswer(slug) {
+      try {
+        return await TS.api.decisions(slug);
+      } catch (err) {
+        return { error: err.noRoute ? `The Decision Record is not available in this build.` : err.message };
+      }
+    },
+
     render() {
       const d = this.data;
       const slug = TS.app.project();
@@ -456,6 +478,7 @@
             text: 'Nothing is written into a Target Project’s repository until its project file opts in. Add this to its project file, then restart bootstrap:',
             action: h('pre', { class: 'code yaml-snippet', text: `# config/projects/${slug}.yaml\ndocs:\n  enabled: true\n  directory: docs` }),
           }))),
+          this.decisionsSection(slug),
           this.architectureSection(slug),
           this.codeGraphSection(slug));
         return;
@@ -543,8 +566,123 @@
         bulk,
         table,
         this.readerSection(slug),
+        this.decisionsSection(slug),
         this.architectureSection(slug),
         this.codeGraphSection(slug));
+    },
+
+    /**
+     * The project's Decision Record as the builder read it at the default
+     * branch's head: its commit, its entries with their links, the links that
+     * name no file and the files it should link and does not — and the
+     * Planner's proposals with their pull requests. Read-only: an entry gets in
+     * by the human's merge in the forge. Every value is a text node.
+     */
+    decisionsSection(slug) {
+      const r = this.decisions;
+      const body = h('div', { class: 'panel-body' });
+
+      if (!r || r.error && !('enabled' in r)) {
+        append(body, [TS.ui.notice('neutral', null,
+          (r && r.error) || 'The Decision Record has not loaded yet.', 'info')]);
+      } else if (!r.enabled) {
+        append(body, [TS.ui.empty({
+          small: true,
+          icon: 'docs',
+          title: `${slug} does not keep a Decision Record`,
+          text: 'The human keeps one Markdown file of decisions in the project, each entry linking where the decision lives, and the project file opts in through its decisions section.',
+        })]);
+      } else if (!r.status) {
+        append(body, [TS.ui.notice('neutral', null,
+          `The builder has not read ${r.path} yet: it does at the next head of the default branch.`, 'info')]);
+        if ((r.proposals || []).length) append(body, [this.decisionProposals(r.proposals)]);
+      } else {
+        append(body, [this.decisionRecord(r)]);
+      }
+
+      return h('div', { class: 'panel', 'data-section': 'decisions' },
+        h('div', { class: 'panel-head' },
+          icon('docs'),
+          h('span', { class: 'panel-title', text: 'Decision Record' }),
+          h('span', { class: 'panel-sub', text: 'written by the human · read by the builder at the default branch’s head · given to every agent' })),
+        body);
+    },
+
+    decisionRecord(r) {
+      const cell = (label, value) => h('div', { class: 'stat' },
+        h('span', { class: 'stat-label', text: label }),
+        h('span', { class: 'stat-value' }, TS.ui.noValue(label.toLowerCase(), value)));
+      const status = TS.ui.badge(r.status.charAt(0).toUpperCase() + r.status.slice(1),
+        r.status === 'valid' ? 'success' : 'warning');
+      const entries = r.entries || [];
+      const broken = r.broken || [];
+      const unlinked = r.unlinked || [];
+
+      const nodes = [h('div', { class: 'stat-row' },
+        cell('Path', h('span', { class: 'mono', text: r.path })),
+        cell('Status', status),
+        cell('Commit', r.commit ? h('span', { class: 'mono', title: r.commit, text: r.commit.slice(0, 12) }) : null),
+        cell('Entries', entries.length),
+        cell('Broken links', broken.length),
+        cell('Missing links', unlinked.length),
+        cell('Recorded', r.recorded_at ? h('span', { title: fmt.dateTime(r.recorded_at), text: fmt.ago(r.recorded_at) }) : null))];
+
+      if (r.status === 'absent') {
+        nodes.push(TS.ui.notice('warning', 'No such file',
+          `The commit holds no ${r.path}. Every agent is told so.`));
+      } else if (r.status === 'invalid') {
+        nodes.push(TS.ui.notice('warning', 'The record could not be read', r.error || 'invalid'));
+      }
+      if (broken.length) {
+        nodes.push(TS.ui.notice('warning', 'Links that name no file at this commit', broken.join(', ')));
+      }
+      if (unlinked.length) {
+        nodes.push(TS.ui.notice('warning', 'Switched on for this project and not linked from the record', unlinked.join(', ')));
+      }
+
+      if (entries.length) {
+        const rows = entries.map((entry) => h('tr', { class: 'decision-entry' },
+          h('td', { class: 'mono', text: entry.id || '—' }),
+          h('td', { text: entry.title || '(text above the first entry)' }),
+          h('td', {}, entry.links.length
+            ? h('div', { class: 'row-wrap' }, entry.links.map((link) => (link.broken
+              ? h('span', { class: 'decision-link is-broken', title: 'names no file at this commit' },
+                TS.ui.badge('Broken', 'warning'), h('span', { class: 'mono', text: link.path }))
+              : h('span', { class: 'decision-link mono', text: link.path }))))
+            : h('span', { class: 'muted', text: 'no link' }))));
+        nodes.push(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+          h('thead', {}, h('tr', {},
+            h('th', { text: 'Id' }), h('th', { text: 'Entry' }), h('th', { text: 'Links' }))),
+          h('tbody', {}, rows))));
+      }
+      if (r.text) {
+        nodes.push(h('details', { class: 'stack-s' },
+          h('summary', { text: `The text every agent is given (${fmt.plural(r.bytes || 0, 'byte')})` }),
+          TS.ui.codeBlock(r.text)));
+      }
+      if ((r.proposals || []).length) nodes.push(this.decisionProposals(r.proposals));
+      return h('div', { class: 'stack' }, nodes);
+    },
+
+    /** The Planner's proposals, newest first: each a pull request the human merges or closes. */
+    decisionProposals(proposals) {
+      const rows = proposals.map((p) => h('tr', { class: 'decision-proposal' },
+        h('td', { class: 'num', text: String(p.id) }),
+        h('td', { text: p.title }),
+        h('td', { class: 'mono', text: p.link }),
+        h('td', {}, p.state === 'opened'
+          ? TS.ui.badge('Pull request open', 'success')
+          : (p.state === 'refused' ? TS.ui.badge('Refused', 'warning') : TS.ui.badge('Waiting for the builder', 'neutral'))),
+        h('td', {}, p.pr_number
+          ? TS.ui.prLink(p.pr_number, p.pr_url)
+          : h('span', { class: 'muted', text: p.refused || '—' }))));
+      return h('div', { class: 'stack-s' },
+        h('span', { class: 'muted', text: 'Proposed by the Planner — an entry counts once you merge its pull request in the forge; close it to decline.' }),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+          h('thead', {}, h('tr', {},
+            h('th', { class: 'num', text: '#' }), h('th', { text: 'Entry' }), h('th', { text: 'Links' }),
+            h('th', { text: 'State' }), h('th', { text: 'Pull request' }))),
+          h('tbody', {}, rows))));
     },
 
     /**

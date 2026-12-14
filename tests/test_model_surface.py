@@ -190,8 +190,14 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: contract's head and tail only cannot plan against it. → 40,701: the filing
 #: tools take `crosscheck`, the one way a Task asks for a cross-check of its
 #: implementation. → 40,750: `list_projects` names a project's Decision
-#: Record, the one file its decisions are entered in.
-BOARD_TOOLS_RECORDED = 40750
+#: Record, the one file its decisions are entered in. → 41,745: the new
+#: `unlink_blocking` tool, and `board_status` naming its `stalled` list, so a
+#: Planner sees a Task waiting on a cancelled one and can release it.
+#: → 41,839: `create_plan` says it takes at most four Tasks (its schema's
+#: `maxItems`), and `read_file` that every piece names the whole file's size.
+#: → 43,630: the new `propose_decision` tool, whose description lists every
+#: refusal so the Planner does not file an entry the builder turns away.
+BOARD_TOOLS_RECORDED = 43630
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

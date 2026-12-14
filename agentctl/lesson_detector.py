@@ -80,6 +80,11 @@ FAILURES = ("fail", "infra_error")
 PASS = "pass"
 RUNNING = "running"
 
+#: The gate an attempt records when the human's stop kept it from running
+#: (``agentctl.queue.STOP_GATE``). No Worker ran and the software did not fail:
+#: such an attempt is no lesson under any rule.
+HUMAN_STOP = "stopped"
+
 
 class LessonDetectorRefused(RuntimeError):
     """The detector was asked something it cannot answer."""
@@ -242,7 +247,7 @@ def _unknown_lessons(case: dict) -> list[dict]:
     """
     found: list[dict] = []
     for attempt in case["attempts"]:
-        if attempt["outcome"] not in FAILURES:
+        if attempt["outcome"] not in FAILURES or _stopped(attempt):
             continue
         reason = _reason_text(attempt)
         parsed = _reason(attempt["reason"])
@@ -252,6 +257,12 @@ def _unknown_lessons(case: dict) -> list[dict]:
             continue
         found.append(_lesson(case, attempt, UNKNOWN, reason, _excerpt(reason)))
     return found
+
+
+def _stopped(attempt: dict) -> bool:
+    """Whether the human's stop kept this attempt from running."""
+    parsed = _reason(attempt["reason"])
+    return parsed is not None and parsed[0] == HUMAN_STOP
 
 
 def _cost_lessons(cases: dict) -> list[dict]:

@@ -87,13 +87,14 @@ def test_a_test_that_cannot_import_is_proven_red_by_the_stubbed_run(
     assert held["rows"] == [{"test": "tests.test_add::test_add", "kind": "new",
                              "base": None, "red": "error", "stubbed": "assertion",
                              "green": "passed"}]
-    assert held["summary"] == {"new": 1, "existing": 0, "red_by_assertion": 1,
-                               "red_by_stub": 1, "green": 1, "problems": 0}
+    assert held["summary"] == {"new": 1, "changed": 0, "existing": 0, "removed": 0,
+                               "red_by_assertion": 1, "red_by_stub": 1, "green": 1,
+                               "problems": 0}
     assert held["stub_paths"] == [IMPL_PATH]
     assert held["stubbed"]["file"].endswith("-stubbed.xml")
     # The pull request shows it.
     body = forge.created[0]["body"]
-    assert "Red/green matrix — 1 new tests, 1 red at an assertion" in body
+    assert "Red/green matrix — 1 new tests, 0 changed, 1 red at an assertion" in body
     assert "| `tests.test_add::test_add` | new | — | error → assertion (stubbed) | passed |" in body
 
 
@@ -386,6 +387,54 @@ def test_criteria_are_traced_through_a_file_only_the_stubbed_run_collected(
     assert points["criteria"].verdict == verify.CONFIRMED, points["criteria"].detail
 
 
+# The case is a value the implementation computes, and pytest names a case by
+# its value: `3` once `add` exists, `total0` while the stub's result stands in
+# for it. The green run holds another test than the stubbed run, and the matrix
+# refuses every implementation attempt.
+RENAMED_BY_GREEN = ("import pytest\n"
+                    "from add import add\n"
+                    "\n\ndef test_k1_adds():\n"
+                    "    assert add(1, 2) == 3\n"
+                    "\n\n@pytest.mark.parametrize(\"total\", [add(1, 2)])\n"
+                    "def test_k2_is_a_whole_number(total):\n"
+                    "    assert isinstance(total, int)\n")
+
+
+def test_a_trace_read_through_the_stubbed_run_is_confirmed_when_no_matrix_was_kept(
+        conn, forge_root, tmp_path, image, model_server):
+    """Found in the BMD comparison run (Task 96, its second Execution): the
+    red run collected nothing, the trace read the stubbed run, and both
+    implementation attempts were refused at the matrix — so the package kept
+    no matrix, the only thing that had named the stubbed report, and `verify`
+    traced the red run alone and refuted the trace. The trace names its own
+    reports now (tests/test_verify_criteria.py holds the package itself)."""
+    outcome, package, _, attempts = _run_with_body(
+        conn, forge_root, tmp_path, model_server, _files(RENAMED_BY_GREEN))
+
+    assert outcome == "failed"
+    assert [(row["stage"], row["outcome"]) for row in attempts][0] == ("test", "pass")
+    assert attempts[-1]["reason"].startswith("matrix: ")
+    assert ("test_k2_is_a_whole_number holds the same tests under other names:"
+            " total0 in the stubbed run, 3 in the green run") in attempts[-1]["reason"]
+    manifest = evidence.read_manifest(package)
+    assert manifest["tests"]["matrix"] is None
+    assert manifest["tests"]["red"]["summary"]["errors"] == 1
+    traced = manifest["tests"]["criteria"]
+    assert traced["criteria"]["K2"]["tests"] == [
+        "tests.test_add::test_k2_is_a_whole_number[total0]"]
+    assert traced["reports"]["red"] == manifest["tests"]["red"]
+    assert traced["reports"]["stubbed"]["file"].endswith("-stubbed.xml")
+    assert traced["reports"]["base"]["file"] == "junit/base.xml"
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+    points = {point.name: point for point in verify.verify(
+        package, repo=remote, root=manifest["chain"]["root"], rerun=False)}
+    assert points["criteria"].verdict == verify.CONFIRMED, points["criteria"].detail
+    # `_with_criteria` rewrites the body after the fixture's approval, which
+    # `approval` rightly refutes; every other point holds.
+    assert not [point for point in points.values()
+                if point.verdict == verify.REFUTED and point.name != "approval"]
+
+
 def test_a_task_whose_criteria_carry_no_ids_is_not_traced(
         conn, forge_root, tmp_path, image, model_server, events):
     outcome, package, _, _ = _run(conn, forge_root, tmp_path, model_server,
@@ -396,3 +445,33 @@ def test_a_task_whose_criteria_carry_no_ids_is_not_traced(
     assert ("criteria", "(the Task's criteria carry no ids)") in [
         (fields["gate"], fields["setting"]) for _component, kind, fields in events
         if kind == "scheduler.gate_skipped"]
+
+
+# Task 96 of the bmd comparison of 2026-12-13 (attempts 257 and 258): a test
+# parametrized over the functions it tests. pytest names each case after the
+# function's `__name__`; the stub had none, so the stubbed run's cases were
+# `funktion0`, … and the green run's `betrag`, …, and a green implementation
+# was refused twice. Now the stub carries the name it was imported by.
+OVER_FUNCTIONS = ("import pytest\n"
+                  "from add import add, add_twice\n"
+                  "\n\n@pytest.mark.parametrize(\"function\", [add, add_twice])\n"
+                  "def test_adds_two_and_two(function):\n"
+                  "    assert function(2, 2) in (4, 8)\n")
+IMPL_TWICE = IMPL_SOURCE + "\n\ndef add_twice(a, b):\n    return 2 * (a + b)\n"
+
+
+def test_a_test_parametrized_over_functions_is_named_alike_in_both_runs(
+        conn, forge_root, tmp_path, image, model_server):
+    outcome, package, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                             _files(OVER_FUNCTIONS, IMPL_TWICE))
+
+    assert outcome == "reviewing", attempts[-1]
+    assert [(row["stage"], row["outcome"]) for row in attempts][:2] == [
+        ("test", "pass"), ("implementation", "pass")]
+    held = evidence.read_manifest(package)["tests"]["matrix"]
+    assert [(row["test"], row["red"], row["stubbed"], row["green"])
+            for row in held["rows"]] == [
+        ("tests.test_add::test_adds_two_and_two[add]", "missing", "assertion", "passed"),
+        ("tests.test_add::test_adds_two_and_two[add_twice]", "missing", "assertion",
+         "passed")]
+    assert held["summary"]["problems"] == 0

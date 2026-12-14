@@ -80,6 +80,24 @@ def test_how_you_work_waits_for_the_humans_agreement_before_filing():
     assert propose_at < agreement_at < section.index("create_plan")
 
 
+def test_how_you_work_answers_in_the_humans_language():
+    """In the bmd comparison of 2026-12-13 (vm/squad/w2-turn1.json) the Planner
+    answered an owner writing German in English: "I've read the whole
+    contract. Next I'll look at the project, ..." One sentence says which
+    language the conversation is in."""
+    body = prompt_text()
+    section = body[body.index("## How you work"):body.index("## A good Task")]
+    assert "Answer in the language the human writes in." in section
+
+
+def test_how_you_work_files_a_large_plan_in_parts_from_the_start():
+    """The schema holds the limit; the prompt names it and the way."""
+    body = prompt_text()
+    section = body[body.index("## How you work"):body.index("## A good Task")]
+    assert "`create_plan` takes at most four Tasks" in section
+    assert "from the start" in section and "`link_blocking`" in section
+
+
 def test_it_never_names_the_retired_persona_or_calls_itself_a_card():
     lowered = prompt_text().lower()
     for phrase in FORBIDDEN_PHRASES:

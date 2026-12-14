@@ -940,6 +940,33 @@ def test_the_browser_step_runs_the_service_whose_shape_it_needs():
     assert len(browser["command"]) == 1, browser["command"]
 
 
+def test_the_browser_pass_builds_its_image_from_this_checkout_first(monkeypatch):
+    """The browser service mounts nothing, so the panel it tests is the one in
+    its image. Run on an image built before a change it tests the old panel
+    and can be green for a checkout it never saw (package 11 of the
+    2026-12-13 findings). The step builds the image first, and an image that
+    did not build is never run in its place."""
+    from scripts import run_checks
+
+    ran = []
+
+    def fake_run(command, cwd=None):
+        ran.append(command)
+        return type("Proc", (), {"returncode": codes.pop(0)})()
+
+    monkeypatch.setattr(run_checks.subprocess, "run", fake_run)
+
+    codes = [0, 0]
+    assert run_checks.run_browser_step() == 0
+    assert ran == [["docker", "compose", "--profile", "tools", "build", "browser"],
+                   ["docker", "compose", "run", "--rm", "browser"]]
+
+    ran.clear()
+    codes = [1]
+    assert run_checks.run_browser_step() == 1
+    assert ran == [run_checks.browser_build_step()], "the old image is not run"
+
+
 def test_a_shell_variable_in_a_compose_command_is_escaped():
     """Compose interpolates ``$name`` out of this file **before** ``sh`` sees it.
 

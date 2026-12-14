@@ -22,7 +22,7 @@ and the browser calls them from the cards this data draws.
 
 from __future__ import annotations
 
-from agentctl import conflicts, control, debuglog, queue
+from agentctl import conflicts, control, debuglog, queue, status
 
 from ..app import Response
 from .builder import DOWN_AFTER_S
@@ -67,17 +67,6 @@ _STATUS = (
     "SELECT s.builder_id, s.state, s.in_flight, s.queue_depth,"
     " EXTRACT(EPOCH FROM (now() - s.heartbeat_at))"
     " FROM builder_status s WHERE s.project_id = %s"
-)
-
-# A queued Task whose blocker was cancelled: ``workable_tasks`` requires every
-# blocker to be ``done``, so this Task can never be claimed and only a person
-# can resolve it.
-_BLOCKED_FOREVER = (
-    "SELECT t.id, b.id FROM tasks t"
-    " JOIN task_dependencies d ON d.blocked_id = t.id"
-    " JOIN tasks b ON b.id = d.blocker_id"
-    " WHERE t.project_id = %s AND t.state = 'queued' AND b.state = 'cancelled'"
-    " ORDER BY t.id, b.id"
 )
 
 _LAST_DAY = (
@@ -189,7 +178,8 @@ def _latest_attempts(connection, task_ids) -> dict:
                                           (list(task_ids),)).fetchall()}
 
 
-def _card(row, *, blockers, latest, workable, colliding=None) -> dict:
+def _card(row, *, blockers, latest, workable, colliding=None,
+          stalled=None) -> dict:
     (task_id, state, kind, title, priority, updated_at, pr_number, pr_url,
      failure_reason, task_type, spec_approved) = row
     return {
@@ -205,6 +195,10 @@ def _card(row, *, blockers, latest, workable, colliding=None) -> dict:
         "type": task_type,
         "spec_approved": bool(spec_approved),
         "blockers": blockers.get(task_id, []),
+        # The cancelled or failed blockers this parked or queued Task waits
+        # on (``status.stalled``): it is never workable until a relation is
+        # unlinked, and the card says so with the blocker.
+        "waits_on_dead": (stalled or {}).get(task_id, []),
         # Workability is the queue's definition (workable_tasks); a state
         # other than queued is never in it, whatever its blockers say.
         "workable": task_id in workable,
@@ -261,19 +255,20 @@ def _status(connection, project_id) -> dict | None:
             "heartbeat_age_s": None if row[4] is None else float(row[4])}
 
 
-def _dead_ends(connection, project_id) -> list[dict]:
+def _dead_ends(stalled) -> list[dict]:
     """The queued Tasks behind a cancelled blocker, one fact per Task.
 
-    A Task with two cancelled blockers is one dead end and one item: the first
-    blocker the query orders is the one the sentence names.
+    Read off ``status.stalled`` — the one definition of a Task waiting on a
+    blocker that will not be done — narrowed to what this problem names: a
+    queued Task and a cancelled blocker. A Task with two cancelled blockers is
+    one dead end and one item: the first blocker by id is the one the sentence
+    names.
     """
-    facts, seen = [], set()
-    for task_id, blocker_id in connection.execute(
-            _BLOCKED_FOREVER, (project_id,)).fetchall():
-        if task_id in seen:
-            continue
-        seen.add(task_id)
-        facts.append({"task": task_id, "blocker": blocker_id})
+    facts = []
+    for entry in stalled:
+        cancelled = [b["id"] for b in entry["blockers"] if b["state"] == "cancelled"]
+        if entry["state"] == "queued" and cancelled:
+            facts.append({"task": entry["id"], "blocker": cancelled[0]})
     return facts
 
 
@@ -380,7 +375,7 @@ def _builder_load(*, status, desired, counts) -> dict:
     return _section("builder-load", "Builder load", items)
 
 
-def _overview(connection, project_id, *, groups, counts) -> list[dict]:
+def _overview(connection, project_id, *, groups, counts, stalled) -> list[dict]:
     """The answer, in :data:`SECTIONS`' one order, with the empty ones absent.
 
     The order is literal and the test pins it: reordering the sections here
@@ -391,7 +386,7 @@ def _overview(connection, project_id, *, groups, counts) -> list[dict]:
     built = (
         _needs_you(groups),
         _problems(status=status, desired=desired, counts=counts,
-                  blocked=_dead_ends(connection, project_id)),
+                  blocked=_dead_ends(stalled)),
         _last_day(connection, project_id),
         _builder_load(status=status, desired=desired, counts=counts),
     )
@@ -426,14 +421,17 @@ def _board_handler(deps):
             workable = {task["id"]
                         for task in queue.workable(connection, project_id)}
             colliding = conflicts.colliding(connection, project_id)
+            stalled = status.stalled(connection, project_id=project_id)
+            waits_on_dead = {entry["id"]: entry["blockers"] for entry in stalled}
             groups = {state: [] for state in STATES}
             for row in rows:
                 groups[row[1]].append(_card(row, blockers=blockers,
                                             latest=latest, workable=workable,
-                                            colliding=colliding))
+                                            colliding=colliding,
+                                            stalled=waits_on_dead))
             try:
                 overview = _overview(connection, project_id, groups=groups,
-                                     counts=counts)
+                                     counts=counts, stalled=stalled)
             except UnknownProblemKind as refused:
                 # A kind outside the taxonomy is refused by name, as the whole
                 # answer: a partial one would be a view drawing an unknown kind.

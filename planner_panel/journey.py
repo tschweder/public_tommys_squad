@@ -50,7 +50,8 @@ Step.
 The docs surface clicks the Architecture section's route
 (``GET /api/projects/<slug>/architecture``) and, beside it, the Code graph
 section's route (``GET /api/projects/<slug>/codegraph``) — the computed
-model the Docs view shows beside the human's. A route nothing clicks is not a surface.
+model the Docs view shows beside the human's — and the Decision Record section's
+(``GET /api/projects/<slug>/decisions``). A route nothing clicks is not a surface.
 
 Three surfaces sit between Docs and Metrics, in the sidebar's order: the skill
 stocktake and the human's verdict on it, the human's own skill proposal and
@@ -1234,6 +1235,13 @@ def _learn_board(answer: dict) -> dict:
         learned["edit_task"] = parked[2]["id"]
     if learned.get("failed"):
         learned["failed_task"] = learned["failed"]
+    # A Blocking Relation a person can unlink: the first card that waits on
+    # another Task, and the first Task it waits on.
+    for state in LIVE_STATES:
+        for card in groups.get(state) or []:
+            if card.get("blockers") and "unlink_task" not in learned:
+                learned["unlink_task"] = card["id"]
+                learned["unlink_blocker"] = card["blockers"][0]["id"]
     return learned
 
 
@@ -1257,6 +1265,10 @@ LEARNS = {
     # names back.
     ("GET", "/api/tasks/<task>"): lambda answer: {
         "spec_hash": (answer.get("spec") or {}).get("sha256")},
+    # The execution a stop of the building Task is bound to.
+    ("GET", "/api/tasks/<building>"): lambda answer: (
+        {"building_epoch": (answer.get("stop") or {}).get("epoch")}
+        if (answer.get("stop") or {}).get("epoch") else {}),
     ("GET", "/api/skills/suggestions"): _learn_suggestions,
     ("GET", "/api/skills/proposals"): _learn_proposals,
     ("GET", "/api/skills"): _learn_skills,
@@ -1377,6 +1389,15 @@ STEPS = (
          expect=expects.true("ok"), writes=True),
     Step("Cancel a parked Task", "POST", "/api/tasks/<cancel_task>/cancel",
          expect=expects.true("ok"), writes=True),
+    # A building Task is stopped, not cancelled: the Task view names the
+    # execution a stop is bound to, and the request names it back. The
+    # Scheduler honours it at the next Worker boundary; the click moves nothing.
+    Step("A building Task's view", "GET", "/api/tasks/<building>",
+         expect=expects.has_keys("stop"), needs="building"),
+    Step("Stop a building Task", "POST", "/api/tasks/<building>/stop",
+         body={"epoch": "<building_epoch>"},
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("request")),
+         writes=True, needs="building_epoch"),
     # The merge queue: is this pull request proven on the default branch as it
     # is now? The click files a request the builder answers; it merges nothing.
     Step("Prove a reviewing Task on main", "POST", "/api/tasks/<reviewing>/prove",
@@ -1428,6 +1449,13 @@ STEPS = (
     Step("Release a plan", "POST", "/api/planning/sessions/<plan_session>/release",
          expect=expects.all_of(expects.true("ok"), expects.has_keys("released")),
          writes=True, needs="plan_specs"),
+    # A Blocking Relation unlinked from the Task view: the plan's second Task
+    # no longer waits on its first. After the plan's own two actions, which
+    # read the plan's order.
+    Step("Unlink a Blocking Relation", "POST", "/api/tasks/<unlink_task>/unlink",
+         body={"blocker": "<unlink_blocker>"},
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("workable")),
+         writes=True, needs="unlink_task"),
 
     # builder
     Step("The builder", "GET", "/api/builder",
@@ -1509,6 +1537,13 @@ STEPS = (
          "/api/projects/<project>/codegraph",
          expect=expects.has_keys("enabled", "status", "commit", "created_at",
                                  "errors", "elements", "relationships")),
+    # The Decision Record the builder read at the default branch's head, its
+    # link check and the Planner's proposals — the Docs view's fourth read.
+    Step("The decision record", "GET",
+         "/api/projects/<project>/decisions",
+         expect=expects.has_keys("enabled", "path", "status", "commit",
+                                 "entries", "broken", "unlinked",
+                                 "proposals")),
 
     # stocktake
     Step("Take the stocktake", "GET", "/api/skills/stocktake",

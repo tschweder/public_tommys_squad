@@ -370,9 +370,14 @@ def test_the_token_never_reaches_an_event(conn, forge, emits):
 
 @pytest.fixture()
 def cli_env(forge, monkeypatch):
-    """The cli's deployment values, pointed at the fake forge."""
+    """The cli's deployment values: the fake forge is the forge's address inside
+    the stack, which the merge tool uses; ``FORGEJO_ROOT_URL`` is only what a
+    person opens in a browser."""
+    from agentctl import config
+
     state, url = forge
-    monkeypatch.setenv("FORGEJO_ROOT_URL", url)
+    monkeypatch.setattr(config, "forgejo_address", lambda: url)
+    monkeypatch.setenv("FORGEJO_ROOT_URL", "http://127.0.0.1:9/")
     monkeypatch.setenv("FORGEJO_USER_TOKEN", HUMAN_TOKEN)
     return state
 

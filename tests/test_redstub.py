@@ -420,3 +420,205 @@ def test_a_string_amount_is_read():
       "shop/pricing.py": "def total(cents):\n    return cents + 0\n"})
     (detail,) = details.values()
     assert matrix.red_kind(detail) == "assertion", detail
+
+
+# --- the bmd comparison of 2026-12-13: Task 96 and Task 106 ---------------------
+#
+# Every missing name was one stub object with no name of its own. A module the
+# implementation will write, imported as `from package import module`, was that
+# object too, so a test file reading `module.__file__` at its top could not be
+# collected (attempt 255); pytest named the cases of a test parametrized over
+# missing functions `funktion0`, … where the green run named them `betrag`, …
+# (attempts 257 and 258); and a helper quoting `funktion.__name__` ended in an
+# AttributeError instead of its `pytest.fail` (Task 106, attempt 270).
+
+BMD_PATHS = ["bmdbruecke/modell.py", "bmdbruecke/geld.py"]
+
+
+def _stubbed(tmp_path, tests, *, paths, files=None) -> dict:
+    """``junit.details`` of the stubbed run, by test name."""
+    _run(tmp_path, tests, paths=paths, files=files)
+    return {name.split("::")[1]: detail for name, detail in
+            junit.details((tmp_path / "junit.xml").read_bytes()).items()}
+
+
+def test_a_module_read_at_the_top_of_a_test_file_is_a_module_with_a_file(tmp_path):
+    """Attempt 255, its test file trimmed: `modell.__file__` at module level.
+    The stubbed module says where the implementation will write it; a test
+    that reads that file ends in the error the refusal then quotes."""
+    tests = """
+import ast
+import pathlib
+
+from bmdbruecke import modell
+from bmdbruecke.modell import Beleg
+
+MODELL_PFAD = pathlib.Path(modell.__file__)
+
+
+def test_k10_pfad():
+    assert MODELL_PFAD.parts[-2:] == ("bmdbruecke", "modell.py")
+    assert MODELL_PFAD.is_file()
+
+
+def test_k10_beleg_hat_felder():
+    assert Beleg(nummer="1").nummer == "1"
+
+
+def test_k10_klassen_sind_in_modell_py_definiert():
+    baum = ast.parse(MODELL_PFAD.read_text(encoding="utf-8"))
+    assert "Beleg" in {k.name for k in baum.body if isinstance(k, ast.ClassDef)}
+"""
+    ends = _stubbed(tmp_path, tests, paths=BMD_PATHS)
+
+    assert {name: matrix.red_kind(detail) for name, detail in ends.items()} == {
+        "test_k10_pfad": "assertion", "test_k10_beleg_hat_felder": "assertion",
+        "test_k10_klassen_sind_in_modell_py_definiert": "error"}
+    assert ends["test_k10_klassen_sind_in_modell_py_definiert"]["raised"].startswith(
+        "FileNotFoundError: [Errno 2] No such file or directory: ")
+    assert str(tmp_path / "tree" / "bmdbruecke" / "modell.py") in \
+        ends["test_k10_klassen_sind_in_modell_py_definiert"]["raised"]
+
+
+def test_a_stub_carries_the_name_it_was_asked_for(tmp_path):
+    ends = _stubbed(tmp_path, """
+import bmdbruecke.geld as geld
+from bmdbruecke.geld import betrag, runden
+from bmdbruecke.modell import Beleg, BelegError
+
+
+def test_names():
+    assert (betrag.__name__, betrag.__qualname__, betrag.__module__) == (
+        "betrag", "betrag", "bmdbruecke.geld")
+    assert (Beleg.__name__, Beleg.__module__) == ("Beleg", "bmdbruecke.modell")
+    assert BelegError.__module__ == "bmdbruecke.modell"
+    assert geld.format_betrag.__name__ == "format_betrag"
+    assert Beleg.aus_text.__qualname__ == "Beleg.aus_text"
+    assert geld.__file__.endswith("/bmdbruecke/geld.py")
+    assert geld.__name__ == "bmdbruecke.geld"
+
+
+def test_what_a_call_gives_is_no_function():
+    assert not hasattr(betrag(3), "__name__")
+    assert runden(betrag(3)) == 3
+""", paths=BMD_PATHS)
+
+    assert matrix.red_kind(ends["test_names"]) == "passed", ends["test_names"]
+    assert matrix.red_kind(ends["test_what_a_call_gives_is_no_function"]) == "assertion"
+
+
+def test_a_test_parametrized_over_missing_functions_has_its_green_run_s_names(tmp_path):
+    """Attempts 257 and 258: the stubbed run and the green run name the cases
+    alike, and the matrix of the two has no problem."""
+    tests = """
+from decimal import Decimal as D
+
+import pytest
+
+from bmdbruecke.geld import betrag, format_betrag, runden
+
+
+@pytest.mark.parametrize("funktion", [betrag, runden, format_betrag])
+def test_k1_float_wird_abgelehnt(funktion):
+    assert funktion(D("1.5")) in (D("1.5"), "1,50")
+    with pytest.raises(TypeError):
+        funktion(1.5)
+"""
+    stubbed = _stubbed(tmp_path, tests, paths=BMD_PATHS)
+    assert {name: matrix.red_kind(detail) for name, detail in stubbed.items()} == {
+        "test_k1_float_wird_abgelehnt[betrag]": "assertion",
+        "test_k1_float_wird_abgelehnt[runden]": "assertion",
+        "test_k1_float_wird_abgelehnt[format_betrag]": "assertion"}
+
+    implementation = {"bmdbruecke/__init__.py": "", "bmdbruecke/geld.py": """
+from decimal import Decimal
+
+
+def _decimal(wert):
+    if not isinstance(wert, Decimal):
+        raise TypeError(wert)
+    return wert
+
+
+def betrag(wert):
+    return _decimal(wert)
+
+
+def runden(wert):
+    return _decimal(wert)
+
+
+def format_betrag(wert):
+    return f"{_decimal(wert):.2f}".replace(".", ",")
+"""}
+    green = _plain(tmp_path, tests, implementation)
+    plain = _plain(tmp_path / "red", tests, {})
+    rows = matrix.build({}, plain, green, stubbed=junit.details(
+        (tmp_path / "junit.xml").read_bytes()))
+
+    assert matrix.red_problems(rows) == [] and matrix.green_problems(rows) == []
+    assert sorted(row["test"].split("::")[1] for row in rows) == [
+        "test_k1_float_wird_abgelehnt[betrag]",
+        "test_k1_float_wird_abgelehnt[format_betrag]",
+        "test_k1_float_wird_abgelehnt[runden]"]
+
+
+def test_a_helper_that_names_the_function_it_was_given_reaches_its_pytest_fail(tmp_path):
+    """Task 106, attempt 270: `funktion.__name__` in the helper's own
+    `pytest.fail` was the AttributeError of 23 tests."""
+    ends = _run(tmp_path, """
+import pytest
+
+from bmdbruecke.ausgabe import schreibe_buchungen
+
+
+def _schreiben(funktion, pfad):
+    funktion(pfad)
+    if not pfad.exists():
+        pytest.fail(f"{funktion.__name__} hat {pfad} nicht geschrieben")
+    return pfad.read_bytes()
+
+
+def test_k1_buchungen_kopfzeile_und_crlf(tmp_path):
+    assert _schreiben(schreibe_buchungen, tmp_path / "b.csv").startswith(b"satzart")
+""", paths=["bmdbruecke/ausgabe.py"])
+
+    assert ends == {"test_k1_buchungen_kopfzeile_und_crlf": "assertion"}
+
+
+def test_a_test_that_only_checks_that_classes_exist_still_passes_on_the_stub(tmp_path):
+    """Attempt 254: the stub stands for a missing class as a class, so a test
+    that only asks whether something is a class — or whether each of no
+    results is a Decimal — passes on an implementation that does nothing. That
+    stays refused; the test Worker is told so beforehand, in the one sentence."""
+    _run(tmp_path, """
+import inspect
+from decimal import Decimal
+
+from bmdbruecke.geld import verteilen
+from bmdbruecke.modell import Beleg, Partner
+
+
+def test_k10_klassen_sind_klassen():
+    for klasse in (Beleg, Partner):
+        assert inspect.isclass(klasse)
+    assert [k.__name__ for k in (Beleg, Partner)] == ["Beleg", "Partner"]
+
+
+def test_k1_verteilen_liefert_decimal():
+    teile = verteilen(Decimal("10.00"), [Decimal("1"), Decimal("1")])
+    assert all(isinstance(t, Decimal) for t in teile)
+""", paths=BMD_PATHS)
+    stubbed = junit.details((tmp_path / "junit.xml").read_bytes())
+    plain = {"::tests.test_it": {"outcome": "error", "message": "collection failure",
+                                 "type": ""}}
+
+    problems = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
+
+    assert problems == [
+        "tests.test_it::test_k10_klassen_sind_klassen passes on an implementation"
+        " that does nothing",
+        "tests.test_it::test_k1_verteilen_liefert_decimal passes on an"
+        " implementation that does nothing"]
+    from agentctl import briefing
+    assert "only checks that something exists" in briefing.ASSERTION_NOTE_STUBBED

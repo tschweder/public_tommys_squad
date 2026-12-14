@@ -47,6 +47,9 @@ CARD_KEYS = {"id", "title", "priority", "updated_at", "kind", "blockers",
              # What the Task must prove, and whether its specification is
              # approved as it stands.
              "type", "spec_approved",
+             # The cancelled or failed blockers a parked or queued Task waits
+             # on: never workable until a relation is unlinked.
+             "waits_on_dead",
              # How many other open Tasks would collide with it at the merge.
              "conflicts"}
 
@@ -346,6 +349,7 @@ def test_a_task_becomes_workable_once_its_blocker_is_done(panel, conn):
     assert cards[blocked]["workable"] is True
     assert cards[blocked]["blockers"] == [
         {"id": blocker, "title": "the blocker", "state": "done"}]
+    assert cards[blocked]["waits_on_dead"] == []
 
 
 # --- attempts and pull requests --------------------------------------------------

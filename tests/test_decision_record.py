@@ -613,14 +613,15 @@ def _run(conn, forge_root, tmp_path, *, record="DECISIONS.md", remove_linked=Fal
     respond = _worker(remove_linked=remove_linked)
     fake = FakeModel(respond)
     url = fake.start()
+    forge = FakeForgejo()
     try:
         claim = _claim(conn, project_id)
         outcome = carry.carry(conn, claim, _project_row(conn, project_id),
-                              _deps(forge_root, tmp_path, url, FakeForgejo()))
+                              _deps(forge_root, tmp_path, url, forge))
     finally:
         fake.stop()
     return SimpleNamespace(
-        outcome=outcome, task=task_id, briefings=respond.briefings,
+        outcome=outcome, task=task_id, briefings=respond.briefings, forge=forge,
         remote=forge_root / OWNER / f"{REPO_NAME}.git",
         package=evidence.package_dir(project_id, task_id, claim.epoch),
         attempts=_attempts(conn, task_id, claim.epoch))
@@ -655,6 +656,11 @@ def test_every_worker_of_a_task_is_given_the_record_and_the_package_holds_it(
                                      "sha256": held["sha256"]}
     points = verify.verify(world.package, repo=world.remote,
                            root=manifest["chain"]["root"])
+    # The pull request names the record its Workers got: path and hash.
+    (pull,) = world.forge.created
+    assert "Decision Record given to every Worker of this Task" in pull["body"]
+    assert "`DECISIONS.md` at base commit" in pull["body"]
+    assert f"sha256 `{held['sha256']}`" in pull["body"]
     by_name = {point.name: point for point in points}
     assert by_name["decision record"].verdict == verify.CONFIRMED, [
         (point.name, point.verdict, point.detail) for point in points]
@@ -701,6 +707,7 @@ def test_a_task_of_a_project_without_a_record_runs_as_it_always_did(
     world = _run(conn, forge_root, tmp_path, record=None)
 
     assert world.outcome == "reviewing", world.attempts[-1]
+    assert "Decision Record" not in world.forge.created[-1]["body"]
     for text in world.briefings.values():
         assert briefing.DECISIONS_HEADING not in text
     assert not (world.package / "files" / "config" / "decisions.json").exists()

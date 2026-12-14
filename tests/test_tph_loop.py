@@ -51,6 +51,7 @@ this is the role TPH runs as in production.
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,7 @@ from agentctl.tph import prompt as tph_prompt  # noqa: E402
 from agentctl.tph import prune as tph_prune  # noqa: E402
 from agentctl.tph import sessions  # noqa: E402
 from agentctl.tph import tools as tph_tools  # noqa: E402
+from _support import events  # noqa: E402,F401
 
 PLANNER_ROLE = "tomsquad_planner"
 SYSTEM = "YOU ARE THE PLANNER (test fixture system message)"
@@ -154,11 +156,12 @@ def _board_tools(*names: str) -> list[dict]:
     return [tool for tool in rendered if tool["function"]["name"] in names]
 
 
-def _run_turn(conn, session, *, endpoint_for, tools, profile=None, deadline_s=30):
+def _run_turn(conn, session, *, endpoint_for, tools, profile=None, deadline_s=30,
+              **budgets):
     return tph_loop.run_turn(
         conn=conn, session=session, client=ModelClient(None, timeout=10),
         endpoint_for=endpoint_for, profile=profile or PROFILE, tools=tools,
-        prompt=SYSTEM, deadline_s=deadline_s)
+        prompt=SYSTEM, deadline_s=deadline_s, **budgets)
 
 
 def _kinds(conn, session) -> list[str]:
@@ -852,8 +855,10 @@ def test_a_step_is_not_started_when_less_time_is_left_than_a_step_has_taken(
     base_url = fake.start()
     try:
         endpoint = _endpoint(base_url)
+        # The rule under test is the step's; the continuation has its own tests.
         result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
-                           tools=_board_tools("board_status"), deadline_s=600)
+                           tools=_board_tools("board_status"), deadline_s=600,
+                           continuations=0)
     finally:
         fake.stop()
 
@@ -893,3 +898,162 @@ def test_a_short_step_still_runs_close_to_the_deadline(conn, planner, monkeypatc
 
     assert result.stop_reason == "answered" and result.steps == 4
 
+
+
+
+# ---------------------------------------------------------------------------
+# A deadline in the middle of tool work continues once; the human can stop
+# ---------------------------------------------------------------------------
+#
+# Found with the bmd comparison of 2026-12-13: three turns ended at the deadline
+# while the Planner was still at work — vm/squad/turn2.json, event 71: "the
+# deadline ended this turn: 150 s are left of it and a step of this turn has
+# taken 281 s — say "continue" for the next turn" — and each time the owner had
+# to write "weiter" (turn3.json, event 72). The choice (2026-12-14): one more leg
+# without a message, visible as a notice, rather than a per-project limit; the
+# human keeps a stop.
+
+
+def _slow_model(monkeypatch, *, step_s, answer_after=None, on_step=None):
+    """A FakeModel whose every step takes ``step_s`` on the loop's clock and
+    calls a tool, until step ``answer_after`` answers in plain text."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        clock["now"] += step_s
+        if on_step is not None:
+            on_step(responder.n)
+        if answer_after is not None and responder.n >= answer_after:
+            return _reply(content="Alle Aufgaben sind angelegt.")
+        return _reply(tool_calls=[{"name": "board_status",
+                                   "arguments": {"project": "trivia-game"}}])
+
+    return FakeModel(responder), responder
+
+
+def _notices(conn, session) -> list[str]:
+    return [row["payload"]["content"] for row in sessions.events(conn, session)
+            if row["kind"] == "notice"]
+
+
+def _a_session(conn, planner) -> str:
+    make_project(conn, "trivia-game")
+    conn.commit()
+    session_id = sessions.create(planner, "trivia-game", "t")
+    sessions.append(planner, session_id, "user",
+                    {"content": "Lege die Aufgaben in Teilen an."})
+    return session_id
+
+
+def test_a_deadline_in_the_middle_of_tool_work_continues_once_on_its_own(
+        conn, planner, monkeypatch, events):
+    session_id = _a_session(conn, planner)
+    # Steps of 230 s: two fit in 600 s, the third is not begun — and the work
+    # goes on in a second leg, where the fourth step answers.
+    fake, responder = _slow_model(monkeypatch, step_s=230.0, answer_after=4)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=600)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 4
+    assert responder.n == 4
+    assert _notices(planner, session_id) == [tph_loop.CONTINUED]
+    assert not any("say \"continue\"" in notice
+                   for notice in _notices(planner, session_id))
+    continued = [fields for component, kind, fields in events
+                 if component == "tph.loop" and kind == "turn.continued"]
+    assert len(continued) == 1 and continued[0]["continuation"] == 1
+
+
+def test_a_second_deadline_ends_the_turn_and_asks_the_human(conn, planner,
+                                                            monkeypatch):
+    session_id = _a_session(conn, planner)
+    fake, responder = _slow_model(monkeypatch, step_s=230.0)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=600)
+    finally:
+        fake.stop()
+
+    # Two steps per leg, one continuation, then the deadline as before.
+    assert result.stop_reason == "deadline" and result.steps == 4
+    notices = _notices(planner, session_id)
+    assert notices[0] == tph_loop.CONTINUED and len(notices) == 2
+    assert "continue" in notices[1] and "deadline" in notices[1]
+
+
+def test_a_turn_that_never_began_its_work_is_not_continued(conn, planner):
+    session_id = _a_session(conn, planner)
+
+    def responder(request):
+        raise AssertionError("the model must not be called past a past deadline")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=0)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "deadline" and result.steps == 0
+    assert tph_loop.CONTINUED not in _notices(planner, session_id)
+
+
+def test_the_human_stops_a_running_turn_at_its_next_step(conn, planner,
+                                                         monkeypatch, events):
+    session_id = _a_session(conn, planner)
+    stop = threading.Event()
+    fake, responder = _slow_model(
+        monkeypatch, step_s=5.0,
+        on_step=lambda n: stop.set() if n == 2 else None)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=600,
+                           stop=stop.is_set)
+    finally:
+        fake.stop()
+
+    # The second step finishes — its tool call runs — and no third begins.
+    assert result.stop_reason == "stopped" and result.steps == 2
+    assert responder.n == 2
+    assert _notices(planner, session_id) == ["the human stopped this turn"]
+    assert _kinds(planner, session_id)[-2:] == ["tool_result", "notice"]
+    assert [kind for component, kind, _f in events
+            if component == "tph.loop" and kind == "turn.stopped"] == ["turn.stopped"]
+
+
+def test_a_stopped_turn_is_never_continued(conn, planner, monkeypatch):
+    """A stop asked while the deadline ends the first leg wins over the
+    continuation: the human's stop is never overridden by the harness."""
+    session_id = _a_session(conn, planner)
+    stop = threading.Event()
+    fake, responder = _slow_model(
+        monkeypatch, step_s=230.0,
+        on_step=lambda n: stop.set() if n == 2 else None)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=600,
+                           stop=stop.is_set)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "stopped" and responder.n == 2
+    assert tph_loop.CONTINUED not in _notices(planner, session_id)
+
+
+def test_the_continuation_is_one_by_default():
+    assert tph_loop.CONTINUATIONS == 1

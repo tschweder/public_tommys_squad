@@ -104,6 +104,10 @@ _Avoid_: batch, epic, stack; Task plan (that is one Task's Stages and Workers)
 One claim of a Task, identified by the Task and its claim epoch. Events are correlated by it.
 _Avoid_: run, job
 
+**Stop Request**:
+The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one.
+_Avoid_: kill, abort, cancel (for a running Task), pause (that holds and resumes)
+
 **Attempt**:
 One try of one Worker position. A position gets a bounded number of attempts, and every attempt starts from the same commit.
 _Avoid_: retry (as a noun), run
@@ -131,6 +135,10 @@ _Avoid_: prompt, context, spec
 **Blocking Relation**:
 A directed dependency between two Tasks: the blocked Task is not workable until the blocker is `done`.
 _Avoid_: dependency, blocker, precondition
+
+**Stalled Task**:
+A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human or the Planner unlinks the relation or cancels the Task.
+_Avoid_: stuck, orphaned, deadlocked
 
 **Acceptance Command**:
 A code Task's one machine-runnable command, which writes a JUnit report: it must fail after the tests are written and pass after the implementation. Written by the Planner, stored in the Queue, run by the Scheduler in a fresh Sandbox on a clean copy of the commit under judgment.
@@ -197,7 +205,7 @@ The one Structurizr DSL workspace an opted-in Target Project keeps in its own re
 _Avoid_: architecture doc, diagram, C4 file
 
 **Architecture Snapshot**:
-The Scheduler's parse of a Task's starting-commit Architecture Model, recorded in the Queue with a status. Evidence only: it decides nothing.
+The Scheduler's parse of the Architecture Model at a Task's starting commit, or the builder's at a new default-branch head (a row of no Task, so the Planner sees the model before the first claim), recorded in the Queue with a status. Evidence only: it decides nothing.
 _Avoid_: model cache, parsed model
 
 **Architecture Excerpt**:
@@ -205,7 +213,7 @@ The capped text a Worker's Task Briefing carries from the Architecture Snapshot:
 _Avoid_: blast radius (as a noun), architecture context
 
 **Decision Record**:
-The one Markdown file an opted-in Target Project keeps in its own repository for its decisions, each entry with a link to the place the decision lives. Every Worker's Task Briefing and the Planner's system message carry its text, and the links are checked without a model. Written by the human or by a `protected` Task; a Protected Path for every Worker.
+The one Markdown file an opted-in Target Project keeps in its own repository for its decisions, each entry with a link to the place the decision lives. Every Worker's Task Briefing and the Planner's system message carry its text, and the links are checked without a model. Written by the human — by a commit, by merging the pull request the builder opens for an entry the Planner proposed, or by a `protected` Task; a Protected Path for every Worker.
 _Avoid_: wiki, ADR folder, glossary, memory, single source of truth (say what it is)
 
 **Evidence Package**:
@@ -213,7 +221,7 @@ The sealed record of one Task Execution, whatever its end: every model request a
 _Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
 
 **Red/Green Matrix**:
-One row per test of a Task: whether the Task added it, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by three rules — a new test is red at an assertion, a new test is green, an existing test is green before and after — where the red and green verdicts only count.
+One row per test of a Task: whether the Task added it, changed its definition or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new or changed test is red at an assertion, a new or changed test is green, an existing test is green before and after, an existing test stays unless the Specification names it under "Tests it may remove" — where the red and green verdicts only count.
 _Avoid_: test report, coverage, results table
 
 **Stubbed Red Run**:
@@ -245,7 +253,7 @@ This repository. Holds the Scheduler, the panel, Agent Profiles and configuratio
 _Avoid_: orchestrator repo, host repo
 
 **Finding**:
-An advisory note the Scheduler records from a fixed rule over an implementation attempt's diff — an added test skip, a swallowed exception, a burst of suppressions, a removed assertion, a stubbed body. Listed in the Pull Request body; it changes no verdict, retry, state or draft status.
+An advisory note the Scheduler records from a fixed rule over an implementation attempt's diff — an added test skip, a swallowed exception, a burst of suppressions, a removed assertion, a stubbed body, an import the Architecture Model has no relationship for. Listed in the Pull Request body; it changes no verdict, retry, state or draft status.
 _Avoid_: gate, violation, error
 
 **Independent Review**:

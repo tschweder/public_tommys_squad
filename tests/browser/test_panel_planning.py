@@ -350,6 +350,26 @@ def test_archive_hides_a_session_and_a_reload_returns_to_the_same_one(
 
 
 @requires_browser
+def test_stop_reaches_tph_and_says_when_no_turn_is_running(
+        page, panel, expect, sign_in, open_view, titles, seeded):
+    """The Stop button is wired through the panel's proxy to TPH's own
+    ``POST /sessions/<id>/stop``: with the turn already answered there is
+    nothing to stop, and the page says so in TPH's words."""
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    _send(page, "Please plan the next Task.")
+    expect(page.get_by_role("heading", name=HEADING, exact=True)
+           ).to_be_visible(timeout=15_000)
+    _wait_for_tph_turns()
+
+    page.get_by_role("button", name="Stop", exact=True).click()
+    expect(page.get_by_text("no turn is running for this session", exact=False)
+           ).to_be_visible()
+    assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
 def test_a_web_read_card_shows_its_url_as_a_link_that_opens_a_new_tab(
         page, panel, expect, sign_in, open_view, titles, walked, seeded):
     """A research tool card is read by a person, so the query and the
@@ -447,3 +467,44 @@ def test_a_plan_is_approved_and_released_with_one_action_each(
         expect(rail.get_by_role("button", name="Release all (2)", exact=True)
                ).to_have_count(0)
         assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_a_draft_on_the_rail_offers_approve_and_an_approved_one_release(
+        page, panel, expect, sign_in, open_view, titles, seeded, conn):
+    """Package 11: the rail's card offered "Release" for a draft, which the
+    queue then refused ("not approved"). A draft offers "Approve", like the
+    Board's card; once approved, the same card offers "Release" and no longer
+    "Approve" — never both, never the one that cannot work."""
+    from agentctl import spec
+    from test_edit_parked import make_task
+
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    session = page.evaluate("location.hash").rsplit("/", 1)[1]
+    project = conn.execute("SELECT id FROM projects WHERE slug = %s",
+                           (test_journey.SLUG,)).fetchone()[0]
+    task_id = make_task(conn, project, session=session, title="read the amount")
+    rail = page.get_by_role("complementary", name="Tasks this session filed")
+    rail.get_by_role("button", name="Refresh", exact=True).click()
+    card = rail.get_by_role("article", name=f"Task {task_id}: read the amount",
+                            exact=True)
+    expect(card).to_be_visible()
+
+    expect(card.get_by_role("button", name="Approve", exact=True)).to_be_visible()
+    expect(card.get_by_role("button", name="Release", exact=True)).to_have_count(0)
+
+    card.get_by_role("button", name="Approve", exact=True).click()
+    dialog = page.get_by_role("dialog",
+                              name=f"Approve the specification of Task #{task_id}?",
+                              exact=True)
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name="Approve this specification",
+                       exact=True).click()
+    expect(page.get_by_text(f"Task #{task_id} approved", exact=False)).to_be_visible()
+    assert spec.state(conn, task_id)["approved"]
+
+    expect(card.get_by_role("button", name="Release", exact=True)).to_be_visible()
+    expect(card.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+    assert page.page_errors == [], "the planning view threw"

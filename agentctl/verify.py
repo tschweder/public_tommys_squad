@@ -46,7 +46,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import criteria, evidence, gates, interface, junit, matrix, redstub
+from . import criteria, evidence, gates, interface, junit, matrix, redstub, regression
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -359,6 +359,10 @@ def static_points(manifest, repository) -> list:
         if position["stage"] == "crosscheck" and position.get("changes"):
             points.append(_appended(position, repository))
 
+    held = (manifest.get("tests") or {}).get("matrix") or {}
+    if "changed" in held:
+        points.append(_test_changes(repository, held, manifest))
+
     frozen = config.get("frozen") or {}
     commits = manifest.get("commits") or {}
     for role in ("implementation", "head"):
@@ -439,6 +443,35 @@ def _protected(manifest, repository, config, approved) -> Point:
                  f" ({', '.join(approved) or 'none'})")
 
 
+def _test_changes(repository, held, manifest) -> Point:
+    """Which existing tests the Task changed, read again from git: between the
+    base and the test commit, and — changed after their red run — between the
+    test and the implementation commit (``matrix.test_changes``)."""
+    commits = manifest.get("commits") or {}
+    base, test, implementation = (commits.get("base"), commits.get("test"),
+                                  commits.get("implementation"))
+    if not all(sha and repository.has(sha) for sha in (base, test, implementation)):
+        return Point("test changes", NOT_CHECKED, "the commits it compared are not here")
+
+    def compared(start, head):
+        files = sorted(path for _status, path in repository.changes(start, head)
+                       if path.endswith(".py"))
+        return matrix.test_changes(
+            {path: _text_at(repository, start, path) for path in files},
+            {path: _text_at(repository, head, path) for path in files})["changed"]
+    changed, altered = compared(base, test), compared(test, implementation)
+    if changed != list(held.get("changed") or []) \
+            or altered != list(held.get("altered") or []):
+        return Point("test changes", REFUTED,
+                     f"read again from git, {len(changed)} tests were changed and"
+                     f" {len(altered)} after their red run; the package says"
+                     f" {len(held.get('changed') or [])} and"
+                     f" {len(held.get('altered') or [])}")
+    return Point("test changes", CONFIRMED,
+                 f"{len(changed)} existing tests changed in the test Stage,"
+                 f" {len(altered)} after it — as the package says")
+
+
 def _interface(repository, held, manifest) -> Point:
     """The public interface of the changed files, read again from git."""
     if held.get("command"):
@@ -493,11 +526,13 @@ def _rerun(repository, sha, config, image):
 
 
 def _same_again(package, repository, name, recorded, sha, config, image,
-                paths) -> Point:
+                paths, absent=False) -> Point:
     """A run the matrix was built from, made again: every test ends the same.
 
     ``paths`` makes it the stubbed run — the same command under the import
-    hook, for the same implementation paths.
+    hook, for the same implementation paths. ``absent`` makes it the base run
+    of a package sealed since the base run stands in, empty, for a test file
+    the Acceptance Command names and the base commit does not hold.
     """
     limits = Limits(**config["limits"]) if config.get("limits") else None
     command = config["acceptance"]
@@ -507,6 +542,8 @@ def _same_again(package, repository, name, recorded, sha, config, image,
             if paths:
                 redstub.write(tree)
                 command = redstub.command(command, paths)
+            if absent:
+                gates.stand_in_absent(tree, command)
             run = gates.run_acceptance(tree, command, image=image, labels=dict(LABELS),
                                        timeout=config.get("acceptance_timeout")
                                        or gates.ACCEPTANCE_TIMEOUT, limits=limits)
@@ -570,27 +607,30 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
 
     points = []
     held = tests.get("matrix") or {}
-    extra = [("base", held.get("base"), commits.get("base"), None, config),
+    extra = [("base", held.get("base"), commits.get("base"), None, config,
+              "absent_on_base" in held),
              ("stubbed", held.get("stubbed"), commits.get("test"),
-              held.get("stub_paths"), config),
+              held.get("stub_paths"), config, False),
              # The cross-check's tests, red on the commit they were appended in.
-             ("cross", held.get("cross"), commits.get("crosscheck"), None, config)]
+             ("cross", held.get("cross"), commits.get("crosscheck"), None, config,
+              False)]
     suite = tests.get("suite") or {}
     if suite.get("acceptance") and not held.get("base"):
         # The suite a refactor or a protected Task was held to, on the base
         # commit: the Acceptance Command's own run there.
         extra.append(("base", suite.get("base_report"), commits.get("base"), None,
-                      config))
+                      config, "absent_on_base" in suite))
     elif suite and not suite.get("acceptance"):
         own = {**config, "acceptance": suite.get("command")}
         extra += [("suite base", suite.get("base_report"), commits.get("base"),
-                   None, own),
+                   None, own, False),
                   ("suite", suite.get("after_report"), commits.get("implementation"),
-                   None, own)]
-    for name, recorded, sha, paths, how in extra:
+                   None, own, False)]
+    extra += _regression_runs(tests.get("regression"), config)
+    for name, recorded, sha, paths, how, absent in extra:
         if recorded and sha:
             points.append(_same_again(package, repository, name, recorded, sha,
-                                      how, image, paths))
+                                      how, image, paths, absent))
     red_tests = red_skipped = 0
     for name, sha in wanted:
         recorded = tests[name]
@@ -690,6 +730,9 @@ def record_points(package, manifest) -> list:
     traced = (manifest.get("tests") or {}).get("criteria")
     if traced:
         points.append(_criteria(package, manifest, traced))
+    held = (manifest.get("tests") or {}).get("regression")
+    if held:
+        points.append(_regression(package, manifest, held))
     return points
 
 
@@ -699,18 +742,19 @@ def _criteria(package, manifest, traced) -> Point:
     try:
         body = json.loads((Path(package) / evidence.FILES / spec["file"])
                           .read_text(encoding="utf-8")).get("body")
-        held = (manifest.get("tests") or {}).get("matrix") or {}
+        red, stubbed, base = _criteria_reports(package, manifest, traced)
         tests = matrix.collected(
-            _stored(package, (manifest.get("tests") or {}).get("red")),
-            _stored(package, held["stubbed"]) if held.get("stubbed") else None)
-        base = _stored(package, held["base"]) if held.get("base") else {}
+            _stored(package, red),
+            _stored(package, stubbed) if stubbed else None)
+        base = _stored(package, base) if base else {}
     except (OSError, ValueError, KeyError) as error:
         return Point("criteria", REFUTED, f"cannot be read: {error}")
     again = criteria.trace(criteria.of_body(body), tests,
                            pattern=traced.get("pattern"), existing=base or ())
-    if any(again[key] != traced.get(key) for key in again):
+    if "reports" not in traced and any(again[key] != traced.get(key) for key in again):
         # A package sealed before the base run's tests were left out of the
-        # trace is checked by the rule it was sealed under.
+        # trace is checked by the rule it was sealed under; one that names its
+        # reports was sealed since, under the rule above.
         again = criteria.trace(criteria.of_body(body), tests,
                                pattern=traced.get("pattern"))
     if any(again[key] != traced.get(key) for key in again):
@@ -723,6 +767,40 @@ def _criteria(package, manifest, traced) -> Point:
     return Point("criteria", CONFIRMED,
                  f"{len(again['criteria'])} criteria, each traced to its tests"
                  + (f"; {len(problems)} problems, advisory" if problems else ""))
+
+
+def _criteria_reports(package, manifest, traced):
+    """The red, stubbed and base report the Scheduler read the trace from.
+
+    A package sealed since the trace names its reports is read by those. One
+    sealed before is read by the manifest's red report and the matrix's
+    stubbed and base run — and where it holds no matrix, because the attempts
+    were refused before one was kept, by the stubbed run of that red report's
+    attempt and the base run, each where the package stores one: the
+    Scheduler's trace read them whenever they were made.
+    """
+    named = traced.get("reports")
+    if named is not None:
+        return named.get("red"), named.get("stubbed"), named.get("base")
+    tests = manifest.get("tests") or {}
+    red, held = tests.get("red"), tests.get("matrix")
+    if held:
+        return red, held.get("stubbed"), held.get("base")
+    stored = Path(package) / evidence.FILES
+    stubbed = (f"junit/attempt-{red['attempt']}-stubbed.xml"
+               if red and red.get("attempt") is not None else None)
+    return (red,
+            {"file": stubbed} if stubbed and (stored / stubbed).is_file() else None,
+            {"file": "junit/base.xml"} if (stored / "junit/base.xml").is_file() else None)
+
+
+def _spec_body(package, manifest) -> str:
+    """The body of the Specification the package stores, or ``""``."""
+    spec = manifest.get("spec") or {}
+    if not spec.get("file"):
+        return ""
+    return json.loads((Path(package) / evidence.FILES / spec["file"])
+                      .read_text(encoding="utf-8")).get("body") or ""
 
 
 def _stored(package, run):
@@ -743,10 +821,20 @@ def _matrix(package, manifest, held) -> Point:
             # commit: the run there is part of what the matrix is built from.
             red = matrix.with_cross(red, stubbed, _stored(package, held["cross"]),
                                     base)
+        # The tests that were there, as the Scheduler read them: the
+        # definitions changed (checked against git by the point "test
+        # changes"), and the removals the stored Specification permits.
+        removable = matrix.removable(_spec_body(package, manifest))
+        if "removable" in held and removable != held["removable"]:
+            return Point("matrix", REFUTED,
+                         "the tests it may remove are not the ones the stored"
+                         " Specification names")
         rows = matrix.build(
             base, red, _stored(package, tests.get("green")), stubbed=stubbed,
-            pattern=held.get("assertion") or matrix.ASSERTION)
-    except (OSError, ValueError) as error:
+            pattern=held.get("assertion") or matrix.ASSERTION,
+            changed=held.get("changed") or (), altered=held.get("altered") or (),
+            removable=removable if "removable" in held else ())
+    except (OSError, ValueError, KeyError) as error:
         return Point("matrix", REFUTED, f"a stored report cannot be read: {error}")
     if list(rows) != held.get("rows"):
         return Point("matrix", REFUTED,
@@ -778,6 +866,45 @@ def _suite(package, manifest, held) -> Point:
     return Point("suite", CONFIRMED,
                  f"{len(base)} tests before, {len(after)} after, every one that"
                  f" was there still there and green")
+
+
+def _regression_runs(held, config) -> list:
+    """The whole suite's two runs, to be made again — when it is not the
+    Acceptance Command, whose own runs are made again anyway."""
+    if not held or held.get("problem") or held.get("acceptance"):
+        return []
+    own = {**config, "acceptance": held.get("command")}
+    return [("regression base", held.get("base_report"),
+             (held.get("base_report") or {}).get("commit"), None, own, False),
+            ("regression", held.get("after_report"),
+             (held.get("after_report") or {}).get("commit"), None, own, False)]
+
+
+def _regression(package, manifest, held) -> Point:
+    """The whole suite against the base commit, read again from its two reports."""
+    if held.get("problem"):
+        return Point("regression", CONFIRMED, f"not run: {held['problem']}")
+    try:
+        base = _stored(package, held.get("base_report"))
+        after = _stored(package, held.get("after_report"))
+    except (OSError, ValueError) as error:
+        return Point("regression", REFUTED, f"a stored report cannot be read: {error}")
+    names = regression.regressions(base, after)
+    if (names != (held.get("regressions") or [])
+            or regression.summary(base) != held.get("before")
+            or regression.summary(after) != held.get("after")):
+        return Point("regression", REFUTED,
+                     "the regressions are not the ones the stored reports give")
+    if names and held.get("mode") == "required" and manifest.get("outcome") == "green":
+        return Point("regression", REFUTED,
+                     f"recorded as green under required, but {names[0]} passed on"
+                     f" the base commit and not now")
+    return Point("regression", CONFIRMED,
+                 f"{len(base)} tests on the base commit, {len(after)} on the"
+                 f" implementation: "
+                 + (f"{len(names)} regressions, {held.get('mode')} — "
+                    + ", ".join(names[:5]) if names
+                    else "every test that passed before passes now"))
 
 
 # --- the whole check --------------------------------------------------------------

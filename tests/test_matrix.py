@@ -50,7 +50,7 @@ def test_details_keeps_what_a_failure_said():
     found = details(("t", "failure", ASSERT), ("u", "passed"))
 
     assert found["tests.test_x::t"] == {"outcome": "failure", "message": ASSERT,
-                                        "type": ""}
+                                        "type": "", "raised": ""}
     assert found["tests.test_x::u"]["outcome"] == "passed"
     assert list(found) == list(junit.cases(report(("t", "failure", ASSERT),
                                                   ("u", "passed"))))
@@ -195,8 +195,9 @@ def test_the_summary_counts_what_a_pull_request_states():
 
     summary = matrix.summary(matrix.build(base, red, green, stubbed=stubbed))
 
-    assert summary == {"new": 2, "existing": 1, "red_by_assertion": 2,
-                       "red_by_stub": 1, "green": 3, "problems": 0}
+    assert summary == {"new": 2, "changed": 0, "existing": 1, "removed": 0,
+                       "red_by_assertion": 2, "red_by_stub": 1, "green": 3,
+                       "problems": 0}
 
 
 def test_the_table_for_a_pull_request_is_bounded():
@@ -510,3 +511,87 @@ def test_a_cross_check_that_changed_a_file_and_added_no_test_is_refused():
     assert matrix.cross_problems(before, details(("k1", "passed")), {}) == [
         "the cross-check changed a test file and added no test"]
 
+
+
+# --- the bmd comparison of 2026-12-13: Task 96 ----------------------------------
+#
+# Twelve of sixteen failed attempts of that run were the matrix gate's, and
+# Task 96 got through only with two diagnoses of its owner. The reports below
+# are the run's own (tests/fixtures/matrix/, trimmed to the tests these read):
+# attempt 255 was refused with "(collection failure)" while the stubbed run's
+# report said why, and attempts 257 and 258 were refused for six tests that
+# were three — a test parametrized over function objects, named funktion0, …
+# in the stubbed run and betrag, … in the green one.
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "matrix"
+
+
+def _fixture(name) -> dict:
+    return junit.details((FIXTURES / name).read_bytes())
+
+
+def test_a_collection_failure_in_the_stubbed_run_is_quoted_from_its_exception():
+    """Attempt 255: the refusal quoted the error's ``message`` attribute,
+    "collection failure"; the exception was only in the report's text."""
+    rows = matrix.build({}, _fixture("task96-attempt255-red.xml"), None,
+                        stubbed=_fixture("task96-attempt255-stubbed.xml"))
+
+    assert matrix.red_problems(rows) == [
+        "::tests.test_modell failed in the stubbed run, but not at an assertion"
+        " (AttributeError: __file__. Did you mean: '__le__'?)"]
+
+
+def test_an_error_quotes_the_last_exception_of_its_report_text():
+    """The text's last ``E`` block is the exception that ended the test; its
+    first line is what the refusal quotes, bounded like every quote."""
+    xml = (b'<testsuite><testcase classname="tests.test_x" name="k1">'
+           b'<error message="collection failure">tests/test_x.py:3: in &lt;module&gt;\n'
+           b"E   ModuleNotFoundError: No module named 'shop'\n"
+           b"During handling of the above exception, another exception occurred:\n"
+           b"E   ValueError: the rules file is empty\n"
+           b"E   (second line of its message)</error></testcase></testsuite>")
+
+    (detail,) = junit.details(xml).values()
+    (problem,) = matrix.red_problems(matrix.build({}, junit.details(xml), None))
+
+    assert detail["raised"] == "ValueError: the rules file is empty"
+    assert problem == ("tests.test_x::k1 failed, but not at an assertion"
+                       " (ValueError: the rules file is empty)")
+    long = xml.replace(b"the rules file is empty", b"x" * 400)
+    (problem,) = matrix.red_problems(matrix.build({}, junit.details(long), None))
+    assert len(problem) < 250
+
+
+def test_tests_the_stubbed_and_the_green_run_name_differently_are_named_so():
+    """Attempts 257 and 258, from the run's reports: the stubbed run named the
+    three cases funktion0, funktion1, funktion2, the green run betrag, runden,
+    format_betrag. The refusal said six things that were one."""
+    rows = matrix.build({}, _fixture("task96-attempt256-red.xml"),
+                        _fixture("task96-attempt257-green.xml"),
+                        stubbed=_fixture("task96-attempt256-stubbed.xml"))
+
+    problems = matrix.green_problems(rows)
+
+    assert problems == [
+        "tests.test_geld::test_k1_float_wird_abgelehnt holds the same tests under"
+        " other names: funktion0, funktion1, funktion2 in the stubbed run, betrag,"
+        " format_betrag, runden in the green run — give each parameter a fixed id"
+        " (`pytest.param(…, id=…)` or `ids=`)"]
+    assert not any("is missing in the green run" in problem
+                   or "never red" in problem for problem in problems)
+    # Still refused: the rule is not relaxed, the sentence is one.
+    assert matrix.red_problems(rows) == []
+    assert matrix.summary(rows)["problems"] == 1
+
+
+def test_a_family_whose_cases_do_not_pair_keeps_its_sentences():
+    """A renamed family is one whose lost and found cases are as many; any
+    other loss is what it always was."""
+    stubbed = details(("k1[f0]", "failure", ASSERT), ("k1[f1]", "failure", ASSERT))
+    green = details(("k1[add]", "passed"))
+
+    problems = matrix.green_problems(matrix.build({}, {}, green, stubbed=stubbed))
+
+    assert problems == ["tests.test_x::k1[add] is green but was never red at an assertion",
+                        "tests.test_x::k1[f0] is missing in the green run",
+                        "tests.test_x::k1[f1] is missing in the green run"]

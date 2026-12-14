@@ -51,6 +51,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.criteria` | `agentctl/criteria.py` | acceptance criteria with stable ids, and their tests |
 | `agentctl.db` | `agentctl/db.py` | connections, the migration runner, the schema-version check |
 | `agentctl.debuglog` | `agentctl/debuglog.py` | the event API |
+| `agentctl.decision_proposals` | `agentctl/decision_proposals.py` | the Planner's Decision Record proposals: the entry filed as a row, and the builder's branch and pull request by the bot account |
 | `agentctl.decision_store` | `agentctl/decision_store.py` | the Decision Record in the Queue: a project's opt-in and the one insert-only row per default-branch head |
 | `agentctl.decisions` | `agentctl/decisions.py` | the Decision Record: one file's entries, links and the text every agent is given, read from a tree |
 | `agentctl.deploys` | `agentctl/deploys.py` | the deploy record as files: the owner's targets, a request's rules, a job's steps, the audit log — the format the panel and the host's runner meet in |
@@ -89,6 +90,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.reprove` | `agentctl/reprove.py` | the merge queue: a proof, renewed on today's default branch |
 | `agentctl.repomap` | `agentctl/repomap.py` | the repository map the briefing carries |
 | `agentctl.redstub` | `agentctl/redstub.py` | the stubbed red run: an absent implementation, made importable |
+| `agentctl.regression` | `agentctl/regression.py` | the project's whole suite against a Task's base commit: its regressions, and whether one was reported |
 | `agentctl.release` | `agentctl/release.py` | the release manifest and its pre-flight |
 | `agentctl.reports` | `agentctl/reports.py` | the reports the Scheduler assembles from its own facts |
 | `agentctl.research` | `agentctl/research/__init__.py` | the deployment's one egress |
@@ -106,7 +108,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.spec` | `agentctl/spec.py` | a Task's specification, its hash and its approved versions |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
 | `agentctl.stages` | `agentctl/stages.py` | the Task plan: the shape the Planner's board tools validate; `validate_plan(..., skills=...)` refuses a malformed pinned name with every other problem |
-| `agentctl.status` | `agentctl/status.py` | the pull channel |
+| `agentctl.status` | `agentctl/status.py` | the pull channel, and `stalled`: the Tasks waiting on a cancelled or failed blocker |
 | `agentctl.store` | `agentctl/store/__init__.py` | the repository port: the queue's methods as a protocol |
 | `agentctl.store.port` | `agentctl/store/port.py` | `Repository`, `Port` and `PostgresRepository`, which wraps `queue` and replaces none of it |
 | `agentctl.structurizr_client` | `agentctl/structurizr_client.py` | Structurizr over HTTP from Python, measured |
@@ -172,7 +174,9 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/prove` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/revise` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/edit` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/unlink` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/approve` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/stop` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/approve` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/release` | `planner_panel/routes/tasks.py` |
@@ -228,6 +232,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | GET | `/api/docs/search` | `planner_panel/routes/docs.py` |
 | GET | `/api/projects/<slug>/architecture` | `planner_panel/routes/docs.py` |
 | GET | `/api/projects/<slug>/codegraph` | `planner_panel/routes/docs.py` |
+| GET | `/api/projects/<slug>/decisions` | `planner_panel/routes/docs.py` |
 | GET | `/api/replay` | `planner_panel/routes/replay.py` |
 | POST | `/api/replay/promote` | `planner_panel/routes/replay.py` |
 | GET | `/api/endpoints` | `planner_panel/routes/endpoints.py` |

@@ -27,6 +27,8 @@
    *   failed    → queued      requeue
    *   failed    → cancelled   cancel
    *   reviewing → cancelled   cancel
+   *   claimed   → (stop)      stop      (a request the Scheduler honours at
+   *   building  → (stop)      stop       the next Worker boundary: cancelled)
    *
    * Edit is the one entry that is not a transition of the lifecycle table: it
    * writes a parked Task's own fields through ``tomsquad_edit_parked``, which
@@ -52,8 +54,10 @@
     // can work (`actionButtons`).
     parked: ['approve', 'release', 'edit', 'cancel'],
     queued: ['revise', 'cancel'],
-    claimed: [],
-    building: [],
+    // A running Task is stopped, never cancelled: the request is read at the
+    // next Worker boundary, and the Worker that runs finishes its turn first.
+    claimed: ['stop'],
+    building: ['stop'],
     reviewing: ['prove', 'cancel'],
     // Its branch is not proven on today's default branch: build it again from
     // there, ask once more (the default branch may have moved again), or cancel.
@@ -76,6 +80,7 @@
     revise: { label: 'Revise', icon: 'edit' },
     requeue: { label: 'Requeue', icon: 'requeue' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
+    stop: { label: 'Stop', icon: 'stop', kind: 'danger' },
     // Ask the merge queue: is this pull request proven on the default branch
     // as it is now? It files a request; it merges nothing.
     prove: { label: 'Prove on main', icon: 'shield' },
@@ -294,6 +299,24 @@
     }[state];
   }
 
+  /* The human's stop, as the Task view says it: one asked for and not yet
+   * read, or the one that ended an execution. The request's own words. */
+  function stopNotice(task, stop) {
+    const requests = (stop.requests || []).filter((r) => r.granted);
+    const honoured = requests.filter((r) => r.honoured_at);
+    const waiting = requests.find((r) => !r.honoured_at && r.epoch === stop.epoch);
+    if (waiting) {
+      return TS.ui.notice('warning', 'Stop requested',
+        `Asked by ${waiting.requested_by} for execution e${waiting.epoch}. The Worker that is running finishes its turn; the execution ends before the next one starts, and the Task is cancelled.`);
+    }
+    if (task.state === 'cancelled' && honoured.length) {
+      const last = honoured[honoured.length - 1];
+      return TS.ui.notice('info', 'Stopped',
+        `${last.requested_by} stopped execution e${last.epoch} before ${last.honoured_before}.`);
+    }
+    return null;
+  }
+
   function actionButtons(task, state, small) {
     // A draft is approved, an approved specification is released: never both.
     const offered = (ACTIONS[state] || []).filter((action) =>
@@ -470,6 +493,8 @@
         state === 'parked' && !t.spec_approved ? TS.ui.chip('draft', '', { title: 'Its specification is not approved yet' }) : null,
         h('span', { class: 'tc-time', title: fmt.dateTime(t.updated_at), text: fmt.ago(t.updated_at) })),
       h('div', { class: 'tc-title', text: t.title }),
+      (t.waits_on_dead || []).length ? h('div', { class: 'tc-line is-failed', title: 'A cancelled or failed Task never becomes done, so this Task is never workable. Open it to unlink the relation, or cancel it.' }, icon('alert'),
+        h('span', {}, 'Waits on ', t.waits_on_dead.map((b, i) => [i ? ', ' : '', `${STATE_LABEL[b.state] || b.state} `, TS.ui.taskLink(b.id), ` ${b.title}`]), ' — never workable as it stands')) : null,
       unfinished.length ? h('div', { class: 'tc-line is-blocked' }, icon('ban'),
         h('span', {}, 'Blocked by ', unfinished.map((b, i) => [i ? ', ' : '', TS.ui.taskLink(b.id), ` ${b.title} (${STATE_LABEL[b.state] || b.state})`]))) : null,
       t.conflicts ? h('div', { class: 'tc-line is-blocked', title: 'Another open Task changes a file this one changes, and nothing orders them: the second pull request to merge will conflict. Open the Task for which.' },
@@ -601,13 +626,23 @@
       if (task.state === 'failed' && task.failure_reason) {
         body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
       }
+      const stopNote = stopNotice(task, data.stop || {});
+      if (stopNote) body.appendChild(stopNote);
 
       const blockers = task.blockers || [];
       const blocking = task.blocking || [];
+      const dead = ['parked', 'queued'].includes(task.state)
+        ? blockers.filter((b) => DEAD_BLOCKER_STATES.includes(b.state)) : [];
+      if (dead.length) {
+        body.appendChild(TS.ui.notice('danger', 'Waits on a Task that will not be done',
+          `${dead.map((b) => `#${b.id} is ${STATE_LABEL[b.state] || b.state}`).join(', ')}: this Task is never workable as it stands. Unlink the relation below if it can run without it, or cancel it.`));
+      }
       if (blockers.length || blocking.length) {
+        // Every relation can be unlinked here: "Blocked by" unlinks this Task
+        // from its blocker, "Blocks" unlinks the other Task from this one.
         body.appendChild(section('Blocking relations', h('div', { class: 'stack-s' },
-          blockers.length ? relationList('Blocked by', blockers) : null,
-          blocking.length ? relationList('Blocks', blocking) : null)));
+          blockers.length ? relationList('Blocked by', blockers, (b) => ({ blocked: task.id, blocker: b.id })) : null,
+          blocking.length ? relationList('Blocks', blocking, (b) => ({ blocked: b.id, blocker: task.id })) : null)));
       }
 
       // Open Tasks that change a file this one changes too. Their pull requests
@@ -719,10 +754,51 @@
     return h('div', { class: 'drawer-section' }, h('h3', { class: 'section-title', text: title }), content);
   }
 
-  function relationList(label, items) {
+  /** The states a blocker never leaves for done by itself (agentctl/status.py). */
+  const DEAD_BLOCKER_STATES = ['cancelled', 'failed'];
+
+  /**
+   * One side of a Task's Blocking Relations, each with its Unlink control.
+   * `pair(b)` names the relation as the route takes it: the blocked Task and
+   * the blocker it should no longer wait on.
+   */
+  function relationList(label, items, pair) {
     return h('div', { class: 'row-wrap' },
       h('span', { class: 'muted', text: `${label}:` }),
-      items.map((b) => h('span', { class: 'row' }, TS.ui.taskLink(b.id), h('span', { text: b.title }), TS.ui.stateBadge(b.state, true))));
+      items.map((b) => {
+        const rel = pair(b);
+        const btn = TS.ui.button('Unlink', {
+          kind: 'ghost', small: true, icon: 'x',
+          title: `Task #${rel.blocked} no longer waits on Task #${rel.blocker}`,
+          onClick: async (e) => {
+            e.stopPropagation();
+            await TS.ui.busy(btn, () => unlinkRelation(rel));
+          },
+        });
+        btn.setAttribute('aria-label', `Unlink: #${rel.blocked} waits on #${rel.blocker}`);
+        return h('span', { class: 'row' }, TS.ui.taskLink(b.id), h('span', { text: b.title }), TS.ui.stateBadge(b.state, true), btn);
+      }));
+  }
+
+  /** Unlink one relation, say what came of it, and tell the views. */
+  async function unlinkRelation(rel) {
+    let result;
+    try {
+      result = await TS.api.unlinkBlocking(rel.blocked, rel.blocker);
+    } catch (err) {
+      result = err.data && typeof err.data === 'object' && 'ok' in err.data ? err.data
+        : { ok: false, error: err.noRoute ? 'Unlinking is not available in this build.' : err.message };
+    }
+    if (result && result.ok) {
+      TS.ui.toast('success', `Task #${rel.blocked} no longer waits on Task #${rel.blocker}${result.workable ? ' — it is workable now' : ''}.`);
+    } else {
+      TS.ui.toast('error', (result && result.error) || 'Unlink failed.');
+    }
+    // Both ends changed: the drawer reloads whichever of the two it shows.
+    for (const id of [rel.blocked, rel.blocker]) {
+      TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { id, action: 'unlink', result } }));
+    }
+    return result;
   }
 
   /**

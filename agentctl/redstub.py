@@ -24,8 +24,12 @@ raise* rather than a ``TypeError``. Any other name in class spelling
 (``Rules``, ``LineItem``) resolves to a class: nothing is an instance of it, it
 is a dataclass with no fields, and calling it or reading a member gives the
 stub — so ``isinstance(load(path), Rules)`` and ``dataclasses.fields(Record)``
-run to the assertion instead of ending in a ``TypeError``. A test that still
-passes on the stub asserts nothing the implementation has to provide.
+run to the assertion instead of ending in a ``TypeError``. Whatever stands for
+a name carries it (``__name__``, ``__qualname__``, ``__module__``), so pytest
+names a case parametrized over a missing function as the green run will; and a
+module the hook makes has a ``__file__``, where the implementation will write
+it. A test that still passes on the stub asserts nothing the implementation
+has to provide — one that only checks that something exists cannot be red.
 
 The run proves red, never green: its report feeds the matrix
 (``agentctl/matrix.py``) and nothing else, and the red verdict is still the
@@ -49,6 +53,7 @@ _PATHS_ENV = "TOMSQUAD_STUB_PATHS"
 
 HOOK = '''\
 """The stubbed red run's import hook (agentctl/redstub.py). Not project code."""
+import importlib
 import importlib.machinery
 import os
 import sys
@@ -70,15 +75,18 @@ def _matches(path, pattern):
     return fnmatch.fnmatchcase(path, pattern)
 
 
-def _may_hold(fullname):
-    """Whether a module that does not exist could be a file the paths name.
+def _where(fullname, files=False):
+    """The file a module that does not exist would be, if the paths name one;
+    relative to the tree, or None.
 
     A named file holds the module its own name spells — whatever source root it
     sits under — and that module's parent packages. A directory (or the
     directory a wildcard starts in) holds the modules whose names begin where
-    one of its own trailing segments does: ``src/app/`` may hold ``app.tax``.
-    A pattern with no directory at all names nothing here: stubbing every
-    missing module would stub the test runner's own optional imports.
+    one of its own trailing segments does: ``src/app/`` may hold ``app.tax``,
+    as ``src/app/tax.py``. A pattern with no directory at all names nothing
+    here: stubbing every missing module would stub the test runner's own
+    optional imports. ``files`` asks the named files alone: below a directory,
+    a name may as well be a function as a module.
     """
     wanted = fullname.split(".")
     for pattern in _PATTERNS:
@@ -87,11 +95,15 @@ def _may_hold(fullname):
         if cut is not None:
             pattern = pattern[:cut].rpartition("/")[0] + "/"
         if pattern.endswith("/"):
+            if files:
+                continue
             held = [part for part in pattern.split("/") if part]
             for start in range(len(held)):
                 tail = held[start:]
-                if wanted[:len(tail)] == tail or tail[:len(wanted)] == wanted:
-                    return True
+                if tail[:len(wanted)] == wanted:
+                    return "/".join(held[:start + len(wanted)] + ["__init__.py"])
+                if wanted[:len(tail)] == tail:
+                    return "/".join(held[:start] + wanted) + ".py"
             continue
         if not pattern.endswith(".py"):
             continue
@@ -99,9 +111,16 @@ def _may_hold(fullname):
         if named[-1] == "__init__":
             named = named[:-1]
         for start in range(len(named)):
+            if named[start:] == wanted:
+                return pattern
             if named[start:][:len(wanted)] == wanted:
-                return True
-    return False
+                return "/".join(named[:start + len(wanted)] + ["__init__.py"])
+    return None
+
+
+def _may_hold(fullname):
+    """Whether a module that does not exist could be a file the paths name."""
+    return _where(fullname) is not None
 
 
 def _is_ours(origin):
@@ -116,18 +135,33 @@ def _is_ours(origin):
 
 
 class NotImplementedYet:
-    """Stands where the implementation will be: absorbs every use, equals nothing."""
+    """Stands where the implementation will be: absorbs every use, equals nothing.
+
+    One that stands for a name carries it — ``__name__``, ``__qualname__``,
+    ``__module__`` — as the function it stands for will: pytest names a case
+    parametrized over it by ``__name__``, and a test names it in its own
+    messages. What a call, an index or arithmetic gives is a value, and has none.
+    """
+
+    def __init__(self, name=None, module=None, qualname=None):
+        if name is not None:
+            self.__name__ = name
+            self.__qualname__ = qualname or name
+            self.__module__ = module
 
     def __call__(self, *args, **kwargs):
-        return self
+        return _STUB
 
     def __getattr__(self, name):
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
+        if "__qualname__" in vars(self):
+            return NotImplementedYet(name, self.__module__,
+                                     f"{self.__qualname__}.{name}")
         return self
 
     def __getitem__(self, key):
-        return self
+        return _STUB
 
     def __setitem__(self, key, value):
         pass
@@ -165,7 +199,7 @@ class NotImplementedYet:
         return False
 
     def _same(self, *args):
-        return self
+        return _STUB
 
     __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _same
     __truediv__ = __rtruediv__ = __floordiv__ = __mod__ = __neg__ = __abs__ = _same
@@ -202,7 +236,7 @@ class _MissingClass(type):
     def __getattr__(cls, name):
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
-        return _STUB
+        return NotImplementedYet(name, cls.__module__, f"{cls.__qualname__}.{name}")
 
     def __iter__(cls):
         return iter(())
@@ -217,9 +251,10 @@ class _MissingClass(type):
         return _STUB
 
 
-def _missing_class(name):
+def _missing_class(name, module):
     # No fields yet: `dataclasses.fields` answers `()` where it would raise.
-    return _MissingClass(name, (), {"__dataclass_fields__": {}, "__doc__": None})
+    return _MissingClass(name, (), {"__dataclass_fields__": {}, "__doc__": None,
+                                    "__module__": module, "__qualname__": name})
 
 
 def _reads_as_class(name):
@@ -229,14 +264,35 @@ def _reads_as_class(name):
             and any(char.islower() for char in name))
 
 
-def _missing(name):
-    if name.startswith("__") and name.endswith("__"):
-        raise AttributeError(name)
-    if name[:1].isupper() and name.endswith(("Error", "Exception", "Warning")):
-        return _ERRORS.setdefault(name, type(name, (Exception,), {}))
-    if _reads_as_class(name):
-        return _CLASSES.setdefault(name, _missing_class(name))
-    return _STUB
+def _submodule(fullname, path):
+    """Whether a package's name is a module: one that exists, or one a path
+    names as its own file."""
+    if _where(fullname, files=True) is not None:
+        return True
+    return importlib.machinery.PathFinder.find_spec(fullname, path) is not None
+
+
+def _missing_in(module):
+    """A module's answer for the names it does not have: what stands for them,
+    named as they were asked for. In a package, a name that is a module — or
+    that one of the paths names as its own file — is that module, so
+    `from package import module` gives a module, with a `__file__`."""
+    owner = module.__name__
+    path = getattr(module, "__path__", None)
+
+    def _missing(name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        if path is not None and _submodule(f"{owner}.{name}", path):
+            return importlib.import_module(f"{owner}.{name}")
+        if name[:1].isupper() and name.endswith(("Error", "Exception", "Warning")):
+            return _ERRORS.setdefault((owner, name), type(
+                name, (Exception,), {"__module__": owner, "__qualname__": name}))
+        if _reads_as_class(name):
+            return _CLASSES.setdefault((owner, name), _missing_class(name, owner))
+        return NotImplementedYet(name, owner)
+
+    return _missing
 
 
 class _StubLoader:
@@ -244,8 +300,11 @@ class _StubLoader:
         return None
 
     def exec_module(self, module):
-        module.__getattr__ = _missing
+        # Where the implementation will write it: a test that reads its module's
+        # file at the top collects, and reads a file that is not there yet.
+        module.__file__ = os.path.join(_ROOT, _where(module.__name__))
         module.__path__ = []
+        module.__getattr__ = _missing_in(module)
 
 
 class _Completed:
@@ -263,7 +322,7 @@ class _Completed:
     def exec_module(self, module):
         self._loader.exec_module(module)
         if "__getattr__" not in vars(module):
-            module.__getattr__ = _missing
+            module.__getattr__ = _missing_in(module)
 
 
 class _Finder:

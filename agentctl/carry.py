@@ -222,6 +222,7 @@ from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
+from . import regression
 from . import spec as specs
 from .agent.model import EndpointRefused, InfraError, ModelError
 from .profiles import select_by_name
@@ -239,6 +240,8 @@ _PARSED_SUFFIXES = (".py", ".js", ".mjs", ".cjs")
 
 # The outcome words carry() returns, and the lifecycle states they name.
 REVIEWING, FAILED, ABANDONED = "reviewing", "failed", "abandoned"
+# The end of an execution the human stopped at a Worker boundary.
+CANCELLED = "cancelled"
 
 # The Task kind and the Stage type a docs Task runs.
 DOCS_KIND = "docs"
@@ -413,6 +416,9 @@ class _Run:
     # The implementation round that follows a cross-check: the same Stage and
     # Worker as the first, one more time.
     after_crosscheck: bool = False
+    # The whole suite against the base commit, as this attempt's evidence
+    # keeps it (``regression.attempt_fact``); None where it was not run.
+    regression: dict | None = None
 
     @property
     def position(self) -> str:
@@ -501,6 +507,9 @@ class _Proof:
     reports: dict = field(default_factory=dict)    # attempt id -> its JUnit report
     seal: object | None = None
     closed: bool = False       # sealed, or found to have no package to seal
+    # The human's stop that ended this execution, when one did: the request,
+    # who filed it, and before which Worker it was read.
+    stop: dict | None = None
 
 
 #: The recorder of a caller that never opened a package.
@@ -519,6 +528,22 @@ class _Abandoned(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+class _Stopped(Exception):
+    """The human asked to stop this Task Execution, and a Worker boundary read it.
+
+    ``request`` is the granted stop request (``queue.pending_stop``), ``before``
+    names what would have run next — a Worker position, the holdout Worker or
+    the pull request — and ``attempt`` is the row of the attempt that never ran,
+    or None when no Worker was about to start.
+    """
+
+    def __init__(self, request: dict, before: str, attempt: int | None = None):
+        super().__init__(f"stopped by {request.get('requested_by')} before {before}")
+        self.request = request
+        self.before = before
+        self.attempt = attempt
 
 
 class _Refused(Exception):
@@ -597,6 +622,7 @@ def _carry(conn, claim, project, deps, proof) -> str:
     proof.facts, proof.checkout = facts, checkout
     _record_claim(proof, facts, project)
     refusal: _Refused | None = None
+    stopped: _Stopped | None = None
     # One Architecture Snapshot of this Task execution's starting commit,
     # taken from the Scheduler's own export before the first Stage. It is
     # evidence, never a decision: no claim, gate, retry, state or draft status
@@ -628,9 +654,19 @@ def _carry(conn, claim, project, deps, proof) -> str:
         return _abandoned(correlation, lost.reason)
     except _Refused as refused:
         refusal = refused
+    except _Stopped as asked:
+        stopped = asked
 
     try:
-        if refusal is None:
+        if stopped is None:
+            # The boundary after the last Worker: a stop the human filed while
+            # it ran ends the execution here, before any pull request.
+            request = _pending_stop(conn, facts)
+            if request is not None:
+                stopped = _Stopped(request, "the pull request")
+        if stopped is not None:
+            outcome = _stop(conn, claim, checkout, facts, stopped)
+        elif refusal is None:
             outcome = _succeed(conn, claim, project, deps, checkout, facts, branch)
         else:
             outcome = _fail(conn, claim, project, deps, checkout, facts, refusal)
@@ -824,6 +860,8 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
                 "sealed_at": time.time(), "spec": proof.spec or None,
                 "environment": {"image": proof.image or None},
                 "attempts": proof.attempts, "previous": None}
+    if proof.stop is not None:
+        manifest["stopped"] = dict(proof.stop)
     if facts is None:
         return manifest
     manifest["package"].update(project=getattr(facts.project, "slug", None),
@@ -873,13 +911,17 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "matrix": _matrix_fact(facts),
         # The green run's repetitions, when the project asked for any.
         "repeats": facts.matrix.get("repeats"),
-        # Which test proves which acceptance criterion.
-        "criteria": facts.matrix.get("criteria"),
+        # Which test proves which acceptance criterion, and the reports the
+        # trace was read from.
+        "criteria": _criteria_fact(facts),
         # What the tests execute and notice of the changed lines.
         "coverage": facts.matrix.get("coverage"),
         "mutation": facts.matrix.get("mutation"),
         # The hidden suite's result, when the project asked for one.
         "holdout": facts.matrix.get("holdout"),
+        # The project's whole suite on the base commit and on the
+        # implementation, and the tests that passed before and not after.
+        "regression": facts.matrix.get("regression"),
         # The cross-check, when the Task asked for one: the tests it added,
         # the files it appended them to, and what it rests each on.
         "crosscheck": ({key: value for key, value in cross.items() if key != "details"}
@@ -1226,6 +1268,35 @@ def _decision_record(conn, facts, tree) -> dict | None:
         return None
 
 
+def _decisions_pull_section(facts) -> str:
+    """The Decision Record the Workers were given, as the pull request names it.
+
+    The path and the sha256 of exactly the text every Worker's briefing carried,
+    read at the base commit — the reviewer can open that file at that commit and
+    see what the Workers decided inside, and ``verify`` compares the same hash.
+    A project that keeps no record adds nothing; a record that was absent or
+    could not be read says so, because "no record" and "a record nobody got"
+    are different facts.
+    """
+    record = getattr(facts, "decisions", None)
+    if not record:
+        return ""
+    path, base = record["path"], str(getattr(facts, "base", "") or "")
+    at = f" at base commit {base}" if base else ""
+    if record["status"] == decisions.VALID:
+        line = (f"- `{path}`{at}, sha256 `{record['sha256']}`,"
+                f" {len(record['entries'])} entries")
+        if record["broken"]:
+            line += ("; links that name no file: "
+                     + ", ".join(f"`{link}`" for link in record["broken"]))
+    elif record["status"] == decisions.ABSENT:
+        line = f"- `{path}`{at}: the commit holds no such file"
+    else:
+        line = f"- `{path}`{at}: not read — {record.get('error') or 'invalid'}"
+    return ("\n\nDecision Record given to every Worker of this Task:\n\n"
+            + line + "\n")
+
+
 def _snapshot(conn, facts, checkout, tree=None) -> dict | None:
     """Take the Architecture Snapshot of the Task's starting commit.
 
@@ -1423,7 +1494,15 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         # The pause is observed here, at the boundary between two Workers, so a
         # Worker already running is never interrupted: it finishes, its gate
         # judges what it produced, and only the next attempt waits.
-        _wait_for_running(conn, project, deps, facts, stage, worker)
+        # The human's stop is read at the same boundary, and while a pause
+        # holds the execution here: the attempt that would have run is recorded
+        # as an infrastructure outcome, and the execution ends.
+        request = _wait_for_running(conn, project, deps, facts, stage, worker)
+        if request is not None:
+            raise _stopped_attempt(
+                conn, deps, facts, request, stage=stage, worker=worker,
+                profile=profile, start=start, attempt_no=attempt_no + 1,
+                after_crosscheck=after_crosscheck)
         attempt_no += 1
         started = deps.clock()
         checkout.reset_to(start)
@@ -1701,8 +1780,13 @@ def _endpoint_for(deps, profile, project=None, resolved=None):
     return resolve
 
 
-def _wait_for_running(conn, project, deps, facts, stage, worker) -> None:
+def _wait_for_running(conn, project, deps, facts, stage, worker) -> dict | None:
     """Wait at the Worker boundary while the human has this project paused.
+
+    Returns the human's granted stop request for this execution, or None. It
+    is read before the pause and on every poll of it, so a paused execution the
+    human then stops ends without resuming — nobody pays for an attempt to
+    find out it was not wanted.
 
     The row is read fresh through ``deps.paused`` — the panel's callable, which
     is ``control.desired() != "running"`` — so the wait ends the moment
@@ -1717,16 +1801,122 @@ def _wait_for_running(conn, project, deps, facts, stage, worker) -> None:
     boundary until the human happens to resume the project.
     """
     _check_lost_lease(deps, facts, "pause")
+    request = _pending_stop(conn, facts)
+    if request is not None:
+        return request
     paused = deps.paused(project.id)
     if not paused:
-        return
+        return None
     debuglog.emit(COMPONENT, "builder.paused_at_boundary", **facts.correlation,
                   position=f"{stage['ordinal']}.{worker['ordinal']}",
                   stage=stage["type"], worker=worker["ordinal"])
     while paused:
         time.sleep(control.POLL_SECONDS)
         _check_lost_lease(deps, facts, "pause")
+        request = _pending_stop(conn, facts)
+        if request is not None:
+            return request
         paused = deps.paused(project.id)
+    return None
+
+
+# --- the human's stop ------------------------------------------------------------
+#
+# A claimed or building Task is ended by the human only through a stop request
+# bound to its claim epoch (``queue.request_stop``). The Scheduler reads it at a
+# Worker boundary — before an attempt, while a pause holds one, before the
+# holdout Worker, and after the last Worker before the pull request — and never
+# inside a Worker's turn: what runs, finishes, and its gate judges it. Then the
+# execution ends: the Task is `cancelled` with no pull request, the attempt
+# that never ran is an infrastructure outcome, and the Evidence Package is
+# sealed with who stopped it before what.
+
+
+def _pending_stop(conn, facts) -> dict | None:
+    """This execution's granted, unhonoured stop request, or None.
+
+    A caller that built its own facts without a connection to the queue has
+    nothing to read and is never stopped.
+    """
+    epoch = facts.correlation.get("epoch")
+    if conn is None or epoch is None:
+        return None
+    return queue.pending_stop(conn, facts.task["id"], epoch)
+
+
+def _stop_detail(request: dict, before: str) -> str:
+    """The one sentence every record of the stop carries."""
+    return f"{request.get('requested_by')} asked to stop the Task before {before}"
+
+
+def _stopped_attempt(conn, deps, facts, request, *, stage, worker, profile, start,
+                     attempt_no, after_crosscheck=False, before=None) -> _Stopped:
+    """Record the attempt a stop kept from running; the exception that ends it.
+
+    The row is an infrastructure outcome — ``infra_error`` with the gate
+    ``stopped`` — with no turn, no token, no gate verdict and no Failure Report,
+    because no Worker ran: no retry is spent on it, no later attempt reads it,
+    and no rule over model failures counts it. The model id is the one the
+    attempt would have started under, as every attempt row names one.
+    """
+    task_id = facts.task["id"]
+    epoch = facts.correlation["epoch"]
+    try:
+        endpoint = _endpoint_now(deps, profile, _settings_of(facts))
+    except Exception:  # noqa: BLE001 — the endpoint is not why this ends
+        endpoint = None
+    attempt_id = queue.start_attempt(
+        conn, task_id=task_id, epoch=epoch, stage_id=stage.get("id"),
+        worker_id=worker.get("id"), attempt_no=attempt_no, base_sha=start,
+        model_id=endpoint.model if endpoint is not None else deps.model_id,
+        profile=profile)
+    run = _Run(stage=stage, worker=worker, profile=profile, attempt_id=attempt_id,
+               start=start, attempt_no=attempt_no, infra=True,
+               after_crosscheck=after_crosscheck)
+    before = before or (f"Worker {run.position} ({stage['type']},"
+                        f" profile {profile.get('name')})")
+    run.gate, run.detail = queue.STOP_GATE, _stop_detail(request, before)
+    run.head_sha = start
+    queue.finish_attempt(
+        conn, attempt_id, outcome="infra_error", reason=f"{run.gate}: {run.detail}",
+        head_sha=start, tokens_in=0, tokens_out=0, turns=0,
+        evidence={"stopped": {"request": request["id"],
+                              "requested_by": request.get("requested_by"),
+                              "before": before}})
+    _record_attempt(facts, run, "infra_error")
+    return _Stopped(request, before, attempt_id)
+
+
+def _stop(conn, claim, checkout, facts, stopped: _Stopped) -> str:
+    """End the execution the human stopped: `cancelled`, sealed, no pull request.
+
+    No Failure Report is committed: it exists to travel with a pull request and
+    to brief the next attempt, and a stopped Task has neither — `cancelled` is
+    final. The record is the event below, the Task's reason, the request row
+    and the sealed Evidence Package, whose manifest names the request.
+    """
+    task_id = facts.task["id"]
+    request = stopped.request
+    reason = f"{queue.STOP_GATE}: {_stop_detail(request, stopped.before)}"
+    stop = {"request": request["id"], "requested_by": request.get("requested_by"),
+            "requested_at": (request["requested_at"].isoformat()
+                             if hasattr(request.get("requested_at"), "isoformat")
+                             else request.get("requested_at")),
+            "before": stopped.before, "attempt": stopped.attempt}
+    # Emitted before the seal, so the package's own log holds it.
+    debuglog.emit(COMPONENT, "scheduler.stopped", **facts.correlation, **stop)
+    if not queue.stop(conn, task_id, claimant=facts.task["claimed_by"],
+                      epoch=claim.epoch, request_id=request["id"],
+                      before=stopped.before, reason=reason,
+                      attempt_id=stopped.attempt):
+        raise _Abandoned("stop: transition to cancelled")
+    proof = facts.proof
+    if proof is not None:
+        proof.stop = stop
+        _seal(proof, facts.correlation, CANCELLED)
+    debuglog.emit(COMPONENT, "scheduler.cancelled", **facts.correlation,
+                  reason=reason, branch=checkout.branch)
+    return CANCELLED
 
 
 def _spent(run: _Run, error: Exception) -> None:
@@ -2234,7 +2424,7 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 # What a cross-check is made against: this green run, test by
                 # test — kept whether or not the matrix is read.
                 facts.matrix["green"] = _details(acceptance)
-                _matrix_green(facts, run, acceptance)
+                _matrix_green(facts, run, checkout, acceptance)
                 gate = {"image": image, "labels": labels, "timeout": timeout,
                         **limits}
                 # What a Task of this type must prove beyond green: the suite
@@ -2242,6 +2432,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 # approval names. Before the measurements, which write into
                 # the export.
                 _type_proofs(facts, run, checkout, tree, acceptance, gate)
+                # The project's whole suite against the base commit: what
+                # this change broke that the Task's own tests do not name.
+                _regression(facts, run, checkout, tree, acceptance, gate)
                 _proofs_on_the_change(facts, run, checkout, tree, gate)
                 if _task_type(facts) == specs.REFACTOR:
                     _mutation_before(facts, run, checkout, gate)
@@ -2356,6 +2549,9 @@ def _suite_after(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dic
     problems = matrix.suite_problems(base, after)
     reports = getattr(getattr(facts, "proof", None), "reports", {})
     facts.matrix["suite"] = {"command": command, "acceptance": same,
+                             # The files the base run stood in empty for.
+                             "absent_on_base": (facts.matrix.get("absent_on_base")
+                                                or [] if same else []),
                              "before": matrix.suite_summary(base),
                              "after": matrix.suite_summary(after),
                              "problems": problems,
@@ -2366,6 +2562,93 @@ def _suite_after(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dic
                                                          else "suite")}
     _advise(facts, run, "suite", problems, "required",
             detail=f"{len(base)} tests before, {len(after)} after")
+
+
+# --- the whole suite against the base commit ---------------------------------------
+#
+# A Task's own Acceptance Command names its own tests; what else its change
+# breaks it never runs. The project's Acceptance convention without a selector
+# is its whole suite: run once on the base commit per execution, and on every
+# green implementation commit, in the same Sandbox the gates use. What passed
+# before and does not pass now is a regression; ``gates.regression.mode`` says
+# what that costs. The rule and the pull request's words are
+# ``agentctl/regression.py``'s.
+
+
+def _regression_command(facts: _Facts) -> str | None:
+    """The project's whole suite, read once from its cached Acceptance convention."""
+    if "regression_command" not in facts.matrix:
+        conn = facts.connection
+        row = conn.execute("SELECT acceptance FROM projects WHERE id = %s",
+                           (facts.project.id,)).fetchone()
+        conn.commit()
+        facts.matrix["regression_command"] = regression.suite_command(
+            row[0] if row else None)
+    return facts.matrix["regression_command"]
+
+
+def _regression_base(facts: _Facts, checkout, command: str, gate: dict) -> dict:
+    """How every test of the whole suite ends on the base commit — one run."""
+    if command == facts.plan["acceptance"]:
+        return _base_details(facts, checkout, gate)
+    if "regression_base" not in facts.matrix:
+        with _tree(checkout, facts.base) as tree:
+            base = gates.run_acceptance(tree, command, **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and base.report is not None:
+            proof.recorder.file("junit/regression-base.xml", base.report,
+                                commit=facts.base)
+            proof.reports["regression-base"] = _report_fact(
+                "junit/regression-base.xml", base, facts.base)
+        facts.matrix["regression_base"] = _details(base)
+    return facts.matrix["regression_base"]
+
+
+def _regression(facts: _Facts, run: _Run, checkout, tree, acceptance,
+                gate: dict) -> None:
+    """Run the whole suite on this green commit and judge it against the base."""
+    mode = _settings_of(facts).get(regression.SETTING)
+    if mode == "off":
+        _gate_skipped(facts, run, regression.GATE, regression.SETTING)
+        return
+    command = _regression_command(facts)
+    if command is None:
+        # Nothing ran, so the attempt's evidence keeps nothing of it.
+        facts.matrix["regression"] = {"mode": mode, "command": None,
+                                      "problem": regression.NO_CONVENTION}
+        debuglog.emit(COMPONENT, "scheduler.advisory", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=regression.GATE, passed=True,
+                      detail=f"not run: {regression.NO_CONVENTION}", problems=[])
+        return
+    same = command == facts.plan["acceptance"]
+    base = _regression_base(facts, checkout, command, gate)
+    proof = getattr(facts, "proof", None)
+    reports = getattr(proof, "reports", {})
+    if same:
+        after = _details(acceptance)
+    else:
+        again = gates.run_acceptance(tree, command, **gate)
+        if proof is not None and again.report is not None:
+            name = f"junit/regression-{run.attempt_id}.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            reports[f"regression-{run.attempt_id}"] = _report_fact(
+                name, again, run.head_sha)
+        after = _details(again)
+    names = regression.regressions(base, after)
+    held = {"mode": mode, "command": command, "acceptance": same,
+            "before": regression.summary(base), "after": regression.summary(after),
+            "already_red": len(regression.already_red(base)),
+            "regressions": names,
+            # The two stored reports it was read from, as `verify` reads them.
+            "base_report": reports.get("base" if same else "regression-base"),
+            "after_report": reports.get(run.attempt_id if same
+                                        else f"regression-{run.attempt_id}")}
+    facts.matrix["regression"] = held
+    run.regression = regression.attempt_fact(held)
+    _advise(facts, run, regression.GATE, regression.problems(names, after), mode,
+            detail=f"{len(base)} tests on the base commit, {len(after)} now,"
+                   f" none that passed fails")
 
 
 def _text_at(checkout, commit: str, path: str) -> str | None:
@@ -2594,6 +2877,10 @@ def _base_details(facts: _Facts, checkout, gate: dict) -> dict:
     """
     if "base" not in facts.matrix:
         with _tree(checkout, facts.base) as tree:
+            # A test file the Task adds is named before it exists: it stands
+            # there empty, so the files that were there are read.
+            facts.matrix["absent_on_base"] = gates.stand_in_absent(
+                tree, facts.plan["acceptance"])
             base = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
         proof = getattr(facts, "proof", None)
         if proof is not None and base.report is not None:
@@ -2623,7 +2910,12 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
     pattern = _assertion(facts)
     base = _base_details(facts, checkout, gate)
     red, stubbed = _details(acceptance), None
-    rows = matrix.build(base, red, None, pattern=pattern)
+    # What the Task did to the tests that were there: which it changed, which
+    # it renamed, and which its Specification lets it remove.
+    compared = _test_changes(checkout, facts.base, run.head_sha)
+    told = {"changed": compared["changed"], "renamed": compared["renamed"],
+            "removable": matrix.removable(facts.task.get("body"))}
+    rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
     unreached = any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)
     if unreached and paths and _settings_of(facts).get("gates.matrix.stub") == "python":
@@ -2637,11 +2929,21 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
             proof.reports[f"stubbed-{run.attempt_id}"] = _report_fact(
                 name, again, run.head_sha)
         stubbed = _details(again)
-        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
+        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern, **told)
     _advise(facts, run, "matrix", matrix.red_problems(rows), mode,
             detail=f"{len(rows)} tests read")
     facts.matrix.update(red=red, stubbed=stubbed, red_attempt=run.attempt_id,
-                        stub_paths=paths if stubbed is not None else None)
+                        stub_paths=paths if stubbed is not None else None,
+                        red_commit=run.head_sha, told=told)
+
+
+def _test_changes(checkout, start: str, head: str) -> dict:
+    """:func:`matrix.test_changes` of the Python files changed between two
+    commits, read from git."""
+    files = [path for path in _changed_files(checkout, start, head)
+             if path.endswith(".py")]
+    return matrix.test_changes({path: _text_at(checkout, start, path) for path in files},
+                               {path: _text_at(checkout, head, path) for path in files})
 
 
 def _red_proof(facts) -> str | None:
@@ -2655,7 +2957,7 @@ def _red_proof(facts) -> str | None:
     return None
 
 
-def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
+def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
     """Read the green run test by test, beside the base and the red runs."""
     mode = _settings_of(facts).get("gates.matrix.mode")
     if mode == "off" or "red" not in facts.matrix:
@@ -2668,12 +2970,20 @@ def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
     red = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"), cross,
                              facts.matrix.get("base"))
            if cross else facts.matrix["red"])
+    # A test changed after its red run was never red as it now stands.
+    altered = _test_changes(checkout, facts.matrix["red_commit"],
+                            run.head_sha)["changed"]
     rows = matrix.build(facts.matrix.get("base"), red,
                         _details(acceptance), stubbed=facts.matrix.get("stubbed"),
-                        pattern=_assertion(facts))
+                        pattern=_assertion(facts), altered=altered,
+                        **facts.matrix["told"])
     _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
             detail=f"{len(rows)} tests read")
     facts.matrix["rows"] = list(rows)
+    # The rows with what they were read beside — for the summary's problems
+    # and the pull request's list of the tests that were there.
+    facts.matrix["rows_read"] = rows
+    facts.matrix["altered"] = altered
 
 
 def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
@@ -3161,6 +3471,17 @@ def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
     except Exception as error:  # noqa: BLE001 — a missing profile is a sentence
         result["problem"] = f"the profile {HOLDOUT_PROFILE} cannot be loaded: {error}"
         return
+    # A Worker boundary like any other: the human's stop ends the execution
+    # before the holdout Worker starts.
+    request = _pending_stop(conn, facts)
+    if request is not None:
+        result["problem"] = "the Task was stopped before the holdout Worker"
+        raise _stopped_attempt(
+            conn, deps, facts, request,
+            stage={"id": None, "type": HOLDOUT_PROFILE, "ordinal": 0},
+            worker={"id": None, "ordinal": 0, "profile": HOLDOUT_PROFILE, "paths": []},
+            profile=profile, start=test.head_sha, attempt_no=1,
+            before="the holdout Worker")
     endpoint = _endpoint_now(deps, profile, resolved)
     attempt_id = queue.start_attempt(
         conn, task_id=task_id, epoch=epoch, stage_id=None, worker_id=None,
@@ -3333,7 +3654,7 @@ def _matrix_fact(facts: _Facts):
         return None
     proof = getattr(facts, "proof", None)
     reports = proof.reports if proof is not None else {}
-    return {"rows": rows, "summary": matrix.summary(rows),
+    return {"rows": rows, "summary": matrix.summary(facts.matrix.get("rows_read") or rows),
             "assertion": _assertion(facts),
             "mode": _settings_of(facts).get("gates.matrix.mode"),
             "stub_paths": facts.matrix.get("stub_paths"),
@@ -3342,20 +3663,73 @@ def _matrix_fact(facts: _Facts):
             # The run on the cross-check commit, where one was made: the red
             # run of the tests the cross-check added.
             "cross": reports.get((facts.matrix.get("cross") or {}).get("attempt"))
-                     if (facts.matrix.get("cross") or {}).get("added") else None}
+                     if (facts.matrix.get("cross") or {}).get("added") else None,
+            # What the Task did to the tests that were there, read from git
+            # (verify reads it again): the definitions it changed in the test
+            # Stage and after it, and the tests its Specification lets it
+            # remove. The base run stood in empty for the files it names.
+            "changed": (facts.matrix.get("told") or {}).get("changed") or [],
+            "altered": facts.matrix.get("altered") or [],
+            "removable": (facts.matrix.get("told") or {}).get("removable") or [],
+            "absent_on_base": facts.matrix.get("absent_on_base") or []}
+
+
+def _criteria_fact(facts: _Facts):
+    """The criteria trace as the manifest holds it, or None when none was made.
+
+    It names the reports it was read from — the red run of the attempt that
+    made it, that attempt's stubbed run where the trace read one, and the base
+    run whose tests were left out — so `verify` reads the same three, also in
+    a package refused before any matrix was kept to name them.
+    """
+    traced = facts.matrix.get("criteria")
+    if not traced:
+        return None
+    proof = getattr(facts, "proof", None)
+    reports = proof.reports if proof is not None else {}
+    attempt = facts.matrix.get("criteria_attempt")
+    stubbed = (reports.get(f"stubbed-{attempt}")
+               if facts.matrix.get("red_attempt") == attempt
+               and facts.matrix.get("stubbed") is not None else None)
+    return {**traced, "reports": {"red": reports.get(attempt), "stubbed": stubbed,
+                                  "base": reports.get("base")}}
 
 
 def _matrix_section(facts: _Facts) -> str:
     """The matrix as the pull request shows it; '' when none was built."""
-    rows = facts.matrix.get("rows")
+    rows = facts.matrix.get("rows_read") or facts.matrix.get("rows")
     if not rows:
         return ""
     counted = matrix.summary(rows)
-    line = (f"{counted['new']} new tests, {counted['red_by_assertion']} red at an"
+    line = (f"{counted['new']} new tests, {counted['changed']} changed,"
+            f" {counted['red_by_assertion']} red at an"
             f" assertion ({counted['red_by_stub']} of them with the implementation"
-            f" stubbed); {counted['existing']} existing tests;"
+            f" stubbed); {counted['existing']} existing tests,"
+            f" {counted['removed']} of them removed;"
             f" {counted['green']} of {len(rows)} green")
-    return f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
+    return (f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
+            + _old_tests_section(rows))
+
+
+def _old_tests_section(rows) -> str:
+    """The tests that were there and are not as they were: the ones the Task
+    removed — each named by its Specification — and the ones it changed, each
+    red at an assertion before the implementation. Apart from the table, where
+    a reader would have to find them."""
+    old = matrix.old_tests(rows)
+    parts = []
+    for key, heading in (("removed", "Existing tests removed — the Specification"
+                                     " names each under \"Tests it may remove\""),
+                         ("changed", "Existing tests changed — each red at an"
+                                     " assertion, then green")):
+        names = old[key]
+        if not names:
+            continue
+        shown = [f"- `{name}`" for name in names[:40]]
+        if len(names) > 40:
+            shown.append(f"- … {len(names) - 40} more")
+        parts.append(f"\n{heading} ({len(names)}):\n\n" + "\n".join(shown) + "\n")
+    return "".join(parts)
 
 
 # --- the message gate -----------------------------------------------------------
@@ -3560,6 +3934,9 @@ def _scan_findings(checkout, facts: _Facts, run: _Run) -> None:
     the same change list, and its Findings follow the diff's in the attempt's
     evidence and the pull request body. They decide exactly as little.
 
+    ``architecture-dependency`` follows them: :func:`_dependency_findings`
+    reads the same snapshot and the code graphs of the same two exports.
+
     ``codegraph-dependents`` joins last:
     :func:`_codegraph_findings` compares this execution's Code-Graph Snapshot
     with an extraction of the same head export the diff rules just read.
@@ -3579,8 +3956,11 @@ def _scan_findings(checkout, facts: _Facts, run: _Run) -> None:
                     run.changes, tree, base_tree=base_tree,
                     frozen=sorted(_frozen(facts))))
                 dependents = _codegraph_findings(facts, run, tree, correlation)
+                dependencies = _dependency_findings(
+                    facts, run, base_tree, tree, correlation)
         scanned += list(findings.scan_architecture(
             run.changes, getattr(facts, "snapshot", None)))
+        scanned += dependencies
         scanned += list(findings.scan_decisions(
             run.changes, getattr(facts, "decisions", None)))
         scanned += dependents
@@ -3621,6 +4001,37 @@ def _codegraph_findings(facts, run, tree, correlation) -> list:
             return []
         return list(findings.scan_codegraph(
             run.changes, base, codegraph.extract(tree)))
+    except Exception as error:
+        debuglog.emit(COMPONENT, "scheduler.findings_error", **correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return []
+
+
+def _dependency_findings(facts, run, base_tree, tree, correlation) -> list:
+    """The ``architecture-dependency`` Findings of one accepted attempt.
+
+    Only an execution whose Architecture Snapshot is ``valid`` reads anything:
+    every other project — and that is most of them — costs no extraction at
+    all. The two code graphs are extracted here from the Scheduler's clean
+    exports of the commit the attempt started from and the one it produced, so
+    "new" means new in this attempt's change, exactly the change list the other
+    rules read. Both trees are a Worker's work and meet ``codegraph.prescreen``
+    first; a tree it refuses gives no Finding rather than a comparison against
+    half a graph.
+
+    It decides nothing, and it cannot cost another rule its answer: a failure
+    is one ``scheduler.findings_error`` event and an empty list.
+    """
+    snapshot = getattr(facts, "snapshot", None)
+    if not isinstance(snapshot, dict) or snapshot.get("status") != "valid":
+        return []
+    try:
+        if (codegraph.prescreen(base_tree) is not None
+                or codegraph.prescreen(tree) is not None):
+            return []
+        return list(findings.scan_architecture_dependencies(
+            run.changes, snapshot, codegraph.extract(base_tree),
+            codegraph.extract(tree)))
     except Exception as error:
         debuglog.emit(COMPONENT, "scheduler.findings_error", **correlation,
                       error=f"{type(error).__name__}: {error}")
@@ -4234,12 +4645,14 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body = reports.success_report(_success_facts(facts))
     if stale is not None:
         body += _stale_section(stale)
+    body += _decisions_pull_section(facts)
     body += _criteria_section(facts)
     body += _matrix_section(facts)
     body += _type_section(facts, checkout)
     body += _proofs_section(facts)
     body += _crosscheck_section(facts)
     body += _holdout_section(facts)
+    body += regression.section(facts.matrix.get("regression"))
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
         raise _Abandoned("heartbeat")
@@ -4275,6 +4688,7 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     run = refusal.run
     reason = f"{run.gate}: {run.detail}"
     body = reports.failure_report(_failure_facts(facts, run))
+    body += _decisions_pull_section(facts)
 
     debuglog.emit(COMPONENT, "scheduler.refused", **facts.correlation,
                   attempt=run.attempt_id, position=run.position, gate=run.gate,
@@ -4355,7 +4769,11 @@ def _evidence_facts(run: _Run) -> dict:
     """
     if not run.scanned:
         return {}
-    return {"evidence": {"findings": _findings_fact(run)}}
+    kept = {"findings": _findings_fact(run)}
+    if run.regression is not None:
+        # What the follow-merge reads (``regression.reported``).
+        kept["regression"] = run.regression
+    return {"evidence": kept}
 
 
 def _findings_fact(run: _Run) -> list:

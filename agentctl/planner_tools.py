@@ -30,6 +30,9 @@ The tools:
   Planner as the actor and the reason recorded, through its own function.
 - ``link_blocking`` — one Blocking Relation, through
   ``tomsquad_link_blocking``.
+- ``unlink_blocking`` — one Blocking Relation removed, through
+  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked or
+  queued; the function writes the audit row.
 - ``board_status``  — what is on one project's board, read from the queue.
 - ``skill_suggestions`` — the skill evidence the Planner may draft from:
   the project's open suggestions and pending proposals, and every
@@ -85,6 +88,11 @@ The tools:
   at most 5 probes per Planner session, and only for a command that references
   ``$TOMSQUAD_JUNIT``. The answer states plainly that red before the tests exist
   is expected and that **the probe decides nothing**.
+- ``propose_decision`` — one Decision Record entry (a heading, its text and the
+  path it links), filed as a queue row the builder answers with a branch and a
+  pull request opened by the bot account (``agentctl/decision_proposals.py``).
+  A link to a file the default branch does not hold is refused at filing. No
+  Worker, no model and no merge: the human merges the pull request or closes it.
 - ``board_messages`` — the exchange with an External Client, read forward from
   an id: the Board Messages newer than it, oldest first, capped.
 - ``send_message`` — the answer: one Board Message appended as **this door's own
@@ -167,21 +175,23 @@ import yaml
 from psycopg.types.json import Jsonb
 
 from . import (architecture, board_messages, codegraph, codegraph_store, config,
-               conflicts, debuglog, gates, outline, planner_requests, setting_proposals,
-               skills, stages, textscan, worker_proposals, worker_registry)
+               conflicts, debuglog, decision_proposals, gates, outline,
+               planner_requests, setting_proposals, skills, stages, status,
+               textscan, worker_proposals, worker_registry)
 from . import criteria as criteria_ids
+from . import endpoints as endpoints_module
 from . import profiles as profiles_module
 from . import projects as projects_module
 
 COMPONENT = "planner.tools"
 
 TOOL_NAMES = ("create_task", "preview_task", "create_plan", "update_parked_task",
-              "withdraw_parked_task", "link_blocking",
+              "withdraw_parked_task", "link_blocking", "unlink_blocking",
               "board_status", "skill_suggestions", "propose_skill",
               "propose_worker", "propose_setting",
               "architecture", "code_graph", "lessons", "list_projects",
               "get_task", "project_outline", "read_file", "probe_acceptance",
-              "board_messages", "send_message")
+              "propose_decision", "board_messages", "send_message")
 
 # The board's tool **profiles**. The Planner's profile is the whole
 # board — the harness's stdio door, unchanged — and the External Client's holds
@@ -303,6 +313,60 @@ def _plan_defaults(project):
         return None
     return projects_module.settings_for(project)[0]
 
+
+
+# Where this process reads the Endpoint Settings a filed Task's Workers will
+# meet: the same ``profiles/endpoints/`` the builder's resolver reads (the
+# deployment mounts its own directory over it in the builder, the Planner's
+# server and the board server) and the committed provider catalog.
+ENDPOINTS_ROOT = profiles_module.REPO_ROOT
+CATALOG_PATH = profiles_module.REPO_ROOT / "config" / "providers.yaml"
+
+
+def _endpoint_refusals(plan, project, defaults) -> list[str]:
+    """One sentence for each Worker this plan will need that the builder can
+    only refuse as the Endpoint Settings stand — empty when there is none.
+
+    Two Workers are not in the Task's ordinary positions and have no Endpoint
+    Settings until someone sets them: the cross-check (``crosscheck``, said by
+    the Task or by ``stages.crosscheck``) and the holdout Worker, which the
+    Scheduler starts after green in every Task with a test and an
+    implementation Stage while the project's ``proof.holdout.mode`` is not
+    ``off``. Without a usable endpoint the first ends as "the cross-check did
+    not finish" and the second as a holdout problem, each after the whole Task
+    was built; refused here, the Task is not filed until the owner sets the
+    endpoint or the Task (or project) stops asking for that Worker.
+    """
+    if not isinstance(project, str) or not project or not isinstance(plan, list):
+        return []
+    types = {stage.get("type") for stage in plan}
+    report = next((stage for stage in plan if stage.get("type") == "report"), {})
+    wanted = []
+    if any(worker.get("profile") == stages.CROSSCHECK_PROFILE
+           for worker in report.get("workers") or ()):
+        wanted.append(("crosscheck", stages.CROSSCHECK_PROFILE))
+    mode = defaults.get("proof.holdout.mode") if defaults is not None else "off"
+    if mode not in (None, "off") and {"test", "implementation"} <= types:
+        wanted.append(("holdout", "holdout"))
+    sentences = []
+    for why, profile in wanted:
+        reason = endpoints_module.unusable(
+            ENDPOINTS_ROOT, CATALOG_PATH, profile, slug=project,
+            remote_allowed=projects_module.allows_remote_source)
+        if reason is None:
+            continue
+        if why == "crosscheck":
+            sentences.append(
+                f"This Task asks for a cross-check, but {reason}: set that"
+                f" profile's Endpoint Settings in the panel, or file the Task"
+                f" with `crosscheck: false`.")
+        else:
+            sentences.append(
+                f"Project {project} runs a holdout suite after green"
+                f" (proof.holdout.mode {mode}), but {reason}: set that profile's"
+                f" Endpoint Settings in the panel, or set proof.holdout.mode to"
+                f" off.")
+    return sentences
 
 
 def _plan_protected(project):
@@ -642,6 +706,27 @@ def _profiles_with_provenance(profiles_by_stage: dict[str, list[str]],
     }
 
 
+#: The most Tasks one ``create_plan`` call takes. A larger plan is filed in
+#: parts — more ``create_plan`` or ``create_task`` calls, joined with
+#: ``link_blocking``. In the bmd comparison of 2026-12-13 the Planner wrote a
+#: plan of thirteen Tasks into one call, despite the prompt's rule; the reply
+#: was cut off at 32,000 output tokens, nothing ran, and the tokens were paid
+#: all the same. A rule in the schema holds where one in the prompt did not:
+#: the schema says ``maxItems`` and the tool refuses more, naming the way.
+PLAN_TASKS_PER_CALL = 4
+
+
+def _plan_too_large(count: int) -> str:
+    """The refusal of a plan over :data:`PLAN_TASKS_PER_CALL`, naming the way."""
+    return (
+        f"`tasks` holds {count} Tasks and one create_plan call takes at most"
+        f" {PLAN_TASKS_PER_CALL}; nothing was created. File a larger plan in"
+        f" parts: the first {PLAN_TASKS_PER_CALL} with create_plan (their"
+        " Blocking Relations in its `blocking`), the rest with further"
+        " create_plan or create_task calls, then join the parts with"
+        " link_blocking using the ids each call answered.")
+
+
 def _create_plan_description(profiles_by_stage: dict[str, list[str]]) -> str:
     """``create_plan``'s description: what one call does, and what stops it.
 
@@ -659,7 +744,9 @@ def _create_plan_description(profiles_by_stage: dict[str, list[str]]) -> str:
         " Every Task is created parked. One Task's refusal — an invalid intent,"
         " a ref used twice, a link naming a ref this plan does not hold, a Task"
         " of another project, or a link that would close a cycle — creates"
-        " nothing at all." + conflicts.TOOL_NOTE +
+        f" nothing at all. At most {PLAN_TASKS_PER_CALL} Tasks per call; join"
+        " the parts of a larger plan with `link_blocking`."
+        + conflicts.TOOL_NOTE +
         f" The profiles that exist: {_profiles_listed(profiles_by_stage)}.")
 
 
@@ -946,6 +1033,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                     },
                     "tasks": {
                         "type": "array",
+                        "maxItems": PLAN_TASKS_PER_CALL,
                         "description": (
                             "the Tasks to create, in order: `create_task`'s own"
                             " arguments plus a `ref` — a short local name this"
@@ -1032,7 +1120,9 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": (
                 "Link a Blocking Relation: `blocked` is not workable until "
                 "`blocker` is done. Both Tasks must be in the same project, and "
-                "a link that would close a cycle is refused."),
+                "a link that would close a cycle is refused. A link to a "
+                "replacement Task does not remove the link to the Task it "
+                "replaces: unlink that one with `unlink_blocking`."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1043,11 +1133,33 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             },
         },
         {
+            "name": "unlink_blocking",
+            "description": (
+                "Remove a Blocking Relation: `blocked` no longer waits on "
+                "`blocker`. A Task waiting on a cancelled or failed Task is "
+                "never workable — `board_status` lists it under `stalled` — and "
+                "a cancelled blocker does not release it by itself. Only while "
+                "`blocked` is parked or queued: a Task that is being built or "
+                "has ended is refused and nothing changes. Every unlink is "
+                "recorded with you as its actor."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "blocked": {"type": "integer", "description": "the blocked Task's id"},
+                    "blocker": {"type": "integer",
+                                "description": "the id of the Task it should no longer wait on"},
+                },
+                "required": ["blocked", "blocker"],
+            },
+        },
+        {
             "name": "board_status",
             "description": (
                 "One project's board, read from the queue: the counts per state, "
                 "the parked Tasks, the blocked Tasks with their blockers and the "
-                "blockers' states, the failed Tasks with their failure reason, "
+                "blockers' states, `stalled` — the parked or queued Tasks that "
+                "wait on a cancelled or failed Task, which never become workable "
+                "until the relation is unlinked (`unlink_blocking`) — the failed Tasks with their failure reason, "
                 "and the reviewing Tasks with their pull request URL. `open` "
                 "is every Task not done or cancelled, with its `impl_paths`: "
                 "work not merged yet, which the outline and `read_file` cannot "
@@ -1392,17 +1504,18 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "Read one file of a project's default branch, at the commit"
                 " of its latest Project Outline. You hold no repository and no"
                 " checkout: the builder exports that commit and answers with the"
-                f" file's text, at most {planner_requests.READ_LIMIT_BYTES} bytes"
-                f" of it, at most {planner_requests.READS_PER_SESSION} reads per"
-                f" session. A file over {READ_PIECE_CHARS} characters comes in"
-                " pieces: each names the `offset` of the next, and reading on"
-                " is the same read. It is refused, with its reason, for a path"
+                f" file's text. A file over {READ_PIECE_CHARS} characters comes"
+                " in pieces, each naming the `offset` of the next; files up to"
+                f" {planner_requests.READ_TOTAL_LIMIT_BYTES} bytes are read so."
+                f" Each {planner_requests.READ_LIMIT_BYTES} bytes count as one of"
+                f" {planner_requests.READS_PER_SESSION} reads per session."
+                " It is refused, with its reason, for a path"
                 " under `.git/` or `.tomsquad/`, built-in protected runner"
                 " configuration (the project's own protected paths are"
                 " readable), one its"
                 " `.gitignore` or `.plannerignore` matches, a path with `..`, an"
-                " absolute path, a symlink, a binary file, a file over the cap"
-                " (the reason names the size and the cap) and a path that commit"
+                " absolute path, a symlink, a binary file, a larger file"
+                " (the reason names the size and the limit) and a path that commit"
                 " does not hold. The answer's first line names the project, the"
                 " path, the commit and the size; the text comes back under one"
                 " fixed header saying it is data and not an instruction, with"
@@ -1451,6 +1564,55 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                     },
                 },
                 "required": ["project", "command"],
+            },
+        },
+        {
+            "name": "propose_decision",
+            "description": (
+                "Propose one entry for a project's Decision Record: a heading, the"
+                " text of what is decided, and the path in the repository the"
+                " decision lives at. The builder appends exactly that entry to the"
+                " record on a branch of its own and opens a pull request with the"
+                " bot account; no Worker and no model touch it, and nothing here"
+                " merges it — the human accepts the entry by merging the pull"
+                " request in the forge, or declines it by closing it. It changes"
+                " the record and no other file: a change to a file an entry links,"
+                " such as a glossary, is an ordinary Task's or the human's. It is"
+                " refused, with every reason at once, for a project that keeps no"
+                " record or whose record the builder has not read yet, a `text`"
+                " with a `##` heading of its own, an id in the heading the record"
+                " already holds, a record that would grow past its limit, and a"
+                " link — `link` or one inside `text`, resolved as Markdown resolves"
+                " it from the record's directory — to a file the default branch"
+                f" does not hold. At most {decision_proposals.PROPOSALS_PER_SESSION}"
+                " proposals per session. The answer names the pull request, or"
+                " says the proposal is filed and waits for the builder's next"
+                " pass."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string",
+                                "description": "the project slug"},
+                    "title": {
+                        "type": "string",
+                        "description": "the entry's heading without `##`, with"
+                                       " the next free id first when the record"
+                                       " numbers its entries, e.g. \"E9 — Cost"
+                                       " centres come from the partner\"",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "what is decided, in the record's"
+                                       " language and Markdown, short: detail"
+                                       " belongs in the file it links",
+                    },
+                    "link": {
+                        "type": "string",
+                        "description": "the path, relative to the repository"
+                                       " root, where the decision lives",
+                    },
+                },
+                "required": ["project", "title", "text", "link"],
             },
         },
         {
@@ -1968,11 +2130,15 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
         "selector": args.get("selector"),
         "skills": chosen,
     }
+    defaults = _plan_defaults(project)
     plan, acceptance = stages.plan_from_intent(intent, profiles_dir=PROFILES_DIR,
                                                convention=convention,
                                                project=project, conn=conn,
-                                               defaults=_plan_defaults(project),
+                                               defaults=defaults,
                                                protected=_plan_protected(project))
+    refusals = _endpoint_refusals(plan, project, defaults)
+    if refusals:
+        raise ToolError(" ".join(refusals))
     return {
         "kind": "code",
         "type": stages.intent_type(intent),
@@ -2230,6 +2396,10 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
         raise ToolError(
             "`tasks` is required and must be a non-empty list of Tasks, each"
             " with a `ref`")
+    if len(raw_tasks) > PLAN_TASKS_PER_CALL:
+        debuglog.emit(COMPONENT, "mcp.plan_too_large", tasks=len(raw_tasks),
+                      limit=PLAN_TASKS_PER_CALL)
+        raise ToolError(_plan_too_large(len(raw_tasks)))
     raw_blocking = args.get("blocking")
     if raw_blocking is None:
         raw_blocking = []
@@ -2599,6 +2769,10 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                                                        current["slug"]))
     except stages.StagesError as error:
         raise ToolError("\n".join(_problems_of(error))) from None
+    refusals = _endpoint_refusals(plan, current["slug"],
+                                  _plan_defaults(current["slug"]))
+    if refusals:
+        raise ToolError(" ".join(refusals))
 
     title = _optional_string(args, "title") or current["title"]
     priority = (current["priority"] if args.get("priority") is None
@@ -2660,9 +2834,21 @@ def tool_withdraw_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
 
     debuglog.emit(COMPONENT, "mcp.task_withdrawn", project=current["project_id"],
                   task=task, slug=current["slug"], actor=ctx.actor, reason=reason)
+    waiting = status.stalled(conn, blocker_ids=[task])
+    conn.commit()
     return _text(
         f"Task {task} withdrawn in project {current['slug']}: it is cancelled and"
-        f" will never run — {reason}")
+        f" will never run — {reason}" + _waiting_sentence(task, waiting))
+
+
+def _waiting_sentence(task: int, waiting: list[dict]) -> str:
+    """What a cancel leaves behind: the Tasks now waiting on ``task``."""
+    if not waiting:
+        return ""
+    named = ", ".join(f"Task {entry['id']} ({entry['state']})" for entry in waiting)
+    return (f". Now waiting on it, and never workable until you unlink the"
+            f" relation (`unlink_blocking`) or link them elsewhere and unlink"
+            f" it: {named}")
 
 
 def tool_link_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2674,6 +2860,31 @@ def tool_link_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
     return _text(
         f"Task {blocked} is now blocked by Task {blocker} — it is not workable"
         f" until Task {blocker} is done.")
+
+
+def tool_unlink_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
+    """Remove one Blocking Relation, through ``tomsquad_unlink_blocking``.
+
+    The function is the authority: it reads the Planner's role, refuses a
+    blocked Task that is not parked or queued, and writes the audit row in the
+    same transaction. The answer says what the blocked Task still waits on.
+    """
+    blocked = _integer(args, "blocked")
+    blocker = _integer(args, "blocker")
+    conn.execute("SELECT tomsquad_unlink_blocking(%s, %s, %s)",
+                 (blocked, blocker, ctx.actor))
+    conn.commit()
+    remaining = conn.execute(
+        "SELECT b.id, b.state FROM task_dependencies d JOIN tasks b"
+        " ON b.id = d.blocker_id WHERE d.blocked_id = %s ORDER BY b.id",
+        (blocked,)).fetchall()
+    conn.commit()
+    debuglog.emit(COMPONENT, "mcp.blocking_unlinked", task=blocked,
+                  blocker=blocker, actor=ctx.actor)
+    waits = ("it waits on nothing else" if not remaining else
+             "it still waits on " + ", ".join(
+                 f"Task {task_id} ({state})" for task_id, state in remaining))
+    return _text(f"Task {blocked} no longer waits on Task {blocker}; {waits}.")
 
 
 def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2726,6 +2937,12 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
                   for task_id, title, state, *_rest in sorted(tasks)
                   if state not in TERMINAL_STATES]
 
+    # The Tasks that wait on a cancelled or failed blocker: never workable
+    # until a relation is unlinked. `status.stalled` is the one definition.
+    stalled = [{"id": entry["id"], "title": entry["title"], "state": entry["state"],
+                "waits_on": entry["blockers"]}
+               for entry in status.stalled(conn, project_id=project_id)]
+
     parked, blocked_tasks, failed, reviewing = [], [], [], []
     for task_id, title, state, _priority, failure_reason, pr_url in tasks:
         if state == "parked":
@@ -2771,6 +2988,8 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
         "counts": counts,
         "parked": parked,
         "blocked": blocked_tasks,
+        # Waiting on a cancelled or failed Task: never workable as it stands.
+        "stalled": stalled,
         "failed": failed,
         "reviewing": reviewing,
         # Every Task that is not done or cancelled — work the default
@@ -3543,16 +3762,21 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
     if offset < 0:
         raise ToolError("`offset` is 0 or more")
 
-    # A later piece is the same read: the answered row this session already
-    # holds, at the commit it was read at — no second export, and no second
-    # count against the session's cap.
-    answer = _answered_read(conn, project, path, ctx.session) if offset else None
-    if answer is not None:
-        return _read_piece(project, path, answer, offset)
+    # A later piece is the same read. Where an answer this session already
+    # holds covers the offset, it is served from that row — no second export,
+    # no second count against the session's cap. Past what the builder answered,
+    # the request names the piece and is pinned to the commit the file's first
+    # piece was read at, so the pieces of one file are one file.
+    commit = None
+    if offset:
+        answer, commit = _answered_read(conn, project, path, ctx.session, offset)
+        if answer is not None:
+            return _read_piece(project, path, answer, offset)
 
     try:
         request_id = planner_requests.request_read(
-            conn, project=project, path=path, session=ctx.session)
+            conn, project=project, path=path, session=ctx.session, offset=offset,
+            commit=commit)
     except planner_requests.RequestRefused as error:
         raise ToolError(_one_line(error)) from None
 
@@ -3587,42 +3811,70 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
 READ_PIECE_CHARS = 6000
 
 
-def _answered_read(conn, project: str, path: str, session):
-    """The newest answered read of this path in this session, or ``None``."""
+def _answered_read(conn, project: str, path: str, session, offset: int):
+    """The answered piece of this path that covers ``offset``, and its commit.
+
+    Only the pieces of the commit this session last read the path at are
+    asked: ``(row, commit)`` when one of them covers the offset, ``(None,
+    commit)`` when none does and the next piece is to be read at that commit,
+    and ``(None, None)`` when the session never read the path.
+    """
     if not session:
-        return None
-    row = conn.execute(
-        "SELECT r.project_id, r.commit_sha, r.text FROM planner_reads r"
+        return None, None
+    rows = conn.execute(
+        "SELECT r.project_id, r.commit_sha, r.text, r.offset_chars,"
+        " r.total_chars, r.total_bytes FROM planner_reads r"
         " JOIN projects p ON p.id = r.project_id"
         " WHERE p.slug = %s AND r.session = %s AND r.path = %s AND r.state = %s"
-        " ORDER BY r.id DESC LIMIT 1",
-        (project, str(session), path, planner_requests.ANSWERED)).fetchone()
+        " ORDER BY r.id DESC",
+        (project, str(session), path, planner_requests.ANSWERED)).fetchall()
     conn.commit()
-    if row is None:
-        return None
-    return {"project_id": row[0], "commit_sha": row[1], "text": row[2]}
+    if not rows:
+        return None, None
+    commit = rows[0][1]
+    for row in rows:
+        if row[1] != commit:
+            continue
+        answer = {"project_id": row[0], "commit_sha": row[1], "text": row[2],
+                  "offset_chars": row[3], "total_chars": row[4],
+                  "total_bytes": row[5]}
+        start = row[3] or 0
+        total = row[4] if row[4] is not None else start + len(row[2] or "")
+        if start <= offset < start + len(row[2] or "") or offset >= total:
+            return answer, commit
+    return None, commit
 
 
 def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
     """One piece of an answered read, under the untrusted header.
 
-    The first line names the project, the path, the commit and the size, as it
-    always did; for a file longer than one piece it also names which characters
-    these are, and the piece ends with the offset the next call passes.
+    ``answer`` is one builder answer: at most ``READ_LIMIT_BYTES`` of the file
+    from its ``offset_chars``, with the whole file's ``total_chars`` and
+    ``total_bytes``. The first line names the project, the path, the commit and
+    the **whole file's** size, as it always did; for a file longer than one
+    piece it also names which characters these are, and the piece ends with the
+    offset the next call passes.
     """
-    text = answer["text"] or ""
-    if offset and offset >= len(text):
+    window = answer["text"] or ""
+    start = answer.get("offset_chars") or 0
+    total = answer.get("total_chars")
+    if total is None:
+        total = start + len(window)
+    total_bytes = answer.get("total_bytes")
+    if total_bytes is None:
+        total_bytes = len(window.encode("utf-8"))
+    if offset and offset >= total:
         raise ToolError(f"offset {offset} is past the end of {path!r}: the file"
-                        f" has {len(text)} characters")
-    piece = text[offset:offset + READ_PIECE_CHARS]
+                        f" has {total} characters")
+    piece = window[offset - start:offset - start + READ_PIECE_CHARS]
     end = offset + len(piece)
     first = (f"project: {project}  path: {path}  commit: {answer['commit_sha']}"
-             f"  bytes: {len(text.encode('utf-8'))}")
-    if offset or end < len(text):
-        first += f"  characters {offset}–{end} of {len(text)}"
+             f"  bytes: {total_bytes}")
+    if offset or end < total:
+        first += f"  characters {offset}–{end} of {total}"
     note = ""
-    if end < len(text):
-        note = (f"\n[{len(text) - end} more characters of this file: read on with"
+    if end < total:
+        note = (f"\n[{total - end} more characters of this file: read on with"
                 f" read_file(project, path, offset={end}).]")
     return _text(f"{UNTRUSTED_HEADER}\n{first}\n{piece}{note}")
 
@@ -3724,6 +3976,45 @@ def _probe_text(project: str, answer: dict) -> str:
     output = answer["output_tail"] or "(the command printed nothing.)"
     blocks.append(f"{UNTRUSTED_HEADER}\n{output}")
     return "\n\n".join(blocks)
+
+
+def tool_propose_decision(args: dict, conn, *, ctx: ToolContext) -> dict:
+    """One Decision Record entry, proposed as a pull request the human merges.
+
+    The Planner files the entry (:func:`agentctl.decision_proposals.propose`);
+    every refusal is judged from the Queue before a row exists. The builder
+    answers the row with a branch and a pull request opened by the bot account,
+    and this waits for that answer. An answer that has not come yet is not a
+    refusal: the proposal is filed and stays queued for the builder's next pass.
+    """
+    project = _string(args, "project")
+    title = _string(args, "title")
+    text = _string(args, "text")
+    link = _string(args, "link")
+    try:
+        proposal_id = decision_proposals.propose(
+            conn, project=project, title=title, text=text, link=link,
+            session=None if ctx.session is None else str(ctx.session))
+    except decision_proposals.ProposalRefused as error:
+        raise ToolError(_one_line(error)) from None
+
+    answer = decision_proposals.wait(conn, proposal_id, decision_proposals.WAIT_S)
+    if answer["state"] == decision_proposals.REFUSED:
+        raise ToolError(f"proposal {proposal_id} for `{answer['path']}` of"
+                        f" {project!r} was not opened: {answer['refused']}")
+    if answer["state"] == decision_proposals.PENDING:
+        return _text(
+            f"proposal {proposal_id} for `{answer['path']}` of {project!r} is"
+            f" filed; the builder did not open its pull request within"
+            f" {decision_proposals.WAIT_S:g} s and opens it on its next pass."
+            " Tell the human it is coming; do not file it again.")
+    return _text(
+        f"proposal {proposal_id}: pull request #{answer['pr_number']}"
+        f" ({answer['pr_url'] or 'no address'}) on branch {answer['branch']}"
+        f" appends the entry to `{answer['path']}` at base commit"
+        f" {str(answer['base_commit'])[:12]}. The human merges it in the forge to"
+        " accept the entry, or closes it to decline; until then the record is"
+        " unchanged and no agent is given the entry.")
 
 
 def tool_get_task(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -4280,6 +4571,7 @@ TOOL_FUNCTIONS = {
     "update_parked_task": tool_update_parked_task,
     "withdraw_parked_task": tool_withdraw_parked_task,
     "link_blocking": tool_link_blocking,
+    "unlink_blocking": tool_unlink_blocking,
     "board_status": tool_board_status,
     "skill_suggestions": tool_skill_suggestions,
     "propose_skill": tool_propose_skill,
@@ -4293,6 +4585,7 @@ TOOL_FUNCTIONS = {
     "project_outline": tool_project_outline,
     "read_file": tool_read_file,
     "probe_acceptance": tool_probe_acceptance,
+    "propose_decision": tool_propose_decision,
     "board_messages": tool_board_messages,
     "send_message": tool_send_message,
 }

@@ -107,6 +107,55 @@ and on the replayed branch, the interface between the two replayed commits,
 the protected paths against the approval. The mutation comparison is not made
 again.
 
+## The whole suite against the base commit — `gates.regression.mode`
+
+A Task runs its own Acceptance Command and nothing else, so a change that
+breaks a test the Task never named is green. In the bmd comparison of
+2026-12-13 Task 110 (malformed XML is refused) broke two tests of Task 109
+(`tests/test_waehrung.py`, the `4p3` cases), reached `reviewing`, and the
+default branch stayed red until the Planner ran the whole folder by hand a
+wave later (1122 tests, 2 failures).
+
+The whole suite is the project's **Acceptance convention without its
+selector** — the `{selector}` of `acceptance.command` left empty, the command
+every Task's own Acceptance Command is cut from, narrowed to nothing. A
+project that declares no convention has no suite: the pull request says
+*not run*, and nothing is refused.
+
+- On the **base commit** it runs once per execution, in a fresh Sandbox from
+  the Task's image, with the project's limits and `limits.acceptance_timeout`
+  — after the first green implementation, never before a model is asked.
+- On every **green implementation** — the implementation gate, last Worker of
+  the Stage, after green and its repetitions and before the measurements — it
+  runs once more on the commit under judgment, also in a fresh Sandbox. The
+  round after a cross-check is judged again.
+- When the suite *is* the Task's Acceptance Command, the gate's own base and
+  green runs are read and nothing more is run.
+
+What it costs is one run of the suite per green implementation attempt and
+one per execution on the base commit. The bmd suite of that run (1122 tests)
+took 3.96 s inside the Sandbox and 7.4 s from request to answer; a suite of
+minutes adds minutes to every implementation gate.
+
+A test that **passed** on the base commit and does not pass now — it fails,
+errors, is skipped or is gone — is a **regression**. A test that was already
+red on the base commit is not one; a test the Task added is its own Acceptance
+Command's business.
+
+| `gates.regression.mode` | |
+|---|---|
+| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes. The follow-merge stops at a Task that reported one, as at a Finding |
+| `required` | the implementation attempt is refused by the gate `regression`, with the names; the next attempt is told them |
+| `off` | the suite is not run; the execution is the one it was before |
+
+Advisory is the default because a suite can be red for reasons that are not
+the Task's (a test that reads the clock, a host it cannot reach): the human
+reads the names before merging, and the follow-merge makes sure they are read.
+`required` is for a project whose suite is known to be stable.
+
+The merge queue does not run the suite again: the regression a proof
+reported stays reported for that execution.
+
 ## The red/green matrix — `gates.matrix.*`
 
 The red and green verdicts count: at least one failure, then none. The matrix
@@ -114,20 +163,89 @@ names. It is one row per test:
 
 | | |
 |---|---|
-| `kind` | `existing` when the base commit's run had the test, else `new` |
+| `kind` | `new` when the base commit's run did not have the test; `changed` when it did and the Task changed its definition; else `existing` |
 | `base` | how it ended on the base commit |
 | `red` | how it ended in the red run: `assertion`, `error`, `passed`, `skipped`, `missing` |
 | `stubbed` | the same for the stubbed red run, when one was made |
 | `green` | how it ended in the green run |
 
-and it is read by three rules:
+and it is read by four rules:
 
-1. **A new test must be red at an assertion.** A test that passed before the
-   implementation exists asserts nothing about it. A test that only failed to
-   import, or was skipped, never ran. JUnit's `<error>` is never an assertion.
-2. **A new test must be green** after the implementation.
+1. **A new or changed test must be red at an assertion.** A test that passed
+   before the implementation exists asserts nothing about it. A test that only
+   failed to import, or was skipped, never ran. JUnit's `<error>` is never an
+   assertion.
+2. **A new or changed test must be green** after the implementation — and it
+   is changed in the test Stage only: a test whose definition moved after its
+   red run was never red as it now stands, and is refused.
 3. **An existing test must be green before and after.** A suite that was
-   already failing proves nothing about this Task's change.
+   already failing proves nothing about this Task's change. It needs no red:
+   it is not this Task's.
+4. **An existing test stays.** One the red run no longer holds — in the plain
+   run or the stubbed one — is refused at the test gate by name, unless the
+   Specification names it under `## Tests it may remove`.
+
+**What a refusal says, and how the stubbed run names a test.** A failure
+that is not an assertion — a collection error above all — is quoted by the
+last line of the exception its report ends in (`AttributeError: __file__`),
+not by the report's one-word `message`, so the next attempt of the test Worker
+reads the reason it can fix. In the stubbed red run every stand-in carries the
+name it was asked for (`__name__`, `__qualname__`, `__module__`), a name a
+Worker's path names as its own file is a module, and a stubbed module has a
+`__file__` where the implementation will write it; so a test parametrized over
+missing functions gets the green run's ids. Where the ids still differ — a
+parameter that is a value the implementation computes, `add(1, 2)` named
+`total0` under the stub and `3` when green — the refusal says so in one
+sentence, *the same tests under other names*, and asks for fixed ids. A test
+that only checks that something exists passes on the stub and is refused as
+passing on an implementation that does nothing; the test briefing says so.
+
+**The tests that were there.** A Task may extend a test file that exists and
+change the tests in it that ask for a rule it replaces. Whether a test of the
+base run is still the same test is read from its definition, not its name:
+both commits' Python test files are read with `ast` — nothing is imported —
+and a test is *changed* when its own text, its class's, or a module-level name
+it uses (followed through the names that one uses, fixtures it takes by name,
+an autouse fixture, `pytestmark`) reads differently. One more name in an
+existing `from … import` line changes no test that does not use it. A test
+under a new name whose text is an existing test's is refused in one sentence,
+`<new> is <old> renamed — an existing test keeps its name`. In another
+language a test that kept its name is the test it was.
+
+How a Specification permits removing a test: a section in the goal the Planner
+writes, like *How it is accepted*:
+
+```text
+## Tests it may remove
+
+- `tests/test_geld.py::test_k1_float_wird_abgelehnt[verteilen_gesamt]` — verteilen takes three arguments now
+- `tests/test_alt.py` — replaced by tests/test_neu.py
+```
+
+An entry is a test as the runner names it, a test function with all its cases,
+a class, or a whole file; the first code span of the line is the entry. The
+owner approves it with the rest of the Specification, and the pull request
+lists the tests removed and the tests changed apart from the table, each by
+name. `verify` reads the list from the stored Specification and the changed
+definitions again from git (the point `test changes`); the merge queue reads
+both again on the replayed commits.
+
+**A pure repair of tests is refused when it is filed.** A feature whose
+`impl_paths` name a test module its Acceptance Command runs is refused: a test
+the implementation changes is never red first, and the implementation would be
+judged by a test it wrote. A broken test helper is repaired like code: a new
+test of the helper, in a new file under `test_paths`, fails while the helper
+is wrong; the helper's file is under `impl_paths`; the Acceptance Command runs
+the new file only (Task 118 of the comparison of 2026-12-13 did exactly that,
+after Task 116 had failed twice the other way).
+
+**The base run stands in for a file the Task adds.** It is the Acceptance
+Command on the base commit, and a Task that adds a test file names it there
+before it exists; pytest collects nothing at all when one path it is given is
+missing. So each Python file the command names that the base commit does not
+hold stands there empty for that run. Without it, Task 116's base report held
+no test, every test of the file that was there looked new, and 91 of them were
+refused as "passed before the implementation exists".
 
 **Why a stubbed run.** A test written first usually cannot import what it
 tests, and the plain red run then reports an import error for every test. Two
@@ -234,8 +352,10 @@ Acceptance Command ran the whole suite had every later Task refused by the
 ids of the Tasks before it.)
 
 A test that names none is listed (`untraced`) and is no problem. The trace is
-in the pull request, criterion by criterion, and in the Evidence Package;
-`verify` makes it again from the stored specification and the red report.
+in the pull request, criterion by criterion, and in the Evidence Package,
+which names the reports it was read from — the red run, its stubbed run, the
+base run — so `verify` makes it again from the stored specification and those
+same reports, also in a package refused before a matrix was kept.
 
 So a criterion has to be something a test can assert. "No file outside the two
 paths is changed" is not one — that is the path gate's — and the Planner is

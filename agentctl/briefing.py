@@ -124,7 +124,9 @@ _MODULE_PYTEST = "-m pytest"
 # built raise-to-bool helpers (the comparison of 2026-12-09). An error raised
 # by code that already exists is still no red — the first wording forbade
 # catching it, and two of seven Tasks lost an attempt to that — so the note
-# names the one short way: `pytest.fail` ("Failed: …" is an assertion).
+# names the one short way: `pytest.fail` ("Failed: …" is an assertion). The
+# stub stands for a missing class as a class, so a test that only asks whether
+# one exists passes on it (Task 96 of 2026-12-13): the last sentence says so.
 ASSERTION_NOTE_STUBBED = (
     "Every test you add must fail at an assertion while the implementation is "
     "missing; `pytest.raises` counts as one. Import what you test at the top of "
@@ -132,7 +134,8 @@ ASSERTION_NOTE_STUBBED = (
     "red, so a collection error in your own run is expected; do not wrap imports "
     "(importlib, try/except). Where existing code raises before the fix, catch "
     "that error and call `pytest.fail(...)`: an error is not red. A test that "
-    "would also pass on an implementation that does nothing is refused.")
+    "would also pass on an implementation that does nothing — one that only "
+    "checks that something exists — is refused.")
 
 # What a test Worker is told when the Task's criteria carry ids: a
 # test says which criterion it proves in its own name, and the Scheduler reads
@@ -141,6 +144,17 @@ CRITERIA_NOTE = ("The acceptance criteria carry ids (K1, K2, …). Put the id of
                  "the criterion a test proves into the test's name — "
                  "`test_k1_…` — and give every criterion at least one test; a "
                  "test may not name an id the Task does not have.")
+
+# What a test Worker is told about the tests that were there: the matrix
+# reads each by its definition (agentctl/matrix.py). In Task 111 of 2026-12-13
+# the test Worker renamed 95 existing tests to drop ids of an earlier Task's
+# criteria — read as new, they "passed before the implementation exists" — and
+# its next attempt left out the 108 it had, which the implementation's gate
+# found and no implementation could mend.
+EXISTING_TESTS_NOTE = ("A test already in a file you change keeps its name — "
+                       "ids in it are an earlier Task's — and stays unless the "
+                       "goal names it under \"Tests it may remove\"; a test you "
+                       "change must fail now, like one you add.")
 
 # What a test Worker is told about the red/green matrix: the
 # Scheduler reads the red run test by test, and a test that only failed to
@@ -667,6 +681,7 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
         stage_line = f"{stage_line} {note}"
         if criteria.of_body(task.get("body")):
             stage_line = f"{stage_line} {CRITERIA_NOTE}"
+        stage_line = f"{stage_line} {EXISTING_TESTS_NOTE}"
     if stage_type == "crosscheck" and criteria.of_body(task.get("body")):
         stage_line = f"{stage_line} {CROSSCHECK_CRITERIA_NOTE}"
     if stage_type == "implementation" and after_crosscheck:

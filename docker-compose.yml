@@ -323,6 +323,15 @@ services:
       AGENTCTL_DEBUG: ${AGENTCTL_DEBUG:-0}
     ports:
       - "${BOARD_MCP_PUBLISH:-127.0.0.1}:${BOARD_MCP_PORT:-8091}:8091"
+    # Read-only, and only what filing a Task reads, exactly as the Planner's
+    # server mounts them: the project files (a project's settings plan the Task,
+    # and its allow_remote_source decides an endpoint) and the Endpoint Settings
+    # (a Task that asks for a cross-check, or a project that runs a holdout
+    # suite, is refused at filing when that Worker has no usable endpoint).
+    # Neither holds a key value.
+    volumes:
+      - ../tommys_squad.deploy/projects:/srv/config/projects:ro
+      - ../tommys_squad.deploy/endpoints:/srv/profiles/endpoints:ro
     depends_on:
       postgres: {condition: service_healthy}
       # Its role and the `board_messages` table are the bootstrap's work
@@ -337,8 +346,11 @@ services:
   # protection. In the `tools` profile, so `up` never starts it: it runs when
   # the human runs it, with the human's token passed per run — never stored in
   # the stack. No secrets volume, no Docker socket, no ports.
-  # `cli merge <slug> --plan <session> [--follow]` is the same route over a
-  # plan: its pull requests in dependency order, each behind the same guard.
+  # `cli merge <slug> --plan <session> [--follow] [--read <task>,…]` is the same
+  # route over a plan: its pull requests as they become ready, each behind the
+  # same guard. The tool reaches the forge at its internal address
+  # (`config.forgejo_address`); FORGEJO_ROOT_URL is only the address it prints
+  # for a browser — a loopback one would be this container itself.
   cli:
     logging: *default-logging
     image: tomsquad-app:latest

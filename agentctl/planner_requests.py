@@ -4,7 +4,8 @@ The Planner holds no repository, no checkout and no Forgejo token,
 and the Project Outline it reads holds a project's structure and no
 file body — so its test paths and its Acceptance Command stayed a guess. The
 human chose **capped reads** (2026-10-21): one file at a time, at most 16 KiB of
-text, at most 20 per Planner session, and a refusal for ``.git/``, the exchange
+text per answer (a longer file, up to :data:`READ_TOTAL_LIMIT_BYTES`, in pieces
+the request names), at most 20 per Planner session, and a refusal for ``.git/``, the exchange
 directory, the project's Protected Paths and every path ``.gitignore`` or
 ``.plannerignore`` matches.
 
@@ -73,10 +74,20 @@ from . import (debuglog, gates, outline, outline_refresh, projects, sandbox,
 
 COMPONENT = "planner.requests"
 
-#: The most bytes of one file a read returns. Over it the answer names the size
-#: and the cap rather than truncating: a Planner that thinks it read the whole of
-#: a file would plan against half of it.
+#: The most bytes of text one read answers. A longer file is answered **in
+#: pieces**: the request names where its piece begins (``offset_chars``), and
+#: the answer carries that piece and the whole file's size, so a Planner never
+#: takes a piece for the whole file. In the bmd comparison of 2026-12-13 the
+#: contract (21,408 bytes) was refused whole, and the owner pasted it into the
+#: conversation twice.
 READ_LIMIT_BYTES = 16384
+
+#: The largest file a read answers at all, in pieces of ``READ_LIMIT_BYTES``.
+#: Over it the refusal names the size and this limit. Four answers: a contract,
+#: a specification or a long module fits, and a file that does not is one the
+#: Planner should not plan from whole — each piece counts against
+#: ``READS_PER_SESSION``, and four of twenty is already a fifth of a session.
+READ_TOTAL_LIMIT_BYTES = 4 * READ_LIMIT_BYTES
 
 #: The most reads one Planner session may make. A read the rules refused counts
 #: too: it is still a read the Planner asked for, and the cap bounds the work it
@@ -158,16 +169,23 @@ class _ProjectRef:
 
 
 class _Answer(NamedTuple):
-    """What one read answered: the screened text, or the reason it was refused.
+    """What one read answered: the screened piece, or the reason it was refused.
 
-    Exactly one of ``refused`` and ``text`` is set. ``flags`` are the names
-    ``textscan`` raised on the text — evidence the human reads, never a verdict.
+    Exactly one of ``refused`` and ``text`` is set. ``text`` is the piece that
+    begins at ``offset`` (a character position in the whole screened text) and
+    ``bytes`` its size; ``total_chars`` and ``total_bytes`` are the whole
+    text's, so the Planner knows where the file ends. ``flags`` are the names
+    ``textscan`` raised on the whole text — evidence the human reads, never a
+    verdict.
     """
 
     refused: str | None
     text: str | None
     flags: tuple
     bytes: int
+    offset: int = 0
+    total_chars: int | None = None
+    total_bytes: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -194,8 +212,14 @@ def export(project, commit, work):
 # ---------------------------------------------------------------------------
 
 
-def request_read(conn, *, project, path, session) -> int:
+def request_read(conn, *, project, path, session, offset=0, commit=None) -> int:
     """Insert one ``pending`` read as the Planner, and return its id.
+
+    ``offset`` names the piece: where in the file's text, in characters, the
+    answer begins (0 for the start). ``commit`` pins a later piece to the commit
+    the first piece was read at, so the pieces of one file are one file even
+    when a new Project Outline lands between them; without it the read is
+    answered at the latest outline's commit.
 
     Three refusals happen **before** a row exists, because each of them is a fact
     the Planner's own role can read and a row nobody could answer is worse than a
@@ -230,7 +254,10 @@ def request_read(conn, *, project, path, session) -> int:
             " request needs must come from the Project Outline or from the"
             " human.")
 
-    commit = _latest_outline(conn, project_id)
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise RequestRefused("`offset` is a whole number of characters, 0 or more")
+
+    commit = commit or _latest_outline(conn, project_id)
     if commit is None:
         raise RequestRefused(
             f"{project!r} has no Project Outline yet: a read is answered from the"
@@ -238,9 +265,9 @@ def request_read(conn, *, project, path, session) -> int:
             " new head of the default branch.")
 
     request_id = conn.execute(
-        "INSERT INTO planner_reads (project_id, session, path, commit_sha)"
-        " VALUES (%s, %s, %s, %s) RETURNING id",
-        (project_id, session, name, commit)).fetchone()[0]
+        "INSERT INTO planner_reads (project_id, session, path, commit_sha,"
+        " offset_chars) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (project_id, session, name, commit, offset)).fetchone()[0]
     conn.commit()
     return request_id
 
@@ -396,12 +423,13 @@ _CLAIM = (
     "UPDATE planner_reads SET state = 'pending'"
     " WHERE id = (SELECT id FROM planner_reads WHERE state = 'pending'"
     "             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)"
-    " RETURNING id, project_id, session, path, commit_sha")
+    " RETURNING id, project_id, session, path, commit_sha, offset_chars")
 
 # The write is guarded by the state the claim left, so a row another pass
 # answered while this one was rolled back is never overwritten.
 _FINISH = (
     "UPDATE planner_reads SET state = %s, text = %s, refused = %s,"
+    " total_chars = %s, total_bytes = %s,"
     " answered_at = now() WHERE id = %s AND state = 'pending'")
 
 
@@ -427,10 +455,11 @@ def answer_reads(conn, workspace) -> int:
         if claim is None:
             conn.commit()
             return answered
-        request_id, project_id, session, path, commit = claim
+        request_id, project_id, session, path, commit, offset = claim
 
         try:
-            answer = _answer_for(_project(conn, project_id), path, commit, workspace)
+            answer = _answer_for(_project(conn, project_id), path, commit,
+                                 workspace, offset)
         except Exception as error:
             # The claim rolls back with this, so the row is pending again if the
             # write below does not land.
@@ -438,7 +467,7 @@ def answer_reads(conn, workspace) -> int:
             answer = _Answer(
                 refused=f"the builder could not answer: {type(error).__name__}:"
                         f" {_one_line(error)}",
-                text=None, flags=(), bytes=0)
+                text=None, flags=(), bytes=0, offset=offset)
 
         if not _finish(conn, request_id, answer):
             conn.rollback()
@@ -465,7 +494,7 @@ def _finish(conn, request_id: int, answer: _Answer) -> bool:
     """Write one answer back; ``False`` when the row is no longer pending."""
     cursor = conn.execute(_FINISH, (
         REFUSED if answer.refused else ANSWERED, answer.text, answer.refused,
-        request_id))
+        answer.total_chars, answer.total_bytes, request_id))
     return cursor.rowcount == 1
 
 
@@ -477,20 +506,21 @@ def _emit(project_id: int, session, path: str, commit: str, answer: _Answer) -> 
     change nothing about the answer.
     """
     fields = {"session": session, "path": path, "commit": commit,
-              "bytes": answer.bytes, "flags": list(answer.flags)}
+              "bytes": answer.bytes, "flags": list(answer.flags),
+              "offset": answer.offset, "total_bytes": answer.total_bytes}
     if answer.refused:
         fields["refused"] = answer.refused
     debuglog.emit(COMPONENT, "planner.read_refused" if answer.refused
                   else "planner.read_answered", project=project_id, **fields)
 
 
-def _answer_for(project, path, commit, workspace) -> _Answer:
+def _answer_for(project, path, commit, workspace, offset=0) -> _Answer:
     """One read answered from a clean export of ``commit`` in ``workspace``."""
     root = Path(workspace)
     root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f"read-{project.id}-", dir=str(root)))
     try:
-        return read_at(export(project, commit, work), project, path)
+        return read_at(export(project, commit, work), project, path, offset)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -756,24 +786,43 @@ def _emit_probe(project_id: int, session, command: str, commit: str,
 # ---------------------------------------------------------------------------
 
 
-def read_at(tree, project, path) -> _Answer:
-    """One file of an exported tree, or the reason it may not be read.
+def read_at(tree, project, path, offset=0) -> _Answer:
+    """One piece of one file of an exported tree, or why it may not be read.
 
     The whole answer is decided here, from the tree and the project's own facts:
     the rules (:func:`refusal_reason`), then the text — screened by ``textscan``
     and redacted by the sink's one redaction function, so a credential in a
     project's file never reaches the row, the Planner or the debug sink's
-    fields. Nothing here writes, calls a model or opens a network.
+    fields. The whole file is screened and redacted **before** it is cut, so a
+    piece boundary never splits a credential past the redaction; the piece is
+    the text from ``offset`` on, at most ``READ_LIMIT_BYTES`` of it, ending on a
+    whole character. Nothing here writes, calls a model or opens a network.
     """
     name = _normalised(path)
     refused = refusal_reason(tree, project, name)
     if refused:
-        return _Answer(refused=refused, text=None, flags=(), bytes=0)
+        return _Answer(refused=refused, text=None, flags=(), bytes=0,
+                       offset=offset)
     data = (Path(tree) / name).read_bytes()
     clean, flags = textscan.scan(data.decode("utf-8"))
     body = debuglog._redact(clean)
-    return _Answer(refused=None, text=body, flags=tuple(flags),
-                   bytes=len(body.encode("utf-8")))
+    total_bytes = len(body.encode("utf-8"))
+    if offset and offset >= len(body):
+        return _Answer(
+            refused=(f"offset {offset} is past the end of {name!r}: the file has"
+                     f" {len(body)} characters ({total_bytes} bytes)"),
+            text=None, flags=(), bytes=0, offset=offset,
+            total_chars=len(body), total_bytes=total_bytes)
+    piece = _piece(body, offset)
+    return _Answer(refused=None, text=piece, flags=tuple(flags),
+                   bytes=len(piece.encode("utf-8")), offset=offset,
+                   total_chars=len(body), total_bytes=total_bytes)
+
+
+def _piece(body: str, offset: int) -> str:
+    """At most ``READ_LIMIT_BYTES`` of ``body`` from ``offset``, whole characters."""
+    head = body[offset:offset + READ_LIMIT_BYTES].encode("utf-8")
+    return head[:READ_LIMIT_BYTES].decode("utf-8", errors="ignore")
 
 
 def refusal_reason(tree, project, path) -> str | None:
@@ -794,8 +843,8 @@ def refusal_reason(tree, project, path) -> str | None:
        list protects is read: no Worker may change it, and the Planner has to
        know it;
     5. a symlink, a directory, or a path the commit does not hold;
-    6. a file over ``READ_LIMIT_BYTES`` — the reason names the size and the cap,
-       because the Planner must know it saw a refusal and not the whole file —
+    6. a file over ``READ_TOTAL_LIMIT_BYTES`` — the reason names the size and
+       the limit; a file up to it is read in pieces of ``READ_LIMIT_BYTES`` —
        and a file that is not UTF-8 text.
     """
     name = _normalised(path)
@@ -834,9 +883,10 @@ def refusal_reason(tree, project, path) -> str | None:
         return f"not a regular file ({name!r})"
 
     size = target.stat().st_size
-    if size > READ_LIMIT_BYTES:
-        return (f"{size} bytes, over the read cap: one read returns at most"
-                f" {READ_LIMIT_BYTES} bytes")
+    if size > READ_TOTAL_LIMIT_BYTES:
+        return (f"{size} bytes, over the total read limit: a file of at most"
+                f" {READ_TOTAL_LIMIT_BYTES} bytes is read, in pieces of at most"
+                f" {READ_LIMIT_BYTES} bytes each")
     data = _head(target)
     if b"\0" in data:
         return f"a binary file ({name!r}): a read returns text"
@@ -893,9 +943,10 @@ def _protected(project, name: str) -> bool:
 
 
 def _head(target: Path) -> bytes:
-    """At most ``READ_LIMIT_BYTES + 1`` bytes of one file, for the file's rules."""
+    """The whole file — at most ``READ_TOTAL_LIMIT_BYTES`` by now — for the text
+    rules: a piece is only ever cut from a file that is UTF-8 throughout."""
     with target.open("rb") as handle:
-        return handle.read(READ_LIMIT_BYTES + 1)
+        return handle.read(READ_TOTAL_LIMIT_BYTES + 1)
 
 
 def _one_line(error) -> str:

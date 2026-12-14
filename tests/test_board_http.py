@@ -710,7 +710,14 @@ def test_the_compose_service_publishes_only_what_the_deployment_names():
     assert service["ports"] == \
         ["${BOARD_MCP_PUBLISH:-127.0.0.1}:${BOARD_MCP_PORT:-8091}:8091"]
     assert "profiles" not in service, "`up -d` starts the board server"
-    assert not service.get("volumes"), "the board server holds no writable mount"
+    # It reads the deployment's project files and Endpoint Settings to refuse a
+    # Task at filing that its Workers' endpoints cannot build — and writes
+    # neither: every mount is read-only, and those two are all it has.
+    volumes = service.get("volumes") or []
+    assert all(volume.endswith(":ro") for volume in volumes), \
+        "the board server holds no writable mount"
+    assert sorted(volume.split(":")[1] for volume in volumes) == [
+        "/srv/config/projects", "/srv/profiles/endpoints"]
     assert "docker.sock" not in yaml.safe_dump(service)
     assert not service.get("env_file"), "the board server holds no provider key"
     assert service["depends_on"]["postgres"] == {"condition": "service_healthy"}

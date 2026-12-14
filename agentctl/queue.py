@@ -799,3 +799,143 @@ def requeue(conn, task_id, actor) -> bool:
 
 def cancel(conn, task_id, actor) -> bool:
     return _human(conn, task_id, actor, "cancel", "human.cancel")
+
+class UnlinkRefused(RuntimeError):
+    """An unlink the queue refused, in the queue's own words."""
+
+
+def unlink_blocking(conn, blocked, blocker, actor) -> bool:
+    """Remove the Blocking Relation "``blocked`` waits on ``blocker``".
+
+    The write is ``tomsquad_unlink_blocking``'s, which reads the role it runs
+    for: the panel's role may unlink any relation, the Planner's only one whose
+    blocked Task is parked or queued. The function writes the audit row in the
+    same transaction. A refusal is :class:`UnlinkRefused` with the function's
+    sentence, and nothing changed. Returns whether ``blocked`` is workable now.
+    """
+    project_id = _task_project(conn, blocked)
+    try:
+        conn.execute("SELECT tomsquad_unlink_blocking(%s, %s, %s)",
+                     (blocked, blocker, actor))
+    except psycopg.errors.RaiseException as error:
+        conn.rollback()
+        reason = str(error).splitlines()[0]
+        debuglog.emit(COMPONENT, "human.unlink", project=project_id, task=blocked,
+                      actor=actor, blocker=blocker, result=False, reason=reason)
+        raise UnlinkRefused(reason) from None
+    conn.commit()
+    workable_now = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM workable_tasks WHERE id = %s)",
+        (blocked,)).fetchone()[0]
+    conn.commit()
+    debuglog.emit(COMPONENT, "human.unlink", project=project_id, task=blocked,
+                  actor=actor, blocker=blocker, result=True, workable=workable_now)
+    return workable_now
+
+
+# --- the human's stop of a running Task ---------------------------------------
+#
+# A claimed or building Task is stopped, never cancelled from outside: the human
+# files a request bound to the claim epoch they saw (``tomsquad_request_stop``,
+# the panel's alone), and the Scheduler that holds the execution ends it at its
+# next Worker boundary (``stop``). A request for an epoch the Task no longer
+# runs does nothing; every request, granted or not, is a row.
+
+#: The gate an attempt that a stop kept from running records, as the first
+#: word of its ``reason``. It is an infrastructure outcome: no Worker ran and
+#: no gate judged anything.
+STOP_GATE = "stopped"
+
+
+def request_stop(conn, task_id, epoch, actor) -> int | None:
+    """File the human's request to stop this Task Execution; its id or None.
+
+    The id is the granted request that stands for (Task, ``epoch``) — the new
+    one, or the one already standing — and ``None`` means the request does
+    nothing: the Task is not claimed or building, or it runs another epoch.
+    The function writes a row either way, and ``human.stop`` names the result.
+    """
+    project_id = _task_project(conn, task_id)
+    found = conn.execute("SELECT tomsquad_request_stop(%s, %s, %s)",
+                         (task_id, epoch, actor)).fetchone()[0]
+    # The row this call wrote: the function holds the Task's row lock until
+    # this transaction commits, so the newest request for it is this one. A
+    # Task that does not exist got no row.
+    row = None if project_id is None else conn.execute(
+        "SELECT id, state_seen, epoch_seen, granted, reason FROM stop_requests"
+        " WHERE task_id = %s ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+    conn.commit()
+    debuglog.emit(COMPONENT, "human.stop", project=project_id, task=task_id,
+                  epoch=epoch, actor=actor, result=found is not None,
+                  request=found, row=row[0] if row else None,
+                  state=row[1] if row else None,
+                  current_epoch=row[2] if row else None,
+                  reason=row[4] if row else None)
+    return found
+
+
+def stop_requests(conn, task_id) -> list[dict]:
+    """Every stop request filed for this Task, oldest first."""
+    cur = conn.execute(
+        "SELECT id, epoch, requested_by, requested_at, state_seen, epoch_seen,"
+        " granted, reason, honoured_at, honoured_before, honoured_attempt"
+        " FROM stop_requests WHERE task_id = %s ORDER BY id", (task_id,))
+    rows = _rows(cur)
+    conn.commit()
+    return rows
+
+
+def pending_stop(conn, task_id, epoch) -> dict | None:
+    """The granted, not yet honoured stop request of this execution, or None."""
+    cur = conn.execute(
+        "SELECT id, epoch, requested_by, requested_at FROM stop_requests"
+        " WHERE task_id = %s AND epoch = %s AND granted AND honoured_at IS NULL",
+        (task_id, epoch))
+    row = _row(cur)
+    conn.commit()
+    return row
+
+
+def stop(conn, task_id, *, claimant, epoch, request_id, before, reason,
+         attempt_id=None) -> bool:
+    """End this Task Execution as the human asked: ``cancelled``, fenced.
+
+    One transaction: the request is marked honoured — before which Worker,
+    and the attempt that never ran — and the Task moves from ``claimed`` or
+    ``building`` to ``cancelled`` with ``reason``, under this claimant and
+    epoch. The lifecycle trigger admits that edge only beside a granted
+    request for the Task's current epoch. ``False`` when the fence refused:
+    the Task is no longer this execution's, and nothing was written.
+    """
+    marked = conn.execute(
+        "UPDATE stop_requests SET honoured_at = now(), honoured_before = %s,"
+        " honoured_attempt = %s"
+        " WHERE id = %s AND task_id = %s AND epoch = %s AND granted"
+        " AND honoured_at IS NULL RETURNING id",
+        (before, attempt_id, request_id, task_id, epoch)).fetchone()
+    row = None
+    if marked is not None:
+        cur = conn.execute(
+            """
+            WITH prev AS (
+                SELECT id, state FROM tasks
+                WHERE id = %s AND claimed_by = %s AND claim_epoch = %s
+                  AND state IN ('claimed', 'building')
+            )
+            UPDATE tasks t SET state = 'cancelled', failure_reason = %s
+            FROM prev
+            WHERE t.id = prev.id
+            RETURNING prev.state AS from_state, t.id, t.project_id, t.claim_epoch
+            """,
+            (task_id, claimant, epoch, reason))
+        row = _row(cur)
+    if row is None:
+        conn.rollback()
+        debuglog.emit(COMPONENT, "lease.lost", task=task_id, epoch=epoch,
+                      claimant=claimant, op="stop", attempted_to="cancelled")
+        return False
+    conn.commit()
+    debuglog.emit(COMPONENT, "task.transition", project=row["project_id"],
+                  task=row["id"], epoch=row["claim_epoch"],
+                  **{"from": row["from_state"], "to": "cancelled", "reason": reason})
+    return True

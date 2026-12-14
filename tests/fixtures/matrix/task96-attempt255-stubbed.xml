@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" tests="2"><testcase classname="" name="tests.test_modell" time="0.000"><error message="collection failure">tests/test_modell.py:19: in &lt;module&gt;
+    MODELL_PFAD = pathlib.Path(modell.__file__)
+                               ^^^^^^^^^^^^^^^
+.tomsquad/redstub/sitecustomize.py:76: in __getattr__
+    raise AttributeError(name)
+E   AttributeError: __file__. Did you mean: '__le__'?</error></testcase><testcase classname="tests.test_geld" name="test_k1_betrag_aus_int_ist_decimal" time="0.000"><failure message="assert False&#10; +  where False = isinstance(&lt;not implemented yet&gt;, Decimal)">def test_k1_betrag_aus_int_ist_decimal():
+        ergebnis = betrag(3)
+&gt;       assert isinstance(ergebnis, Decimal)
+E       assert False
+E        +  where False = isinstance(&lt;not implemented yet&gt;, Decimal)
+
+tests/test_geld.py:47: AssertionError</failure></testcase></testsuite></testsuites>

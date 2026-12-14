@@ -103,6 +103,11 @@ EXPECTED_TABLES = {
     # entered in and what the link check found — how the Planner, which holds no
     # repository, is given what every Worker reads in its briefing.
     "decision_records",
+    "decision_proposals",
+    # Stop requests: one row per request of the human to end a running Task
+    # Execution, granted or refused — the audit — bound to the claim epoch;
+    # the builder marks the one it honoured and changes nothing else.
+    "stop_requests",
     # Planner reads: one row per file the Planner asked to see, inserted
     # by the Planner's role and answered by the builder from a clean export of
     # the commit the row names — capped, screened and never a Task's checkout.
@@ -189,7 +194,9 @@ def test_migrate_is_idempotent(conn):
     assert db.migrate(conn) == []
 
 
-def test_public_tables_are_exactly_the_expected_forty_seven(conn):
+def test_public_tables_are_exactly_the_expected_tables(conn):
+    # No count in the name: every migration that adds a table would make it
+    # wrong again (it said "forty_seven" long after there were more).
     assert public_tables(conn) == EXPECTED_TABLES
 
 

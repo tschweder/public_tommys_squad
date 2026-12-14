@@ -259,6 +259,51 @@ def test_create_plan_creates_three_tasks_and_two_links_and_answers_ref_to_id(con
     assert links == [(ids["a"], ids["c"]), (ids["b"], ids["c"])]
 
 
+# Found with the bmd comparison of 2026-12-13 (vm/squad/turn2.json, event 70):
+# the Planner wrote the whole plan — thirteen Tasks — into one create_plan call
+# despite the prompt's rule to file more than four in parts. The reply was cut
+# off at 32,000 output tokens, nothing ran, and the tokens were paid. In the
+# next turn it filed them two at a time (turn4.json). The limit is now the
+# schema's, and the tool refuses a larger plan naming the way.
+
+
+def test_the_schema_says_how_many_tasks_one_call_takes():
+    (schema,) = [tool for tool in planner_tools.definitions()
+                 if tool["name"] == "create_plan"]
+    tasks = schema["inputSchema"]["properties"]["tasks"]
+    assert tasks["maxItems"] == planner_tools.PLAN_TASKS_PER_CALL == 4
+    assert "link_blocking" in schema["description"]
+    assert str(planner_tools.PLAN_TASKS_PER_CALL) in schema["description"]
+
+
+def test_a_plan_of_thirteen_tasks_is_refused_naming_the_way_and_creates_nothing(
+        conn):
+    make_project(conn, "plan-large")
+
+    result = call(planner_factory(conn), "create_plan", project="plan-large",
+                  tasks=[an_entry(f"A{n}", title=f"T{n}") for n in range(1, 14)],
+                  blocking=[{"blocked": "A2", "blocker": "A1"}])
+
+    assert result["isError"] is True
+    text = text_of(result)
+    assert "13" in text and "at most 4" in text
+    assert "create_plan" in text and "create_task" in text
+    assert "link_blocking" in text and "nothing was created" in text
+    as_owner(conn)
+    assert count_of(conn, "tasks") == 0
+    assert count_of(conn, "task_dependencies") == 0
+
+
+def test_a_plan_of_exactly_the_limit_is_created(conn):
+    make_project(conn, "plan-four")
+
+    result = call(planner_factory(conn), "create_plan", project="plan-four",
+                  tasks=[an_entry(f"A{n}", title=f"T{n}") for n in range(1, 5)],
+                  blocking=[{"blocked": "A4", "blocker": "A1"}])
+
+    assert set(answer_of(result)["created"]) == {"A1", "A2", "A3", "A4"}
+
+
 def test_an_invalid_task_in_a_plan_creates_nothing(conn):
     """The third Task's path is refused: no Task, no link, no partial plan."""
     make_project(conn, "plan-bad")
@@ -477,8 +522,8 @@ def test_the_migration_changes_no_grant_either_way():
 def test_the_schema_version_is_thirty_six(conn):
     # Later migrations raised the constant; none of them adds a column to the
     # tasks table or changes either of the two columns below.
-    assert db.EXPECTED_SCHEMA_VERSION == 59
-    assert db.schema_version(conn) == 59
+    assert db.EXPECTED_SCHEMA_VERSION == 64
+    assert db.schema_version(conn) == 64
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

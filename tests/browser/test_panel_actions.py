@@ -306,6 +306,9 @@ def test_cancelling_a_queued_task_confirms_first_and_then_moves_it(
 #     needs_rebase → queued     the human — requeue
 #     needs_rebase → parked     the human — revise
 #     needs_rebase → cancelled  the human — cancel   (and prove, as above)
+#     claimed      → (stop)     the human — stop     (a request the Scheduler
+#     building     → (stop)     the human — stop      honours at the next Worker
+#                                                     boundary: it ends cancelled)
 #
 # Every other row is the builder's, the reaper's or the reconciler's, and
 # ``done`` and ``cancelled`` are terminal: a state with no human row offers no
@@ -316,8 +319,8 @@ def test_cancelling_a_queued_task_confirms_first_and_then_moves_it(
 HUMAN_CONTROLS = {
     "parked": ("approve", "release", "edit", "cancel"),
     "queued": ("revise", "cancel"),
-    "claimed": (),
-    "building": (),
+    "claimed": ("stop",),
+    "building": ("stop",),
     "reviewing": ("prove", "cancel"),
     "needs_rebase": ("requeue", "prove", "revise", "cancel"),
     "failed": ("requeue", "revise", "cancel"),
@@ -338,14 +341,14 @@ COLUMN_LABEL = {"needs_rebase": "Needs rebase"}
 #: offering a control no route answers, so this is the closed set every control
 #: has to be drawn from.
 HUMAN_ACTIONS = ("approve", "release", "requeue", "prove", "revise", "edit",
-                 "cancel")
+                 "cancel", "stop")
 
 #: What each action is called on screen, read from the view: the accessible name
 #: of the button a person presses. Asserted against, because a control whose
 #: label is a different word is a control the person cannot find.
 ACTION_LABEL = {"approve": "Approve", "release": "Release", "requeue": "Requeue",
                 "prove": "Prove on main", "revise": "Revise", "edit": "Edit",
-                "cancel": "Cancel"}
+                "cancel": "Cancel", "stop": "Stop"}
 
 #: The view's own map, parsed out of the frontend's source on the host. The
 #: walk reads the file this way for the same reason: the browser container holds
@@ -1110,6 +1113,104 @@ def test_a_cancelled_task_the_panel_refuses_shows_its_own_error_and_changes_noth
         expect(drawer.get_by_text("Building", exact=True)).to_be_visible()
         expect(drawer.get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
         expect(drawer.get_by_role("button", name="Release", exact=True)).to_have_count(0)
+
+
+@requires_stack
+@requires_browser
+def test_a_task_waiting_on_a_cancelled_one_says_so_and_the_relation_is_unlinked(
+        page, panel, expect, sign_in, open_view, titles, seeded, conn, walked):
+    """The run of 2026-12-13: a Task waited on a cancelled one, and nothing on
+    the board said so and nothing in the panel could release it.
+
+    The seed's plan holds two parked Tasks, the second waiting on the first. The
+    first is cancelled underneath the board (a throwaway; ``parked -> cancelled``
+    is a human transition the owner may make). Both halves are then read: the
+    card names the cancelled blocker, the drawer offers Unlink on the relation,
+    the click removes the row — and only that row — and the audit holds it.
+    """
+    first, second = seeded["plan"]
+    conn.execute("UPDATE tasks SET state = 'cancelled' WHERE id = %s", (first,))
+    conn.commit()
+
+    sign_in(page, panel, expect=expect)
+    open_view(page, "board", expect=expect, headings=titles)
+    title = "a plan's second task"
+    card = column(page, "Parked").get_by_role("article", name=f"Task {second}: {title}")
+    with walked("waits-on-cancelled"):
+        expect(card).to_be_visible(timeout=20_000)
+        expect(card.get_by_text("never workable as it stands")).to_be_visible()
+
+    card.get_by_text(title, exact=True).click()
+    drawer = page.get_by_role("dialog", name="Task")
+    unlink = drawer.get_by_role("button", name=f"Unlink: #{second} waits on #{first}")
+    with walked("unlink-drawer"):
+        expect(drawer).to_be_visible(timeout=20_000)
+        expect(drawer.get_by_text("Waits on a Task that will not be done")).to_be_visible()
+        expect(unlink).to_be_visible()
+
+    with walked("unlinked"):
+        unlink.click()
+        expect(toast_saying(page, "success",
+                            f"Task #{second} no longer waits on Task #{first}")).to_be_visible()
+        expect(unlink).to_have_count(0)
+        expect(drawer.get_by_text("Waits on a Task that will not be done")).to_have_count(0)
+
+    # The other half: the row is gone, nothing else moved, and the audit holds it.
+    assert conn.execute("SELECT count(*) FROM task_dependencies WHERE blocked_id = %s",
+                        (second,)).fetchone()[0] == 0
+    assert state_of(conn, second) == "parked"
+    audit = conn.execute("SELECT task_id, payload->>'blocker', payload->>'actor'"
+                         " FROM events WHERE kind = 'blocking.unlinked'").fetchall()
+    conn.commit()
+    assert audit == [(second, str(first), "panel")]
+
+
+# --- the human's stop of a building Task ---------------------------------------------
+
+
+@requires_stack
+@requires_browser
+def test_a_building_task_is_stopped_from_the_task_view_for_its_own_execution(
+        page, panel, expect, sign_in, open_view, titles, seeded, conn, walked):
+    """Stop, clicked in the Task drawer, through its confirmation.
+
+    A building Task offers no Cancel — the queue refuses it — but Stop: the
+    request is filed for the execution the drawer read (its claim epoch), the
+    drawer says the stop is asked for, and the Task stays building, because it
+    is the Scheduler that ends the execution at its next Worker boundary.
+    """
+    title = "a live task"
+    conn.execute("UPDATE tasks SET state = 'claimed', claimed_by = 'builder-1',"
+                 " claim_epoch = 3 WHERE id = %s", (seeded["live"],))
+    conn.execute("UPDATE tasks SET state = 'building' WHERE id = %s",
+                 (seeded["live"],))
+    conn.commit()
+    sign_in(page, panel, expect=expect)
+    open_view(page, "board", expect=expect, headings=titles)
+    card = card_named(page, seeded["live"], title)
+    card.get_by_text(title, exact=True).click()
+    drawer = page.get_by_role("dialog", name="Task")
+    with walked("drawer-building", view="board", control="Stop"):
+        expect(drawer).to_be_visible(timeout=20_000)
+        expect(drawer.get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
+        drawer.get_by_role("button", name="Stop", exact=True).click()
+        dialog = confirm_dialog(page, f"Stop Task #{seeded['live']}?")
+        expect(dialog).to_be_visible()
+        expect(dialog).to_contain_text("Execution e3 ends at its next Worker boundary")
+        dialog.get_by_role("button", name="Stop Task", exact=True).click()
+        expect(toast_saying(page, "success",
+                            f"Task #{seeded['live']} stops at its next Worker boundary")
+               ).to_be_visible()
+
+    rows = conn.execute("SELECT epoch, requested_by, granted FROM stop_requests"
+                        " WHERE task_id = %s", (seeded["live"],)).fetchall()
+    conn.commit()
+    assert rows == [(3, "panel", True)], rows
+    assert state_of(conn, seeded["live"]) == "building", \
+        "filing a stop moved the queue's row; only the Scheduler ends the execution"
+    with walked("drawer-stop-requested"):
+        expect(drawer.get_by_text("Stop requested", exact=True)).to_be_visible()
+        expect(drawer).to_contain_text("Asked by panel for execution e3")
 
 
 # --- the deployment is not this file's --------------------------------------------------

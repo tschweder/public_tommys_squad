@@ -27,6 +27,11 @@ when an opted-in project's Architecture Snapshot is not valid, and
 execution's snapshot and the same change list; a project that has not opted in
 gets neither rule.
 
+``architecture-dependency`` reads both models at once: an import the attempt
+added from a file of one element to a file of another, where the model holds
+no relationship in that direction. :func:`scan_architecture_dependencies` takes
+the snapshot, the change list and the code graphs of the attempt's two trees.
+
 The code-side twin of ``architecture-orphaned`` is
 ``codegraph-dependents`` when the change removed or renamed a declaration, or
 deleted a file, that a file **outside the change** still calls or imports.
@@ -73,6 +78,9 @@ RULE_STUB_BODY = "stub-body"
 RULE_ARCH_INVALID = "architecture-invalid"
 RULE_ARCH_UNMAPPED = "architecture-unmapped"
 RULE_ARCH_ORPHANED = "architecture-orphaned"
+#: The architecture rule that reads the code too: an import the change added
+#: between two elements the model does not relate in that direction.
+RULE_ARCH_DEPENDENCY = "architecture-dependency"
 # The one code-graph rule. It reads the change list and
 # two graph documents, and it names a calling site in a file the change left alone.
 RULE_CODEGRAPH_DEPENDENTS = "codegraph-dependents"
@@ -94,6 +102,7 @@ RULES = (
     RULE_ARCH_ORPHANED,
     RULE_CODEGRAPH_DEPENDENTS,
     RULE_DECISIONS_ORPHANED,
+    RULE_ARCH_DEPENDENCY,
 )
 
 # How many suppressions in one file make rule 3 fire.
@@ -107,6 +116,8 @@ _ARCH_BROKEN = "the architecture model is {status}: {detail}"
 _ARCH_UNMAPPED = "no architecture element covers this added file"
 _ARCH_ORPHANED = ("the change removed a file an architecture element maps: the "
                   "model describes code that is no longer there")
+_ARCH_DEPENDENCY = ("imports {target} ({destination}), and the architecture model "
+                    "has no relationship from {source} to {destination}")
 
 #: The code-graph Finding's details. Each names the relation, the target
 #: by its name and its path — never by a node id, which does not leave the
@@ -249,6 +260,130 @@ def scan_architecture(changes, snapshot) -> list[Finding]:
         elif change_status == "D" and covers:
             found.append(Finding(RULE_ARCH_ORPHANED, changed_path, 0, _ARCH_ORPHANED))
     return found
+
+
+def scan_architecture_dependencies(changes, snapshot, base_graph,
+                                   head_graph) -> list[Finding]:
+    """The ``architecture-dependency`` Findings of one attempt.
+
+    The code graph knows the imports and the Architecture Snapshot knows the
+    elements and their relationships; neither alone knows that this change made
+    one part of the system use another the model does not let it use.
+    ``snapshot`` is the execution's record, ``base_graph`` and ``head_graph``
+    the code-graph documents (``codegraph.extract``'s) of the commit the
+    attempt started from and of the one it produced.
+
+    An ``imports`` edge of the head graph is a Finding when all of this holds:
+
+    - it is **new**: the base graph has no import from the same file to the
+      same file, and the importing file is one the change added or modified;
+    - both files are **mapped**: each end's element is the narrowest one whose
+      ``tomsquad.paths`` cover it — the one deepest in the model, the first in
+      the model's order between two equally deep. A file no element covers is
+      ``architecture-unmapped``'s business and never this rule's;
+    - it **crosses a boundary**: the two elements differ, and neither contains
+      the other — a container's code may use its own components and the
+      reverse, and a system's tests their system's containers;
+    - **no relationship** of the model leads that way: from the importing
+      element or one of its ancestors to the imported element or one of its
+      ancestors, where an ancestor the two share does not count. So a
+      relationship of a parent applies to its children, ``a -> b`` never allows
+      ``b -> a``, and two components of one container need their own.
+
+    One Finding per (importing file, imported file), at the first line that
+    imports it; the detail names the imported file and both elements by name.
+    A snapshot that is not ``valid``, no snapshot, and a missing base or head
+    graph give no Finding — without the before no edge can be called new.
+
+    Pure and deterministic, ordered by path and then line, and it decides
+    nothing — no verdict, retry, Task state or draft status reads it.
+    """
+    if not isinstance(snapshot, dict) or snapshot.get("status") != "valid":
+        return []
+    if base_graph is None or head_graph is None:
+        return []
+    head = _graph(head_graph)
+    if head is None:
+        return []
+    base = _graph(base_graph) or codegraph.Graph((), ())
+    model = architecture.Graph.from_json(snapshot.get("graph"))
+    if not model.elements:
+        return []
+    touched = {str(path) for status, path in changes or () if status != "D"}
+    before = _imports(base)
+    chains = _chains(model)
+    allowed = {(str(item.source), str(item.destination))
+               for item in model.relationships}
+    names = {str(element.id): element.name for element in model.elements}
+
+    found: list[Finding] = []
+    for (importer, imported), line in _imports(head).items():
+        if importer not in touched or (importer, imported) in before:
+            continue
+        source = _narrowest(model, chains, importer)
+        destination = _narrowest(model, chains, imported)
+        if source is None or destination is None:
+            continue
+        up, down = chains[source], chains[destination]
+        if source in down or destination in up:
+            continue            # one element, or one inside the other
+        shared = set(up) & set(down)
+        if any((left, right) in allowed for left in up if left not in shared
+               for right in down if right not in shared):
+            continue
+        found.append(Finding(RULE_ARCH_DEPENDENCY, importer, line,
+                             _ARCH_DEPENDENCY.format(
+                                 target=imported, source=names[source],
+                                 destination=names[destination])))
+    return _ordered(found)
+
+
+def _imports(graph) -> dict:
+    """Every in-tree import of a code graph: (importer, imported) -> first line."""
+    files = {element.id: element.source_file for element in graph.elements
+             if element.kind == codegraph.FILE}
+    edges: dict = {}
+    for item in graph.relationships:
+        target = files.get(item.destination)
+        if item.relation != codegraph.IMPORTS or not target or not item.via_file:
+            continue        # an external module names no file
+        if target == item.via_file:
+            continue
+        key = (item.via_file, target)
+        edges[key] = min(edges.get(key, item.via_location), item.via_location)
+    return edges
+
+
+def _chains(model) -> dict:
+    """Each element's id, to itself and its ancestors, nearest first.
+
+    Ids are compared as text, as the snapshot's JSON may give them either way.
+    A parent the model does not hold ends the chain, and so does a cycle.
+    """
+    parents = {str(element.id): (None if element.parent is None
+                                 else str(element.parent))
+               for element in model.elements}
+    chains: dict = {}
+    for element in model.elements:
+        chain = [str(element.id)]
+        while parents.get(chain[-1]) in parents and parents[chain[-1]] not in chain:
+            chain.append(parents[chain[-1]])
+        chains[str(element.id)] = tuple(chain)
+    return chains
+
+
+def _narrowest(model, chains, path: str):
+    """The id of the narrowest element covering ``path``, or None.
+
+    The deepest covering element wins — a component before its container,
+    a container before its system — and between two equally deep, the first in
+    the model's own order.
+    """
+    covering = [str(element.id) for element in architecture.covering(model, path)]
+    if not covering:
+        return None
+    deepest = max(len(chains[item]) for item in covering)
+    return next(item for item in covering if len(chains[item]) == deepest)
 
 
 def scan_decisions(changes, record) -> list[Finding]:

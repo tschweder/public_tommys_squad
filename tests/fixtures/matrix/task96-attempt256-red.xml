@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" tests="1"><testcase classname="" name="tests.test_geld" time="0.000"><error message="collection failure">ImportError while importing test module '/workspace/tests/test_geld.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_geld.py:7: in &lt;module&gt;
+    from bmdbruecke.geld import (
+E   ModuleNotFoundError: No module named 'bmdbruecke'</error></testcase></testsuite></testsuites>

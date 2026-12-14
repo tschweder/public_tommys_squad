@@ -295,12 +295,13 @@ def test_the_snapshot_table_has_exactly_the_contracted_columns(conn):
     assert _columns(conn, "architecture_snapshots") == ARCH_COLUMNS
 
 
-def test_only_the_three_contracted_columns_are_nullable(conn):
+def test_only_the_contracted_columns_are_nullable(conn):
+    """``task_id`` and ``epoch`` since 0062: a default-branch snapshot has no Task."""
     nullable = {row[0]: row[1] for row in conn.execute(
         "SELECT column_name, is_nullable FROM information_schema.columns"
         " WHERE table_name = 'architecture_snapshots'")}
     assert {name for name, value in nullable.items() if value == "YES"} == {
-        "dsl_sha256", "graph", "errors"}
+        "dsl_sha256", "graph", "errors", "task_id", "epoch"}
 
 
 def test_the_status_is_exactly_the_five_words(conn):

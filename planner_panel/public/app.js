@@ -611,6 +611,7 @@
     release: { verb: 'Release', done: 'released — it is queued now' },
     requeue: { verb: 'Requeue', done: 'requeued from the default branch' },
     cancel: { verb: 'Cancel', done: 'cancelled' },
+    stop: { verb: 'Stop', done: 'stops at its next Worker boundary' },
     prove: { verb: 'Prove', done: 'in the merge queue — the builder proves it on the default branch as it is now' },
     revise: { verb: 'Revise', done: 'parked again as a draft — change it, then approve and release it' },
     approve: { verb: 'Approve', done: 'approved — it can be released now' },
@@ -680,6 +681,41 @@
     }
   }
 
+  /**
+   * The human's stop of a running Task. The Task is read again, so the request
+   * names the execution (claim epoch) the queue holds now; a stop for an
+   * execution that has since ended is refused by the queue, never applied to
+   * the next one.
+   */
+  async function stopTask(task) {
+    let data;
+    try {
+      data = await TS.api.task(task.id);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+    const epoch = data.stop && data.stop.epoch;
+    if (!epoch) return { ok: false, error: `Task ${task.id} is ${data.task.state}` };
+    const ok = await TS.ui.confirm({
+      title: `Stop Task #${task.id}?`,
+      icon: 'stop',
+      tone: 'danger',
+      body: h('div', { class: 'stack-s' },
+        h('p', {}, h('b', { text: data.task.title })),
+        h('p', { text: `Execution e${epoch} ends at its next Worker boundary: the Worker that is running finishes its turn, no further Worker starts, and the Task is cancelled with no pull request. What the execution did stays in its Evidence Package.` })),
+      confirm: { label: 'Stop Task', tone: 'danger-solid' },
+      cancel: 'Keep it running',
+    });
+    if (!ok) return null;
+    try {
+      return await TS.api.stopTask(task.id, epoch);
+    } catch (err) {
+      if (err.data && typeof err.data === 'object' && 'ok' in err.data) return err.data;
+      if (err.noRoute) return { ok: false, error: 'The stop action is not available in this build.' };
+      return { ok: false, error: err.message };
+    }
+  }
+
   /** The UI around postAction: confirm a cancel, call, toast, tell the views. */
   async function taskAction(task, action) {
     if (action === 'cancel') {
@@ -689,7 +725,7 @@
         tone: 'danger',
         body: h('div', { class: 'stack-s' },
           h('p', {}, h('b', { text: task.title })),
-          h('p', { text: 'The Task stops here and stays on the board as cancelled. A Task that is building cannot be cancelled; pause the builder first.' })),
+          h('p', { text: 'The Task stops here and stays on the board as cancelled. A Task that is building cannot be cancelled; stop it instead.' })),
         confirm: { label: 'Cancel Task', tone: 'danger-solid' },
         cancel: 'Keep it',
       });
@@ -697,10 +733,18 @@
     }
     const result = action === 'approve'
       ? await approveSpec(task)
-      : await postAction(task.id, action);
+      : action === 'stop'
+        ? await stopTask(task)
+        : await postAction(task.id, action);
     if (result === null) return null;
     if (result && result.ok) {
       TS.ui.toast('success', `Task #${task.id} ${ACTION_TEXT[action].done}.`);
+      // A cancelled Task never becomes done: the Tasks waiting on it are never
+      // workable until a person unlinks them, so the answer names them.
+      const waiting = (result.waiting || []);
+      if (waiting.length) {
+        TS.ui.toast('warning', `Now waiting on cancelled Task #${task.id}: ${waiting.map((w) => `#${w.id} (${w.state})`).join(', ')}. Open each to unlink the relation or cancel it.`);
+      }
     } else {
       TS.ui.toast('error', (result && result.error) || `${ACTION_TEXT[action].verb} failed.`);
     }

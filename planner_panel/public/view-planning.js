@@ -435,13 +435,14 @@
   /**
    * The Tasks this session filed (`tasks.planner_session`), newest first, each
    * with its title, its paths, its Acceptance Command and three controls:
-   * Release, Edit and Cancel. The list is the route's own
+   * Approve or Release, Edit and Cancel. The list is the route's own
    * (`GET /api/planning/sessions/<id>/tasks`); this view renders it and
-   * calls `TS.app.taskAction` for Release and Cancel, so the rail moves a Task
-   * through exactly the human's own function the Board's cards do.
+   * calls `TS.app.taskAction` for Approve, Release and Cancel, so the rail
+   * moves a Task through exactly the human's own function the Board's cards do.
    */
-  const RAIL_ACTIONS = ['release', 'edit', 'cancel'];
+  const RAIL_ACTIONS = ['approve', 'release', 'edit', 'cancel'];
   const RAIL_LOOK = {
+    approve: { label: 'Approve', icon: 'shield', kind: 'primary' },
     release: { label: 'Release', icon: 'send', kind: 'primary' },
     edit: { label: 'Edit', icon: 'edit', kind: 'ghost' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
@@ -566,9 +567,23 @@
     TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
   }
 
+  /**
+   * The controls one filed Task offers. As on the Board's card, a parked draft
+   * is approved and an approved specification is released, never both: the
+   * queue refuses to release a draft, so the rail does not offer it. A Task
+   * that is no longer parked is neither approved nor released from here.
+   */
+  function railActions(task) {
+    const parked = task.state === 'parked';
+    const approved = !!(task.spec && task.spec.approved);
+    return RAIL_ACTIONS.filter((action) =>
+      action === 'approve' ? parked && !approved
+        : action === 'release' ? parked && approved : true);
+  }
+
   function filedCard(task, { onChanged }) {
     const foot = h('div', { class: 'planning-rail-foot' });
-    for (const action of RAIL_ACTIONS) {
+    for (const action of railActions(task)) {
       const look = RAIL_LOOK[action];
       const btn = TS.ui.button(look.label, {
         small: true, kind: look.kind, icon: look.icon,
@@ -725,6 +740,19 @@
         const res = await TS.api.tphCreateSession(select.value, values.title || 'New session');
         await this.loadSessions();
         TS.app.go(`#/planning/${encodeURIComponent(res.id)}`);
+      } catch (err) {
+        TS.ui.toast('error', err.message);
+      }
+    },
+
+    /** Stop the Planner's running turn: it ends at its next step with a
+     * notice in the conversation. A session with no turn running answers 409,
+     * which is said as it is. */
+    async stopTurn() {
+      if (!this.sessionId) return;
+      try {
+        await TS.api.tphStop(this.sessionId);
+        TS.ui.toast('success', 'The Planner stops after its current step.');
       } catch (err) {
         TS.ui.toast('error', err.message);
       }
@@ -1007,6 +1035,11 @@
       const head = h('div', { class: 'planning-conv-head' },
         h('span', { class: 'planning-conv-title', text: (session && session.title) || 'Session' }),
         h('span', { class: 'grow' }),
+        TS.ui.button('Stop', {
+          small: true, kind: 'ghost',
+          title: 'Stop the Planner\'s running turn after its current step',
+          onClick: () => this.stopTurn(),
+        }),
         TS.ui.button('Archive', {
           small: true, kind: 'ghost', icon: 'x',
           onClick: () => this.archiveSession(),

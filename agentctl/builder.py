@@ -37,7 +37,8 @@ from typing import Callable
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import (config, control, db, debuglog, evidence, health, lifecycle,
+from . import (config, control, db, debuglog, decision_proposals, evidence, health,
+               lifecycle,
                outline_refresh,
                planner_requests, probe, projector, profiles, queue, reprove, sandbox)
 from .endpoints import Resolver, load_catalog, load_custom
@@ -666,6 +667,12 @@ class ProjectLoop:
     probe runs at a time, and the pass sits *beside* the loop and never inside a
     carry: a Task's own gate is never delayed by a probe, and a probe never runs
     ahead of it.
+
+    It has the Planner's Decision Record proposals: once per pass the loop also
+    starts one background pass over the pending rows of ``decision_proposals``,
+    so the builder appends a proposed entry to the record on a branch of its
+    own and opens a pull request with the Bot Account — no Worker, no model,
+    and the human merges it (``decision_proposals``).
     """
 
     def __init__(self, project: Project, deps: Deps, *,
@@ -676,7 +683,8 @@ class ProjectLoop:
                  watchdog: SandboxWatchdog | None = None,
                  refresh: Callable | None = None,
                  answers: Callable | None = None,
-                 probes: Callable | None = None):
+                 probes: Callable | None = None,
+                 proposals: Callable | None = None):
         self.project = project
         self.connect = connect or _connect
         self.claimant = claimant or f"{socket.gethostname()}-{os.getpid()}"
@@ -699,6 +707,11 @@ class ProjectLoop:
         # builder brings no Sandbox factory: a probe's Sandbox is the gate's own.
         self.probes = probes or planner_requests.answer_probes
         self._probe_thread: threading.Thread | None = None
+        # The Planner's Decision Record proposals, answered once per pass with
+        # a seam of their own: the bot appends the entry on a branch and opens
+        # a pull request, and the human merges it or closes it.
+        self.proposals = proposals or decision_proposals.answer_proposals
+        self._proposal_thread: threading.Thread | None = None
         self._running: dict[int, threading.Thread] = {}
         # This loop's carry threads report their position here, so the
         # heartbeat's in_flight entry is the *live* one. The same
@@ -723,6 +736,7 @@ class ProjectLoop:
                 self._start_refresh()
                 self._start_answering()
                 self._start_probing()
+                self._start_proposing()
                 state = self._desired(conn)
                 if state != control.RUNNING:
                     if state == "stopped" and self._idle(conn):
@@ -921,6 +935,39 @@ class ProjectLoop:
             self.probes(connection, Path(self.deps.root), None)
         except Exception as error:
             debuglog.emit(COMPONENT, "acceptance_probes.crashed",
+                          project=self.project.id, slug=self.project.slug,
+                          error=f"{type(error).__name__}: {error}")
+        finally:
+            if connection is not None:
+                connection.close()
+
+    def _start_proposing(self) -> None:
+        """Start one pass over the Planner's Decision Record proposals.
+
+        A proposal is a row in ``decision_proposals`` and the builder is what
+        answers it: a clone of the default branch with the Bot Account's
+        credential, the entry appended to the record on a branch of its own,
+        a push and one pull request (:mod:`agentctl.decision_proposals`). No
+        Worker, no model and no merge. It runs on its own thread and its own
+        connection, at most one in flight, so a claim is never delayed by it.
+        """
+        thread = self._proposal_thread
+        if thread is not None and thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._propose, daemon=True,
+            name=f"decisions-{self.project.slug}")
+        self._proposal_thread = thread
+        thread.start()
+
+    def _propose(self) -> None:
+        """One proposal pass on its own connection, and never a raise."""
+        connection = None
+        try:
+            connection = self.connect()
+            self.proposals(connection, self.deps)
+        except Exception as error:
+            debuglog.emit(COMPONENT, "decision_proposals.crashed",
                           project=self.project.id, slug=self.project.slug,
                           error=f"{type(error).__name__}: {error}")
         finally:
