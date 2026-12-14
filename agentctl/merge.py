@@ -28,27 +28,35 @@ This module emits ``merge.refused`` (number, reason) and ``merge.merged``
 argument.
 
 **The follow-merge** (:func:`follow`, ``agentctl merge <project> --plan
-<session> [--follow]``) is the same tool run over a plan — the Tasks one
-Planner session filed. It merges their pull requests in dependency order, each
-through :func:`merge` and therefore each behind the guard, and with ``--follow``
-it waits for the builder between two of them. It is the human's: it runs where
-the human runs it, with the human's token, and it stops — merging nothing more —
-at the first Task that is not simply ready: one that failed, needs a rebase, was
-cancelled or parked again, a pull request the guard refuses, and a Task whose
-pull request carries something written for the human to read first (an advisory
-Finding, an Independent Review). It emits ``merge.follow_started``,
-``merge.follow_stopped`` (task, reason, merged) and ``merge.follow_done``.
+<session> [--follow] [--read <task>[,<task>]]``) is the same tool run over a
+plan — the Tasks one Planner session filed. It is the human's: it runs where the
+human runs it, with the human's token, and each pull request it merges goes
+through :func:`merge` and therefore behind the guard. Each round it reads the
+plan again (a Task filed meanwhile is part of it), passes over done and
+cancelled Tasks, merges — in dependency order, otherwise by id — every
+reviewing Task whose Blocking Relations are settled, and with ``--follow`` waits
+for the builder. An HTTP 405 (Forgejo re-checking mergeability right after
+another merge) or a lost connection is tried again a few times before it stops.
+It stops, after the merges that were ready, at a Task that failed, needs a
+rebase, is back in draft or waits on a cancelled or failed Task, at a pull
+request the guard refuses, and at a Task whose pull request carries something
+written for the human to read first (an advisory Finding, an Independent
+Review) — unless ``--read`` names that Task: the human has read it, and the
+follow-merge merges it. It emits ``merge.follow_started`` (with the read marks),
+``merge.follow_read`` (task, number, what was read), ``merge.follow_stopped``
+(task, reason, merged) and ``merge.follow_done``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import time
 import urllib.error
 import urllib.request
 
-from . import debuglog, queue, stages
+from . import debuglog, forgejo, queue, stages, status
 
 COMPONENT = "merge"
 
@@ -61,6 +69,16 @@ _MERGE_TIMEOUT = 30
 class MergeRefused(Exception):
     """A refusal is a verdict, not a crash: the message names the pull request
     and the reason, and nothing was merged."""
+
+    #: The Task a follow-merge stopped at, when it stopped at one.
+    task = None
+
+
+class ForgeBusy(MergeRefused):
+    """A refusal that may pass by itself: the forge answered HTTP 405 — what
+    Forgejo says while it re-checks a pull request's mergeability, right after
+    another merge — or could not be reached. :func:`merge` still sent nothing
+    more than one request; the follow-merge tries again a few times."""
 
 
 def _field(project, name):
@@ -181,7 +199,10 @@ def merge(conn, forge, project, number, *, token) -> dict:
     the human's tool is not a way around that.
     """
     try:
-        pull = guard(conn, forge, project, number)
+        try:
+            pull = guard(conn, forge, project, number)
+        except forgejo.ApiError as error:
+            raise _unread(number, error) from None
     except MergeRefused as refused:
         _refused(number, str(refused))
         raise
@@ -221,15 +242,39 @@ def _merge_request(forge, owner, repo, number, token) -> dict:
         with urllib.request.urlopen(request, timeout=_MERGE_TIMEOUT) as response:
             payload = response.read().decode()
     except urllib.error.HTTPError as error:
-        raise MergeRefused(
+        refusal = ForgeBusy if error.code in _BUSY_STATUS else MergeRefused
+        raise refusal(
             f"the forge refused the merge of pull #{number}: HTTP {error.code}"
         ) from None
     except urllib.error.URLError as error:
-        raise MergeRefused(
+        raise ForgeBusy(
             f"the forge could not be reached to merge pull #{number}: "
             f"{error.reason}"
         ) from None
+    except (OSError, http.client.HTTPException) as error:
+        # The connection was cut before an answer came: the merge may or may
+        # not have happened, so whoever goes on looks at the pull request first.
+        raise ForgeBusy(
+            f"the forge gave no answer to the merge of pull #{number}: "
+            f"{type(error).__name__}"
+        ) from None
     return json.loads(payload) if payload else {}
+
+
+#: The forge answers a merge of a pull request it is still re-checking with
+#: 405; a few seconds later the same merge goes through.
+_BUSY_STATUS = (405,)
+
+
+def _unread(number, error) -> MergeRefused:
+    """A forge read of the guard that failed: busy when no connection was made,
+    a refusal when the forge answered with an error. Never the token: the
+    client's message names the method, the path and the status or reason."""
+    cause = error.__cause__
+    lost = (isinstance(cause, (OSError, http.client.HTTPException))
+            and not isinstance(cause, urllib.error.HTTPError))
+    refusal = ForgeBusy if lost else MergeRefused
+    return refusal(f"the forge could not be read for pull #{number}: {error}")
 
 
 # --- the follow-merge ---------------------------------------------------------
@@ -238,10 +283,22 @@ def _merge_request(forge, owner, repo, number, token) -> dict:
 #: follow-merge waits through them (``--follow``) or says so and stops.
 _COMING = ("queued", "claimed", "building")
 
+#: The states that never change by themselves: the human settles them.
+_STUCK = ("failed", "needs_rebase")
+
+#: The states the follow-merge passes over.
+_SETTLED = ("done", "cancelled")
+
 #: How often a waiting follow-merge looks at the queue, and how long it waits
-#: on a queue in which nothing about the Task it waits for changes.
+#: on a plan in which nothing changes.
 FOLLOW_POLL_S = 15.0
 FOLLOW_IDLE_S = 3600.0
+
+#: How often one merge is sent again after an answer that passes by itself
+#: (:class:`ForgeBusy`), and the pause before each. In the run of 2026-12-13 a
+#: start seconds after the 405 went through.
+MERGE_RETRIES = 3
+MERGE_RETRY_S = 20.0
 
 _PLAN_TASKS = """
     SELECT t.id FROM tasks t JOIN projects p ON p.id = t.project_id
@@ -253,17 +310,19 @@ _PLAN_ORDER = """
     WHERE d.blocked_id = ANY(%s) AND d.blocker_id = ANY(%s)
 """
 
-_OUTSIDE_BLOCKERS = """
-    SELECT b.id, b.state FROM task_dependencies d
-    JOIN tasks b ON b.id = d.blocker_id
-    WHERE d.blocked_id = %s AND NOT (b.id = ANY(%s)) AND b.state <> 'done'
-    ORDER BY b.id
+_PLAN_NOW = """
+    SELECT t.id, t.state, t.pr_number, t.claim_epoch, t.released_at IS NOT NULL,
+           EXISTS (SELECT 1 FROM proof_requests r
+                   WHERE r.task_id = t.id AND r.state <> 'done')
+    FROM tasks t WHERE t.id = ANY(%s)
 """
 
-_TASK_NOW = "SELECT state, pr_number, claim_epoch FROM tasks WHERE id = %s"
-
-_OPEN_PROOF = ("SELECT 1 FROM proof_requests WHERE task_id = %s AND state <> 'done'"
-               " LIMIT 1")
+_BLOCKERS = """
+    SELECT d.blocked_id, b.id, b.state, b.id = ANY(%s)
+    FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
+    WHERE d.blocked_id = ANY(%s) AND b.state <> 'done'
+    ORDER BY d.blocked_id, b.id
+"""
 
 _FINDINGS = """
     SELECT count(*) FROM attempts
@@ -302,128 +361,259 @@ def plan_order(conn, slug, session) -> list[int]:
     return ordered
 
 
-def follow(conn, forge, project, session, *, token, wait=False,
-           poll_s=FOLLOW_POLL_S, idle_s=FOLLOW_IDLE_S, sleep=time.sleep,
+def _pause(seconds) -> None:
+    """The follow-merge's wait; the tests' seam for the builder."""
+    time.sleep(seconds)
+
+
+def _stop(task_id, text) -> MergeRefused:
+    stop = MergeRefused(text)
+    stop.task = task_id
+    return stop
+
+
+def follow(conn, forge, project, session, *, token, wait=False, read=(),
+           web_url=None, poll_s=FOLLOW_POLL_S, idle_s=FOLLOW_IDLE_S,
+           retries=MERGE_RETRIES, retry_s=MERGE_RETRY_S, sleep=None,
            clock=time.monotonic, say=print) -> list[int]:
-    """Merge a plan's pull requests in dependency order; the numbers merged.
+    """Merge a plan's pull requests as they become ready; the numbers merged.
 
     Each one goes through :func:`merge` — the guard, then the one merge request
-    with the human's ``token``. With ``wait`` the tool waits for a Task the
-    builder is still bringing; without it a Task that is not ready is where the
-    tool stops. Every stop raises :class:`MergeRefused` naming the Task and the
-    reason, after the merges before it were said through ``say`` and recorded:
-    nothing after the stop is merged, and a second run passes over what is done.
+    with the human's ``token``. A round reads the plan again, passes over done
+    and cancelled Tasks, and merges every reviewing Task whose blockers are done
+    (or merged in this run), in dependency order and otherwise by id. Then, if
+    a Task stopped it, it raises :class:`MergeRefused` naming the Task and the
+    reason; if nothing is left, it returns; otherwise it waits (``wait``) or
+    says where the plan stands and stops. ``read`` is the Tasks whose advisory
+    Findings or Independent Review the human has read: those it merges itself,
+    as long as the Task is not built again during the run. ``web_url`` is the
+    forge's address in a browser, for the page a stop asks the human to read.
     """
+    sleep = sleep or _pause
     slug = _field(project, "slug")
+    read = set(read)
     tasks = plan_order(conn, slug, session)
     if not tasks:
         raise MergeRefused(f"no Task of {slug} belongs to the plan {session}")
-    debuglog.emit(COMPONENT, "merge.follow_started", project=slug, session=session,
-                  tasks=tasks, wait=bool(wait))
-    merged: list[int] = []
-    for task_id in tasks:
-        try:
-            number = _ready(conn, slug, task_id, tasks, wait=wait, poll_s=poll_s,
-                            idle_s=idle_s, sleep=sleep, clock=clock, say=say)
-            if number is None:
-                say(f"Task {task_id} is done already")
-                continue
-            if _merged_already(forge, project, number):
-                # Merged by an earlier run or by hand, and the builder has not
-                # marked the Task done yet: nothing to merge, nothing to stop at.
-                say(f"#{number} (Task {task_id}) is merged already")
-                continue
-            merge(conn, forge, project, number, token=token)
-        except MergeRefused as stopped:
-            debuglog.emit(COMPONENT, "merge.follow_stopped", project=slug,
-                          session=session, task=task_id, reason=str(stopped),
-                          merged=list(merged))
-            raise
-        merged.append(number)
-        say(f"merged #{number} (Task {task_id})")
-    debuglog.emit(COMPONENT, "merge.follow_done", project=slug, session=session,
-                  merged=list(merged))
-    return merged
-
-
-def _merged_already(forge, project, number) -> bool:
-    """Whether the forge says this pull request is merged."""
-    pull = forge.get_pull(_field(project, "owner"), _field(project, "repo"), number)
-    return bool((pull or {}).get("merged"))
-
-
-def _ready(conn, slug, task_id, plan, *, wait, poll_s, idle_s, sleep, clock, say):
-    """The pull request number of a Task that may be merged now, or None if done.
-
-    Raises :class:`MergeRefused` for a Task that will not become ready by
-    itself, for one the human reads first, and — without ``wait``, or when
-    nothing changed for ``idle_s`` — for one that is not ready yet.
-    """
-    seen = None
-    since = clock()
-    while True:
-        row = conn.execute(_TASK_NOW, (task_id,)).fetchone()
-        proving = conn.execute(_OPEN_PROOF, (task_id,)).fetchone() is not None
-        conn.commit()
-        if row is None:
-            raise MergeRefused(f"Task {task_id} is gone from the queue")
-        state, number, epoch = row
-        if state == "done":
-            return None
-        if state == "reviewing" and not proving:
-            if number is None:
-                raise MergeRefused(f"Task {task_id} is reviewing and has no pull"
-                                   f" request")
-            _read_first(conn, slug, task_id, epoch, number)
-            return number
-        if state == "reviewing":
-            waiting_for = (f"Task {task_id} is being proven on the default branch"
-                           f" — its proof is not finished")
-        elif state in _COMING:
-            outside = conn.execute(_OUTSIDE_BLOCKERS, (task_id, plan)).fetchall()
-            conn.commit()
-            if outside:
-                blocker, blocker_state = outside[0]
-                raise MergeRefused(
-                    f"Task {task_id} waits on Task {blocker}, which is not of this"
-                    f" plan and is {blocker_state} — this tool brings no Task of"
-                    f" another plan")
-            waiting_for = f"Task {task_id} is {state}"
-        else:
-            raise MergeRefused(
-                f"Task {task_id} is {state} — nothing after it is merged; settle"
-                f" it and run this again")
-        if not wait:
-            raise MergeRefused(f"{waiting_for} — not ready to merge; run this"
-                               f" again later, or with --follow to wait for it")
-        if (state, proving) != seen:
-            seen, since = (state, proving), clock()
-            say(f"waiting: {waiting_for}")
-        elif clock() - since > idle_s:
-            raise MergeRefused(f"{waiting_for}, and there was no change for"
-                               f" {int(idle_s)} s — is the builder running?")
-        sleep(poll_s)
-
-
-def _read_first(conn, slug, task_id, epoch, number) -> None:
-    """Refuse a pull request that carries something for the human to read.
-
-    An advisory Finding and an Independent Review decide nothing by
-    themselves: they are text in the pull request, written for the person who
-    merges. A tool that merged past them would make them decoration, so the
-    follow-merge stops there and names the single merge that goes on.
-    """
-    findings = conn.execute(_FINDINGS, (task_id, epoch)).fetchone()[0]
-    reviewed = conn.execute(
-        _REVIEWED, (task_id, stages.REVIEWER_PROFILE)).fetchone() is not None
-    conn.commit()
-    what = []
-    if findings:
-        what.append("advisory Findings")
-    if reviewed:
-        what.append("an Independent Review")
-    if what:
+    strangers = sorted(read - set(tasks))
+    if strangers:
         raise MergeRefused(
-            f"Task {task_id}'s pull request #{number} carries {' and '.join(what)}"
-            f" — read it, merge it yourself (`agentctl merge {slug} {number}`)"
-            f" and run this again")
+            f"--read names Task {', '.join(map(str, strangers))}, which is not of"
+            f" this plan")
+    debuglog.emit(COMPONENT, "merge.follow_started", project=slug, session=session,
+                  tasks=tasks, wait=bool(wait), read=sorted(read))
+    run = _Run(conn, forge, project, token=token, read=read, web_url=web_url,
+               retries=retries, retry_s=retry_s, sleep=sleep, say=say)
+    seen, since = None, clock()
+    try:
+        while True:
+            pending = run.round(plan_order(conn, slug, session))
+            if not pending:
+                break
+            if not wait:
+                task_id, waiting_for = pending[0]
+                raise _stop(task_id, f"{waiting_for} — not ready to merge; run"
+                                     f" this again later, or with --follow to wait"
+                                     f" for it")
+            now = [text for _, text in pending]
+            if now != seen:
+                seen, since = now, clock()
+                say(f"waiting: {'; '.join(now)}")
+            elif clock() - since > idle_s:
+                raise _stop(pending[0][0],
+                            f"{'; '.join(now)}, and there was no change for"
+                            f" {int(idle_s)} s — is the builder running?")
+            sleep(poll_s)
+    except MergeRefused as stopped:
+        debuglog.emit(COMPONENT, "merge.follow_stopped", project=slug,
+                      session=session, task=stopped.task, reason=str(stopped),
+                      merged=list(run.merged))
+        raise
+    debuglog.emit(COMPONENT, "merge.follow_done", project=slug, session=session,
+                  merged=list(run.merged))
+    return run.merged
+
+
+class _Run:
+    """One follow-merge: what it merged, what it found merged, what it said."""
+
+    def __init__(self, conn, forge, project, *, token, read, web_url, retries,
+                 retry_s, sleep, say):
+        self.conn, self.forge, self.project = conn, forge, project
+        self.token, self.read, self.web_url = token, read, web_url
+        self.retries, self.retry_s, self.sleep, self.say = (
+            retries, retry_s, sleep, say)
+        self.merged: list[int] = []        # pull request numbers, in order
+        self.settled: set[int] = set()     # Tasks whose pull request is merged
+        self.read_epoch: dict[int, int] = {}
+        self.told: set[int] = set()
+
+    def round(self, order) -> list[tuple[int, str]]:
+        """Merge what is ready; ``(task, what it waits for)`` of what is not.
+
+        Raises the stop once the round's merges are done.
+        """
+        conn = self.conn
+        rows = {row[0]: row[1:] for row in conn.execute(_PLAN_NOW, (order,))}
+        open_blockers: dict[int, list] = {}
+        for blocked, blocker, state, inside in conn.execute(
+                _BLOCKERS, (order, order)).fetchall():
+            open_blockers.setdefault(blocked, []).append((blocker, state, inside))
+        stalled = {item["id"]: item for item in status.stalled(conn)
+                   if item["id"] in rows}
+        conn.commit()
+        stops: list[tuple[int, str]] = []
+        pending: list[tuple[int, str]] = []
+        for task_id in order:
+            state, number, epoch, released, proving = rows[task_id]
+            if task_id in self.read:
+                self.read_epoch.setdefault(task_id, epoch)
+            if task_id in self.settled:
+                continue
+            if state in _SETTLED:
+                if task_id not in self.told:
+                    self.told.add(task_id)
+                    self.say(f"Task {task_id} is {state} already" if state == "done"
+                             else f"Task {task_id} is cancelled — passed over")
+                continue
+            if task_id in stalled:
+                dead = stalled[task_id]["blockers"][0]
+                stops.append((task_id,
+                    f"Task {task_id} waits on Task {dead['id']}, which is"
+                    f" {dead['state']} — it never comes by itself; unlink it or"
+                    f" settle Task {dead['id']}, and run this again"))
+                continue
+            if state in _STUCK:
+                stops.append((task_id, f"Task {task_id} is {state} — settle it and"
+                                       f" run this again"))
+                continue
+            if state == "parked" and released:
+                stops.append((task_id, f"Task {task_id} is parked again, back in"
+                                       f" draft — settle it and run this again"))
+                continue
+            if state in _COMING or state == "parked":
+                outside = [b for b in open_blockers.get(task_id, ()) if not b[2]]
+                if state in ("queued", "parked") and outside:
+                    blocker, blocker_state, _ = outside[0]
+                    stops.append((task_id,
+                        f"Task {task_id} waits on Task {blocker}, which is not of"
+                        f" this plan and is {blocker_state} — this tool brings no"
+                        f" Task of another plan"))
+                elif state == "parked":
+                    pending.append((task_id, f"Task {task_id} is a draft —"
+                                             f" approve and release it"))
+                else:
+                    pending.append((task_id, f"Task {task_id} is {state}"))
+                continue
+            if state != "reviewing":
+                stops.append((task_id, f"Task {task_id} is {state} — settle it and"
+                                       f" run this again"))
+                continue
+            if number is None:
+                stops.append((task_id, f"Task {task_id} is reviewing and has no"
+                                       f" pull request"))
+                continue
+            # Merged already comes before anything else: a pull request the
+            # human merged by hand a moment ago is done, whatever it carries.
+            if self._merged_already(number):
+                self.settled.add(task_id)
+                self.say(f"#{number} (Task {task_id}) is merged already")
+                continue
+            if proving:
+                pending.append((task_id, f"Task {task_id} is being proven on the"
+                                         f" default branch — its proof is not"
+                                         f" finished"))
+                continue
+            waiting = [b for b in open_blockers.get(task_id, ())
+                       if b[0] not in self.settled]
+            if waiting:
+                pending.append((task_id, f"Task {task_id} waits on Task"
+                                         f" {waiting[0][0]}"))
+                continue
+            stop = self._read_first(task_id, epoch, number)
+            if stop is not None:
+                stops.append((task_id, stop))
+                continue
+            try:
+                self._merge(task_id, number)
+            except MergeRefused as refused:
+                # A refusal of the guard or the forge stops it at once: what
+                # the forge does with the next pull request is not known.
+                raise _stop(task_id, str(refused)) from None
+        if stops:
+            text = "; ".join(text for _, text in stops)
+            raise _stop(stops[0][0], text)
+        return pending
+
+    def _merged_already(self, number) -> bool:
+        """Whether the forge says this pull request is merged. A forge that
+        cannot be read says no: the merge then finds out, behind the guard."""
+        try:
+            pull = self.forge.get_pull(_field(self.project, "owner"),
+                                       _field(self.project, "repo"), number)
+        except forgejo.ApiError:
+            return False
+        return bool((pull or {}).get("merged"))
+
+    def _read_first(self, task_id, epoch, number) -> str | None:
+        """Why the human reads this pull request first, or None.
+
+        An advisory Finding and an Independent Review decide nothing by
+        themselves: they are text in the pull request, written for the person
+        who merges. A tool that merged past them would make them decoration, so
+        the follow-merge stops there — unless the human said, with ``--read``,
+        that they read them, for the execution they read them in.
+        """
+        conn = self.conn
+        findings = conn.execute(_FINDINGS, (task_id, epoch)).fetchone()[0]
+        reviewed = conn.execute(
+            _REVIEWED, (task_id, stages.REVIEWER_PROFILE)).fetchone() is not None
+        conn.commit()
+        what = []
+        if findings:
+            what.append("advisory Findings")
+        if reviewed:
+            what.append("an Independent Review")
+        if not what:
+            return None
+        carries = " and ".join(what)
+        if task_id in self.read and self.read_epoch.get(task_id) == epoch:
+            debuglog.emit(COMPONENT, "merge.follow_read", task=task_id,
+                          number=number, epoch=epoch, read=what)
+            self.say(f"#{number} (Task {task_id}) carries {carries}, read by you")
+            return None
+        slug = _field(self.project, "slug")
+        page = ""
+        if self.web_url:
+            page = (f" ({self.web_url.rstrip('/')}/{_field(self.project, 'owner')}"
+                    f"/{_field(self.project, 'repo')}/pulls/{number})")
+        again = (" — it was built again since you named it in --read"
+                 if task_id in self.read else "")
+        return (f"Task {task_id}'s pull request #{number}{page} carries {carries}"
+                f"{again} — read it and run this again with --read {task_id},"
+                f" or merge it yourself (`agentctl merge {slug} {number}`)")
+
+    def _merge(self, task_id, number) -> None:
+        """:func:`merge`, sent again after an answer that passes by itself.
+
+        Before each new try the pull request is read: a merge whose answer was
+        lost may have gone through, and is not sent twice.
+        """
+        for attempt in range(1, self.retries + 2):
+            try:
+                merge(self.conn, self.forge, self.project, number,
+                      token=self.token)
+                break
+            except ForgeBusy as busy:
+                if attempt > self.retries:
+                    raise MergeRefused(
+                        f"{busy} — still after {attempt} tries; run this again"
+                        f" later") from None
+                self.say(f"{busy} — trying again in {self.retry_s:g} s"
+                         f" ({attempt}/{self.retries})")
+                self.sleep(self.retry_s)
+                if self._merged_already(number):
+                    break
+        self.merged.append(number)
+        self.settled.add(task_id)
+        self.say(f"merged #{number} (Task {task_id})")

@@ -117,13 +117,15 @@ The Tasks one planning session filed are a **plan**, and three actions take a pl
 
 - **Approve all** on the Planning view's rail shows every draft's Specification on one sheet and approves them together. The approval names each one with the hash of the text shown, so a Specification that changed in between, an open question of the Planner or a `protected` Task refuses all of it.
 - **Release all** queues every approved Task of the plan. A Task that waits on another is not workable until that one is merged; the rail says how many of the plan's Tasks do not wait on each other. How many run at once is the project's `concurrency_limit` (default 1). Raising it costs what it says: more Sandboxes in memory at once and more requests against the same model's rate limit.
-- **The follow-merge** merges the plan's pull requests in dependency order and waits for the builder between them:
+- **The follow-merge** merges the plan's pull requests as they become ready and waits for the builder between them:
 
   ```sh
   docker compose --profile tools run --rm -e FORGEJO_USER_TOKEN cli merge <slug> --plan <session id> --follow
   ```
 
-  The session id is the last part of the Planning view's address. It is your tool and your token: each pull request passes the same guard a single `merge` runs. It stops, and merges nothing after, at a Task that failed, needs a rebase, was cancelled or parked again, at a pull request the guard refuses, and at one that carries advisory Findings or an Independent Review — read that one, merge it yourself (`cli merge <slug> <number>`) and start the follow-merge again; it passes over what is done. Without `--follow` it merges what is ready now and says where it stands.
+  The session id is the last part of the Planning view's address. It is your tool and your token: each pull request passes the same guard a single `merge` runs. Each round it reads the plan again (a Task filed meanwhile belongs to it), passes over done and cancelled Tasks, and merges every reviewing Task whose blockers are merged — in dependency order, otherwise by id, so a ready Task does not wait behind unrelated ones still being built. A 405 from the forge right after another merge, or a lost connection, is tried again a few times. It stops, after the merges that were ready, at a Task that failed, needs a rebase, is back in draft or waits on a cancelled or failed Task, at a pull request the guard refuses, and at one that carries advisory Findings or an Independent Review. Read that one (the stop names its page) and start the follow-merge again with `--read <task>[,<task>]`: it then merges those itself. A pull request you merged by hand is passed over. Without `--follow` it merges what is ready now and says where it stands. Its lines are written as they happen, also into a log file.
+
+  The tool reaches the forge at its address inside the stack, as the builder does; `FORGEJO_ROOT_URL` is only the address it names for your browser.
 
 To stop: `docker compose stop`. `docker compose down -v` deletes the queue and every named volume.
 

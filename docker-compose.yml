@@ -337,8 +337,11 @@ services:
   # protection. In the `tools` profile, so `up` never starts it: it runs when
   # the human runs it, with the human's token passed per run — never stored in
   # the stack. No secrets volume, no Docker socket, no ports.
-  # `cli merge <slug> --plan <session> [--follow]` is the same route over a
-  # plan: its pull requests in dependency order, each behind the same guard.
+  # `cli merge <slug> --plan <session> [--follow] [--read <task>,…]` is the same
+  # route over a plan: its pull requests as they become ready, each behind the
+  # same guard. The tool reaches the forge at its internal address
+  # (`config.forgejo_address`); FORGEJO_ROOT_URL is only the address it prints
+  # for a browser — a loopback one would be this container itself.
   cli:
     logging: *default-logging
     image: tomsquad-app:latest

@@ -120,12 +120,44 @@ def _human_token() -> str:
     return getpass.getpass("Forgejo token: ").strip()
 
 
+def _forge_url() -> str:
+    """The forge's address for the merge tool: the one inside the stack.
+
+    ``FORGEJO_ROOT_URL`` is the address a person opens in a browser; the `cli`
+    service runs in a container, where a loopback root URL
+    (`http://127.0.0.1:3200/`) is the container itself. The builder reaches the
+    forge at its internal address, and so does the merge tool.
+    """
+    return config.forgejo_address()
+
+
+def _read_marks(text: str | None) -> set[int] | None:
+    """`--read 5,7` as ``{5, 7}``; None for anything else."""
+    if text is None:
+        return set()
+    marks = set()
+    for part in text.split(","):
+        part = part.strip()
+        if not part.isdigit() or int(part) <= 0:
+            return None
+        marks.add(int(part))
+    return marks
+
+
+def _say(line: str) -> None:
+    """One line, out at once: without a terminal stdout is block-buffered, and a
+    follow-merge's lines would arrive only when it ends."""
+    print(line, flush=True)
+
+
 def _merge(args: argparse.Namespace, connect) -> int:
     """`agentctl merge <project> <number>` — the human's own merge route.
 
-    `agentctl merge <project> --plan <session> [--follow]` is the same route
-    over a plan: the pull requests of the Tasks one Planner session filed, in
-    dependency order, each behind the guard; `--follow` waits for the builder.
+    `agentctl merge <project> --plan <session> [--follow] [--read <task>,…]` is
+    the same route over a plan: the pull requests of the Tasks one Planner
+    session filed, as they become ready, each behind the guard; `--follow`
+    waits for the builder, and `--read` names the Tasks whose Findings or
+    Review the human has read, so the follow-merge merges them too.
     """
     if (args.number is None) == (args.plan is None):
         print("usage: give a pull request number or --plan <session>, not both",
@@ -135,42 +167,44 @@ def _merge(args: argparse.Namespace, connect) -> int:
         print("usage: --follow follows a plan — give --plan <session>",
               file=sys.stderr)
         return 2
-    try:
-        root_url = config.require("FORGEJO_ROOT_URL")
-    except config.ConfigError as error:
-        print(f"config error: {error}", file=sys.stderr)
+    read = _read_marks(args.read)
+    if read is None or (read and args.plan is None):
+        print("usage: --read <task>[,<task>] names Tasks of a plan — give --plan"
+              " <session> and Task ids", file=sys.stderr)
         return 2
+    web_url = config.optional("FORGEJO_ROOT_URL")
     token = _human_token()
     if not token:
-        print("refused: no Forgejo token was given")
+        _say("refused: no Forgejo token was given")
         return 1
 
     connection = connect() if connect is not None else _db_connection()
     try:
         project = _project_row(connection, args.project)
         if project is None:
-            print(f"refused: no project {args.project!r} in the queue")
+            _say(f"refused: no project {args.project!r} in the queue")
             return 1
-        forge = forgejo.ForgejoClient(root_url, token)
+        forge = forgejo.ForgejoClient(_forge_url(), token)
         if args.plan is not None:
             try:
                 merged = merge.follow(connection, forge, project, args.plan,
-                                      token=token, wait=args.follow)
+                                      token=token, wait=args.follow, read=read,
+                                      web_url=web_url, say=_say)
             except merge.MergeRefused as stopped:
-                print(f"stopped: {stopped}")
+                _say(f"stopped: {stopped}")
                 return 1
-            print(f"the plan is merged: {len(merged)} pull request"
-                  f"{'' if len(merged) == 1 else 's'} now")
+            _say(f"the plan is merged: {len(merged)} pull request"
+                 f"{'' if len(merged) == 1 else 's'} now")
             return 0
         try:
             merge.merge(connection, forge, project, args.number, token=token)
         except merge.MergeRefused as refused:
-            print(f"refused: {refused}")
+            _say(f"refused: {refused}")
             return 1
     finally:
         connection.close()
 
-    print(f"merged #{args.number}")
+    _say(f"merged #{args.number}")
     return 0
 
 
@@ -495,6 +529,9 @@ def main(argv: list | None = None, *, connect=None) -> int:
                               " session filed, in dependency order.")
     merge_p.add_argument("--follow", action="store_true",
                          help="With --plan: wait for the builder between merges.")
+    merge_p.add_argument("--read", default=None, metavar="TASK[,TASK]",
+                         help="With --plan: these Tasks' advisory Findings and"
+                              " Independent Review are read; merge them too.")
     for action in HUMAN_ACTIONS:
         if action == "release":
             # One command name, two meanings, and two parsers for it, so
