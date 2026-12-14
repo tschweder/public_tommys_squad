@@ -694,7 +694,7 @@ def removable(body) -> list:
         if not inside or not stripped.startswith(("- ", "* ")):
             continue
         item = stripped[2:].strip()
-        span = re.match(r"`([^`]+)`", item)
+        span = re.search(r"`([^`]+)`", item)
         entry = span.group(1).strip() if span else (item.split() or [""])[0]
         if entry:
             entries.append(entry)

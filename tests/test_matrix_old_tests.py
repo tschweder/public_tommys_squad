@@ -181,6 +181,17 @@ def test_the_tests_it_may_remove_are_read_from_their_section():
     assert matrix.removable("## Goal\n\n- `tests/test_x.py`\n") == []
 
 
+def test_an_entry_names_its_test_by_the_first_code_span_anywhere_in_the_line():
+    # Task 128 of the acceptance run of 2026-12-14: the Planner wrote the
+    # section as prose, and the entry was read as its first word, "Alle".
+    body = ("## Tests it may remove\n\n"
+            "- Alle Tests in `tests/test_cli.py`, die eine Ausgabe mit den Dateien"
+            " in `beispiele/erwartet` vergleichen (Fassung 2.0).\n")
+    assert matrix.removable(body) == ["tests/test_cli.py"]
+    assert matrix.permitted("tests.test_cli::test_k1_argumente_in_anderer_reihenfolge",
+                            matrix.removable(body))
+
+
 @pytest.mark.parametrize("name,permitted", [
     ("tests.test_geld::test_k3_betrag_aus_text[eins]", True),
     ("tests.test_geld::test_k3_betrag_aus_text", True),
