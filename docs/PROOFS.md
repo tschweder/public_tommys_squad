@@ -107,6 +107,55 @@ and on the replayed branch, the interface between the two replayed commits,
 the protected paths against the approval. The mutation comparison is not made
 again.
 
+## The whole suite against the base commit — `gates.regression.mode`
+
+A Task runs its own Acceptance Command and nothing else, so a change that
+breaks a test the Task never named is green. In the bmd comparison of
+2026-12-13 Task 110 (malformed XML is refused) broke two tests of Task 109
+(`tests/test_waehrung.py`, the `4p3` cases), reached `reviewing`, and the
+default branch stayed red until the Planner ran the whole folder by hand a
+wave later (1122 tests, 2 failures).
+
+The whole suite is the project's **Acceptance convention without its
+selector** — the `{selector}` of `acceptance.command` left empty, the command
+every Task's own Acceptance Command is cut from, narrowed to nothing. A
+project that declares no convention has no suite: the pull request says
+*not run*, and nothing is refused.
+
+- On the **base commit** it runs once per execution, in a fresh Sandbox from
+  the Task's image, with the project's limits and `limits.acceptance_timeout`
+  — after the first green implementation, never before a model is asked.
+- On every **green implementation** — the implementation gate, last Worker of
+  the Stage, after green and its repetitions and before the measurements — it
+  runs once more on the commit under judgment, also in a fresh Sandbox. The
+  round after a cross-check is judged again.
+- When the suite *is* the Task's Acceptance Command, the gate's own base and
+  green runs are read and nothing more is run.
+
+What it costs is one run of the suite per green implementation attempt and
+one per execution on the base commit. The bmd suite of that run (1122 tests)
+took 3.96 s inside the Sandbox and 7.4 s from request to answer; a suite of
+minutes adds minutes to every implementation gate.
+
+A test that **passed** on the base commit and does not pass now — it fails,
+errors, is skipped or is gone — is a **regression**. A test that was already
+red on the base commit is not one; a test the Task added is its own Acceptance
+Command's business.
+
+| `gates.regression.mode` | |
+|---|---|
+| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes. The follow-merge stops at a Task that reported one, as at a Finding |
+| `required` | the implementation attempt is refused by the gate `regression`, with the names; the next attempt is told them |
+| `off` | the suite is not run; the execution is the one it was before |
+
+Advisory is the default because a suite can be red for reasons that are not
+the Task's (a test that reads the clock, a host it cannot reach): the human
+reads the names before merging, and the follow-merge makes sure they are read.
+`required` is for a project whose suite is known to be stable.
+
+The merge queue does not run the suite again: the regression a proof
+reported stays reported for that execution.
+
 ## The red/green matrix — `gates.matrix.*`
 
 The red and green verdicts count: at least one failure, then none. The matrix

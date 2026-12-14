@@ -56,7 +56,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import debuglog, forgejo, queue, stages, status
+from . import debuglog, forgejo, queue, regression, stages, status
 
 COMPONENT = "merge"
 
@@ -558,9 +558,10 @@ class _Run:
     def _read_first(self, task_id, epoch, number) -> str | None:
         """Why the human reads this pull request first, or None.
 
-        An advisory Finding and an Independent Review decide nothing by
-        themselves: they are text in the pull request, written for the person
-        who merges. A tool that merged past them would make them decoration, so
+        An advisory Finding, an Independent Review and a regression the whole
+        suite reported under ``gates.regression.mode: advisory`` decide nothing
+        by themselves: they are text in the pull request, written for the
+        person who merges. A tool that merged past them would make them decoration, so
         the follow-merge stops there — unless the human said, with ``--read``,
         that they read them, for the execution they read them in.
         """
@@ -569,11 +570,16 @@ class _Run:
         reviewed = conn.execute(
             _REVIEWED, (task_id, stages.REVIEWER_PROFILE)).fetchone() is not None
         conn.commit()
+        regressed = regression.reported(conn, task_id, epoch)
         what = []
         if findings:
             what.append("advisory Findings")
         if reviewed:
             what.append("an Independent Review")
+        if regressed:
+            what.append("a reported regression ("
+                        + ", ".join(f"`{name}`" for name in regressed[:3])
+                        + (" …" if len(regressed) > 3 else "") + ")")
         if not what:
             return None
         carries = " and ".join(what)

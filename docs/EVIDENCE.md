@@ -40,7 +40,10 @@ The manifest names:
   stubbed red run and in the green run ([`docs/PROOFS.md`](PROOFS.md)); for a
   refactor or a protected Task the **suite** before and after, the public
   **interface** of the changed files, a refactor's mutation score before, and
-  the **protected** files changed against the ones the approval names;
+  the **protected** files changed against the ones the approval names; and
+  the project's **whole suite against the base commit** (`regression`): its
+  command, the two stored reports, and every test that passed on the base
+  commit and does not pass on the implementation;
 - **the gates** — every verdict in the order it was drawn, and the configuration
   that applied: the Acceptance Command and its timeout, the Sandbox limits, the
   protected paths, the frozen files with their hashes, the project's own checks;
@@ -115,10 +118,12 @@ module runs directly.
 | `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit, and after the red run between the test and the implementation commit | git |
 | `criteria` | the criteria trace, made again from the stored specification and the reports the trace names (the red run, its stubbed run, the base run), is the one the manifest holds — in a refused package too | the package |
 | `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |
+| `regression` | the whole suite against the base commit, read again from its two stored reports: the regressions are the ones the manifest names — and there are none in a Task recorded green under `required` | the package |
 | `interface` | the public interface of the changed files, read again from the two commits | git |
 | `protected` | every protected file the Task changed is one its approval names | git |
 | `decision record` | the Decision Record the Workers were given is the file the base commit holds, by hash | git |
 | `base run`, `stubbed run` | the two runs the matrix adds, made again: every test ends as stored (the base run with an empty file for each test file the command names and the base commit lacks, as it was made) | Docker and the image |
+| `regression base run`, `regression run` | the whole suite on the base commit and on the implementation, made again: every test ends as stored (not made when the suite is the Acceptance Command itself) | Docker and the image |
 | `red run`, `green run` | the Acceptance Command run again in the recorded image — red on the test commit, green on the implementation commit — and every single test ends as the stored report says | Docker and the image |
 
 Each point is `CONFIRMED`, `REFUTED` or `NOT CHECKED`, with its reason. The

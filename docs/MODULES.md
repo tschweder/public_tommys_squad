@@ -89,6 +89,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.reprove` | `agentctl/reprove.py` | the merge queue: a proof, renewed on today's default branch |
 | `agentctl.repomap` | `agentctl/repomap.py` | the repository map the briefing carries |
 | `agentctl.redstub` | `agentctl/redstub.py` | the stubbed red run: an absent implementation, made importable |
+| `agentctl.regression` | `agentctl/regression.py` | the project's whole suite against a Task's base commit: its regressions, and whether one was reported |
 | `agentctl.release` | `agentctl/release.py` | the release manifest and its pre-flight |
 | `agentctl.reports` | `agentctl/reports.py` | the reports the Scheduler assembles from its own facts |
 | `agentctl.research` | `agentctl/research/__init__.py` | the deployment's one egress |

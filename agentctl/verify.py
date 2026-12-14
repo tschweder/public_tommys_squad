@@ -46,7 +46,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import criteria, evidence, gates, interface, junit, matrix, redstub
+from . import criteria, evidence, gates, interface, junit, matrix, redstub, regression
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -626,6 +626,7 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
                    None, own, False),
                   ("suite", suite.get("after_report"), commits.get("implementation"),
                    None, own, False)]
+    extra += _regression_runs(tests.get("regression"), config)
     for name, recorded, sha, paths, how, absent in extra:
         if recorded and sha:
             points.append(_same_again(package, repository, name, recorded, sha,
@@ -729,6 +730,9 @@ def record_points(package, manifest) -> list:
     traced = (manifest.get("tests") or {}).get("criteria")
     if traced:
         points.append(_criteria(package, manifest, traced))
+    held = (manifest.get("tests") or {}).get("regression")
+    if held:
+        points.append(_regression(package, manifest, held))
     return points
 
 
@@ -862,6 +866,45 @@ def _suite(package, manifest, held) -> Point:
     return Point("suite", CONFIRMED,
                  f"{len(base)} tests before, {len(after)} after, every one that"
                  f" was there still there and green")
+
+
+def _regression_runs(held, config) -> list:
+    """The whole suite's two runs, to be made again — when it is not the
+    Acceptance Command, whose own runs are made again anyway."""
+    if not held or held.get("problem") or held.get("acceptance"):
+        return []
+    own = {**config, "acceptance": held.get("command")}
+    return [("regression base", held.get("base_report"),
+             (held.get("base_report") or {}).get("commit"), None, own, False),
+            ("regression", held.get("after_report"),
+             (held.get("after_report") or {}).get("commit"), None, own, False)]
+
+
+def _regression(package, manifest, held) -> Point:
+    """The whole suite against the base commit, read again from its two reports."""
+    if held.get("problem"):
+        return Point("regression", CONFIRMED, f"not run: {held['problem']}")
+    try:
+        base = _stored(package, held.get("base_report"))
+        after = _stored(package, held.get("after_report"))
+    except (OSError, ValueError) as error:
+        return Point("regression", REFUTED, f"a stored report cannot be read: {error}")
+    names = regression.regressions(base, after)
+    if (names != (held.get("regressions") or [])
+            or regression.summary(base) != held.get("before")
+            or regression.summary(after) != held.get("after")):
+        return Point("regression", REFUTED,
+                     "the regressions are not the ones the stored reports give")
+    if names and held.get("mode") == "required" and manifest.get("outcome") == "green":
+        return Point("regression", REFUTED,
+                     f"recorded as green under required, but {names[0]} passed on"
+                     f" the base commit and not now")
+    return Point("regression", CONFIRMED,
+                 f"{len(base)} tests on the base commit, {len(after)} on the"
+                 f" implementation: "
+                 + (f"{len(names)} regressions, {held.get('mode')} — "
+                    + ", ".join(names[:5]) if names
+                    else "every test that passed before passes now"))
 
 
 # --- the whole check --------------------------------------------------------------

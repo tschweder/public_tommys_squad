@@ -411,6 +411,35 @@ def test_an_independent_review_is_read_by_the_human_first(conn, forge):
     assert state.merges == []
 
 
+def test_a_reported_regression_is_read_by_the_human_first(conn, forge):
+    # Task 110 of the bmd run broke two tests of Task 109 and nobody saw it:
+    # under `advisory` the whole suite now names them, and the follow-merge
+    # stops there like at a Finding until the human says they read it.
+    state, client = forge
+    pid = project(conn)
+    regressed = task(conn, pid, pull=11)
+    names = ["tests/test_waehrung.py::test_documenttype_creditmemo[4p3]",
+             "tests/test_waehrung.py::test_waehrung_in_jeder_fassung[4p3]"]
+    conn.execute(
+        "INSERT INTO attempts (task_id, epoch, attempt_no, outcome, evidence)"
+        " VALUES (%s, 1, 1, 'pass', %s)",
+        (regressed, Jsonb({"findings": [], "regression": {
+            "mode": "advisory", "count": 2, "tests": names}})))
+    conn.commit()
+    state.open(11)
+
+    merged, stopped, _ = follow(conn, client)
+
+    assert merged is None
+    assert f"Task {regressed}" in stopped and "reported regression" in stopped
+    assert names[0] in stopped
+    assert state.merges == []
+
+    merged, stopped, _ = follow(conn, client, read={regressed})
+
+    assert stopped is None and merged == [11]
+
+
 def test_a_proof_still_running_is_waited_for_never_merged_past(conn, forge):
     state, client = forge
     pid = project(conn)

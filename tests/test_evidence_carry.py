@@ -465,6 +465,8 @@ def test_a_refused_task_leaves_a_package_too(conn, forge_root, tmp_path, image,
                                  "repeats": None, "criteria": None,
                                  "coverage": None, "mutation": None,
                                  "holdout": None, "crosscheck": None,
+                                 # The whole suite against the base commit.
+                                 "regression": None,
                                  # What a refactor or a protected Task proves.
                                  "suite": None, "interface": None,
                                  "refactor": None, "protected": None}

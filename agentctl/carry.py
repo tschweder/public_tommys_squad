@@ -222,6 +222,7 @@ from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
                textscan)
+from . import regression
 from . import spec as specs
 from .agent.model import EndpointRefused, InfraError, ModelError
 from .profiles import select_by_name
@@ -413,6 +414,9 @@ class _Run:
     # The implementation round that follows a cross-check: the same Stage and
     # Worker as the first, one more time.
     after_crosscheck: bool = False
+    # The whole suite against the base commit, as this attempt's evidence
+    # keeps it (``regression.attempt_fact``); None where it was not run.
+    regression: dict | None = None
 
     @property
     def position(self) -> str:
@@ -881,6 +885,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "mutation": facts.matrix.get("mutation"),
         # The hidden suite's result, when the project asked for one.
         "holdout": facts.matrix.get("holdout"),
+        # The project's whole suite on the base commit and on the
+        # implementation, and the tests that passed before and not after.
+        "regression": facts.matrix.get("regression"),
         # The cross-check, when the Task asked for one: the tests it added,
         # the files it appended them to, and what it rests each on.
         "crosscheck": ({key: value for key, value in cross.items() if key != "details"}
@@ -2243,6 +2250,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 # approval names. Before the measurements, which write into
                 # the export.
                 _type_proofs(facts, run, checkout, tree, acceptance, gate)
+                # The project's whole suite against the base commit: what
+                # this change broke that the Task's own tests do not name.
+                _regression(facts, run, checkout, tree, acceptance, gate)
                 _proofs_on_the_change(facts, run, checkout, tree, gate)
                 if _task_type(facts) == specs.REFACTOR:
                     _mutation_before(facts, run, checkout, gate)
@@ -2370,6 +2380,93 @@ def _suite_after(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dic
                                                          else "suite")}
     _advise(facts, run, "suite", problems, "required",
             detail=f"{len(base)} tests before, {len(after)} after")
+
+
+# --- the whole suite against the base commit ---------------------------------------
+#
+# A Task's own Acceptance Command names its own tests; what else its change
+# breaks it never runs. The project's Acceptance convention without a selector
+# is its whole suite: run once on the base commit per execution, and on every
+# green implementation commit, in the same Sandbox the gates use. What passed
+# before and does not pass now is a regression; ``gates.regression.mode`` says
+# what that costs. The rule and the pull request's words are
+# ``agentctl/regression.py``'s.
+
+
+def _regression_command(facts: _Facts) -> str | None:
+    """The project's whole suite, read once from its cached Acceptance convention."""
+    if "regression_command" not in facts.matrix:
+        conn = facts.connection
+        row = conn.execute("SELECT acceptance FROM projects WHERE id = %s",
+                           (facts.project.id,)).fetchone()
+        conn.commit()
+        facts.matrix["regression_command"] = regression.suite_command(
+            row[0] if row else None)
+    return facts.matrix["regression_command"]
+
+
+def _regression_base(facts: _Facts, checkout, command: str, gate: dict) -> dict:
+    """How every test of the whole suite ends on the base commit — one run."""
+    if command == facts.plan["acceptance"]:
+        return _base_details(facts, checkout, gate)
+    if "regression_base" not in facts.matrix:
+        with _tree(checkout, facts.base) as tree:
+            base = gates.run_acceptance(tree, command, **gate)
+        proof = getattr(facts, "proof", None)
+        if proof is not None and base.report is not None:
+            proof.recorder.file("junit/regression-base.xml", base.report,
+                                commit=facts.base)
+            proof.reports["regression-base"] = _report_fact(
+                "junit/regression-base.xml", base, facts.base)
+        facts.matrix["regression_base"] = _details(base)
+    return facts.matrix["regression_base"]
+
+
+def _regression(facts: _Facts, run: _Run, checkout, tree, acceptance,
+                gate: dict) -> None:
+    """Run the whole suite on this green commit and judge it against the base."""
+    mode = _settings_of(facts).get(regression.SETTING)
+    if mode == "off":
+        _gate_skipped(facts, run, regression.GATE, regression.SETTING)
+        return
+    command = _regression_command(facts)
+    if command is None:
+        # Nothing ran, so the attempt's evidence keeps nothing of it.
+        facts.matrix["regression"] = {"mode": mode, "command": None,
+                                      "problem": regression.NO_CONVENTION}
+        debuglog.emit(COMPONENT, "scheduler.advisory", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=regression.GATE, passed=True,
+                      detail=f"not run: {regression.NO_CONVENTION}", problems=[])
+        return
+    same = command == facts.plan["acceptance"]
+    base = _regression_base(facts, checkout, command, gate)
+    proof = getattr(facts, "proof", None)
+    reports = getattr(proof, "reports", {})
+    if same:
+        after = _details(acceptance)
+    else:
+        again = gates.run_acceptance(tree, command, **gate)
+        if proof is not None and again.report is not None:
+            name = f"junit/regression-{run.attempt_id}.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            reports[f"regression-{run.attempt_id}"] = _report_fact(
+                name, again, run.head_sha)
+        after = _details(again)
+    names = regression.regressions(base, after)
+    held = {"mode": mode, "command": command, "acceptance": same,
+            "before": regression.summary(base), "after": regression.summary(after),
+            "already_red": len(regression.already_red(base)),
+            "regressions": names,
+            # The two stored reports it was read from, as `verify` reads them.
+            "base_report": reports.get("base" if same else "regression-base"),
+            "after_report": reports.get(run.attempt_id if same
+                                        else f"regression-{run.attempt_id}")}
+    facts.matrix["regression"] = held
+    run.regression = regression.attempt_fact(held)
+    _advise(facts, run, regression.GATE, regression.problems(names, after), mode,
+            detail=f"{len(base)} tests on the base commit, {len(after)} now,"
+                   f" none that passed fails")
 
 
 def _text_at(checkout, commit: str, path: str) -> str | None:
@@ -4324,6 +4421,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body += _proofs_section(facts)
     body += _crosscheck_section(facts)
     body += _holdout_section(facts)
+    body += regression.section(facts.matrix.get("regression"))
 
     if not queue.heartbeat(conn, task_id, claimant, epoch, deps.engine.lease_seconds):
         raise _Abandoned("heartbeat")
@@ -4439,7 +4537,11 @@ def _evidence_facts(run: _Run) -> dict:
     """
     if not run.scanned:
         return {}
-    return {"evidence": {"findings": _findings_fact(run)}}
+    kept = {"findings": _findings_fact(run)}
+    if run.regression is not None:
+        # What the follow-merge reads (``regression.reported``).
+        kept["regression"] = run.regression
+    return {"evidence": kept}
 
 
 def _findings_fact(run: _Run) -> list:
