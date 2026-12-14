@@ -197,9 +197,17 @@ def _human(args: argparse.Namespace, connect, action: str) -> int:
             else:
                 print(f"Task {args.task} is {state}")
             return 1
+        # A cancelled Task never becomes done: the Tasks waiting on it are
+        # never workable until a relation is unlinked, so the answer names them.
+        waiting = (status.stalled(connection, blocker_ids=[args.task])
+                   if action == "cancel" else [])
+        connection.commit()
     finally:
         connection.close()
     print(f"{HUMAN_DONE[action]} Task {args.task}")
+    for entry in waiting:
+        print(f"  Task {entry['id']} ({entry['state']}) now waits on cancelled"
+              f" Task {args.task} — unlink it in the Task view, or cancel it")
     return 0
 
 

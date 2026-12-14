@@ -40,8 +40,8 @@ PROFILES = ROOT / "profiles"
 ACCEPTANCE = "python3 -m pytest --junitxml=$TOMSQUAD_JUNIT tests/test_thing.py"
 
 TOOL_NAMES = {"create_task", "preview_task", "create_plan", "update_parked_task",
-              "withdraw_parked_task", "link_blocking", "board_status",
-              "skill_suggestions", "propose_skill", "propose_worker",
+              "withdraw_parked_task", "link_blocking", "unlink_blocking",
+              "board_status", "skill_suggestions", "propose_skill", "propose_worker",
               "propose_setting", "architecture", "code_graph", "lessons",
               "list_projects", "get_task", "project_outline", "read_file",
               "probe_acceptance", "board_messages", "send_message"}

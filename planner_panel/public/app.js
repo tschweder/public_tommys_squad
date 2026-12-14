@@ -701,6 +701,12 @@
     if (result === null) return null;
     if (result && result.ok) {
       TS.ui.toast('success', `Task #${task.id} ${ACTION_TEXT[action].done}.`);
+      // A cancelled Task never becomes done: the Tasks waiting on it are never
+      // workable until a person unlinks them, so the answer names them.
+      const waiting = (result.waiting || []);
+      if (waiting.length) {
+        TS.ui.toast('warning', `Now waiting on cancelled Task #${task.id}: ${waiting.map((w) => `#${w.id} (${w.state})`).join(', ')}. Open each to unlink the relation or cancel it.`);
+      }
     } else {
       TS.ui.toast('error', (result && result.error) || `${ACTION_TEXT[action].verb} failed.`);
     }

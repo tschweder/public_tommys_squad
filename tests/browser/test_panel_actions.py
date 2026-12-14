@@ -1112,6 +1112,56 @@ def test_a_cancelled_task_the_panel_refuses_shows_its_own_error_and_changes_noth
         expect(drawer.get_by_role("button", name="Release", exact=True)).to_have_count(0)
 
 
+@requires_stack
+@requires_browser
+def test_a_task_waiting_on_a_cancelled_one_says_so_and_the_relation_is_unlinked(
+        page, panel, expect, sign_in, open_view, titles, seeded, conn, walked):
+    """The run of 2026-12-13: a Task waited on a cancelled one, and nothing on
+    the board said so and nothing in the panel could release it.
+
+    The seed's plan holds two parked Tasks, the second waiting on the first. The
+    first is cancelled underneath the board (a throwaway; ``parked -> cancelled``
+    is a human transition the owner may make). Both halves are then read: the
+    card names the cancelled blocker, the drawer offers Unlink on the relation,
+    the click removes the row — and only that row — and the audit holds it.
+    """
+    first, second = seeded["plan"]
+    conn.execute("UPDATE tasks SET state = 'cancelled' WHERE id = %s", (first,))
+    conn.commit()
+
+    sign_in(page, panel, expect=expect)
+    open_view(page, "board", expect=expect, headings=titles)
+    title = "a plan's second task"
+    card = column(page, "Parked").get_by_role("article", name=f"Task {second}: {title}")
+    with walked("waits-on-cancelled"):
+        expect(card).to_be_visible(timeout=20_000)
+        expect(card.get_by_text("never workable as it stands")).to_be_visible()
+
+    card.get_by_text(title, exact=True).click()
+    drawer = page.get_by_role("dialog", name="Task")
+    unlink = drawer.get_by_role("button", name=f"Unlink: #{second} waits on #{first}")
+    with walked("unlink-drawer"):
+        expect(drawer).to_be_visible(timeout=20_000)
+        expect(drawer.get_by_text("Waits on a Task that will not be done")).to_be_visible()
+        expect(unlink).to_be_visible()
+
+    with walked("unlinked"):
+        unlink.click()
+        expect(toast_saying(page, "success",
+                            f"Task #{second} no longer waits on Task #{first}")).to_be_visible()
+        expect(unlink).to_have_count(0)
+        expect(drawer.get_by_text("Waits on a Task that will not be done")).to_have_count(0)
+
+    # The other half: the row is gone, nothing else moved, and the audit holds it.
+    assert conn.execute("SELECT count(*) FROM task_dependencies WHERE blocked_id = %s",
+                        (second,)).fetchone()[0] == 0
+    assert state_of(conn, second) == "parked"
+    audit = conn.execute("SELECT task_id, payload->>'blocker', payload->>'actor'"
+                         " FROM events WHERE kind = 'blocking.unlinked'").fetchall()
+    conn.commit()
+    assert audit == [(second, str(first), "panel")]
+
+
 # --- the deployment is not this file's --------------------------------------------------
 
 

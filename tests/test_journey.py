@@ -1327,9 +1327,10 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # reads that had nothing to click because the write that would have
     # supplied their premise was skipped. Together that was 43, asking the
     # merge queue about a Task is a forty-fourth write, the approval of a
-    # specification and the revision of a queued Task are two more, and a
-    # plan's one approval and one release are the forty-seventh and -eighth.
-    assert len(skipped) == 48
+    # specification and the revision of a queued Task are two more, a
+    # plan's one approval and one release are the forty-seventh and -eighth,
+    # and the unlink of a Blocking Relation is the forty-ninth.
+    assert len(skipped) == 49
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New

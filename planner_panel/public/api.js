@@ -26,6 +26,7 @@
     /^\/api\/(login|logout|whoami)$/,
     /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve)$/,
     /^\/api\/tasks\/\d+\/edit$/,
+    /^\/api\/tasks\/\d+\/unlink$/,
     /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release)$/,
     /^\/api\/builder(\/|$)/,
     /^\/api\/projects$/,
@@ -340,6 +341,9 @@
     board: (project) => call('GET', '/api/board', { project }),
     task: (id) => call('GET', `/api/tasks/${enc(id)}`),
     taskAction: (id, action) => call('POST', `/api/tasks/${enc(id)}/${action}`),
+    // The person's unlink of one Blocking Relation: Task `id` no longer waits on
+    // `blocker`. The queue's own function refuses what it may not do.
+    unlinkBlocking: (id, blocker) => call('POST', `/api/tasks/${enc(id)}/unlink`, null, { blocker }),
     // The owner's approval of a parked Task's specification: the hash that was
     // read, and — for a `protected` Task — the protected paths it may change.
     approveSpec: (id, body) => call('POST', `/api/tasks/${enc(id)}/approve`, null, body),

@@ -106,7 +106,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.spec` | `agentctl/spec.py` | a Task's specification, its hash and its approved versions |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
 | `agentctl.stages` | `agentctl/stages.py` | the Task plan: the shape the Planner's board tools validate; `validate_plan(..., skills=...)` refuses a malformed pinned name with every other problem |
-| `agentctl.status` | `agentctl/status.py` | the pull channel |
+| `agentctl.status` | `agentctl/status.py` | the pull channel, and `stalled`: the Tasks waiting on a cancelled or failed blocker |
 | `agentctl.store` | `agentctl/store/__init__.py` | the repository port: the queue's methods as a protocol |
 | `agentctl.store.port` | `agentctl/store/port.py` | `Repository`, `Port` and `PostgresRepository`, which wraps `queue` and replaces none of it |
 | `agentctl.structurizr_client` | `agentctl/structurizr_client.py` | Structurizr over HTTP from Python, measured |
@@ -172,6 +172,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/prove` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/revise` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/edit` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/unlink` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/approve` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/approve` | `planner_panel/routes/tasks.py` |

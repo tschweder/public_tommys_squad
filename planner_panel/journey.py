@@ -1234,6 +1234,13 @@ def _learn_board(answer: dict) -> dict:
         learned["edit_task"] = parked[2]["id"]
     if learned.get("failed"):
         learned["failed_task"] = learned["failed"]
+    # A Blocking Relation a person can unlink: the first card that waits on
+    # another Task, and the first Task it waits on.
+    for state in LIVE_STATES:
+        for card in groups.get(state) or []:
+            if card.get("blockers") and "unlink_task" not in learned:
+                learned["unlink_task"] = card["id"]
+                learned["unlink_blocker"] = card["blockers"][0]["id"]
     return learned
 
 
@@ -1428,6 +1435,13 @@ STEPS = (
     Step("Release a plan", "POST", "/api/planning/sessions/<plan_session>/release",
          expect=expects.all_of(expects.true("ok"), expects.has_keys("released")),
          writes=True, needs="plan_specs"),
+    # A Blocking Relation unlinked from the Task view: the plan's second Task
+    # no longer waits on its first. After the plan's own two actions, which
+    # read the plan's order.
+    Step("Unlink a Blocking Relation", "POST", "/api/tasks/<unlink_task>/unlink",
+         body={"blocker": "<unlink_blocker>"},
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("workable")),
+         writes=True, needs="unlink_task"),
 
     # builder
     Step("The builder", "GET", "/api/builder",

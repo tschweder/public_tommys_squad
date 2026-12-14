@@ -799,3 +799,35 @@ def requeue(conn, task_id, actor) -> bool:
 
 def cancel(conn, task_id, actor) -> bool:
     return _human(conn, task_id, actor, "cancel", "human.cancel")
+
+class UnlinkRefused(RuntimeError):
+    """An unlink the queue refused, in the queue's own words."""
+
+
+def unlink_blocking(conn, blocked, blocker, actor) -> bool:
+    """Remove the Blocking Relation "``blocked`` waits on ``blocker``".
+
+    The write is ``tomsquad_unlink_blocking``'s, which reads the role it runs
+    for: the panel's role may unlink any relation, the Planner's only one whose
+    blocked Task is parked or queued. The function writes the audit row in the
+    same transaction. A refusal is :class:`UnlinkRefused` with the function's
+    sentence, and nothing changed. Returns whether ``blocked`` is workable now.
+    """
+    project_id = _task_project(conn, blocked)
+    try:
+        conn.execute("SELECT tomsquad_unlink_blocking(%s, %s, %s)",
+                     (blocked, blocker, actor))
+    except psycopg.errors.RaiseException as error:
+        conn.rollback()
+        reason = str(error).splitlines()[0]
+        debuglog.emit(COMPONENT, "human.unlink", project=project_id, task=blocked,
+                      actor=actor, blocker=blocker, result=False, reason=reason)
+        raise UnlinkRefused(reason) from None
+    conn.commit()
+    workable_now = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM workable_tasks WHERE id = %s)",
+        (blocked,)).fetchone()[0]
+    conn.commit()
+    debuglog.emit(COMPONENT, "human.unlink", project=project_id, task=blocked,
+                  actor=actor, blocker=blocker, result=True, workable=workable_now)
+    return workable_now

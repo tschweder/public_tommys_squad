@@ -217,7 +217,8 @@ def test_cancel_works_from_every_state_the_human_may_cancel(panel, conn, state):
                            cookie=_login(panel.server_address[1]))
 
     assert status == 200
-    assert body == {"ok": True}
+    # A cancel names the Tasks now waiting on the cancelled one; none here.
+    assert body == {"ok": True, "waiting": []}
     assert row_of(conn, task_id)["state"] == "cancelled"
 
 

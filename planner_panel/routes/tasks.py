@@ -29,7 +29,7 @@ import re
 from psycopg.types.json import Jsonb
 
 from agentctl import (conflicts, debuglog, evidence, history, projects, queue, spec,
-                      stages)
+                      stages, status)
 
 from ..app import Response
 
@@ -929,7 +929,12 @@ def _handler(action: str, deps):
             if state is None:
                 response = _unknown(task_id)
             elif HUMAN_CALLS[action](connection, task_id, "panel"):
-                response = Response.json({"ok": True})
+                answer = {"ok": True}
+                if action == "cancel":
+                    # The Tasks now waiting on the cancelled one: a cancelled
+                    # blocker never releases them, so the answer names them.
+                    answer["waiting"] = _waiting_on(connection, task_id)
+                response = Response.json(answer)
             else:
                 # The SQL function refused: the Task is not in a state this
                 # action applies to, and nothing was forced. Report the state
@@ -943,6 +948,52 @@ def _handler(action: str, deps):
                                  f"Task {task_id} is {current}"},
                                 409))
         debuglog.emit(COMPONENT, "panel.action", action=action, task=task_id,
+                      ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def _waiting_on(connection, task_id) -> list[dict]:
+    """The parked or queued Tasks that wait on ``task_id`` while it is dead."""
+    waiting = [{"id": entry["id"], "title": entry["title"], "state": entry["state"]}
+               for entry in status.stalled(connection, blocker_ids=[task_id])]
+    connection.commit()
+    return waiting
+
+
+# --- the human's unlink of a Blocking Relation --------------------------
+#
+# ``POST /api/tasks/<id>/unlink`` with ``{"blocker": <id>}`` removes the
+# relation "Task <id> waits on <blocker>" through ``queue.unlink_blocking``,
+# whose SQL function reads the panel's role and writes the audit row. A Task
+# that waits on a cancelled blocker is never workable, and a cancelled blocker
+# never releases it by itself: this is the person's way out of that.
+
+
+def _unlink_handler(deps):
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        data, refusal = _object_body(request)
+        blocker = None if refusal else data.get("blocker")
+        if isinstance(blocker, str) and blocker.strip().isdigit():
+            blocker = int(blocker.strip())
+        if refusal is None and (isinstance(blocker, bool) or not isinstance(blocker, int)):
+            refusal = _refusal("blocker must be the id of the Task this one waits on")
+        if refusal is not None:
+            response = refusal
+        else:
+            with deps.db() as connection:
+                if _state(connection, task_id) is None:
+                    response = _unknown(task_id)
+                else:
+                    try:
+                        workable = queue.unlink_blocking(connection, task_id,
+                                                         blocker, "panel")
+                        response = Response.json({"ok": True, "workable": workable})
+                    except queue.UnlinkRefused as refused:
+                        response = _refusal(str(refused), 409)
+        debuglog.emit(COMPONENT, "panel.action", action="unlink", task=task_id,
                       ok=response.status == 200)
         return response
 
@@ -963,6 +1014,8 @@ def register(router, deps) -> None:
     # The Filed rail's two. `<session>` takes any value: a session id that is not a uuid
     # and one the queue does not hold are both the same 404.
     router.add("POST", "/api/tasks/<int:id>/edit", _edit_handler(deps))
+    # The person's unlink of one Blocking Relation, from the Task view.
+    router.add("POST", "/api/tasks/<int:id>/unlink", _unlink_handler(deps))
     # The owner's approval of a parked Task's specification: the one step
     # between a draft and a release.
     router.add("POST", "/api/tasks/<int:id>/approve", _approve_handler(deps))

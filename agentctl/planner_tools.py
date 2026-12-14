@@ -30,6 +30,9 @@ The tools:
   Planner as the actor and the reason recorded, through its own function.
 - ``link_blocking`` — one Blocking Relation, through
   ``tomsquad_link_blocking``.
+- ``unlink_blocking`` — one Blocking Relation removed, through
+  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked or
+  queued; the function writes the audit row.
 - ``board_status``  — what is on one project's board, read from the queue.
 - ``skill_suggestions`` — the skill evidence the Planner may draft from:
   the project's open suggestions and pending proposals, and every
@@ -168,7 +171,7 @@ from psycopg.types.json import Jsonb
 
 from . import (architecture, board_messages, codegraph, codegraph_store, config,
                conflicts, debuglog, gates, outline, planner_requests, setting_proposals,
-               skills, stages, textscan, worker_proposals, worker_registry)
+               skills, stages, status, textscan, worker_proposals, worker_registry)
 from . import criteria as criteria_ids
 from . import profiles as profiles_module
 from . import projects as projects_module
@@ -176,7 +179,7 @@ from . import projects as projects_module
 COMPONENT = "planner.tools"
 
 TOOL_NAMES = ("create_task", "preview_task", "create_plan", "update_parked_task",
-              "withdraw_parked_task", "link_blocking",
+              "withdraw_parked_task", "link_blocking", "unlink_blocking",
               "board_status", "skill_suggestions", "propose_skill",
               "propose_worker", "propose_setting",
               "architecture", "code_graph", "lessons", "list_projects",
@@ -1032,7 +1035,9 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": (
                 "Link a Blocking Relation: `blocked` is not workable until "
                 "`blocker` is done. Both Tasks must be in the same project, and "
-                "a link that would close a cycle is refused."),
+                "a link that would close a cycle is refused. A link to a "
+                "replacement Task does not remove the link to the Task it "
+                "replaces: unlink that one with `unlink_blocking`."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1043,11 +1048,33 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             },
         },
         {
+            "name": "unlink_blocking",
+            "description": (
+                "Remove a Blocking Relation: `blocked` no longer waits on "
+                "`blocker`. A Task waiting on a cancelled or failed Task is "
+                "never workable — `board_status` lists it under `stalled` — and "
+                "a cancelled blocker does not release it by itself. Only while "
+                "`blocked` is parked or queued: a Task that is being built or "
+                "has ended is refused and nothing changes. Every unlink is "
+                "recorded with you as its actor."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "blocked": {"type": "integer", "description": "the blocked Task's id"},
+                    "blocker": {"type": "integer",
+                                "description": "the id of the Task it should no longer wait on"},
+                },
+                "required": ["blocked", "blocker"],
+            },
+        },
+        {
             "name": "board_status",
             "description": (
                 "One project's board, read from the queue: the counts per state, "
                 "the parked Tasks, the blocked Tasks with their blockers and the "
-                "blockers' states, the failed Tasks with their failure reason, "
+                "blockers' states, `stalled` — the parked or queued Tasks that "
+                "wait on a cancelled or failed Task, which never become workable "
+                "until the relation is unlinked (`unlink_blocking`) — the failed Tasks with their failure reason, "
                 "and the reviewing Tasks with their pull request URL. `open` "
                 "is every Task not done or cancelled, with its `impl_paths`: "
                 "work not merged yet, which the outline and `read_file` cannot "
@@ -2660,9 +2687,21 @@ def tool_withdraw_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
 
     debuglog.emit(COMPONENT, "mcp.task_withdrawn", project=current["project_id"],
                   task=task, slug=current["slug"], actor=ctx.actor, reason=reason)
+    waiting = status.stalled(conn, blocker_ids=[task])
+    conn.commit()
     return _text(
         f"Task {task} withdrawn in project {current['slug']}: it is cancelled and"
-        f" will never run — {reason}")
+        f" will never run — {reason}" + _waiting_sentence(task, waiting))
+
+
+def _waiting_sentence(task: int, waiting: list[dict]) -> str:
+    """What a cancel leaves behind: the Tasks now waiting on ``task``."""
+    if not waiting:
+        return ""
+    named = ", ".join(f"Task {entry['id']} ({entry['state']})" for entry in waiting)
+    return (f". Now waiting on it, and never workable until you unlink the"
+            f" relation (`unlink_blocking`) or link them elsewhere and unlink"
+            f" it: {named}")
 
 
 def tool_link_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2674,6 +2713,31 @@ def tool_link_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
     return _text(
         f"Task {blocked} is now blocked by Task {blocker} — it is not workable"
         f" until Task {blocker} is done.")
+
+
+def tool_unlink_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
+    """Remove one Blocking Relation, through ``tomsquad_unlink_blocking``.
+
+    The function is the authority: it reads the Planner's role, refuses a
+    blocked Task that is not parked or queued, and writes the audit row in the
+    same transaction. The answer says what the blocked Task still waits on.
+    """
+    blocked = _integer(args, "blocked")
+    blocker = _integer(args, "blocker")
+    conn.execute("SELECT tomsquad_unlink_blocking(%s, %s, %s)",
+                 (blocked, blocker, ctx.actor))
+    conn.commit()
+    remaining = conn.execute(
+        "SELECT b.id, b.state FROM task_dependencies d JOIN tasks b"
+        " ON b.id = d.blocker_id WHERE d.blocked_id = %s ORDER BY b.id",
+        (blocked,)).fetchall()
+    conn.commit()
+    debuglog.emit(COMPONENT, "mcp.blocking_unlinked", task=blocked,
+                  blocker=blocker, actor=ctx.actor)
+    waits = ("it waits on nothing else" if not remaining else
+             "it still waits on " + ", ".join(
+                 f"Task {task_id} ({state})" for task_id, state in remaining))
+    return _text(f"Task {blocked} no longer waits on Task {blocker}; {waits}.")
 
 
 def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2726,6 +2790,12 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
                   for task_id, title, state, *_rest in sorted(tasks)
                   if state not in TERMINAL_STATES]
 
+    # The Tasks that wait on a cancelled or failed blocker: never workable
+    # until a relation is unlinked. `status.stalled` is the one definition.
+    stalled = [{"id": entry["id"], "title": entry["title"], "state": entry["state"],
+                "waits_on": entry["blockers"]}
+               for entry in status.stalled(conn, project_id=project_id)]
+
     parked, blocked_tasks, failed, reviewing = [], [], [], []
     for task_id, title, state, _priority, failure_reason, pr_url in tasks:
         if state == "parked":
@@ -2771,6 +2841,8 @@ def tool_board_status(args: dict, conn, *, ctx: ToolContext) -> dict:
         "counts": counts,
         "parked": parked,
         "blocked": blocked_tasks,
+        # Waiting on a cancelled or failed Task: never workable as it stands.
+        "stalled": stalled,
         "failed": failed,
         "reviewing": reviewing,
         # Every Task that is not done or cancelled — work the default
@@ -4280,6 +4352,7 @@ TOOL_FUNCTIONS = {
     "update_parked_task": tool_update_parked_task,
     "withdraw_parked_task": tool_withdraw_parked_task,
     "link_blocking": tool_link_blocking,
+    "unlink_blocking": tool_unlink_blocking,
     "board_status": tool_board_status,
     "skill_suggestions": tool_skill_suggestions,
     "propose_skill": tool_propose_skill,

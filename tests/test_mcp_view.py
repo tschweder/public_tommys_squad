@@ -268,6 +268,7 @@ CONNECTION_CALLS = {
     "board_messages.since": "read",
     "conflicts.for_paths": "read",
     "conflicts.for_task": "read",
+    "status.stalled": "read",
     "planner_requests.wait": "read",
     "planner_requests.request_read": "request",
     "planner_requests.request_probe": "request",
@@ -354,7 +355,8 @@ def test_the_tools_that_write_are_the_ones_whose_code_writes():
 
     # What the code says today, spelled out so a reader need not run it.
     assert writing == ["create_task", "create_plan", "update_parked_task",
-                       "withdraw_parked_task", "link_blocking", "propose_skill",
+                       "withdraw_parked_task", "link_blocking", "unlink_blocking",
+                       "propose_skill",
                        "propose_worker", "propose_setting", "send_message"]
     assert mcp_servers.board()["writes"] == writing
     # The registry names the reads and derives the rest, so a tool nobody has

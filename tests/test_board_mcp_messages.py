@@ -48,7 +48,8 @@ from agentctl import board_mcp, board_messages, debuglog, planner_tools  # noqa:
 #: adds exactly two to this list. The read-only ``code_graph`` sits beside
 #: ``architecture``, in the Planner's profile alone.
 PREVIOUS_TOOLS = ("create_task", "preview_task", "create_plan", "update_parked_task",
-                  "withdraw_parked_task", "link_blocking", "board_status",
+                  "withdraw_parked_task", "link_blocking", "unlink_blocking",
+                  "board_status",
                   "skill_suggestions", "propose_skill", "propose_worker",
                   "propose_setting", "architecture", "code_graph", "lessons",
                   "list_projects", "get_task", "project_outline", "read_file",
@@ -63,7 +64,8 @@ EXCHANGE_TOOLS = ("board_messages", "send_message")
 #: The Planner's update and withdrawal of its own parked Tasks are in this list —
 #: they write the Queue, and the client holds neither.
 QUEUE_WRITES = ("create_task", "update_parked_task", "withdraw_parked_task",
-                "link_blocking", "propose_skill", "propose_worker")
+                "link_blocking", "unlink_blocking", "propose_skill",
+                "propose_worker")
 
 #: The client's own reads, before the exchange's two.
 #: ``list_projects`` and ``get_task`` sit where the tool list serves them, after
