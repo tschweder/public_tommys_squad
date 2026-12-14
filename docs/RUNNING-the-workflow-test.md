@@ -170,12 +170,35 @@ touch your Tasks. It costs no money; it takes minutes, and building its image
 downloads Chromium.
 
 ```bash
-docker compose build browser
 docker compose run --rm check "python3 scripts/run_checks.py --browser"
 ```
 
 The `check` service starts the `browser` service for that step. The browser
 container has no Docker socket, no host mount and no published port.
+
+That is also why its image goes stale: the panel and the tests the pass runs
+are the files copied into `tomsquad-browser:latest` when it was built, not the
+files of your checkout. An image built before your change runs the old panel
+against the old tests and can report green for a change it never saw. So
+`run_checks.py --browser` builds the image first
+(`docker compose --profile tools build browser`) and only then runs it; the
+cached layers — Chromium and the dependencies — are reused, so the build takes
+seconds unless those changed. When the build fails, the pass fails and the old
+image is not run.
+
+If you start the service by hand instead of through `run_checks.py`, build it
+yourself in the same command:
+
+```bash
+docker compose --profile tools build browser && \
+  docker compose --profile tools run --rm browser "python3 -m pytest -q tests/browser"
+```
+
+The image tag is one per Docker daemon, not one per checkout. Two checkouts
+that run the pass at the same time on one machine build over each other's
+image, and one of them tests the other's panel. Serialise them with one lock
+around build and run, for example
+`flock /tmp/tomsquad-browser.lock sh -c '<build> && <run>'`.
 
 **The public-source pass** (`tests/public/`) works a Task on an open-source
 repository imported into your own Forgejo at the commit before a known fix, and

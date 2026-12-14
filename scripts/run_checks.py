@@ -193,6 +193,20 @@ def browser_step() -> list[str]:
     return ["docker", "compose", "run", "--rm", BROWSER_SERVICE]
 
 
+def browser_build_step() -> list[str]:
+    """The build the browser pass runs first.
+
+    The ``browser`` service mounts nothing: the panel and the tests it runs are
+    the ones baked into ``tomsquad-browser:latest`` when that image was built.
+    An image built before a change runs the old panel against the old tests and
+    can be green for a checkout it never saw. So the pass builds the image from
+    this checkout every time; the layers that did not change (Chromium, the
+    dependencies) come from the cache, and only the repository's own files are
+    copied again.
+    """
+    return ["docker", "compose", "--profile", "tools", "build", BROWSER_SERVICE]
+
+
 def browser_steps(*, enabled: bool) -> list[list[str]]:
     """The browser pass as a step of its own, when it is asked for.
 
@@ -203,19 +217,27 @@ def browser_steps(*, enabled: bool) -> list[list[str]]:
 
 
 def run_browser_step() -> int:
-    """Run the browser pass **in the service**, and fail when it did not run.
+    """Build the browser image from this checkout, run the pass **in the
+    service**, and fail when it did not run.
 
-    There is exactly one way this step ends: the service ran, or the step
-    failed. A machine with no ``docker compose`` is a **failure that names it**,
-    never a green skip.
+    There is exactly one way this step ends: the service ran on an image built
+    from this checkout, or the step failed. A machine with no ``docker
+    compose`` is a **failure that names it**, never a green skip, and so is an
+    image that did not build: the old one is never run in its place.
     """
-    print("== " + " ".join(browser_step()), flush=True)
-    try:
-        proc = subprocess.run(browser_step(), cwd=ROOT)
-    except OSError as error:
-        print("== the browser pass cannot run: there is no `docker compose` here "
-              f"({error}), and a pass that did not run is never green")
-        return 1
+    for command in (browser_build_step(), browser_step()):
+        print("== " + " ".join(command), flush=True)
+        try:
+            proc = subprocess.run(command, cwd=ROOT)
+        except OSError as error:
+            print("== the browser pass cannot run: there is no `docker compose` "
+                  f"here ({error}), and a pass that did not run is never green")
+            return 1
+        if command == browser_build_step() and proc.returncode != 0:
+            # Running the image that is there would test another checkout.
+            print(f"== the browser image did not build (exit {proc.returncode}): "
+                  "the pass does not run an image older than this checkout")
+            return proc.returncode
     if proc.returncode != 0:
         print(f"== the browser pass failed (exit {proc.returncode})")
     return proc.returncode

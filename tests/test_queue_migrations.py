@@ -194,7 +194,9 @@ def test_migrate_is_idempotent(conn):
     assert db.migrate(conn) == []
 
 
-def test_public_tables_are_exactly_the_expected_forty_seven(conn):
+def test_public_tables_are_exactly_the_expected_tables(conn):
+    # No count in the name: every migration that adds a table would make it
+    # wrong again (it said "forty_seven" long after there were more).
     assert public_tables(conn) == EXPECTED_TABLES
 
 

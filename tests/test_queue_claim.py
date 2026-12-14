@@ -48,6 +48,22 @@ def walk_to_done(conn, task_id):
     conn.commit()
 
 
+#: How long a racer waits at the barrier for the other seven. A racer whose
+#: connection failed breaks the barrier instead of leaving seven threads
+#: waiting for ever: under a gate whose Postgres is near its client limit that
+#: hang stopped a whole card gate at 99 %.
+BARRIER_S = 60
+
+
+def _connected(dsn, barrier):
+    """A racer's own connection; a failure breaks the barrier, then raises."""
+    try:
+        return psycopg.connect(dsn)
+    except Exception:
+        barrier.abort()
+        raise
+
+
 def test_race_eight_threads_claim_every_task_exactly_once(conn, fresh_db):
     debuglog.configure_db(fresh_db)
     project_id = make_project(conn)
@@ -55,11 +71,11 @@ def test_race_eight_threads_claim_every_task_exactly_once(conn, fresh_db):
     conn.commit()
 
     for _round in range(5):
-        barrier = threading.Barrier(8)
+        barrier = threading.Barrier(8, timeout=BARRIER_S)
         results = []
 
         def worker(index):
-            connection = psycopg.connect(fresh_db)
+            connection = _connected(fresh_db, barrier)
             try:
                 barrier.wait()
                 claimed = []
@@ -118,12 +134,12 @@ def test_the_limit_holds_when_claimants_race(conn, fresh_db):
         make_queued(conn, project_id, f"task {n}")
     conn.commit()
 
-    barrier = threading.Barrier(8)
+    barrier = threading.Barrier(8, timeout=BARRIER_S)
     won = []
     lock = threading.Lock()
 
     def worker(index):
-        connection = psycopg.connect(fresh_db)
+        connection = _connected(fresh_db, barrier)
         try:
             barrier.wait()
             claim = queue.claim(connection, project_id, f"racer-{index}", 300, 2)

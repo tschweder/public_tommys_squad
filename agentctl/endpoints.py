@@ -729,6 +729,54 @@ def _merge_deployment(profile, declaration) -> Endpoint:
 # writes: the resolver only reads the files, and the panel is their only writer.
 
 
+def unusable(root, catalog_path, profile, *, slug, remote_allowed) -> str | None:
+    """Why the builder would refuse every Worker of ``profile`` in project
+    ``slug`` as its Endpoint Settings stand now, or ``None``.
+
+    Asked when a Task is filed, so a Task that needs a Worker the builder can
+    only refuse — a cross-check, a holdout suite — is refused there, in one
+    sentence, and does not end as a "did not finish" in its pull request. It is
+    the builder's own rule read ahead (``carry._locality_refusal`` over what
+    :class:`Resolver` serves), and ``tests/test_filing_endpoints.py`` holds the
+    two to the same answer:
+
+    - no settings file: the deployment default, whose locality is undeclared —
+      the builder refuses it, never assuming ``local``;
+    - a file that does not load: the resolver would serve the deployment default
+      too (a builder that read a good version earlier serves that one, but a
+      Task filed now cannot count on it);
+    - a remote endpoint: refused unless the project file allows a remote source
+      (``remote_allowed(slug)``).
+
+    Only files are read — no key value and no deployment variable — so the
+    Planner's and the External Client's processes can ask it as well. The
+    answer is a clause that names the profile, for the caller's sentence.
+    """
+    path = _endpoints_dir(root) / f"{profile}.yaml"
+    try:
+        catalog = load_catalog(catalog_path)
+        providers = dict(catalog)
+        providers.update(load_custom(root, catalog=catalog))
+        endpoint = load_endpoint(root, profile, providers=providers)
+    except (EndpointError, OSError) as error:
+        return (f"the Endpoint Settings of profile {profile} do not load"
+                f" ({error})")
+    if endpoint is None:
+        return (f"profile {profile} has no Endpoint Settings ({path.name} under"
+                f" profiles/endpoints/), and the builder refuses a Worker whose"
+                f" endpoint's locality is undeclared")
+    if endpoint.locality == LOCALITY_LOCAL:
+        return None
+    if endpoint.locality is None:
+        return (f"the Endpoint Settings of profile {profile} declare no"
+                f" locality, and the builder refuses an undeclared one")
+    if remote_allowed(slug):
+        return None
+    return (f"profile {profile} uses a remote endpoint and project {slug} has"
+            f" not allowed a remote source (allow_remote_source: true in its"
+            f" project file)")
+
+
 def _stat_key(path) -> tuple | str:
     """One file's cache key: its modification time, its size and its inode.
 

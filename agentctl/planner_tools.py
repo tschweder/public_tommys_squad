@@ -179,6 +179,7 @@ from . import (architecture, board_messages, codegraph, codegraph_store, config,
                planner_requests, setting_proposals, skills, stages, status,
                textscan, worker_proposals, worker_registry)
 from . import criteria as criteria_ids
+from . import endpoints as endpoints_module
 from . import profiles as profiles_module
 from . import projects as projects_module
 
@@ -312,6 +313,60 @@ def _plan_defaults(project):
         return None
     return projects_module.settings_for(project)[0]
 
+
+
+# Where this process reads the Endpoint Settings a filed Task's Workers will
+# meet: the same ``profiles/endpoints/`` the builder's resolver reads (the
+# deployment mounts its own directory over it in the builder, the Planner's
+# server and the board server) and the committed provider catalog.
+ENDPOINTS_ROOT = profiles_module.REPO_ROOT
+CATALOG_PATH = profiles_module.REPO_ROOT / "config" / "providers.yaml"
+
+
+def _endpoint_refusals(plan, project, defaults) -> list[str]:
+    """One sentence for each Worker this plan will need that the builder can
+    only refuse as the Endpoint Settings stand — empty when there is none.
+
+    Two Workers are not in the Task's ordinary positions and have no Endpoint
+    Settings until someone sets them: the cross-check (``crosscheck``, said by
+    the Task or by ``stages.crosscheck``) and the holdout Worker, which the
+    Scheduler starts after green in every Task with a test and an
+    implementation Stage while the project's ``proof.holdout.mode`` is not
+    ``off``. Without a usable endpoint the first ends as "the cross-check did
+    not finish" and the second as a holdout problem, each after the whole Task
+    was built; refused here, the Task is not filed until the owner sets the
+    endpoint or the Task (or project) stops asking for that Worker.
+    """
+    if not isinstance(project, str) or not project or not isinstance(plan, list):
+        return []
+    types = {stage.get("type") for stage in plan}
+    report = next((stage for stage in plan if stage.get("type") == "report"), {})
+    wanted = []
+    if any(worker.get("profile") == stages.CROSSCHECK_PROFILE
+           for worker in report.get("workers") or ()):
+        wanted.append(("crosscheck", stages.CROSSCHECK_PROFILE))
+    mode = defaults.get("proof.holdout.mode") if defaults is not None else "off"
+    if mode not in (None, "off") and {"test", "implementation"} <= types:
+        wanted.append(("holdout", "holdout"))
+    sentences = []
+    for why, profile in wanted:
+        reason = endpoints_module.unusable(
+            ENDPOINTS_ROOT, CATALOG_PATH, profile, slug=project,
+            remote_allowed=projects_module.allows_remote_source)
+        if reason is None:
+            continue
+        if why == "crosscheck":
+            sentences.append(
+                f"This Task asks for a cross-check, but {reason}: set that"
+                f" profile's Endpoint Settings in the panel, or file the Task"
+                f" with `crosscheck: false`.")
+        else:
+            sentences.append(
+                f"Project {project} runs a holdout suite after green"
+                f" (proof.holdout.mode {mode}), but {reason}: set that profile's"
+                f" Endpoint Settings in the panel, or set proof.holdout.mode to"
+                f" off.")
+    return sentences
 
 
 def _plan_protected(project):
@@ -2075,11 +2130,15 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
         "selector": args.get("selector"),
         "skills": chosen,
     }
+    defaults = _plan_defaults(project)
     plan, acceptance = stages.plan_from_intent(intent, profiles_dir=PROFILES_DIR,
                                                convention=convention,
                                                project=project, conn=conn,
-                                               defaults=_plan_defaults(project),
+                                               defaults=defaults,
                                                protected=_plan_protected(project))
+    refusals = _endpoint_refusals(plan, project, defaults)
+    if refusals:
+        raise ToolError(" ".join(refusals))
     return {
         "kind": "code",
         "type": stages.intent_type(intent),
@@ -2710,6 +2769,10 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                                                        current["slug"]))
     except stages.StagesError as error:
         raise ToolError("\n".join(_problems_of(error))) from None
+    refusals = _endpoint_refusals(plan, current["slug"],
+                                  _plan_defaults(current["slug"]))
+    if refusals:
+        raise ToolError(" ".join(refusals))
 
     title = _optional_string(args, "title") or current["title"]
     priority = (current["priority"] if args.get("priority") is None

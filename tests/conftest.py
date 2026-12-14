@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agentctl import db, debuglog  # noqa: E402
 
+
 # --- tiers ---------------------------------------------------------
 # A test marked with a tier runs only when that tier's switch is "1"; the
 # check service sets TOMSQUAD_DOCKER=1. Unmarked tests are the fast tier.
@@ -75,6 +76,13 @@ def pytest_ignore_collect(collection_path, config):
 
 
 def pytest_configure(config):
+    # Every connection this test process opens — and every process it starts,
+    # which inherits the environment — names itself to PostgreSQL, with the
+    # xdist worker it belongs to. When a throwaway database cannot be dropped,
+    # the session still holding it is then named in ``pg_stat_activity``
+    # rather than being "1 other session" (``_drop_database``).
+    worker = getattr(config, "workerinput", {}).get("workerid", "main")
+    os.environ.setdefault("PGAPPNAME", f"tomsquad-tests-{worker}")
     for name, (switch, _) in TIERS.items():
         config.addinivalue_line("markers", f"{name}: runs only when {switch}=1")
 
@@ -119,19 +127,46 @@ def fresh_db():
         conn.commit()
     except Exception:
         conn.close()
-        drop = psycopg.connect(owner_dsn, autocommit=True)
-        try:
-            drop.execute(f'DROP DATABASE IF EXISTS "{test_db}"')
-        finally:
-            drop.close()
+        _drop_database(owner_dsn, test_db)
         raise
     conn.close()
 
     yield test_dsn
 
+    _drop_database(owner_dsn, test_db)
+
+
+def _drop_database(owner_dsn, test_db):
+    """Drop this session's throwaway database, whoever still holds it.
+
+    A card gate once failed here, after every test had passed, with "database
+    … is being accessed by other users — 1 other session". The database is
+    this session's alone (its name is random), so a session still on it at the
+    end is a leftover of this process: the event writer's connection
+    (``debuglog``; ``_reset_state`` waits at most two seconds for it to let go,
+    and a gate under load can take longer), or a connection a test, a thread or
+    a subprocess it started has not closed yet. ``DROP DATABASE`` itself waits
+    five seconds for such a session and then refuses.
+
+    So: release the writer, name every session that is still there — on
+    stderr, with the ``application_name`` each one carries (``PGAPPNAME``
+    above), so the next occurrence says which process it was — and drop with
+    ``FORCE``, which ends them. A suite that passed is not failed by its own
+    cleanup, and the holder is still reported.
+    """
+    debuglog._reset_state()
     drop = psycopg.connect(owner_dsn, autocommit=True)
     try:
-        drop.execute(f'DROP DATABASE IF EXISTS "{test_db}"')
+        others = drop.execute(
+            "SELECT pid, application_name, state, backend_start, left(query, 160)"
+            " FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+            (test_db,)).fetchall()
+        for pid, name, state, started, query in others:
+            print(f"conftest: {test_db} still held at the end of the session by pid"
+                  f" {pid} ({name or 'no application_name'}, {state}, since"
+                  f" {started}): {query!r} — dropped WITH (FORCE)",
+                  file=sys.stderr, flush=True)
+        drop.execute(f'DROP DATABASE IF EXISTS "{test_db}" WITH (FORCE)')
     finally:
         drop.close()
 
@@ -157,14 +192,51 @@ def _truncate_public_tables(dsn):
             for row in truncation.execute(
                 "SELECT tablename FROM pg_tables"
                 " WHERE schemaname = 'public' AND tablename <> 'schema_migrations'"
+                " ORDER BY tablename"
             ).fetchall()
         ]
+        truncation.commit()
         if tables:
             quoted = ", ".join(f'"{name}"' for name in tables)
-            truncation.execute(f"TRUNCATE {quoted} RESTART IDENTITY CASCADE")
-            truncation.commit()
+            _truncate_with_retry(truncation, quoted)
     finally:
         truncation.close()
+
+
+#: How often a TRUNCATE that lost a deadlock is tried again.
+TRUNCATE_TRIES = 5
+
+
+def _truncate_with_retry(truncation, quoted):
+    """``TRUNCATE`` every table, again when PostgreSQL chose it as a deadlock's victim.
+
+    The browser pass once failed at a test's teardown with ``DeadlockDetected``:
+    the TRUNCATE held ACCESS EXCLUSIVE on some tables and waited for one a
+    panel request was reading, while that request, in the same transaction,
+    waited for a table the TRUNCATE already held. The ``conn`` fixture is
+    finalised before the ``panel`` and the ``page`` that use it (pytest tears
+    fixtures down in reverse order), so the panel is still serving the page's
+    requests while the tables are emptied. TRUNCATE takes its locks one table at
+    a time, and any reader that touches two tables in another order can close
+    the cycle; PostgreSQL then aborts the waiter whose ``deadlock_timeout``
+    fires first — the TRUNCATE, which started waiting first.
+
+    The other transaction is a request that finishes on its own, so the
+    TRUNCATE is simply tried again (``tests/test_conftest_truncate.py``
+    reproduces the cycle). Any other error, or a fifth deadlock, still fails.
+    """
+    import time
+
+    for attempt in range(1, TRUNCATE_TRIES + 1):
+        try:
+            truncation.execute(f"TRUNCATE {quoted} RESTART IDENTITY CASCADE")
+            truncation.commit()
+            return
+        except psycopg.errors.DeadlockDetected:
+            truncation.rollback()
+            if attempt == TRUNCATE_TRIES:
+                raise
+            time.sleep(0.2 * attempt)
 
 
 @pytest.fixture(scope="session")

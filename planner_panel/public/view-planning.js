@@ -435,13 +435,14 @@
   /**
    * The Tasks this session filed (`tasks.planner_session`), newest first, each
    * with its title, its paths, its Acceptance Command and three controls:
-   * Release, Edit and Cancel. The list is the route's own
+   * Approve or Release, Edit and Cancel. The list is the route's own
    * (`GET /api/planning/sessions/<id>/tasks`); this view renders it and
-   * calls `TS.app.taskAction` for Release and Cancel, so the rail moves a Task
-   * through exactly the human's own function the Board's cards do.
+   * calls `TS.app.taskAction` for Approve, Release and Cancel, so the rail
+   * moves a Task through exactly the human's own function the Board's cards do.
    */
-  const RAIL_ACTIONS = ['release', 'edit', 'cancel'];
+  const RAIL_ACTIONS = ['approve', 'release', 'edit', 'cancel'];
   const RAIL_LOOK = {
+    approve: { label: 'Approve', icon: 'shield', kind: 'primary' },
     release: { label: 'Release', icon: 'send', kind: 'primary' },
     edit: { label: 'Edit', icon: 'edit', kind: 'ghost' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
@@ -566,9 +567,23 @@
     TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
   }
 
+  /**
+   * The controls one filed Task offers. As on the Board's card, a parked draft
+   * is approved and an approved specification is released, never both: the
+   * queue refuses to release a draft, so the rail does not offer it. A Task
+   * that is no longer parked is neither approved nor released from here.
+   */
+  function railActions(task) {
+    const parked = task.state === 'parked';
+    const approved = !!(task.spec && task.spec.approved);
+    return RAIL_ACTIONS.filter((action) =>
+      action === 'approve' ? parked && !approved
+        : action === 'release' ? parked && approved : true);
+  }
+
   function filedCard(task, { onChanged }) {
     const foot = h('div', { class: 'planning-rail-foot' });
-    for (const action of RAIL_ACTIONS) {
+    for (const action of railActions(task)) {
       const look = RAIL_LOOK[action];
       const btn = TS.ui.button(look.label, {
         small: true, kind: look.kind, icon: look.icon,
