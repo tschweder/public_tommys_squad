@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" tests="3"><testcase classname="tests.test_geld" name="test_k1_float_wird_abgelehnt[funktion0]" time="0.000"><failure message="AssertionError: assert &lt;not implemented yet&gt; in (Decimal('1.5'), '1,50')&#10; +  where &lt;not implemented yet&gt; = &lt;not implemented yet&gt;(Decimal('1.5'))&#10; +    where Decimal('1.5') = D('1.5')">funktion = &lt;not implemented yet&gt;
+
+    @pytest.mark.parametrize("funktion", [betrag, runden, format_betrag])
+    def test_k1_float_wird_abgelehnt(funktion):
+        # Mit Decimal arbeitet die Funktion, mit float nicht.
+&gt;       assert funktion(D("1.5")) in (D("1.5"), "1,50")
+E       AssertionError: assert &lt;not implemented yet&gt; in (Decimal('1.5'), '1,50')
+E        +  where &lt;not implemented yet&gt; = &lt;not implemented yet&gt;(Decimal('1.5'))
+E        +    where Decimal('1.5') = D('1.5')
+
+tests/test_geld.py:35: AssertionError</failure></testcase><testcase classname="tests.test_geld" name="test_k1_float_wird_abgelehnt[funktion1]" time="0.000"><failure message="AssertionError: assert &lt;not implemented yet&gt; in (Decimal('1.5'), '1,50')&#10; +  where &lt;not implemented yet&gt; = &lt;not implemented yet&gt;(Decimal('1.5'))&#10; +    where Decimal('1.5') = D('1.5')">funktion = &lt;not implemented yet&gt;
+
+    @pytest.mark.parametrize("funktion", [betrag, runden, format_betrag])
+    def test_k1_float_wird_abgelehnt(funktion):
+        # Mit Decimal arbeitet die Funktion, mit float nicht.
+&gt;       assert funktion(D("1.5")) in (D("1.5"), "1,50")
+E       AssertionError: assert &lt;not implemented yet&gt; in (Decimal('1.5'), '1,50')
+E        +  where &lt;not implemented yet&gt; = &lt;not implemented yet&gt;(Decimal('1.5'))
+E        +    where Decimal('1.5') = D('1.5')
+
+tests/test_geld.py:35: AssertionError</failure></testcase><testcase classname="tests.test_geld" name="test_k1_float_wird_abgelehnt[funktion2]" time="0.000"><failure message="AssertionError: assert &lt;not implemented yet&gt; in (Decimal('1.5'), '1,50')&#10; +  where &lt;not implemented yet&gt; = &lt;not implemented yet&gt;(Decimal('1.5'))&#10; +    where Decimal('1.5') = D('1.5')">funktion = &lt;not implemented yet&gt;
+
+    @pytest.mark.parametrize("funktion", [betrag, runden, format_betrag])
+    def test_k1_float_wird_abgelehnt(funktion):
+        # Mit Decimal arbeitet die Funktion, mit float nicht.
+&gt;       assert funktion(D("1.5")) in (D("1.5"), "1,50")
+E       AssertionError: assert &lt;not implemented yet&gt; in (Decimal('1.5'), '1,50')
+E        +  where &lt;not implemented yet&gt; = &lt;not implemented yet&gt;(Decimal('1.5'))
+E        +    where Decimal('1.5') = D('1.5')
+
+tests/test_geld.py:35: AssertionError</failure></testcase></testsuite></testsuites>

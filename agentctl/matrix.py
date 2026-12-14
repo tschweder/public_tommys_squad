@@ -81,9 +81,17 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION) -> list:
                         else red_kind(stubbed[name], pattern=pattern)),
             "green": (None if green is None
                       else green[name]["outcome"] if name in green else "missing")})
-        rows.said[name] = (red.get(name) or {}).get("message", "")
-        rows.stub_said[name] = ((stubbed or {}).get(name) or {}).get("message", "")
+        rows.said[name] = _said(red.get(name))
+        rows.stub_said[name] = _said((stubbed or {}).get(name))
     return rows
+
+
+def _said(detail) -> str:
+    """What a run's failure of one test is quoted by: the exception its report
+    text ends in, else the failure's own message. A collection error's message
+    is only "collection failure"; the reason is in the text."""
+    detail = detail or {}
+    return detail.get("raised") or detail.get("message") or ""
 
 
 def _collected_elsewhere(names) -> set:
@@ -168,7 +176,7 @@ def cross_problems(before, cross, added, *, pattern: str = ASSERTION) -> list:
             problems.append(f"{name} was skipped, so it shows nothing")
         else:
             problems.append(f"{name} failed, but not at an assertion"
-                            + _quoted(added[name].get("message")))
+                            + _quoted(_said(added[name])))
     for name, detail in sorted((before or {}).items()):
         if detail["outcome"] != "passed" or name.startswith("::"):
             continue
@@ -200,9 +208,14 @@ def red_problems(rows) -> list:
     """Why the red run does not prove what it should; ``[]`` when it does."""
     said = getattr(rows, "said", {})
     stub_said = getattr(rows, "stub_said", {})
+    # A test the green run holds under another name is not missing from the
+    # red run: green_problems says what it is, in one sentence.
+    renamed = {name for _, found in _renamed(rows).values() for name in found}
     problems = []
     for row in rows:
         name = row["test"]
+        if name in renamed:
+            continue
         if row["kind"] == EXISTING:
             if row["base"] not in ("passed", "skipped"):
                 problems.append(f"{name} was not green before the Task"
@@ -239,11 +252,56 @@ def _quoted(message) -> str:
     return f" ({words[0][:160]})" if words else ""
 
 
+def _renamed(rows) -> dict:
+    """The parametrized tests the red runs and the green run name differently.
+
+    pytest names a case after its parameter — after an object's ``__name__``,
+    else the argument's name and an index. A parameter the implementation
+    provides may be named one way while it is missing and another once it is
+    there, and the matrix then holds a test that is missing in the green run
+    beside one that was never red. Where one test's cases lost in the green run
+    and found there are as many, they are the same cases under other names:
+    ``{test: (lost, found)}``, each a sorted list of row names.
+    """
+    families: dict = {}
+    for row in rows:
+        name = row["test"]
+        if row["kind"] != NEW or row["green"] is None or not name.endswith("]") \
+                or "[" not in name:
+            continue
+        lost, found = families.setdefault(name.split("[", 1)[0], ([], []))
+        if row["green"] == "missing" and _proven_red(row):
+            lost.append(name)
+        elif row["green"] == "passed" and row["red"] == "missing" \
+                and row["stubbed"] in (None, "missing"):
+            found.append(name)
+    return {family: (sorted(lost), sorted(found))
+            for family, (lost, found) in families.items()
+            if lost and len(lost) == len(found)}
+
+
+def _case(name) -> str:
+    return name.split("[", 1)[1][:-1]
+
+
 def green_problems(rows) -> list:
     """Why the green run does not prove what it should; ``[]`` when it does."""
     problems = []
+    renamed = _renamed(rows)
+    red = {row["test"]: row["red"] for row in rows}
+    for family, (lost, found) in sorted(renamed.items()):
+        where = ("red run" if all(red[name] == "assertion" for name in lost)
+                 else "stubbed run")
+        problems.append(
+            f"{family} holds the same tests under other names:"
+            f" {', '.join(map(_case, lost))} in the {where},"
+            f" {', '.join(map(_case, found))} in the green run — give each"
+            f" parameter a fixed id (`pytest.param(…, id=…)` or `ids=`)")
+    paired = {name for pair in renamed.values() for names in pair for name in names}
     for row in rows:
         name, green = row["test"], row["green"]
+        if name in paired:
+            continue
         allowed = ("passed", "skipped") if row["base"] == "skipped" else ("passed",)
         if green not in allowed:
             problems.append(f"{name} is {green} in the green run")

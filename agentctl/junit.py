@@ -101,13 +101,17 @@ MESSAGE_LIMIT = 500
 
 
 def details(xml: bytes) -> dict:
-    """``cases`` with what each failure said: ``{test: {outcome, type, message}}``.
+    """``cases`` with what each failure said: ``{test: {outcome, type, message,
+    raised}}``.
 
     ``type`` and ``message`` are the attributes of the test's ``<failure>`` or
     ``<error>`` — the exception a runner names there — or, when it wrote no
-    message, the first line of the element's text. They are the code under
-    judgment's words, cut to :data:`MESSAGE_LIMIT` and never trusted for a
-    count: what they decide is only whether a red test failed *at an assertion*.
+    message, the first line of the element's text. ``raised`` is the exception
+    the element's text ends in (:func:`raised`), ``""`` when it names none: a
+    collection error's message is only "collection failure". They are the code
+    under judgment's words, cut to :data:`MESSAGE_LIMIT` and never trusted for
+    a count: what they decide is only whether a red test failed *at an
+    assertion*, and ``raised`` decides nothing — it is what a refusal quotes.
     """
     found: dict[str, dict] = {}
     for case in _testcases(xml):
@@ -117,13 +121,29 @@ def details(xml: bytes) -> dict:
             number += 1
             key = f"{name}#{number}"
         end = next((end for end in _ENDS if _has_child(case, end)), "passed")
-        kind = message = ""
+        kind = message = said = ""
         if end in ("failure", "error"):
             child = next(child for child in case if _local(child.tag) == end)
             kind = child.get("type") or ""
             message = child.get("message") or ""
             if not message:
                 message = next(iter((child.text or "").strip().splitlines()), "")
+            said = raised(child.text or "")
         found[key] = {"outcome": end, "type": kind[:MESSAGE_LIMIT],
-                      "message": message[:MESSAGE_LIMIT]}
+                      "message": message[:MESSAGE_LIMIT], "raised": said[:MESSAGE_LIMIT]}
     return found
+
+
+def raised(text: str) -> str:
+    """The exception a failure's text ends in, as pytest writes it: the first
+    line of the text's last ``E`` block — ``AttributeError: __file__`` — or
+    ``""`` when the text has none."""
+    block: list = []
+    last: list = []
+    for line in text.splitlines():
+        if line == "E" or line.startswith("E "):
+            block.append(line[1:].strip())
+        elif block:
+            last, block = block, []
+    lines = [line for line in (block or last) if line]
+    return lines[0] if lines else ""

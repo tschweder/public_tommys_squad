@@ -396,3 +396,33 @@ def test_a_task_whose_criteria_carry_no_ids_is_not_traced(
     assert ("criteria", "(the Task's criteria carry no ids)") in [
         (fields["gate"], fields["setting"]) for _component, kind, fields in events
         if kind == "scheduler.gate_skipped"]
+
+
+# Task 96 of the bmd comparison of 2026-12-13 (attempts 257 and 258): a test
+# parametrized over the functions it tests. pytest names each case after the
+# function's `__name__`; the stub had none, so the stubbed run's cases were
+# `funktion0`, … and the green run's `betrag`, …, and a green implementation
+# was refused twice. Now the stub carries the name it was imported by.
+OVER_FUNCTIONS = ("import pytest\n"
+                  "from add import add, add_twice\n"
+                  "\n\n@pytest.mark.parametrize(\"function\", [add, add_twice])\n"
+                  "def test_adds_two_and_two(function):\n"
+                  "    assert function(2, 2) in (4, 8)\n")
+IMPL_TWICE = IMPL_SOURCE + "\n\ndef add_twice(a, b):\n    return 2 * (a + b)\n"
+
+
+def test_a_test_parametrized_over_functions_is_named_alike_in_both_runs(
+        conn, forge_root, tmp_path, image, model_server):
+    outcome, package, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                             _files(OVER_FUNCTIONS, IMPL_TWICE))
+
+    assert outcome == "reviewing", attempts[-1]
+    assert [(row["stage"], row["outcome"]) for row in attempts][:2] == [
+        ("test", "pass"), ("implementation", "pass")]
+    held = evidence.read_manifest(package)["tests"]["matrix"]
+    assert [(row["test"], row["red"], row["stubbed"], row["green"])
+            for row in held["rows"]] == [
+        ("tests.test_add::test_adds_two_and_two[add]", "missing", "assertion", "passed"),
+        ("tests.test_add::test_adds_two_and_two[add_twice]", "missing", "assertion",
+         "passed")]
+    assert held["summary"]["problems"] == 0
