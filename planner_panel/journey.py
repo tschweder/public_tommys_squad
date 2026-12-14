@@ -1265,6 +1265,10 @@ LEARNS = {
     # names back.
     ("GET", "/api/tasks/<task>"): lambda answer: {
         "spec_hash": (answer.get("spec") or {}).get("sha256")},
+    # The execution a stop of the building Task is bound to.
+    ("GET", "/api/tasks/<building>"): lambda answer: (
+        {"building_epoch": (answer.get("stop") or {}).get("epoch")}
+        if (answer.get("stop") or {}).get("epoch") else {}),
     ("GET", "/api/skills/suggestions"): _learn_suggestions,
     ("GET", "/api/skills/proposals"): _learn_proposals,
     ("GET", "/api/skills"): _learn_skills,
@@ -1385,6 +1389,15 @@ STEPS = (
          expect=expects.true("ok"), writes=True),
     Step("Cancel a parked Task", "POST", "/api/tasks/<cancel_task>/cancel",
          expect=expects.true("ok"), writes=True),
+    # A building Task is stopped, not cancelled: the Task view names the
+    # execution a stop is bound to, and the request names it back. The
+    # Scheduler honours it at the next Worker boundary; the click moves nothing.
+    Step("A building Task's view", "GET", "/api/tasks/<building>",
+         expect=expects.has_keys("stop"), needs="building"),
+    Step("Stop a building Task", "POST", "/api/tasks/<building>/stop",
+         body={"epoch": "<building_epoch>"},
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("request")),
+         writes=True, needs="building_epoch"),
     # The merge queue: is this pull request proven on the default branch as it
     # is now? The click files a request the builder answers; it merges nothing.
     Step("Prove a reviewing Task on main", "POST", "/api/tasks/<reviewing>/prove",

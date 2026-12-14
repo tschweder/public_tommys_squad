@@ -634,7 +634,8 @@ def test_the_migration_declares_the_function_and_its_grants():
                      "0060_unlink_blocking.sql",
                      "0061_planner_read_pieces.sql",
                      "0062_architecture_default_branch.sql",
-                     "0063_decision_proposals.sql"]
+                     "0063_decision_proposals.sql",
+                     "0064_stop_requests.sql"]
 
 
 def test_the_schema_version_is_thirty_seven(conn):

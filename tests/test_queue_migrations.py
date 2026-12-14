@@ -104,6 +104,10 @@ EXPECTED_TABLES = {
     # repository, is given what every Worker reads in its briefing.
     "decision_records",
     "decision_proposals",
+    # Stop requests: one row per request of the human to end a running Task
+    # Execution, granted or refused — the audit — bound to the claim epoch;
+    # the builder marks the one it honoured and changes nothing else.
+    "stop_requests",
     # Planner reads: one row per file the Planner asked to see, inserted
     # by the Planner's role and answered by the builder from a clean export of
     # the commit the row names — capped, screened and never a Task's checkout.

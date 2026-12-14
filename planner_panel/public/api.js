@@ -24,7 +24,7 @@
    *  path a view calls and a route the panel serves cannot drift apart. */
   const ROUTE_PATTERNS = [
     /^\/api\/(login|logout|whoami)$/,
-    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve)$/,
+    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/tasks\/\d+\/unlink$/,
     /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release)$/,
@@ -349,6 +349,9 @@
     // The owner's approval of a parked Task's specification: the hash that was
     // read, and — for a `protected` Task — the protected paths it may change.
     approveSpec: (id, body) => call('POST', `/api/tasks/${enc(id)}/approve`, null, body),
+    // The human's stop of a claimed or building Task, bound to the execution
+    // (its claim epoch) the Task view showed: it ends at its next Worker boundary.
+    stopTask: (id, epoch) => call('POST', `/api/tasks/${enc(id)}/stop`, null, { epoch }),
 
     // The Filed rail beside the Planning view's conversation, and the
     // human's edit of a parked Task. The list is the panel's own read of what a

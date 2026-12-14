@@ -224,8 +224,11 @@ def test_the_task_view_answers_every_key_the_contract_lists(panel, conn):
 
     assert status == 200
     assert set(data) == {"task", "plan", "executions", "evidence", "proofs",
-                         "spec"}
+                         "spec", "stop"}
     assert data["proofs"] == []
+    # The human's stop: the execution a request would be bound to (none for a
+    # Task that is not claimed or building), and every request filed.
+    assert set(data["stop"]) == {"epoch", "requests"}
     task = data["task"]
     assert set(task) == TASK_KEYS
     assert isinstance(task["id"], int) and task["id"] == task_id

@@ -464,6 +464,11 @@ def seed(conn) -> dict:
         "reviewing": make_task(conn, project_id, state="reviewing",
                                title="a reviewing task", pr_number=7,
                                pr_url="http://forge.test/pulls/7"),
+        # A Task a builder is working on, in its second execution: the one the
+        # human asks to stop. The click files a request bound to that epoch.
+        "building": make_task(conn, project_id, state="building",
+                              title="a building task", claimed_by="builder-1",
+                              claim_epoch=2),
     }
     file_a_plan(conn, ids["edit"])
     # A plan: one Planner session and the two drafts it filed, the second
@@ -764,6 +769,12 @@ def test_the_journey_runs_green_and_really_changed_the_queue(panel, conn):
     assert state_of(conn, ids["reviewing"]) == "reviewing"
     assert conn.execute("SELECT task_id, state FROM proof_requests").fetchall() == [
         (ids["reviewing"], "queued")]
+    # The stop moved nothing either: one granted request, bound to the epoch the
+    # Task view named, which the builder honours at its next Worker boundary.
+    assert state_of(conn, ids["building"]) == "building"
+    assert conn.execute("SELECT task_id, epoch, requested_by, granted"
+                        " FROM stop_requests").fetchall() == [
+        (ids["building"], 2, "panel", True)]
     # The Builder tab's control is the panel's own write of its own row.
     assert desired_of(conn, ids["project"]) == "paused"
 
@@ -1329,8 +1340,9 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # merge queue about a Task is a forty-fourth write, the approval of a
     # specification and the revision of a queued Task are two more, a
     # plan's one approval and one release are the forty-seventh and -eighth,
-    # and the unlink of a Blocking Relation is the forty-ninth.
-    assert len(skipped) == 49
+    # the unlink of a Blocking Relation is the forty-ninth, and the stop of a
+    # building Task is the fiftieth.
+    assert len(skipped) == 50
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New

@@ -947,8 +947,8 @@ and this is how the project reaches the queue:</p>
   <tbody>
     <tr><td><span class="pill parked">Parked</span></td><td>Nothing happens by itself. Read the Task, then <b>Release</b> it or leave it.</td></tr>
     <tr><td><span class="pill queued">Queued</span></td><td>Released and workable. The builder will claim it shortly; you may still <b>Cancel</b>.</td></tr>
-    <tr><td><span class="pill claimed">Claimed</span></td><td>A builder holds it under a lease. You may <b>Cancel</b>.</td></tr>
-    <tr><td><span class="pill building">Building</span></td><td>Stages are running. Open the Task to watch attempts arrive live.</td></tr>
+    <tr><td><span class="pill claimed">Claimed</span></td><td>A builder holds it under a lease. You may <b>Stop</b> it.</td></tr>
+    <tr><td><span class="pill building">Building</span></td><td>Stages are running. Open the Task to watch attempts arrive live. <b>Stop</b> ends it at the next Worker boundary: the Worker that runs finishes its turn, no further Worker starts, and the Task is cancelled with no pull request.</td></tr>
     <tr><td><span class="pill reviewing">Reviewing</span></td><td><b>The pull request waits for you.</b> Open it, review it, merge it — or cancel the Task.</td></tr>
     <tr><td><span class="pill failed">Failed</span></td><td>Something went wrong. Read the reason, then <b>Requeue</b> (try again from the same commit) or <b>Cancel</b>.</td></tr>
     <tr><td><span class="pill done">Done</span></td><td>Merged. Each card carries its <code>PR #n</code> link.</td></tr>
@@ -1068,7 +1068,9 @@ and this is how the project reaches the queue:</p>
   <span class="label">Pause is a boundary, not a kill</span>
   <p>
     Stopping a project <b>never kills a running Worker</b>. A pause takes effect at the next Worker
-    boundary. If you need a Task to stop <em>now</em>, that is what <b>Cancel</b> on the Task is for.
+    boundary. If you want a running Task to end, <b>Stop</b> on the Task ends it at its next Worker
+    boundary as well, but for good: it is cancelled, and nobody pays for the attempt that would have
+    come next.
   </p>
 </div>
 

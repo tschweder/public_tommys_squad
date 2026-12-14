@@ -27,6 +27,8 @@
    *   failed    → queued      requeue
    *   failed    → cancelled   cancel
    *   reviewing → cancelled   cancel
+   *   claimed   → (stop)      stop      (a request the Scheduler honours at
+   *   building  → (stop)      stop       the next Worker boundary: cancelled)
    *
    * Edit is the one entry that is not a transition of the lifecycle table: it
    * writes a parked Task's own fields through ``tomsquad_edit_parked``, which
@@ -52,8 +54,10 @@
     // can work (`actionButtons`).
     parked: ['approve', 'release', 'edit', 'cancel'],
     queued: ['revise', 'cancel'],
-    claimed: [],
-    building: [],
+    // A running Task is stopped, never cancelled: the request is read at the
+    // next Worker boundary, and the Worker that runs finishes its turn first.
+    claimed: ['stop'],
+    building: ['stop'],
     reviewing: ['prove', 'cancel'],
     // Its branch is not proven on today's default branch: build it again from
     // there, ask once more (the default branch may have moved again), or cancel.
@@ -76,6 +80,7 @@
     revise: { label: 'Revise', icon: 'edit' },
     requeue: { label: 'Requeue', icon: 'requeue' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
+    stop: { label: 'Stop', icon: 'stop', kind: 'danger' },
     // Ask the merge queue: is this pull request proven on the default branch
     // as it is now? It files a request; it merges nothing.
     prove: { label: 'Prove on main', icon: 'shield' },
@@ -292,6 +297,24 @@
       done: 'Nothing done yet',
       cancelled: 'Nothing cancelled',
     }[state];
+  }
+
+  /* The human's stop, as the Task view says it: one asked for and not yet
+   * read, or the one that ended an execution. The request's own words. */
+  function stopNotice(task, stop) {
+    const requests = (stop.requests || []).filter((r) => r.granted);
+    const honoured = requests.filter((r) => r.honoured_at);
+    const waiting = requests.find((r) => !r.honoured_at && r.epoch === stop.epoch);
+    if (waiting) {
+      return TS.ui.notice('warning', 'Stop requested',
+        `Asked by ${waiting.requested_by} for execution e${waiting.epoch}. The Worker that is running finishes its turn; the execution ends before the next one starts, and the Task is cancelled.`);
+    }
+    if (task.state === 'cancelled' && honoured.length) {
+      const last = honoured[honoured.length - 1];
+      return TS.ui.notice('info', 'Stopped',
+        `${last.requested_by} stopped execution e${last.epoch} before ${last.honoured_before}.`);
+    }
+    return null;
   }
 
   function actionButtons(task, state, small) {
@@ -603,6 +626,8 @@
       if (task.state === 'failed' && task.failure_reason) {
         body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
       }
+      const stopNote = stopNotice(task, data.stop || {});
+      if (stopNote) body.appendChild(stopNote);
 
       const blockers = task.blockers || [];
       const blocking = task.blocking || [];

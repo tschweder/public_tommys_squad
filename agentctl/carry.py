@@ -240,6 +240,8 @@ _PARSED_SUFFIXES = (".py", ".js", ".mjs", ".cjs")
 
 # The outcome words carry() returns, and the lifecycle states they name.
 REVIEWING, FAILED, ABANDONED = "reviewing", "failed", "abandoned"
+# The end of an execution the human stopped at a Worker boundary.
+CANCELLED = "cancelled"
 
 # The Task kind and the Stage type a docs Task runs.
 DOCS_KIND = "docs"
@@ -505,6 +507,9 @@ class _Proof:
     reports: dict = field(default_factory=dict)    # attempt id -> its JUnit report
     seal: object | None = None
     closed: bool = False       # sealed, or found to have no package to seal
+    # The human's stop that ended this execution, when one did: the request,
+    # who filed it, and before which Worker it was read.
+    stop: dict | None = None
 
 
 #: The recorder of a caller that never opened a package.
@@ -523,6 +528,22 @@ class _Abandoned(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+class _Stopped(Exception):
+    """The human asked to stop this Task Execution, and a Worker boundary read it.
+
+    ``request`` is the granted stop request (``queue.pending_stop``), ``before``
+    names what would have run next — a Worker position, the holdout Worker or
+    the pull request — and ``attempt`` is the row of the attempt that never ran,
+    or None when no Worker was about to start.
+    """
+
+    def __init__(self, request: dict, before: str, attempt: int | None = None):
+        super().__init__(f"stopped by {request.get('requested_by')} before {before}")
+        self.request = request
+        self.before = before
+        self.attempt = attempt
 
 
 class _Refused(Exception):
@@ -601,6 +622,7 @@ def _carry(conn, claim, project, deps, proof) -> str:
     proof.facts, proof.checkout = facts, checkout
     _record_claim(proof, facts, project)
     refusal: _Refused | None = None
+    stopped: _Stopped | None = None
     # One Architecture Snapshot of this Task execution's starting commit,
     # taken from the Scheduler's own export before the first Stage. It is
     # evidence, never a decision: no claim, gate, retry, state or draft status
@@ -632,9 +654,19 @@ def _carry(conn, claim, project, deps, proof) -> str:
         return _abandoned(correlation, lost.reason)
     except _Refused as refused:
         refusal = refused
+    except _Stopped as asked:
+        stopped = asked
 
     try:
-        if refusal is None:
+        if stopped is None:
+            # The boundary after the last Worker: a stop the human filed while
+            # it ran ends the execution here, before any pull request.
+            request = _pending_stop(conn, facts)
+            if request is not None:
+                stopped = _Stopped(request, "the pull request")
+        if stopped is not None:
+            outcome = _stop(conn, claim, checkout, facts, stopped)
+        elif refusal is None:
             outcome = _succeed(conn, claim, project, deps, checkout, facts, branch)
         else:
             outcome = _fail(conn, claim, project, deps, checkout, facts, refusal)
@@ -828,6 +860,8 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
                 "sealed_at": time.time(), "spec": proof.spec or None,
                 "environment": {"image": proof.image or None},
                 "attempts": proof.attempts, "previous": None}
+    if proof.stop is not None:
+        manifest["stopped"] = dict(proof.stop)
     if facts is None:
         return manifest
     manifest["package"].update(project=getattr(facts.project, "slug", None),
@@ -1460,7 +1494,15 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         # The pause is observed here, at the boundary between two Workers, so a
         # Worker already running is never interrupted: it finishes, its gate
         # judges what it produced, and only the next attempt waits.
-        _wait_for_running(conn, project, deps, facts, stage, worker)
+        # The human's stop is read at the same boundary, and while a pause
+        # holds the execution here: the attempt that would have run is recorded
+        # as an infrastructure outcome, and the execution ends.
+        request = _wait_for_running(conn, project, deps, facts, stage, worker)
+        if request is not None:
+            raise _stopped_attempt(
+                conn, deps, facts, request, stage=stage, worker=worker,
+                profile=profile, start=start, attempt_no=attempt_no + 1,
+                after_crosscheck=after_crosscheck)
         attempt_no += 1
         started = deps.clock()
         checkout.reset_to(start)
@@ -1738,8 +1780,13 @@ def _endpoint_for(deps, profile, project=None, resolved=None):
     return resolve
 
 
-def _wait_for_running(conn, project, deps, facts, stage, worker) -> None:
+def _wait_for_running(conn, project, deps, facts, stage, worker) -> dict | None:
     """Wait at the Worker boundary while the human has this project paused.
+
+    Returns the human's granted stop request for this execution, or None. It
+    is read before the pause and on every poll of it, so a paused execution the
+    human then stops ends without resuming — nobody pays for an attempt to
+    find out it was not wanted.
 
     The row is read fresh through ``deps.paused`` — the panel's callable, which
     is ``control.desired() != "running"`` — so the wait ends the moment
@@ -1754,16 +1801,122 @@ def _wait_for_running(conn, project, deps, facts, stage, worker) -> None:
     boundary until the human happens to resume the project.
     """
     _check_lost_lease(deps, facts, "pause")
+    request = _pending_stop(conn, facts)
+    if request is not None:
+        return request
     paused = deps.paused(project.id)
     if not paused:
-        return
+        return None
     debuglog.emit(COMPONENT, "builder.paused_at_boundary", **facts.correlation,
                   position=f"{stage['ordinal']}.{worker['ordinal']}",
                   stage=stage["type"], worker=worker["ordinal"])
     while paused:
         time.sleep(control.POLL_SECONDS)
         _check_lost_lease(deps, facts, "pause")
+        request = _pending_stop(conn, facts)
+        if request is not None:
+            return request
         paused = deps.paused(project.id)
+    return None
+
+
+# --- the human's stop ------------------------------------------------------------
+#
+# A claimed or building Task is ended by the human only through a stop request
+# bound to its claim epoch (``queue.request_stop``). The Scheduler reads it at a
+# Worker boundary — before an attempt, while a pause holds one, before the
+# holdout Worker, and after the last Worker before the pull request — and never
+# inside a Worker's turn: what runs, finishes, and its gate judges it. Then the
+# execution ends: the Task is `cancelled` with no pull request, the attempt
+# that never ran is an infrastructure outcome, and the Evidence Package is
+# sealed with who stopped it before what.
+
+
+def _pending_stop(conn, facts) -> dict | None:
+    """This execution's granted, unhonoured stop request, or None.
+
+    A caller that built its own facts without a connection to the queue has
+    nothing to read and is never stopped.
+    """
+    epoch = facts.correlation.get("epoch")
+    if conn is None or epoch is None:
+        return None
+    return queue.pending_stop(conn, facts.task["id"], epoch)
+
+
+def _stop_detail(request: dict, before: str) -> str:
+    """The one sentence every record of the stop carries."""
+    return f"{request.get('requested_by')} asked to stop the Task before {before}"
+
+
+def _stopped_attempt(conn, deps, facts, request, *, stage, worker, profile, start,
+                     attempt_no, after_crosscheck=False, before=None) -> _Stopped:
+    """Record the attempt a stop kept from running; the exception that ends it.
+
+    The row is an infrastructure outcome — ``infra_error`` with the gate
+    ``stopped`` — with no turn, no token, no gate verdict and no Failure Report,
+    because no Worker ran: no retry is spent on it, no later attempt reads it,
+    and no rule over model failures counts it. The model id is the one the
+    attempt would have started under, as every attempt row names one.
+    """
+    task_id = facts.task["id"]
+    epoch = facts.correlation["epoch"]
+    try:
+        endpoint = _endpoint_now(deps, profile, _settings_of(facts))
+    except Exception:  # noqa: BLE001 — the endpoint is not why this ends
+        endpoint = None
+    attempt_id = queue.start_attempt(
+        conn, task_id=task_id, epoch=epoch, stage_id=stage.get("id"),
+        worker_id=worker.get("id"), attempt_no=attempt_no, base_sha=start,
+        model_id=endpoint.model if endpoint is not None else deps.model_id,
+        profile=profile)
+    run = _Run(stage=stage, worker=worker, profile=profile, attempt_id=attempt_id,
+               start=start, attempt_no=attempt_no, infra=True,
+               after_crosscheck=after_crosscheck)
+    before = before or (f"Worker {run.position} ({stage['type']},"
+                        f" profile {profile.get('name')})")
+    run.gate, run.detail = queue.STOP_GATE, _stop_detail(request, before)
+    run.head_sha = start
+    queue.finish_attempt(
+        conn, attempt_id, outcome="infra_error", reason=f"{run.gate}: {run.detail}",
+        head_sha=start, tokens_in=0, tokens_out=0, turns=0,
+        evidence={"stopped": {"request": request["id"],
+                              "requested_by": request.get("requested_by"),
+                              "before": before}})
+    _record_attempt(facts, run, "infra_error")
+    return _Stopped(request, before, attempt_id)
+
+
+def _stop(conn, claim, checkout, facts, stopped: _Stopped) -> str:
+    """End the execution the human stopped: `cancelled`, sealed, no pull request.
+
+    No Failure Report is committed: it exists to travel with a pull request and
+    to brief the next attempt, and a stopped Task has neither — `cancelled` is
+    final. The record is the event below, the Task's reason, the request row
+    and the sealed Evidence Package, whose manifest names the request.
+    """
+    task_id = facts.task["id"]
+    request = stopped.request
+    reason = f"{queue.STOP_GATE}: {_stop_detail(request, stopped.before)}"
+    stop = {"request": request["id"], "requested_by": request.get("requested_by"),
+            "requested_at": (request["requested_at"].isoformat()
+                             if hasattr(request.get("requested_at"), "isoformat")
+                             else request.get("requested_at")),
+            "before": stopped.before, "attempt": stopped.attempt}
+    # Emitted before the seal, so the package's own log holds it.
+    debuglog.emit(COMPONENT, "scheduler.stopped", **facts.correlation, **stop)
+    if not queue.stop(conn, task_id, claimant=facts.task["claimed_by"],
+                      epoch=claim.epoch, request_id=request["id"],
+                      before=stopped.before, reason=reason,
+                      attempt_id=stopped.attempt):
+        raise _Abandoned("stop: transition to cancelled")
+    proof = facts.proof
+    if proof is not None:
+        proof.stop = stop
+        _seal(proof, facts.correlation, CANCELLED)
+    debuglog.emit(COMPONENT, "scheduler.cancelled", **facts.correlation,
+                  reason=reason, branch=checkout.branch)
+    return CANCELLED
 
 
 def _spent(run: _Run, error: Exception) -> None:
@@ -3318,6 +3471,17 @@ def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
     except Exception as error:  # noqa: BLE001 — a missing profile is a sentence
         result["problem"] = f"the profile {HOLDOUT_PROFILE} cannot be loaded: {error}"
         return
+    # A Worker boundary like any other: the human's stop ends the execution
+    # before the holdout Worker starts.
+    request = _pending_stop(conn, facts)
+    if request is not None:
+        result["problem"] = "the Task was stopped before the holdout Worker"
+        raise _stopped_attempt(
+            conn, deps, facts, request,
+            stage={"id": None, "type": HOLDOUT_PROFILE, "ordinal": 0},
+            worker={"id": None, "ordinal": 0, "profile": HOLDOUT_PROFILE, "paths": []},
+            profile=profile, start=test.head_sha, attempt_no=1,
+            before="the holdout Worker")
     endpoint = _endpoint_now(deps, profile, resolved)
     attempt_id = queue.start_attempt(
         conn, task_id=task_id, epoch=epoch, stage_id=None, worker_id=None,

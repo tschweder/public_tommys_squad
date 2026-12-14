@@ -104,6 +104,10 @@ _Avoid_: batch, epic, stack; Task plan (that is one Task's Stages and Workers)
 One claim of a Task, identified by the Task and its claim epoch. Events are correlated by it.
 _Avoid_: run, job
 
+**Stop Request**:
+The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one.
+_Avoid_: kill, abort, cancel (for a running Task), pause (that holds and resumes)
+
 **Attempt**:
 One try of one Worker position. A position gets a bounded number of attempts, and every attempt starts from the same commit.
 _Avoid_: retry (as a noun), run

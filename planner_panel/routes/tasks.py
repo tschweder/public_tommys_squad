@@ -16,6 +16,15 @@ three routes and ``agentctl release|requeue|cancel`` are the two — and the
 only two — callers of ``queue.release``, ``queue.requeue`` and
 ``queue.cancel``.
 
+A claimed or building Task is not cancelled but **stopped**:
+``POST /api/tasks/<int:id>/stop`` files the human's stop request, bound to the
+claim epoch the Task view showed (``queue.request_stop``). The Scheduler that
+holds the execution reads it at its next Worker boundary and ends it — the
+Worker that is running finishes its turn first. A request for an epoch the Task
+no longer runs does nothing. Every request is a row of ``stop_requests``,
+granted or refused, and a ``human.stop`` event: the audit. The Planner's role
+cannot file one.
+
 An action on a Task in the wrong state is reported, never forced: the
 functions are compare-and-set in SQL, and a refusal is the Task's current
 state. No code here updates ``tasks`` directly.
@@ -220,6 +229,22 @@ def _execution(entry, usage) -> dict:
     }
 
 
+def _stop_view(row, requests) -> dict:
+    """What the Task view needs to stop the Task, and every stop asked so far.
+
+    ``epoch`` is the execution a stop would be bound to — the claim epoch of a
+    claimed or building Task, else None, because only those can be stopped.
+    """
+    running = row["state"] in ("claimed", "building")
+    return {
+        "epoch": row["claim_epoch"] if running else None,
+        "requests": [{**request,
+                      "requested_at": _ts(request["requested_at"]),
+                      "honoured_at": _ts(request["honoured_at"])}
+                     for request in requests],
+    }
+
+
 def _not_found(task_id) -> Response:
     return Response.json({"ok": False, "error": f"Task {task_id} not found"}, 404)
 
@@ -260,6 +285,9 @@ def _view_handler(deps):
                     "spec": _spec_view(connection, task_id, row, slug),
                     "executions": [_execution(entry, usage) for entry
                                    in history.timeline(connection, task_id)],
+                    # The human's stop: the epoch a request would be bound
+                    # to, and every request filed, granted or not.
+                    "stop": _stop_view(row, queue.stop_requests(connection, task_id)),
                 })
         debuglog.emit(COMPONENT, "panel.task_view", task=task_id,
                       ok=response.status == 200)
@@ -1000,6 +1028,47 @@ def _unlink_handler(deps):
     return handle
 
 
+def _stop_handler(deps):
+    """``POST /api/tasks/<id>/stop`` — the human asks to stop a running Task.
+
+    The body names the ``epoch`` the human saw (the Task view's
+    ``stop.epoch``). A granted request answers ``{"ok": true, "request": id}``
+    — asking twice for one execution is asking once — and a request that does
+    nothing is 409 with the queue's own sentence: the Task is not claimed or
+    building, or it runs another execution now. Either way the queue holds the
+    row.
+    """
+
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        epoch = data.get("epoch")
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
+            return _refusal("`epoch` must name the execution to stop, as the"
+                            " Task view showed it")
+        with deps.db() as connection:
+            if _state(connection, task_id) is None:
+                response = _unknown(task_id)
+            else:
+                found = queue.request_stop(connection, task_id, epoch, "panel")
+                if found is not None:
+                    response = Response.json({"ok": True, "request": found,
+                                              "epoch": epoch})
+                else:
+                    filed = queue.stop_requests(connection, task_id)
+                    response = Response.json(
+                        {"ok": False,
+                         "error": (filed[-1]["reason"] if filed else
+                                   f"Task {task_id} cannot be stopped")}, 409)
+        debuglog.emit(COMPONENT, "panel.action", action="stop", task=task_id,
+                      epoch=epoch, ok=response.status == 200)
+        return response
+
+    return handle
+
+
 def register(router, deps) -> None:
     """The Task view, then the three human actions, one route each.
 
@@ -1019,6 +1088,8 @@ def register(router, deps) -> None:
     # The owner's approval of a parked Task's specification: the one step
     # between a draft and a release.
     router.add("POST", "/api/tasks/<int:id>/approve", _approve_handler(deps))
+    # The human's stop of a claimed or building Task, bound to its epoch.
+    router.add("POST", "/api/tasks/<int:id>/stop", _stop_handler(deps))
     router.add("GET", "/api/planning/sessions/<session>/tasks",
                _session_tasks_handler(deps))
     # The plan's two actions: every draft approved at once, every approved Task
