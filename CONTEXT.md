@@ -197,7 +197,7 @@ The one Structurizr DSL workspace an opted-in Target Project keeps in its own re
 _Avoid_: architecture doc, diagram, C4 file
 
 **Architecture Snapshot**:
-The Scheduler's parse of a Task's starting-commit Architecture Model, recorded in the Queue with a status. Evidence only: it decides nothing.
+The Scheduler's parse of the Architecture Model at a Task's starting commit, or the builder's at a new default-branch head (a row of no Task, so the Planner sees the model before the first claim), recorded in the Queue with a status. Evidence only: it decides nothing.
 _Avoid_: model cache, parsed model
 
 **Architecture Excerpt**:
@@ -245,7 +245,7 @@ This repository. Holds the Scheduler, the panel, Agent Profiles and configuratio
 _Avoid_: orchestrator repo, host repo
 
 **Finding**:
-An advisory note the Scheduler records from a fixed rule over an implementation attempt's diff — an added test skip, a swallowed exception, a burst of suppressions, a removed assertion, a stubbed body. Listed in the Pull Request body; it changes no verdict, retry, state or draft status.
+An advisory note the Scheduler records from a fixed rule over an implementation attempt's diff — an added test skip, a swallowed exception, a burst of suppressions, a removed assertion, a stubbed body, an import the Architecture Model has no relationship for. Listed in the Pull Request body; it changes no verdict, retry, state or draft status.
 _Avoid_: gate, violation, error
 
 **Independent Review**:

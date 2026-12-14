@@ -28,6 +28,14 @@ Three steps, and only the first one runs on every pass:
    ``0024_project_outlines.sql``). Nothing is ever updated: a row belongs to the
    commit it was taken from. The temporary tree is removed whatever happens.
 
+The same export serves two more readers of the default branch, each only when
+its own row for the head is missing: the Decision Record of a project that
+keeps one (:mod:`agentctl.decision_store`), and the Architecture Snapshot of a
+project that opted into an Architecture Model — the row the Planner's
+``architecture`` tool reads, recorded here so the Planner sees the model before
+any Task of the project was claimed. That snapshot is taken exactly as a claim
+takes one (``carry._record_snapshot``) and belongs to no Task.
+
 The Planner reads that row through ``project_outline`` in
 :mod:`agentctl.planner_tools`; it reads rows only and gains no repository and no
 Forgejo token. The refresh touches no Task, no branch
@@ -44,7 +52,8 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
-from . import config, debuglog, decision_store, decisions, outline, workspace
+from . import (carry, config, debuglog, decision_store, decisions, outline,
+               workspace)
 from .forgejo import ForgejoClient
 
 COMPONENT = "outline"
@@ -158,15 +167,21 @@ def refresh(conn, project, checkout_root) -> int | None:
     # in the same pass: the Planner is briefed from that row as it reads the
     # outline from this one, and neither may describe an older head.
     record_at = _record_due(conn, project, head)
+    # The Architecture Model the same way: read at the head the Planner plans
+    # against, so its `architecture` tool answers before the first claim.
+    model_at = _architecture_due(conn, project, head)
     outline_due = head != _stored_commit(conn, project.id)
-    if not outline_due and record_at is None:
+    if not outline_due and record_at is None and model_at is None:
         return None
 
     # Checked after the stored-row test, so a head that did succeed is still
     # reported as already recorded rather than as already attempted. A head
     # that failed is remembered here and not exported again until it moves —
-    # or until the project opts into a record this head was never read for.
-    attempt = head if record_at is None else (head, record_at["path"])
+    # or until the project opts into a record or a model this head was never
+    # read for.
+    attempt = head
+    if record_at is not None or model_at is not None:
+        attempt = (head, (record_at or {}).get("path"), (model_at or {}).get("path"))
     if _attempted.get(project.id) == attempt:
         return None
     _attempted[project.id] = attempt
@@ -191,6 +206,10 @@ def refresh(conn, project, checkout_root) -> int | None:
                 conn, project.id, head,
                 decisions.read(tree, record_at["path"],
                                expected=record_at["expected"]))
+        if model_at is not None:
+            carry._record_snapshot(
+                conn, project_id=project.id, task_id=None, epoch=None,
+                commit_sha=head, tree=tree, config=model_at)
     except Exception as error:
         try:
             conn.rollback()
@@ -234,3 +253,31 @@ def _record_due(conn, project, head) -> dict | None:
             head, opt_in["path"]):
         return None
     return opt_in
+
+
+def _architecture_due(conn, project, head) -> dict | None:
+    """The project's architecture opt-in when ``head`` has no snapshot yet.
+
+    ``None`` for a project that has not opted in, and for a head any snapshot
+    already describes — one this refresh recorded, or a claim's of a Task that
+    started from that very commit: the Planner reads the latest row either way,
+    and a second parse of the same commit would say the same. A failure to read
+    the opt-in is one ``outline.failed`` and no snapshot this pass: the outline
+    is not held back by it.
+    """
+    try:
+        opt_in = carry._architecture_config(conn, project.id)
+        if not opt_in.get("enabled") or not opt_in.get("path"):
+            return None
+        known = conn.execute(
+            "SELECT 1 FROM architecture_snapshots WHERE project_id = %s"
+            " AND commit_sha = %s LIMIT 1", (project.id, head)).fetchone()
+        conn.commit()
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        _failed(project, head, error)
+        return None
+    return None if known else opt_in

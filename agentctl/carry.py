@@ -3741,6 +3741,9 @@ def _scan_findings(checkout, facts: _Facts, run: _Run) -> None:
     the same change list, and its Findings follow the diff's in the attempt's
     evidence and the pull request body. They decide exactly as little.
 
+    ``architecture-dependency`` follows them: :func:`_dependency_findings`
+    reads the same snapshot and the code graphs of the same two exports.
+
     ``codegraph-dependents`` joins last:
     :func:`_codegraph_findings` compares this execution's Code-Graph Snapshot
     with an extraction of the same head export the diff rules just read.
@@ -3760,8 +3763,11 @@ def _scan_findings(checkout, facts: _Facts, run: _Run) -> None:
                     run.changes, tree, base_tree=base_tree,
                     frozen=sorted(_frozen(facts))))
                 dependents = _codegraph_findings(facts, run, tree, correlation)
+                dependencies = _dependency_findings(
+                    facts, run, base_tree, tree, correlation)
         scanned += list(findings.scan_architecture(
             run.changes, getattr(facts, "snapshot", None)))
+        scanned += dependencies
         scanned += list(findings.scan_decisions(
             run.changes, getattr(facts, "decisions", None)))
         scanned += dependents
@@ -3802,6 +3808,37 @@ def _codegraph_findings(facts, run, tree, correlation) -> list:
             return []
         return list(findings.scan_codegraph(
             run.changes, base, codegraph.extract(tree)))
+    except Exception as error:
+        debuglog.emit(COMPONENT, "scheduler.findings_error", **correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return []
+
+
+def _dependency_findings(facts, run, base_tree, tree, correlation) -> list:
+    """The ``architecture-dependency`` Findings of one accepted attempt.
+
+    Only an execution whose Architecture Snapshot is ``valid`` reads anything:
+    every other project — and that is most of them — costs no extraction at
+    all. The two code graphs are extracted here from the Scheduler's clean
+    exports of the commit the attempt started from and the one it produced, so
+    "new" means new in this attempt's change, exactly the change list the other
+    rules read. Both trees are a Worker's work and meet ``codegraph.prescreen``
+    first; a tree it refuses gives no Finding rather than a comparison against
+    half a graph.
+
+    It decides nothing, and it cannot cost another rule its answer: a failure
+    is one ``scheduler.findings_error`` event and an empty list.
+    """
+    snapshot = getattr(facts, "snapshot", None)
+    if not isinstance(snapshot, dict) or snapshot.get("status") != "valid":
+        return []
+    try:
+        if (codegraph.prescreen(base_tree) is not None
+                or codegraph.prescreen(tree) is not None):
+            return []
+        return list(findings.scan_architecture_dependencies(
+            run.changes, snapshot, codegraph.extract(base_tree),
+            codegraph.extract(tree)))
     except Exception as error:
         debuglog.emit(COMPONENT, "scheduler.findings_error", **correlation,
                       error=f"{type(error).__name__}: {error}")
