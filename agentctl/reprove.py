@@ -249,8 +249,21 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
 
     mode = resolved.get("gates.matrix.mode")
     pattern = resolved.get("gates.matrix.assertion") or matrix.ASSERTION
-    base_run = at(mapping[old["base"]])
+    # A test file the Task adds stands in, empty, where the Acceptance Command
+    # names it on the base commit — as the Scheduler's base run had it.
+    absent: list = []
+    base_run = at(mapping[old["base"]],
+                  prepare=lambda tree: absent.extend(gates.stand_in_absent(tree, acceptance)))
     keep("base", base_run, mapping[old["base"]])
+
+    def test_changes(start, head):
+        files = sorted(path for _status, path in _name_status(checkout, start, head)
+                       if path.endswith(".py"))
+        return matrix.test_changes(
+            {path: _text_at(checkout, start, path) for path in files},
+            {path: _text_at(checkout, head, path) for path in files})
+    told = {"changed": [], "renamed": {},
+            "removable": matrix.removable(previous.get("spec_body") or "")}
     base, red, stubbed, stub_paths, traced = details(base_run), None, None, None, None
     cross = None
     red_tests = red_skipped = 0
@@ -267,7 +280,9 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         judged.check("red", lambda: gates.verdict_red(red_run))
         red_tests, red_skipped = red_run.junit.tests, red_run.junit.skipped
         red = details(red_run)
-        rows = matrix.build(base, red, None, pattern=pattern)
+        compared = test_changes(mapping[old["base"]], test)
+        told.update(changed=compared["changed"], renamed=compared["renamed"])
+        rows = matrix.build(base, red, None, pattern=pattern, **told)
         paths = [path for position in positions if position["stage"] == "implementation"
                  for path in position.get("paths") or ()]
         if (mode != "off" and paths and resolved.get("gates.matrix.stub") == "python"
@@ -276,7 +291,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             stub_run = at(test, redstub.command(acceptance, paths), redstub.write)
             keep("stubbed", stub_run, test)
             stubbed, stub_paths = details(stub_run), paths
-            rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
+            rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern,
+                                **told)
         judged.problems("matrix", matrix.red_problems(rows), mode)
 
         if old.get("crosscheck") and old.get("crosschecked"):
@@ -325,14 +341,17 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         repeats = {"runs": wanted, "reports": kept}
     held = None
     if mode != "off" and red is not None:
+        altered = test_changes(test, implementation)["changed"]
         rows = matrix.build(base, matrix.with_cross(red, stubbed, cross, base)
                             if cross else red, details(green_run), stubbed=stubbed,
-                            pattern=pattern)
+                            pattern=pattern, altered=altered, **told)
         judged.problems("matrix", matrix.green_problems(rows), mode)
         held = {"rows": list(rows), "summary": matrix.summary(rows),
                 "assertion": pattern, "mode": mode, "stub_paths": stub_paths,
                 "base": reports.get("base"), "stubbed": reports.get("stubbed"),
-                "cross": reports.get("cross")}
+                "cross": reports.get("cross"),
+                "changed": told["changed"], "altered": altered,
+                "removable": told["removable"], "absent_on_base": absent}
     earlier = previous.get("tests") or {}
     proved = {"suite": None, "interface": None, "refactor": None, "protected": None}
     if suite:
@@ -346,6 +365,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             after = details(after_run)
         problems = matrix.suite_problems(before, after)
         proved["suite"] = {"command": suite.get("command"), "acceptance": same,
+                           "absent_on_base": absent if same else [],
                            "before": matrix.suite_summary(before),
                            "after": matrix.suite_summary(after), "problems": problems,
                            "base_report": reports.get("base" if same else "suite-base"),

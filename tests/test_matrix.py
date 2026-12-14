@@ -195,8 +195,9 @@ def test_the_summary_counts_what_a_pull_request_states():
 
     summary = matrix.summary(matrix.build(base, red, green, stubbed=stubbed))
 
-    assert summary == {"new": 2, "existing": 1, "red_by_assertion": 2,
-                       "red_by_stub": 1, "green": 3, "problems": 0}
+    assert summary == {"new": 2, "changed": 0, "existing": 1, "removed": 0,
+                       "red_by_assertion": 2, "red_by_stub": 1, "green": 3,
+                       "problems": 0}
 
 
 def test_the_table_for_a_pull_request_is_bounded():

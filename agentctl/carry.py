@@ -2235,7 +2235,7 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 # What a cross-check is made against: this green run, test by
                 # test — kept whether or not the matrix is read.
                 facts.matrix["green"] = _details(acceptance)
-                _matrix_green(facts, run, acceptance)
+                _matrix_green(facts, run, checkout, acceptance)
                 gate = {"image": image, "labels": labels, "timeout": timeout,
                         **limits}
                 # What a Task of this type must prove beyond green: the suite
@@ -2357,6 +2357,9 @@ def _suite_after(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dic
     problems = matrix.suite_problems(base, after)
     reports = getattr(getattr(facts, "proof", None), "reports", {})
     facts.matrix["suite"] = {"command": command, "acceptance": same,
+                             # The files the base run stood in empty for.
+                             "absent_on_base": (facts.matrix.get("absent_on_base")
+                                                or [] if same else []),
                              "before": matrix.suite_summary(base),
                              "after": matrix.suite_summary(after),
                              "problems": problems,
@@ -2595,6 +2598,10 @@ def _base_details(facts: _Facts, checkout, gate: dict) -> dict:
     """
     if "base" not in facts.matrix:
         with _tree(checkout, facts.base) as tree:
+            # A test file the Task adds is named before it exists: it stands
+            # there empty, so the files that were there are read.
+            facts.matrix["absent_on_base"] = gates.stand_in_absent(
+                tree, facts.plan["acceptance"])
             base = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
         proof = getattr(facts, "proof", None)
         if proof is not None and base.report is not None:
@@ -2624,7 +2631,12 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
     pattern = _assertion(facts)
     base = _base_details(facts, checkout, gate)
     red, stubbed = _details(acceptance), None
-    rows = matrix.build(base, red, None, pattern=pattern)
+    # What the Task did to the tests that were there: which it changed, which
+    # it renamed, and which its Specification lets it remove.
+    compared = _test_changes(checkout, facts.base, run.head_sha)
+    told = {"changed": compared["changed"], "renamed": compared["renamed"],
+            "removable": matrix.removable(facts.task.get("body"))}
+    rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
     unreached = any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)
     if unreached and paths and _settings_of(facts).get("gates.matrix.stub") == "python":
@@ -2638,11 +2650,21 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
             proof.reports[f"stubbed-{run.attempt_id}"] = _report_fact(
                 name, again, run.head_sha)
         stubbed = _details(again)
-        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern)
+        rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern, **told)
     _advise(facts, run, "matrix", matrix.red_problems(rows), mode,
             detail=f"{len(rows)} tests read")
     facts.matrix.update(red=red, stubbed=stubbed, red_attempt=run.attempt_id,
-                        stub_paths=paths if stubbed is not None else None)
+                        stub_paths=paths if stubbed is not None else None,
+                        red_commit=run.head_sha, told=told)
+
+
+def _test_changes(checkout, start: str, head: str) -> dict:
+    """:func:`matrix.test_changes` of the Python files changed between two
+    commits, read from git."""
+    files = [path for path in _changed_files(checkout, start, head)
+             if path.endswith(".py")]
+    return matrix.test_changes({path: _text_at(checkout, start, path) for path in files},
+                               {path: _text_at(checkout, head, path) for path in files})
 
 
 def _red_proof(facts) -> str | None:
@@ -2656,7 +2678,7 @@ def _red_proof(facts) -> str | None:
     return None
 
 
-def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
+def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
     """Read the green run test by test, beside the base and the red runs."""
     mode = _settings_of(facts).get("gates.matrix.mode")
     if mode == "off" or "red" not in facts.matrix:
@@ -2669,12 +2691,20 @@ def _matrix_green(facts: _Facts, run: _Run, acceptance) -> None:
     red = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"), cross,
                              facts.matrix.get("base"))
            if cross else facts.matrix["red"])
+    # A test changed after its red run was never red as it now stands.
+    altered = _test_changes(checkout, facts.matrix["red_commit"],
+                            run.head_sha)["changed"]
     rows = matrix.build(facts.matrix.get("base"), red,
                         _details(acceptance), stubbed=facts.matrix.get("stubbed"),
-                        pattern=_assertion(facts))
+                        pattern=_assertion(facts), altered=altered,
+                        **facts.matrix["told"])
     _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
             detail=f"{len(rows)} tests read")
     facts.matrix["rows"] = list(rows)
+    # The rows with what they were read beside — for the summary's problems
+    # and the pull request's list of the tests that were there.
+    facts.matrix["rows_read"] = rows
+    facts.matrix["altered"] = altered
 
 
 def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
@@ -3334,7 +3364,7 @@ def _matrix_fact(facts: _Facts):
         return None
     proof = getattr(facts, "proof", None)
     reports = proof.reports if proof is not None else {}
-    return {"rows": rows, "summary": matrix.summary(rows),
+    return {"rows": rows, "summary": matrix.summary(facts.matrix.get("rows_read") or rows),
             "assertion": _assertion(facts),
             "mode": _settings_of(facts).get("gates.matrix.mode"),
             "stub_paths": facts.matrix.get("stub_paths"),
@@ -3343,7 +3373,15 @@ def _matrix_fact(facts: _Facts):
             # The run on the cross-check commit, where one was made: the red
             # run of the tests the cross-check added.
             "cross": reports.get((facts.matrix.get("cross") or {}).get("attempt"))
-                     if (facts.matrix.get("cross") or {}).get("added") else None}
+                     if (facts.matrix.get("cross") or {}).get("added") else None,
+            # What the Task did to the tests that were there, read from git
+            # (verify reads it again): the definitions it changed in the test
+            # Stage and after it, and the tests its Specification lets it
+            # remove. The base run stood in empty for the files it names.
+            "changed": (facts.matrix.get("told") or {}).get("changed") or [],
+            "altered": facts.matrix.get("altered") or [],
+            "removable": (facts.matrix.get("told") or {}).get("removable") or [],
+            "absent_on_base": facts.matrix.get("absent_on_base") or []}
 
 
 def _criteria_fact(facts: _Facts):
@@ -3369,15 +3407,39 @@ def _criteria_fact(facts: _Facts):
 
 def _matrix_section(facts: _Facts) -> str:
     """The matrix as the pull request shows it; '' when none was built."""
-    rows = facts.matrix.get("rows")
+    rows = facts.matrix.get("rows_read") or facts.matrix.get("rows")
     if not rows:
         return ""
     counted = matrix.summary(rows)
-    line = (f"{counted['new']} new tests, {counted['red_by_assertion']} red at an"
+    line = (f"{counted['new']} new tests, {counted['changed']} changed,"
+            f" {counted['red_by_assertion']} red at an"
             f" assertion ({counted['red_by_stub']} of them with the implementation"
-            f" stubbed); {counted['existing']} existing tests;"
+            f" stubbed); {counted['existing']} existing tests,"
+            f" {counted['removed']} of them removed;"
             f" {counted['green']} of {len(rows)} green")
-    return f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
+    return (f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
+            + _old_tests_section(rows))
+
+
+def _old_tests_section(rows) -> str:
+    """The tests that were there and are not as they were: the ones the Task
+    removed — each named by its Specification — and the ones it changed, each
+    red at an assertion before the implementation. Apart from the table, where
+    a reader would have to find them."""
+    old = matrix.old_tests(rows)
+    parts = []
+    for key, heading in (("removed", "Existing tests removed — the Specification"
+                                     " names each under \"Tests it may remove\""),
+                         ("changed", "Existing tests changed — each red at an"
+                                     " assertion, then green")):
+        names = old[key]
+        if not names:
+            continue
+        shown = [f"- `{name}`" for name in names[:40]]
+        if len(names) > 40:
+            shown.append(f"- … {len(names) - 40} more")
+        parts.append(f"\n{heading} ({len(names)}):\n\n" + "\n".join(shown) + "\n")
+    return "".join(parts)
 
 
 # --- the message gate -----------------------------------------------------------

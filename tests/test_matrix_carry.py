@@ -87,13 +87,14 @@ def test_a_test_that_cannot_import_is_proven_red_by_the_stubbed_run(
     assert held["rows"] == [{"test": "tests.test_add::test_add", "kind": "new",
                              "base": None, "red": "error", "stubbed": "assertion",
                              "green": "passed"}]
-    assert held["summary"] == {"new": 1, "existing": 0, "red_by_assertion": 1,
-                               "red_by_stub": 1, "green": 1, "problems": 0}
+    assert held["summary"] == {"new": 1, "changed": 0, "existing": 0, "removed": 0,
+                               "red_by_assertion": 1, "red_by_stub": 1, "green": 1,
+                               "problems": 0}
     assert held["stub_paths"] == [IMPL_PATH]
     assert held["stubbed"]["file"].endswith("-stubbed.xml")
     # The pull request shows it.
     body = forge.created[0]["body"]
-    assert "Red/green matrix — 1 new tests, 1 red at an assertion" in body
+    assert "Red/green matrix — 1 new tests, 0 changed, 1 red at an assertion" in body
     assert "| `tests.test_add::test_add` | new | — | error → assertion (stubbed) | passed |" in body
 
 

@@ -111,13 +111,14 @@ module runs directly.
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
 | `approval` | the approval the package names is of exactly the specification it stores | the package |
-| `matrix` | the matrix, built again from the stored reports, is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
+| `matrix` | the matrix, built again from the stored reports and the tests the stored specification may remove, is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
+| `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit, and after the red run between the test and the implementation commit | git |
 | `criteria` | the criteria trace, made again from the stored specification and the reports the trace names (the red run, its stubbed run, the base run), is the one the manifest holds — in a refused package too | the package |
 | `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |
 | `interface` | the public interface of the changed files, read again from the two commits | git |
 | `protected` | every protected file the Task changed is one its approval names | git |
 | `decision record` | the Decision Record the Workers were given is the file the base commit holds, by hash | git |
-| `base run`, `stubbed run` | the two runs the matrix adds, made again: every test ends as stored | Docker and the image |
+| `base run`, `stubbed run` | the two runs the matrix adds, made again: every test ends as stored (the base run with an empty file for each test file the command names and the base commit lacks, as it was made) | Docker and the image |
 | `red run`, `green run` | the Acceptance Command run again in the recorded image — red on the test commit, green on the implementation commit — and every single test ends as the stored report says | Docker and the image |
 
 Each point is `CONFIRMED`, `REFUTED` or `NOT CHECKED`, with its reason. The

@@ -213,7 +213,7 @@ The sealed record of one Task Execution, whatever its end: every model request a
 _Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
 
 **Red/Green Matrix**:
-One row per test of a Task: whether the Task added it, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by three rules — a new test is red at an assertion, a new test is green, an existing test is green before and after — where the red and green verdicts only count.
+One row per test of a Task: whether the Task added it, changed its definition or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new or changed test is red at an assertion, a new or changed test is green, an existing test is green before and after, an existing test stays unless the Specification names it under "Tests it may remove" — where the red and green verdicts only count.
 _Avoid_: test report, coverage, results table
 
 **Stubbed Red Run**:

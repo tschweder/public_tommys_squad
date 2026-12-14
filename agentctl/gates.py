@@ -209,6 +209,38 @@ def check_parse(tree, files, *, image, labels, limits: Limits | None = None) -> 
         sandbox.destroy()
 
 
+def stand_in_absent(tree, command) -> list:
+    """Write, empty, each Python file the Acceptance Command names that ``tree``
+    does not hold; return their paths.
+
+    The base run is the Acceptance Command on the base commit, and a Task that
+    adds a test file names it there before it exists. pytest given a path
+    that is not there collects nothing at all, so every test of the other files
+    it names looked new and green before the implementation (Task 116 of
+    2026-12-13: an empty base report, and 91 existing tests refused as "passed
+    before the implementation exists"). An empty file collects no test, and
+    the files that were there are read as they were.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    made = []
+    for word in words:
+        path = word.split("::", 1)[0]
+        if (word.startswith("-") or "$" in word or "=" in word
+                or not path.endswith(".py") or path.startswith("/")
+                or ".." in Path(path).parts):
+            continue
+        target = Path(tree) / path
+        if target.exists() or target.is_symlink():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+        made.append(path)
+    return made
+
+
 def run_acceptance(tree, command, *, image, labels,
                    timeout: int = ACCEPTANCE_TIMEOUT,
                    limits: Limits | None = None) -> AcceptanceRun:

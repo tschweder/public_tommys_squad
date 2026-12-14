@@ -114,20 +114,74 @@ names. It is one row per test:
 
 | | |
 |---|---|
-| `kind` | `existing` when the base commit's run had the test, else `new` |
+| `kind` | `new` when the base commit's run did not have the test; `changed` when it did and the Task changed its definition; else `existing` |
 | `base` | how it ended on the base commit |
 | `red` | how it ended in the red run: `assertion`, `error`, `passed`, `skipped`, `missing` |
 | `stubbed` | the same for the stubbed red run, when one was made |
 | `green` | how it ended in the green run |
 
-and it is read by three rules:
+and it is read by four rules:
 
-1. **A new test must be red at an assertion.** A test that passed before the
-   implementation exists asserts nothing about it. A test that only failed to
-   import, or was skipped, never ran. JUnit's `<error>` is never an assertion.
-2. **A new test must be green** after the implementation.
+1. **A new or changed test must be red at an assertion.** A test that passed
+   before the implementation exists asserts nothing about it. A test that only
+   failed to import, or was skipped, never ran. JUnit's `<error>` is never an
+   assertion.
+2. **A new or changed test must be green** after the implementation — and it
+   is changed in the test Stage only: a test whose definition moved after its
+   red run was never red as it now stands, and is refused.
 3. **An existing test must be green before and after.** A suite that was
-   already failing proves nothing about this Task's change.
+   already failing proves nothing about this Task's change. It needs no red:
+   it is not this Task's.
+4. **An existing test stays.** One the red run no longer holds — in the plain
+   run or the stubbed one — is refused at the test gate by name, unless the
+   Specification names it under `## Tests it may remove`.
+
+**The tests that were there.** A Task may extend a test file that exists and
+change the tests in it that ask for a rule it replaces. Whether a test of the
+base run is still the same test is read from its definition, not its name:
+both commits' Python test files are read with `ast` — nothing is imported —
+and a test is *changed* when its own text, its class's, or a module-level name
+it uses (followed through the names that one uses, fixtures it takes by name,
+an autouse fixture, `pytestmark`) reads differently. One more name in an
+existing `from … import` line changes no test that does not use it. A test
+under a new name whose text is an existing test's is refused in one sentence,
+`<new> is <old> renamed — an existing test keeps its name`. In another
+language a test that kept its name is the test it was.
+
+How a Specification permits removing a test: a section in the goal the Planner
+writes, like *How it is accepted*:
+
+```text
+## Tests it may remove
+
+- `tests/test_geld.py::test_k1_float_wird_abgelehnt[verteilen_gesamt]` — verteilen takes three arguments now
+- `tests/test_alt.py` — replaced by tests/test_neu.py
+```
+
+An entry is a test as the runner names it, a test function with all its cases,
+a class, or a whole file; the first code span of the line is the entry. The
+owner approves it with the rest of the Specification, and the pull request
+lists the tests removed and the tests changed apart from the table, each by
+name. `verify` reads the list from the stored Specification and the changed
+definitions again from git (the point `test changes`); the merge queue reads
+both again on the replayed commits.
+
+**A pure repair of tests is refused when it is filed.** A feature whose
+`impl_paths` name a test module its Acceptance Command runs is refused: a test
+the implementation changes is never red first, and the implementation would be
+judged by a test it wrote. A broken test helper is repaired like code: a new
+test of the helper, in a new file under `test_paths`, fails while the helper
+is wrong; the helper's file is under `impl_paths`; the Acceptance Command runs
+the new file only (Task 118 of the comparison of 2026-12-13 did exactly that,
+after Task 116 had failed twice the other way).
+
+**The base run stands in for a file the Task adds.** It is the Acceptance
+Command on the base commit, and a Task that adds a test file names it there
+before it exists; pytest collects nothing at all when one path it is given is
+missing. So each Python file the command names that the base commit does not
+hold stands there empty for that run. Without it, Task 116's base report held
+no test, every test of the file that was there looked new, and 91 of them were
+refused as "passed before the implementation exists".
 
 **Why a stubbed run.** A test written first usually cannot import what it
 tests, and the plain red run then reports an import error for every test. Two

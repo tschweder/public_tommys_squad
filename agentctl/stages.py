@@ -955,6 +955,9 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
         crosscheck = False
     overrides = _intent_profiles(intent, problems)
     acceptance = _intent_acceptance(intent, convention, problems)
+    if task_type == "feature" and acceptance:
+        _intent_changes_run_tests(impl_paths, acceptance, problems,
+                                  also=test_paths)
 
     refused = _states(conn)
     plan = _intent_plan(test_paths=test_paths, impl_paths=impl_paths, size=size,
@@ -1086,6 +1089,54 @@ def _intent_untested(test_paths, impl_paths, defaults, problems: list[str]) -> N
         if pattern.search(path):
             problems.append(
                 f"`impl_paths`: {path} is a test file — a refactor changes none")
+
+
+#: A Python test module as pytest collects one by default.
+_TEST_MODULE = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
+
+
+def runs(acceptance: str, path: str) -> bool:
+    """Whether an Acceptance Command runs the tests of one file: it names the
+    file, a test in it, or a directory above it — or names no file at all and
+    so runs the whole suite."""
+    import shlex
+    try:
+        words = shlex.split(acceptance)
+    except ValueError:
+        words = acceptance.split()
+    named = [word.split("::", 1)[0].rstrip("/") for word in words
+             if not word.startswith("-") and "$" not in word and "=" not in word
+             and ("/" in word or word.endswith(".py") or word in (".", "tests", "test"))]
+    if not named:
+        return True
+    return any(word in (".", "") or path == word or path.startswith(word + "/")
+               for word in named)
+
+
+def _intent_changes_run_tests(impl_paths, acceptance, problems: list[str], *,
+                              also=()) -> None:
+    """A feature whose implementation changes a test its Acceptance Command
+    runs is refused: that test is never red before the change, and the
+    implementation would be judged by a test it wrote itself.
+
+    This is where a pure repair of tests is turned away (Task 116 of
+    2026-12-13: a broken test helper, its file in `impl_paths` and in the
+    Acceptance Command; every attempt was refused by the matrix). The sentence
+    names the way that proves such a repair: the helper is code like any
+    other, a new test of it fails first, and the tests that use it are not
+    what judges it.
+    """
+    for path in impl_paths:
+        # A path in both lists is the overlap rule's, said once there.
+        if path not in also and _TEST_MODULE.search(path) and runs(acceptance, path):
+            problems.append(
+                f"`impl_paths`: {path} is a test file the Acceptance Command runs —"
+                f" a test the implementation changes is never red first. A test"
+                f" that changes goes in `test_paths`, where it must fail before the"
+                f" implementation; a broken test helper is repaired like code: a"
+                f" new test of the helper in a new file under `test_paths`, failing"
+                f" while the helper is wrong, the helper's file under `impl_paths`,"
+                f" and an Acceptance Command that runs the new file only")
 
 
 def _intent_size(intent: dict, problems: list[str]) -> str:
