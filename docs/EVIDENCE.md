@@ -21,7 +21,7 @@ A directory under `AGENTCTL_EVIDENCE_ROOT` (in the `builder-data` volume,
 | `blobs/<sha256>` | the full payloads, by content: every model request's conversation, every reply, every tool call and result, every gate's output, a refused attempt's whole diff |
 | `files/spec.json` | the Task's specification, whole: title, body (goal and criteria with their ids), kind, type, Acceptance Command, skills, every Worker's paths |
 | `files/spec.versions.json` | every approval of that specification so far: version, hash, who approved it and when, the protected paths it allows |
-| `files/config/` | the project file and row, and the resolved settings the gates ran under |
+| `files/config/` | the project file and row, and the resolved settings the gates ran under; for a project that keeps a Decision Record, `decisions.md` — the text every Worker's briefing carried — and `decisions.json`, its hash, entries and what the link check found |
 | `files/attempts/<id>/` | each attempt's resolved Agent Profile and its Endpoint Settings (a key variable's *name*, never a value) |
 | `files/junit/attempt-<id>.xml` | each acceptance run's JUnit report, byte for byte as the gate read it |
 | `commits.bundle` | the Task's commits since its base, as a git bundle — so they can be checked after the branch is deleted |
@@ -115,6 +115,7 @@ module runs directly.
 | `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |
 | `interface` | the public interface of the changed files, read again from the two commits | git |
 | `protected` | every protected file the Task changed is one its approval names | git |
+| `decision record` | the Decision Record the Workers were given is the file the base commit holds, by hash | git |
 | `base run`, `stubbed run` | the two runs the matrix adds, made again: every test ends as stored | Docker and the image |
 | `red run`, `green run` | the Acceptance Command run again in the recorded image — red on the test commit, green on the implementation commit — and every single test ends as the stored report says | Docker and the image |
 

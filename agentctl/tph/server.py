@@ -61,7 +61,7 @@ import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import config, db, debuglog, health, profiles
+from .. import config, db, debuglog, decision_store, health, profiles
 from ..agent.model import ModelClient
 from ..endpoints import Resolver
 from . import loop as tph_loop
@@ -216,6 +216,43 @@ def _message_event(content: str) -> dict:
                  f' offset=0).]')
     return {"content": reference, "id": attachment_id, "text": content,
             "chars": len(content)}
+
+
+def _decision_record(conn, session_id):
+    """``(slug, record)`` for the turn's system message: the session's project
+    and its Decision Record as the builder last read it.
+
+    ``record`` is ``None`` for a project that keeps none, and
+    ``{"path", "commit", "record"}`` for one that does — ``record`` inside it
+    ``None`` until the builder has read the default branch. A deployment whose
+    schema has no such column or table yet, or any other failure to read, briefs
+    the turn without the section: the Planner's turn is never held back by it.
+    """
+    try:
+        row = conn.execute(
+            "SELECT p.id, p.slug FROM planner_sessions ps"
+            " JOIN projects p ON p.id = ps.project_id WHERE ps.id = %s",
+            (session_id,)).fetchone()
+        conn.commit()
+        if row is None:
+            return None, None
+        opt_in = decision_store.config(conn, row[0])
+        if opt_in is None:
+            return row[1], None
+        latest = decision_store.latest(conn, row[0])
+        stored = latest if latest and latest["record"]["path"] == opt_in["path"] \
+            else None
+        return row[1], {"path": opt_in["path"],
+                        "commit": stored["commit"] if stored else None,
+                        "record": stored["record"] if stored else None}
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        debuglog.emit(COMPONENT, "decisions.unavailable", session=str(session_id),
+                      error=_one_line(error))
+        return None, None
 
 
 def _session_exists(conn, session_id) -> bool:
@@ -528,7 +565,9 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
                 try:
                     profile = profile_source()
                     tools = tph_tools.definitions(profile["tools"])
-                    prompt_text = tph_prompt.system_message(prompt_path)
+                    project, record = _decision_record(conn, session_id)
+                    prompt_text = tph_prompt.system_message(
+                        prompt_path, project=project, record=record)
                     tph_loop.run_turn(
                         conn=conn, session=session_id, client=client,
                         endpoint_for=endpoint_for, profile=profile, tools=tools,

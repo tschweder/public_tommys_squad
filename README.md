@@ -142,6 +142,24 @@ Each project is one YAML file in the deployment folder, which the services see a
 
 Three things hold whatever a project sets. The built-in gates — allowed paths, frozen files, tests fail, tests pass and the report gate — are not settings and cannot be switched off. An agent cannot change a setting: the Planner can propose one, and it takes effect only when you approve it. And a saved change applies to the next Task the project claims, never to one that is already running.
 
+### The Decision Record: one file every agent reads
+
+A project can keep its decisions in one Markdown file in its own repository — `DECISIONS.md`, or the path its project file names under `decisions:`. An entry says what was decided and links the place it lives: "the architecture is modelled in Structurizr" links the workspace, "amounts are read as the contract says" links the contract. It is where an agent learns where things are, what was decided and how it is done here; everything else is found from it by following a link.
+
+```markdown
+## D1 — The architecture is modelled in Structurizr
+The model is [the workspace](docs/architecture/workspace.dsl). Read it before you add a module.
+```
+
+What makes it the single source rather than one more document:
+
+- **Every agent is given the same text.** The Scheduler reads the file at the commit a Task starts from and puts it into every Worker's briefing; the builder records it for each new head of the default branch, and the Planner's system message carries that record. Nobody has to remember to open it.
+- **Only you change it.** The file is a Protected Path for every Worker. An entry gets in by your own commit — the Planner writes a proposed entry out in the conversation — or by a `protected` Task that changes only the record and whose approval names it. Such a Task needs a green test suite on the default branch like every `protected` Task, so a project that has no tests yet takes its first entries by your commit.
+- **The links are checked, without a model.** A link that names no file at the commit is listed beside the text; an architecture model the project switched on and the record does not link is listed too; and a change that removes a file an entry links carries the advisory Finding `decisions-orphaned`.
+- **It is evidence.** A Task's Evidence Package holds the text its Workers were given, and `verify` compares its hash with the file at the base commit.
+
+The record is an index: it holds at most 64 KiB, an agent is given its first 8,000 characters, and detail belongs in the files it links.
+
 Which model a Worker uses is set per **Agent Profile** (the files in `profiles/`: role, prompt, tools, limits) in the panel's Endpoints view; a profile without its own endpoint uses `WORKER_BASE_URL` and `WORKER_MODEL_ID`.
 
 Models are reached over OpenAI Chat Completions, with one exception: the catalog's `anthropic-native` provider sends a request with Anthropic's own SDK. A Worker's loop resends its whole conversation on every turn; with this provider the system prompt, the tools and the conversation so far are read from Anthropic's prompt cache at a fraction of the input price, the reasoning level is sent as `output_config.effort`, and a refusal is read as one. It needs `ANTHROPIC_API_KEY` in `providers.env`, and `config/prices.yaml` prices cached tokens apart.

@@ -77,6 +77,7 @@ COMPONENTS = {
     "codegraph": "The code graph: the pre-screen's refusals by reason and what an extraction counted.",
     "codegraph.store": "The code-graph snapshot store: the one insert-only row a claim records, with its status and counts.",
     "control": "The control plane: the builder_control row and the waker's notifications.",
+    "decisions": "The Decision Record: what was read at a default-branch head or a Task's starting commit — its status, hash, entries and broken links.",
     "effects": "Durable effects: what the pump enqueued, performed, deferred and gave up on.",
     "endpoints": "Endpoint Settings: the resolver's snapshots, their changes and refusals.",
     "forge": "The Forgejo client: every request the manager makes to the forge.",

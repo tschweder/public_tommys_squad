@@ -44,7 +44,7 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
-from . import config, debuglog, outline, workspace
+from . import config, debuglog, decision_store, decisions, outline, workspace
 from .forgejo import ForgejoClient
 
 COMPONENT = "outline"
@@ -154,29 +154,43 @@ def refresh(conn, project, checkout_root) -> int | None:
         _failed(project, None,
                 ValueError("the forge names no commit for the default branch"))
         return None
-    if head == _stored_commit(conn, project.id):
+    # The Decision Record of an opted-in project is read from the same export,
+    # in the same pass: the Planner is briefed from that row as it reads the
+    # outline from this one, and neither may describe an older head.
+    record_at = _record_due(conn, project, head)
+    outline_due = head != _stored_commit(conn, project.id)
+    if not outline_due and record_at is None:
         return None
 
     # Checked after the stored-row test, so a head that did succeed is still
     # reported as already recorded rather than as already attempted. A head
-    # that failed is remembered here and not exported again until it moves.
-    if _attempted.get(project.id) == head:
+    # that failed is remembered here and not exported again until it moves —
+    # or until the project opts into a record this head was never read for.
+    attempt = head if record_at is None else (head, record_at["path"])
+    if _attempted.get(project.id) == attempt:
         return None
-    _attempted[project.id] = head
+    _attempted[project.id] = attempt
 
     root = Path(checkout_root)
     root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f"outline-{project.id}-", dir=str(root)))
+    row = None
     try:
         tree = export(project, head, work)
-        rendered = outline.render(tree, commit=head)
-        text = outline.text(rendered)
-        row = conn.execute(
-            "INSERT INTO project_outlines (project_id, commit_sha, body, bytes)"
-            " VALUES (%s, %s, %s, %s) RETURNING id",
-            (project.id, head, Jsonb(rendered),
-             len(text.encode("utf-8")))).fetchone()
-        conn.commit()
+        if outline_due:
+            rendered = outline.render(tree, commit=head)
+            text = outline.text(rendered)
+            row = conn.execute(
+                "INSERT INTO project_outlines (project_id, commit_sha, body, bytes)"
+                " VALUES (%s, %s, %s, %s) RETURNING id",
+                (project.id, head, Jsonb(rendered),
+                 len(text.encode("utf-8")))).fetchone()
+            conn.commit()
+        if record_at is not None:
+            decision_store.record(
+                conn, project.id, head,
+                decisions.read(tree, record_at["path"],
+                               expected=record_at["expected"]))
     except Exception as error:
         try:
             conn.rollback()
@@ -187,8 +201,36 @@ def refresh(conn, project, checkout_root) -> int | None:
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
+    if row is None:
+        return None
     debuglog.emit(COMPONENT, "outline.rendered", project=project.id,
                   slug=project.slug, commit=head, row=row[0],
                   files=len(rendered.get("files") or ()),
                   bytes=len(text.encode("utf-8")))
     return row[0]
+
+
+def _record_due(conn, project, head) -> dict | None:
+    """The project's Decision Record opt-in when ``head`` has no row for it.
+
+    ``None`` for a project that keeps no record and for a head whose record is
+    already stored under the path the project names now. A failure to read the
+    opt-in is one ``outline.failed`` and no record this pass: the outline is
+    not held back by it.
+    """
+    try:
+        opt_in = decision_store.config(conn, project.id)
+        if opt_in is None:
+            return None
+        stored = decision_store.latest(conn, project.id)
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        _failed(project, head, error)
+        return None
+    if stored is not None and (stored["commit"], stored["record"]["path"]) == (
+            head, opt_in["path"]):
+        return None
+    return opt_in

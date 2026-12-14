@@ -44,7 +44,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import criteria
+from . import criteria, decisions
 from .agent import tools
 from .profiles import PROMPT_BASE
 from .stages import SECURITY_PROFILE
@@ -487,6 +487,33 @@ def _security_section(plan_stages) -> str:
     return ""
 
 
+DECISIONS_HEADING = "## Decision Record — what this project decided, and where it lives"
+DECISIONS_NOTE = ("The project's own file `{path}`, as it stands at the commit you"
+                  " start from. Each entry says what was decided and links the"
+                  " place it lives; where your work touches a decision, read what"
+                  " it links before you write. You may not change the file.")
+
+
+def _decisions_section(record, *, compact: bool = False) -> str:
+    """The project's Decision Record, below the binding rules.
+
+    ``record`` is what the Scheduler read at this Task execution's starting
+    commit (:func:`agentctl.decisions.read`), or ``None`` for a project that
+    keeps none — and then the briefing is byte for byte the one it always was.
+    The text is the file's own, written by the human or by a `protected` Task
+    the human approved; it is cut at ``decisions.CARRIED_CHARS`` — at
+    ``decisions.COMPACT_CHARS`` in the compact form, which keeps it because it
+    is where every other fact is found from — and what the link check found
+    follows it. It grants nothing: no path, tool, gate or Sandbox changes.
+    """
+    text = decisions.carried(record, decisions.COMPACT_CHARS if compact
+                             else decisions.CARRIED_CHARS)
+    if not text:
+        return ""
+    return (f"\n\n{DECISIONS_HEADING}\n\n"
+            f"{DECISIONS_NOTE.format(path=record['path'])}\n\n{text}\n")
+
+
 GUIDANCE_HEADING = ("## Project guidance — from this project's settings; the rules"
                     " above win on any conflict")
 
@@ -575,7 +602,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                     frozen=(), protected=(), failure=None, skills=(),
                     repomap="", architecture=None, profile=None,
                     guidance=None, messages=None, checks=None,
-                    compact=False, red_proof=None, after_crosscheck=False) -> str:
+                    compact=False, red_proof=None, after_crosscheck=False,
+                    record=None) -> str:
     """The one briefing a Worker receives, rendered from the Task's own facts.
 
     ``task`` is the queue's Task row, ``plan`` the queue's plan — the Stages and
@@ -603,6 +631,11 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     same values ``instructions`` returns and ``queue.start_attempt`` records.
     Without it (every caller that has not resolved one) the briefing is byte
     for byte the one without the section.
+
+    ``record`` is the project's Decision Record as the Scheduler read it at this
+    execution's starting commit — or ``None`` for a project that keeps none; it
+    is the first thing below the rules, under its own heading, in the full form
+    and, cut shorter, in the compact one.
 
     ``compact`` is the form for a model with a small context window: the
     binding rules, the position, the goal and its criteria, the paths, the
@@ -690,7 +723,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
         # the Architecture Excerpt follows the map. The shape
         # of the briefing stays in `templates/worker-briefing.md`, so each is
         # composed into the slot rather than into the template.
-        skills=(_guidance_section(guidance) + _gates_section(checks)
+        skills=(_decisions_section(record, compact=compact)
+                + _guidance_section(guidance) + _gates_section(checks)
                 + _skills_section(skills)
                 + _map_section(repomap) + _architecture_section(architecture)
                 + _messages_section(messages)),

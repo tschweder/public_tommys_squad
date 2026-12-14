@@ -124,6 +124,24 @@ def test_the_hidden_suite_runs_against_the_implementation_and_is_only_a_hint(
     assert advised["passed"] is False
 
 
+def test_the_holdout_worker_is_given_the_projects_decision_record(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """The record every other Worker's briefing carries stands in this one's
+    too. The seed's README stands in for the file here."""
+    from agentctl import briefing, decision_store
+
+    monkeypatch.setattr(decision_store, "config",
+                        lambda conn, project_id: {"path": "README.md", "expected": []})
+
+    outcome, _, _, seen, _, _ = _run(conn, forge_root, tmp_path, monkeypatch)
+
+    assert outcome == "reviewing"
+    given = next(message["content"] for message in seen["holdout"]
+                 if message.get("role") == "user")
+    assert briefing.DECISIONS_HEADING in given
+    assert "`README.md`, as it stands at the commit you start from" in given
+
+
 def test_the_hidden_suite_reaches_no_branch_and_no_other_worker(
         conn, forge_root, tmp_path, image, monkeypatch):
     _, package, _, seen, _, _ = _run(conn, forge_root, tmp_path, monkeypatch)

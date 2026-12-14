@@ -98,6 +98,11 @@ EXPECTED_TABLES = {
     # head, the Planner's own view of a Target Project's structure with no file
     # body.
     "project_outlines",
+    # Decision Records: one insert-only row per default-branch head of an
+    # opted-in project, holding the text of the one file its decisions are
+    # entered in and what the link check found — how the Planner, which holds no
+    # repository, is given what every Worker reads in its briefing.
+    "decision_records",
     # Planner reads: one row per file the Planner asked to see, inserted
     # by the Planner's role and answered by the builder from a clean export of
     # the commit the row names — capped, screened and never a Task's checkout.

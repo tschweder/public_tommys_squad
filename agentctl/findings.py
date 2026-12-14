@@ -60,7 +60,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentctl import architecture, codegraph
+from agentctl import architecture, codegraph, decisions
 
 # The rule names a Finding carries, and the report lists.
 RULE_SKIP = "test-skip"
@@ -76,6 +76,9 @@ RULE_ARCH_ORPHANED = "architecture-orphaned"
 # The one code-graph rule. It reads the change list and
 # two graph documents, and it names a calling site in a file the change left alone.
 RULE_CODEGRAPH_DEPENDENTS = "codegraph-dependents"
+# The one Decision Record rule. It reads the change list and the record the
+# claim read, and it names a file an entry links that the change removes.
+RULE_DECISIONS_ORPHANED = "decisions-orphaned"
 
 #: Every rule this module names, in the order they were
 #: added. ``agentctl.measures`` counts over this tuple and spells no rule of its
@@ -90,6 +93,7 @@ RULES = (
     RULE_ARCH_UNMAPPED,
     RULE_ARCH_ORPHANED,
     RULE_CODEGRAPH_DEPENDENTS,
+    RULE_DECISIONS_ORPHANED,
 )
 
 # How many suppressions in one file make rule 3 fire.
@@ -245,6 +249,27 @@ def scan_architecture(changes, snapshot) -> list[Finding]:
         elif change_status == "D" and covers:
             found.append(Finding(RULE_ARCH_ORPHANED, changed_path, 0, _ARCH_ORPHANED))
     return found
+
+
+def scan_decisions(changes, record) -> list[Finding]:
+    """The Decision Record Finding of one attempt.
+
+    ``record`` is what the Scheduler read at the Task's starting commit
+    (:func:`agentctl.decisions.read`), or ``None`` for a project that keeps no
+    record — and then there is no Finding. One ``decisions-orphaned`` Finding per
+    file the change list **removed** (``D``) that an entry of the record links:
+    the place every agent is told to look for a decision would point at nothing.
+    The record is a Protected Path, so the change that removes the file cannot
+    repair the entry; the Finding tells the human at review. A modified or an
+    added file is nothing here.
+
+    Pure and deterministic, in the record's own order, and it decides nothing.
+    """
+    removed = [path for status, path in changes or () if status == "D"]
+    return [Finding(RULE_DECISIONS_ORPHANED, found["path"], 0,
+                    f"the Decision Record's entry {found['entry']} links this"
+                    f" file, and this change removes it")
+            for found in decisions.orphaned(record, removed)]
 
 
 def _arch_invalid(status, snapshot) -> str:

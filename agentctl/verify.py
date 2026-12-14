@@ -370,12 +370,44 @@ def static_points(manifest, repository) -> list:
         points.append(_point(f"frozen at {role}", not moved,
                              f"{len(frozen)} frozen files hold their hashes"
                              if not moved else "changed or missing: " + ", ".join(moved)))
+    if manifest.get("decisions"):
+        points.append(_decisions(manifest, repository))
     tests = manifest.get("tests") or {}
     if tests.get("protected") is not None:
         points.append(_protected(manifest, repository, config, approved))
     if tests.get("interface"):
         points.append(_interface(repository, tests["interface"], manifest))
     return points
+
+
+def _decisions(manifest, repository) -> Point:
+    """The Decision Record the Workers were given is the one the base commit holds.
+
+    The package says where the record is and what it hashed to when the
+    Scheduler read it. The repository is asked for the same file at the base
+    commit: a record that hashed differently, or one the package calls absent
+    and the commit holds, is a briefing that carried something else.
+    """
+    held = manifest["decisions"]
+    base = (manifest.get("commits") or {}).get("base")
+    name = "decision record"
+    if not base:
+        return Point(name, NOT_CHECKED, "the package names no base commit")
+    found = repository.checkout.file_hash(held["path"], base)
+    if held.get("status") == "absent":
+        return _point(name, found is None,
+                      f"{held['path']} is not in the base commit, as recorded"
+                      if found is None else
+                      f"the package says {held['path']} was absent, and the base"
+                      f" commit holds it")
+    if held.get("status") != "valid":
+        return Point(name, NOT_CHECKED,
+                     f"{held['path']} was recorded as {held.get('status')}")
+    return _point(name, found == held.get("sha256"),
+                  f"{held['path']} at the base commit is the record the Workers"
+                  f" were given" if found == held.get("sha256") else
+                  f"{held['path']} at the base commit is not the record the"
+                  f" package holds")
 
 
 def _text_at(repository, commit, path):

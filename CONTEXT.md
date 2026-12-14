@@ -204,6 +204,10 @@ _Avoid_: model cache, parsed model
 The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.
 _Avoid_: blast radius (as a noun), architecture context
 
+**Decision Record**:
+The one Markdown file an opted-in Target Project keeps in its own repository for its decisions, each entry with a link to the place the decision lives. Every Worker's Task Briefing and the Planner's system message carry its text, and the links are checked without a model. Written by the human or by a `protected` Task; a Protected Path for every Worker.
+_Avoid_: wiki, ADR folder, glossary, memory, single source of truth (say what it is)
+
 **Evidence Package**:
 The sealed record of one Task Execution, whatever its end: every model request and reply, tool result, gate verdict and gate output in the order they happened, hash-chained, with the specification, the configuration, the JUnit reports, the image's id and the Task's commits, under one root the Pull Request repeats. Checked by `verify` with Docker and git alone; it decides nothing in the Scheduler.
 _Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
