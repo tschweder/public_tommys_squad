@@ -873,8 +873,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "matrix": _matrix_fact(facts),
         # The green run's repetitions, when the project asked for any.
         "repeats": facts.matrix.get("repeats"),
-        # Which test proves which acceptance criterion.
-        "criteria": facts.matrix.get("criteria"),
+        # Which test proves which acceptance criterion, and the reports the
+        # trace was read from.
+        "criteria": _criteria_fact(facts),
         # What the tests execute and notice of the changed lines.
         "coverage": facts.matrix.get("coverage"),
         "mutation": facts.matrix.get("mutation"),
@@ -3343,6 +3344,27 @@ def _matrix_fact(facts: _Facts):
             # run of the tests the cross-check added.
             "cross": reports.get((facts.matrix.get("cross") or {}).get("attempt"))
                      if (facts.matrix.get("cross") or {}).get("added") else None}
+
+
+def _criteria_fact(facts: _Facts):
+    """The criteria trace as the manifest holds it, or None when none was made.
+
+    It names the reports it was read from — the red run of the attempt that
+    made it, that attempt's stubbed run where the trace read one, and the base
+    run whose tests were left out — so `verify` reads the same three, also in
+    a package refused before any matrix was kept to name them.
+    """
+    traced = facts.matrix.get("criteria")
+    if not traced:
+        return None
+    proof = getattr(facts, "proof", None)
+    reports = proof.reports if proof is not None else {}
+    attempt = facts.matrix.get("criteria_attempt")
+    stubbed = (reports.get(f"stubbed-{attempt}")
+               if facts.matrix.get("red_attempt") == attempt
+               and facts.matrix.get("stubbed") is not None else None)
+    return {**traced, "reports": {"red": reports.get(attempt), "stubbed": stubbed,
+                                  "base": reports.get("base")}}
 
 
 def _matrix_section(facts: _Facts) -> str:

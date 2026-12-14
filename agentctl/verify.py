@@ -699,18 +699,19 @@ def _criteria(package, manifest, traced) -> Point:
     try:
         body = json.loads((Path(package) / evidence.FILES / spec["file"])
                           .read_text(encoding="utf-8")).get("body")
-        held = (manifest.get("tests") or {}).get("matrix") or {}
+        red, stubbed, base = _criteria_reports(package, manifest, traced)
         tests = matrix.collected(
-            _stored(package, (manifest.get("tests") or {}).get("red")),
-            _stored(package, held["stubbed"]) if held.get("stubbed") else None)
-        base = _stored(package, held["base"]) if held.get("base") else {}
+            _stored(package, red),
+            _stored(package, stubbed) if stubbed else None)
+        base = _stored(package, base) if base else {}
     except (OSError, ValueError, KeyError) as error:
         return Point("criteria", REFUTED, f"cannot be read: {error}")
     again = criteria.trace(criteria.of_body(body), tests,
                            pattern=traced.get("pattern"), existing=base or ())
-    if any(again[key] != traced.get(key) for key in again):
+    if "reports" not in traced and any(again[key] != traced.get(key) for key in again):
         # A package sealed before the base run's tests were left out of the
-        # trace is checked by the rule it was sealed under.
+        # trace is checked by the rule it was sealed under; one that names its
+        # reports was sealed since, under the rule above.
         again = criteria.trace(criteria.of_body(body), tests,
                                pattern=traced.get("pattern"))
     if any(again[key] != traced.get(key) for key in again):
@@ -723,6 +724,31 @@ def _criteria(package, manifest, traced) -> Point:
     return Point("criteria", CONFIRMED,
                  f"{len(again['criteria'])} criteria, each traced to its tests"
                  + (f"; {len(problems)} problems, advisory" if problems else ""))
+
+
+def _criteria_reports(package, manifest, traced):
+    """The red, stubbed and base report the Scheduler read the trace from.
+
+    A package sealed since the trace names its reports is read by those. One
+    sealed before is read by the manifest's red report and the matrix's
+    stubbed and base run — and where it holds no matrix, because the attempts
+    were refused before one was kept, by the stubbed run of that red report's
+    attempt and the base run, each where the package stores one: the
+    Scheduler's trace read them whenever they were made.
+    """
+    named = traced.get("reports")
+    if named is not None:
+        return named.get("red"), named.get("stubbed"), named.get("base")
+    tests = manifest.get("tests") or {}
+    red, held = tests.get("red"), tests.get("matrix")
+    if held:
+        return red, held.get("stubbed"), held.get("base")
+    stored = Path(package) / evidence.FILES
+    stubbed = (f"junit/attempt-{red['attempt']}-stubbed.xml"
+               if red and red.get("attempt") is not None else None)
+    return (red,
+            {"file": stubbed} if stubbed and (stored / stubbed).is_file() else None,
+            {"file": "junit/base.xml"} if (stored / "junit/base.xml").is_file() else None)
 
 
 def _stored(package, run):

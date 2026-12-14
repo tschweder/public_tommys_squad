@@ -112,6 +112,7 @@ module runs directly.
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
 | `approval` | the approval the package names is of exactly the specification it stores | the package |
 | `matrix` | the matrix, built again from the stored reports, is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
+| `criteria` | the criteria trace, made again from the stored specification and the reports the trace names (the red run, its stubbed run, the base run), is the one the manifest holds — in a refused package too | the package |
 | `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |
 | `interface` | the public interface of the changed files, read again from the two commits | git |
 | `protected` | every protected file the Task changed is one its approval names | git |

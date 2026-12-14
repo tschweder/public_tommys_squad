@@ -298,7 +298,11 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             traced = {**criteria.trace(known, matrix.collected(red, stubbed),
                                        pattern=wanted, existing=base or ()),
                       "pattern": wanted,
-                      "mode": resolved.get("gates.criteria.mode")}
+                      "mode": resolved.get("gates.criteria.mode"),
+                      # The reports it was read from, as `verify` reads them.
+                      "reports": {"red": reports.get("red"),
+                                  "stubbed": reports.get("stubbed"),
+                                  "base": reports.get("base")}}
             judged.problems("criteria", criteria.problems(traced), traced["mode"])
 
     green_run = at(implementation)

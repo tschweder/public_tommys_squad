@@ -234,8 +234,10 @@ Acceptance Command ran the whole suite had every later Task refused by the
 ids of the Tasks before it.)
 
 A test that names none is listed (`untraced`) and is no problem. The trace is
-in the pull request, criterion by criterion, and in the Evidence Package;
-`verify` makes it again from the stored specification and the red report.
+in the pull request, criterion by criterion, and in the Evidence Package,
+which names the reports it was read from — the red run, its stubbed run, the
+base run — so `verify` makes it again from the stored specification and those
+same reports, also in a package refused before a matrix was kept.
 
 So a criterion has to be something a test can assert. "No file outside the two
 paths is changed" is not one — that is the path gate's — and the Planner is

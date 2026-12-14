@@ -1,0 +1,148 @@
+{
+ "outcome": "refused",
+ "spec": {
+  "file": "spec.json"
+ },
+ "tests": {
+  "red": {
+   "attempt": 256,
+   "file": "junit/attempt-256.xml",
+   "summary": {
+    "errors": 2,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 2
+   }
+  },
+  "matrix": null,
+  "criteria": {
+   "criteria": {
+    "K1": {
+     "tests": [
+      "tests.test_geld::test_k1_betrag_ist_decimal",
+      "tests.test_geld::test_k1_float_wird_abgelehnt[funktion0]",
+      "tests.test_geld::test_k1_float_wird_abgelehnt[funktion1]",
+      "tests.test_geld::test_k1_float_wird_abgelehnt[funktion2]",
+      "tests.test_geld::test_k1_verteilen_lehnt_float_ab"
+     ],
+     "text": "Beträge sind Decimal; geld lehnt float als Betrag mit einem Fehler ab."
+    },
+    "K10": {
+     "tests": [
+      "tests.test_modell::test_k10_beleg",
+      "tests.test_modell::test_k10_buchungszeile_hat_die_felder_der_kopfzeile",
+      "tests.test_modell::test_k10_modell_importiert_keinen_anderen_teil",
+      "tests.test_modell::test_k10_partner_hat_die_felder_der_regeldatei",
+      "tests.test_modell::test_k10_position_und_steuerzeile"
+     ],
+     "text": "Das Modell hat die Klassen Beleg, Position, Steuerzeile, Partner und Buchungszeile, und modell.py importiert kein anderes Modul aus bmdbruecke."
+    },
+    "K2": {
+     "tests": [
+      "tests.test_geld::test_k2_kaufmaennisch_runden[-0.005--0.01]",
+      "tests.test_geld::test_k2_kaufmaennisch_runden[-1.004--1.00]",
+      "tests.test_geld::test_k2_kaufmaennisch_runden[-2.675--2.68]",
+      "tests.test_geld::test_k2_kaufmaennisch_runden[0.005-0.01]",
+      "tests.test_geld::test_k2_kaufmaennisch_runden[1.004-1.00]",
+      "tests.test_geld::test_k2_kaufmaennisch_runden[1.015-1.02]",
+      "tests.test_geld::test_k2_kaufmaennisch_runden[10-10.00]",
+      "tests.test_geld::test_k2_kaufmaennisch_runden[2.675-2.68]"
+     ],
+     "text": "Kaufmännisches Runden auf Cent rundet halbe Cent weg von null: 0,005 → 0,01, -0,005 → -0,01, 2,675 → 2,68."
+    },
+    "K3": {
+     "tests": [
+      "tests.test_geld::test_k3_betrag_format[-0.005--0,01]",
+      "tests.test_geld::test_k3_betrag_format[-0.1--0,10]",
+      "tests.test_geld::test_k3_betrag_format[-1234.5--1234,50]",
+      "tests.test_geld::test_k3_betrag_format[0.1-0,10]",
+      "tests.test_geld::test_k3_betrag_format[1234.5-1234,50]",
+      "tests.test_geld::test_k3_betrag_format[1234567.89-1234567,89]",
+      "tests.test_geld::test_k3_betrag_format[1E+3-1000,00]",
+      "tests.test_geld::test_k3_betrag_format[2.675-2,68]",
+      "tests.test_geld::test_k3_betrag_format[7-7,00]",
+      "tests.test_geld::test_k3_null_ist_nie_negativ[-0.004]",
+      "tests.test_geld::test_k3_null_ist_nie_negativ[-0.00]",
+      "tests.test_geld::test_k3_null_ist_nie_negativ[-0]",
+      "tests.test_geld::test_k3_null_ist_nie_negativ[0.004]",
+      "tests.test_geld::test_k3_null_ist_nie_negativ[0.00]",
+      "tests.test_geld::test_k3_null_ist_nie_negativ[0]"
+     ],
+     "text": "Ein Betrag wird mit Dezimalkomma, genau zwei Nachkommastellen, ohne Tausendertrennzeichen und mit führendem Minus formatiert (-1234,50); null wird immer 0,00 geschrieben, nie -0,00."
+    },
+    "K4": {
+     "tests": [
+      "tests.test_geld::test_k4_satz_format[20-20]",
+      "tests.test_geld::test_k4_satz_format[wert0-20]",
+      "tests.test_geld::test_k4_satz_format[wert1-20]",
+      "tests.test_geld::test_k4_satz_format[wert2-20]",
+      "tests.test_geld::test_k4_satz_format[wert3-10]",
+      "tests.test_geld::test_k4_satz_format[wert4-2]",
+      "tests.test_geld::test_k4_satz_format[wert5-2]",
+      "tests.test_geld::test_k4_satz_format[wert6-1,5]",
+      "tests.test_geld::test_k4_satz_format[wert7-2,5]",
+      "tests.test_geld::test_k4_satz_format[wert8-0]"
+     ],
+     "text": "Ein Satz (prozent, skontopz) wird ohne nachgestellte Nullen mit Dezimalkomma geschrieben: 20, 2, 1,5, 2,5."
+    },
+    "K5": {
+     "tests": [
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[05.03.26]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[05.13.2026]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[05/03/2026]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[2026-03-05]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[31.02.2026]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[32.01.2026]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[5.3.2026]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[Datum]",
+      "tests.test_geld::test_k5_anderer_text_ist_kein_datum[]",
+      "tests.test_geld::test_k5_datum_lesen",
+      "tests.test_geld::test_k5_datum_schreiben",
+      "tests.test_geld::test_k5_rundreise"
+     ],
+     "text": "Ein Datum wird als TT.MM.JJJJ gelesen und geschrieben; ein anderer Text ist kein Datum."
+    },
+    "K6": {
+     "tests": [
+      "tests.test_geld::test_k6_anteile_kaufmaennisch_gerundet",
+      "tests.test_geld::test_k6_eine_zeile_erhaelt_alles",
+      "tests.test_geld::test_k6_im_verhaeltnis_der_anteile",
+      "tests.test_geld::test_k6_negativ",
+      "tests.test_geld::test_k6_rest_auf_letzte_zeile",
+      "tests.test_geld::test_k6_summe_exakt"
+     ],
+     "text": "Das Verteilen eines Betrags auf Anteile rundet jeden Anteil auf Cent und gibt der letzten Zeile den Rest, sodass die Summe exakt den Gesamtbetrag ergibt (auch bei negativen Beträgen)."
+    },
+    "K7": {
+     "tests": [
+      "tests.test_geld::test_k7_leerzeichen_zusammenfassen_und_raender",
+      "tests.test_geld::test_k7_trennzeichen_werden_leerzeichen",
+      "tests.test_geld::test_k7_zeichen_ausserhalb_windows_1252"
+     ],
+     "text": "Die Textbereinigung macht aus ;, \", Tabulator und Zeilenumbrüchen ein Leerzeichen, fasst mehrere Leerzeichen zu einem zusammen, schneidet Ränder ab und ersetzt Zeichen außerhalb von Windows-1252 durch ?."
+    },
+    "K8": {
+     "tests": [
+      "tests.test_geld::test_k8_bereinigt_sonderzeichen",
+      "tests.test_geld::test_k8_erst_bereinigen_dann_kuerzen",
+      "tests.test_geld::test_k8_hoechstens_40_zeichen",
+      "tests.test_geld::test_k8_nach_dem_kuerzen_raender_abschneiden",
+      "tests.test_geld::test_k8_text_partnername_und_rechnungsnummer"
+     ],
+     "text": "Das Feld text ist '<Partnername> <Rechnungsnummer>': erst bereinigt, dann auf 40 Zeichen gekürzt, danach Ränder abgeschnitten."
+    },
+    "K9": {
+     "tests": [
+      "tests.test_geld::test_k9_hoechstens_35_zeichen",
+      "tests.test_geld::test_k9_nur_erlaubte_zeichen"
+     ],
+     "text": "extbelegnr behält nur A-Z a-z 0-9 - / . _, entfernt alles andere und hat höchstens 35 Zeichen."
+    }
+   },
+   "mode": "required",
+   "pattern": null,
+   "unknown": {},
+   "untraced": []
+  }
+ }
+}

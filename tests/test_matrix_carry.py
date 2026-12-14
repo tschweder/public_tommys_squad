@@ -386,6 +386,54 @@ def test_criteria_are_traced_through_a_file_only_the_stubbed_run_collected(
     assert points["criteria"].verdict == verify.CONFIRMED, points["criteria"].detail
 
 
+# The case is a value the implementation computes, and pytest names a case by
+# its value: `3` once `add` exists, `total0` while the stub's result stands in
+# for it. The green run holds another test than the stubbed run, and the matrix
+# refuses every implementation attempt.
+RENAMED_BY_GREEN = ("import pytest\n"
+                    "from add import add\n"
+                    "\n\ndef test_k1_adds():\n"
+                    "    assert add(1, 2) == 3\n"
+                    "\n\n@pytest.mark.parametrize(\"total\", [add(1, 2)])\n"
+                    "def test_k2_is_a_whole_number(total):\n"
+                    "    assert isinstance(total, int)\n")
+
+
+def test_a_trace_read_through_the_stubbed_run_is_confirmed_when_no_matrix_was_kept(
+        conn, forge_root, tmp_path, image, model_server):
+    """Found in the BMD comparison run (Task 96, its second Execution): the
+    red run collected nothing, the trace read the stubbed run, and both
+    implementation attempts were refused at the matrix — so the package kept
+    no matrix, the only thing that had named the stubbed report, and `verify`
+    traced the red run alone and refuted the trace. The trace names its own
+    reports now (tests/test_verify_criteria.py holds the package itself)."""
+    outcome, package, _, attempts = _run_with_body(
+        conn, forge_root, tmp_path, model_server, _files(RENAMED_BY_GREEN))
+
+    assert outcome == "failed"
+    assert [(row["stage"], row["outcome"]) for row in attempts][0] == ("test", "pass")
+    assert attempts[-1]["reason"].startswith("matrix: ")
+    assert ("test_k2_is_a_whole_number holds the same tests under other names:"
+            " total0 in the stubbed run, 3 in the green run") in attempts[-1]["reason"]
+    manifest = evidence.read_manifest(package)
+    assert manifest["tests"]["matrix"] is None
+    assert manifest["tests"]["red"]["summary"]["errors"] == 1
+    traced = manifest["tests"]["criteria"]
+    assert traced["criteria"]["K2"]["tests"] == [
+        "tests.test_add::test_k2_is_a_whole_number[total0]"]
+    assert traced["reports"]["red"] == manifest["tests"]["red"]
+    assert traced["reports"]["stubbed"]["file"].endswith("-stubbed.xml")
+    assert traced["reports"]["base"]["file"] == "junit/base.xml"
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+    points = {point.name: point for point in verify.verify(
+        package, repo=remote, root=manifest["chain"]["root"], rerun=False)}
+    assert points["criteria"].verdict == verify.CONFIRMED, points["criteria"].detail
+    # `_with_criteria` rewrites the body after the fixture's approval, which
+    # `approval` rightly refutes; every other point holds.
+    assert not [point for point in points.values()
+                if point.verdict == verify.REFUTED and point.name != "approval"]
+
+
 def test_a_task_whose_criteria_carry_no_ids_is_not_traced(
         conn, forge_root, tmp_path, image, model_server, events):
     outcome, package, _, _ = _run(conn, forge_root, tmp_path, model_server,
