@@ -9,10 +9,7 @@ You need Docker with a recent Compose v2. Nothing is installed on the host: the 
 Follow the quick start in the [`README`](README.md#quick-start) far enough to have the deployment folder and a filled `.env`:
 
 ```bash
-mkdir -p ../tommys_squad.deploy/projects ../tommys_squad.deploy/endpoints
-cp .env.example ../tommys_squad.deploy/.env
-ln -s ../tommys_squad.deploy/.env .env
-$EDITOR ../tommys_squad.deploy/.env
+python3 scripts/init_env.py      # or the manual steps the README gives
 ```
 
 The test suite does not call a model, so `WORKER_BASE_URL` and `WORKER_MODEL_ID` can be any non-placeholder values if you only want to run tests. The database passwords are real: the tests create throwaway databases in the stack's own PostgreSQL and assert the role passwords from `.env`.
