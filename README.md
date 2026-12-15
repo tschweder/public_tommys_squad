@@ -106,7 +106,7 @@ The first start builds the images. `bootstrap` then copies the two project files
 
 Then:
 
-1. **Give the Planner a model.** The shipped compose file passes `WORKER_*` to the builder but does not pass `PLANNER_*` from `.env` to `tph`. Either open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`), or put `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` into a `providers.env` file in the checkout, which `tph` and `builder` load when it exists.
+1. **Give the Planner a model.** Either set `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` in `.env` and restart `tph` (`docker compose up -d tph`), or open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`). A saved endpoint takes the place of the `PLANNER_*` values. The compose file passes all three from `.env` to `tph`, so a value in `.env`, an empty one too, replaces the same name in `providers.env`.
 2. **Pick a project** in the panel's project selector (`proof` to try it out), or create your own with *New project*, which writes `<slug>.yaml` into the deployment folder. `config/projects/_example.yaml` documents every key.
 3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board.
 4. **Read the pull request** in Forgejo and merge it yourself.

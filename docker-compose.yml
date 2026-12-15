@@ -454,6 +454,14 @@ services:
       # TPH joins no network with a route out, so the reader is the one egress.
       RESEARCH_URL: http://research:8093
       AGENTCTL_DEBUG: ${AGENTCTL_DEBUG:-0}
+      # The Planner's deployment default, read by `agentctl/endpoints.py` when
+      # no Endpoint Settings were saved for the Planner. All three are optional:
+      # empty, the Planner has no default and uses what the panel saved, and the
+      # stack still starts. A value here replaces the same name in providers.env,
+      # an empty one too.
+      PLANNER_BASE_URL: ${PLANNER_BASE_URL:-}
+      PLANNER_MODEL_ID: ${PLANNER_MODEL_ID:-}
+      PLANNER_API_KEY: ${PLANNER_API_KEY:-}
     # The provider keys the Planner's endpoint names by variable:
     # the same optional file the builder reads, resolved per
     # request exactly as a Worker's key is — never a value in a committed file.
