@@ -425,6 +425,27 @@ def test_tph_service():
         assert value.startswith("${") or name in ("POSTGRES_HOST", "RESEARCH_URL"), name
 
 
+def test_tph_is_given_the_planners_deployment_default_from_env():
+    """`tph` reads the Planner's deployment default, ``PLANNER_*``, so
+    the compose file passes all three from `.env`, the way it passes
+    ``WORKER_*`` to the builder. All three are optional: with them empty the
+    Planner uses the Endpoint Settings saved in the panel, and the stack still
+    starts.
+    """
+    compose = load_compose()
+    env = compose["services"]["tph"]["environment"]
+    for name in ("PLANNER_BASE_URL", "PLANNER_MODEL_ID", "PLANNER_API_KEY"):
+        assert env.get(name) == "${" + name + ":-}", f"tph is not given {name}"
+
+
+def test_the_env_example_does_not_say_tph_misses_the_planners_model():
+    """The comment above ``PLANNER_*`` in `.env.example` said the compose file
+    did not pass them; it does now, and the comment must not say otherwise."""
+    text = (REPO / ".env.example").read_text(encoding="utf-8")
+    section = text.split("PLANNER_BASE_URL=")[0].rsplit("# ---", 1)[1]
+    assert "not pass" not in section, section
+
+
 def test_tph_and_the_panel_share_the_one_token():
     """TPH has no login of its own — the panel's service token
     is the one credential both sides read."""

@@ -720,9 +720,9 @@ One Compose project, one <code>docker compose up</code>. No model runs inside
     <tr>
       <td>Planner's model</td>
       <td><code>PLANNER_BASE_URL</code>, <code>PLANNER_MODEL_ID</code>, <code>PLANNER_API_KEY</code></td>
-      <td>The Planner's deployment default. The shipped Compose file does not pass these three from
-          <code>.env</code> to <code>tph</code>: set the Planner's endpoint in the panel's Endpoints view,
-          or put them into <code>providers.env</code>, which <code>tph</code> loads.</td>
+      <td>The Planner's deployment default, read by <code>tph</code> only. Optional: an endpoint saved for
+          the Planner in the panel's Endpoints view takes their place. Set them in <code>.env</code>, not in
+          <code>providers.env</code>: a value in <code>.env</code>, an empty one too, replaces the same name there.</td>
     </tr>
     <tr>
       <td>Panel</td>
@@ -894,7 +894,7 @@ and this is how the project reaches the queue:</p>
 
 <p>
   Without Endpoint Settings, the deployment's own <code>WORKER_*</code> values serve a Worker
-  profile (and <code>PLANNER_*</code> the Planner, where <code>tph</code> is given them). That is why the out-of-the-box panel shows every profile as
+  profile (and <code>PLANNER_*</code> the Planner). That is why the out-of-the-box panel shows every profile as
   <code>deployment / deployment</code> — see <a href="#settings">§4.10</a>.
 </p>
 
@@ -1917,8 +1917,8 @@ Blocked: nothing.</code></pre>
     <tr>
       <td>The Planning view answers with a configuration error</td>
       <td>The Planner has no usable endpoint. Save one for the Planner in
-          <a href="#settings">Endpoints</a>, or give <code>tph</code> the three
-          <code>PLANNER_*</code> values through <code>providers.env</code>.</td>
+          <a href="#settings">Endpoints</a>, or set the three <code>PLANNER_*</code> values in
+          <code>.env</code> and restart <code>tph</code>.</td>
     </tr>
     <tr>
       <td>A Worker keeps failing on a build artefact</td>

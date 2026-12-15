@@ -69,7 +69,7 @@ Each Worker attempt also gets its own short-lived Sandbox container, built from 
 - **An OpenAI-compatible chat endpoint** that supports tool calls — a hosted provider or a local server. The Workers and the Planner can use the same endpoint or different ones.
 - **Outbound network access** on first start to pull and build the images, and for `searxng`.
 
-`.env.example` lists every setting. The ones without a default that you must fill:
+`.env.example` lists every setting. These are required, and `scripts/init_env.py` (see [Quick start](#quick-start)) fills all of them but the model, which it asks for:
 
 | Setting | For |
 |---|---|
@@ -82,7 +82,7 @@ Each Worker attempt also gets its own short-lived Sandbox container, built from 
 | `BOARD_MCP_TOKEN` | the token of the outside client's board; required even if you never use it |
 | `SEARXNG_SECRET` | the search engine's signing secret |
 
-An empty value or a placeholder such as `change-me` counts as unset, and a service whose required value is unset refuses to start and names the variable.
+An empty value or a placeholder such as `change-me` counts as unset, and a service whose required value is unset refuses to start and names the variable. Some values are empty on purpose and stay so: `POSTGRES_HOST` (the services use the Compose name `postgres`), `EVIDENCE_SIGNING_KEY` (packages are unsigned until you create a key, [`docs/EVIDENCE.md`](docs/EVIDENCE.md)), `PANEL_PUBLIC_URL`, `WORKER_API_KEY` for a keyless server, and the three `PLANNER_*` values (see step 1 below).
 
 `providers.env.example` is for provider API keys (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` and others). It is optional: you need it only when you give a profile its own endpoint that names one of those variables.
 
@@ -92,21 +92,35 @@ The compose file expects a **deployment folder beside the checkout**, named `tom
 
 ```bash
 # from the root of your clone
-mkdir -p ../tommys_squad.deploy/projects ../tommys_squad.deploy/endpoints
-cp .env.example ../tommys_squad.deploy/.env
-ln -s ../tommys_squad.deploy/.env .env        # Compose reads ./.env; check and release read the file beside the checkout
-$EDITOR ../tommys_squad.deploy/.env           # fill every empty value
+python3 scripts/init_env.py                   # asks for your model, generates every secret
 
 docker compose up -d
 # panel:   http://127.0.0.1:8090   (PANEL_PASSWORD)
 # forgejo: http://127.0.0.1:3000   (FORGEJO_ADMIN_USER / FORGEJO_ADMIN_PASSWORD)
 ```
 
+`scripts/init_env.py` (Python 3 standard library, nothing to install) creates `../tommys_squad.deploy/` with `projects/` and `endpoints/`, writes `../tommys_squad.deploy/.env` from `.env.example` with mode 0600 and every comment kept, and links `./.env` to it — Compose reads `./.env`; `check` and `release` read the file beside the checkout. It generates the database passwords, the Forgejo admin's password, `PANEL_PASSWORD` and the three tokens and secrets; it asks only for the Workers' endpoint and model id (required), their API key and the Planner's values (optional), and the admin's name and e-mail (with defaults). It prints the names of what it generated and what it left empty on purpose, never a value: your sign-ins are in the file, `grep -E '^(PANEL_PASSWORD|FORGEJO_ADMIN_USER|FORGEJO_ADMIN_PASSWORD)=' ../tommys_squad.deploy/.env`.
+
+- **Without a terminal** (CI, a provisioning script): `python3 scripts/init_env.py --non-interactive --set WORKER_BASE_URL=https://your-model-endpoint/v1 --set WORKER_MODEL_ID=your-model`. Each asked value can also come from the environment variable of the same name, which keeps an API key out of the shell history. A missing required value is an error that writes nothing.
+- **An existing `.env` is never replaced.** The script refuses; with `--force` it fills only values that are empty or a placeholder and appends keys a newer `.env.example` added. It never changes a set value: the `postgres` volume keeps the passwords it was created with, and a new one would lock the services out.
+- **Another path:** `python3 scripts/init_env.py <path>` writes there and does not touch `./.env`.
+
+**By hand** instead:
+
+```bash
+mkdir -p ../tommys_squad.deploy/projects ../tommys_squad.deploy/endpoints
+cp .env.example ../tommys_squad.deploy/.env && chmod 600 ../tommys_squad.deploy/.env
+ln -s ../tommys_squad.deploy/.env .env
+$EDITOR ../tommys_squad.deploy/.env           # fill every value .env.example marks "required"
+```
+
+Generate each password, token and secret with `python3 -c 'import secrets; print(secrets.token_hex(24))'`, and leave the values listed above as empty on purpose.
+
 The first start builds the images. `bootstrap` then copies the two project files the repository ships — `smoke` and `proof`, small sandbox projects — into `../tommys_squad.deploy/projects/` and creates their repositories in Forgejo. Forgejo's own data goes to `./forgejo-data`, which is git-ignored.
 
 Then:
 
-1. **Give the Planner a model.** The shipped compose file passes `WORKER_*` to the builder but does not pass `PLANNER_*` from `.env` to `tph`. Either open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`), or put `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` into a `providers.env` file in the checkout, which `tph` and `builder` load when it exists.
+1. **Give the Planner a model.** Either set `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` in `.env` and restart `tph` (`docker compose up -d tph`), or open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`). A saved endpoint takes the place of the `PLANNER_*` values. The compose file passes all three from `.env` to `tph`, so a value in `.env`, an empty one too, replaces the same name in `providers.env`.
 2. **Pick a project** in the panel's project selector (`proof` to try it out), or create your own with *New project*, which writes `<slug>.yaml` into the deployment folder. `config/projects/_example.yaml` documents every key.
 3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board.
 4. **Read the pull request** in Forgejo and merge it yourself.
