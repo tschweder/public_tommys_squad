@@ -99,7 +99,7 @@ def test_how_you_work_files_a_large_plan_in_parts_from_the_start():
 
 
 def test_settings_says_what_to_do_when_a_gate_refuses_a_task_again_and_again():
-    """D33.4: on 2026-12-16 the Planner answered a gate that kept refusing by
+    """On 2026-12-16 the Planner answered a gate that kept refusing by
     proposing `gates.matrix.mode: advisory`. The tool now refuses that; the
     prompt says what to do instead, and never to ask for a weaker gate."""
     body = prompt_text()

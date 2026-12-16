@@ -74,7 +74,7 @@ MAX_INSTRUCTIONS_CHARS = 4000
 MAX_MODEL_CHARS = 200
 MAX_PATTERN_CHARS = 300
 
-#: The settings an agent may not propose: a gate's and a proof's (D33.2).
+#: The settings an agent may not propose: a gate's and a proof's.
 OWNER_ONLY_PREFIXES = ("gates.", "proof.")
 #: What an agent reads when it proposes one of them.
 OWNER_ONLY_REFUSAL = ("a gate's or a proof's setting is the owner's to change;"

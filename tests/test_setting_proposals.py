@@ -221,7 +221,7 @@ def test_the_proposals_a_planner_sees_are_data_not_instructions(conn, project):
     assert json.dumps(setting_proposals.listing(conn, "demo"), default=str)
 
 
-# --- a gate's or a proof's setting is the owner's (D33.2, D33.3) ----------------------
+# --- a gate's or a proof's setting is the owner's ----------------------------------
 
 
 OWNER_ONLY = ("a gate's or a proof's setting is the owner's to change; say in the"
@@ -332,7 +332,7 @@ def test_the_tools_description_no_longer_offers_a_gates_threshold():
 
 def test_board_status_lists_the_gate_settings_with_values_marked_not_proposable(
         conn, project):
-    """D33.3: the Planner still reads them, so it can reason about a refusal."""
+    """The Planner still reads them, so it can reason about a refusal."""
     projects.update_project_file(project, "demo", {"gates.matrix.mode": "advisory"})
     _as(conn, "tomsquad_planner")
     try:

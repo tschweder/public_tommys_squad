@@ -3041,7 +3041,7 @@ def _settings_fact(conn, project: str) -> dict:
     project file, like the Scheduler; a project with no readable file reports
     the catalog's defaults. ``not_proposable`` names the keys that are the
     owner's to change — every gate's and proof's — still listed in ``values``
-    so the Planner can reason about them (D33.3).
+    so the Planner can reason about them.
     """
     resolved, facts = projects_module.settings_for(project)
     rows = resolved.describe()
@@ -4482,7 +4482,7 @@ def tool_propose_setting(args: dict, conn, *, ctx: ToolContext) -> dict:
     table. Nothing is approved and no file is written: the project file changes
     only when a human approves in the panel.
 
-    A gate's or a proof's setting is the owner's (D33.2): it is refused before
+    A gate's or a proof's setting is the owner's: it is refused before
     anything is filed, in :func:`agentctl.settings.proposal_refusal`'s words —
     except ``gates.checks`` when the list only adds to the checks in force. The
     guard reads the proposal as :func:`agentctl.setting_proposals.validate`

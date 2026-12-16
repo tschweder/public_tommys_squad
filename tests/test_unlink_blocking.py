@@ -19,7 +19,7 @@ What is pinned here:
   (``POST /api/tasks/<id>/unlink``), the Planner through ``unlink_blocking``
   only while the blocked Task is parked — the role is read by
   ``tomsquad_unlink_blocking``, never from the actor text. A queued Task is
-  refused to the Planner (D33.1): on 2026-12-16 the Planner unlinked Task 149
+  refused to the Planner: on 2026-12-16 the Planner unlinked Task 149
   from its cancelled blocker 148 and Task 151 from its failed blocker 150, and
   both queued Tasks started at once;
 - every unlink is one ``events`` row (``queue`` / ``blocking.unlinked``) written
@@ -325,7 +325,7 @@ def test_the_planner_unlinks_a_parked_task(conn):
                             "role": "planner"}]
 
 
-#: D33.1's refusal for a queued Task, word for word.
+#: The refusal for a queued Task, word for word.
 QUEUED_REFUSAL = ("Task {task} is queued — unlinking its last blocker would start it;"
                   " file a replacement that names what it replaces, or leave the"
                   " relation to the owner")
@@ -548,7 +548,7 @@ def test_the_migration_grants_by_name_and_revokes_public(migration):
 
 
 def test_the_function_is_replaced_by_a_new_migration_and_0060_is_unchanged():
-    """D33.1: a new migration replaces the function; 0060 still says what it said."""
+    """A new migration replaces the function; 0060 still says what it said."""
     replaced = PARKED_ONLY.read_text(encoding="utf-8")
     assert "CREATE OR REPLACE FUNCTION tomsquad_unlink_blocking(" in replaced
     original = MIGRATION.read_text(encoding="utf-8")

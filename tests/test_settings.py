@@ -348,7 +348,7 @@ def test_the_description_lists_every_setting_with_its_value_and_its_source():
                             "choices"}
 
 
-# --- what an agent may propose (D33.2) ---------------------------------------------
+# --- what an agent may propose ----------------------------------------------------
 
 
 def test_every_gate_and_proof_setting_is_not_proposable_and_every_other_is():
