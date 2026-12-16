@@ -224,7 +224,10 @@ def test_the_committed_planner_profile_passes_validate_planner():
     assert profile["tools"] == ["planner", "structurizr", "research",
                                 "ask_user_question"]
     assert profile["max_steps"] == 40
-    assert profile["deadline_s"] == 600
+    # Twice the 600 s it was: a weak Planner's reading and filing ran past
+    # 600 s with work still to do. The step budget and the one automatic
+    # continuation stay as they were.
+    assert profile["deadline_s"] == 1200
 
 
 def test_validate_planner_refuses_a_worker_shaped_profile():

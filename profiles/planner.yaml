@@ -13,5 +13,8 @@
 # named here and reaches TPH through its group.
 role: planner
 tools: [planner, structurizr, research, ask_user_question]
+# The deadline is twice the 600 s it was: a weak Planner's reading and filing
+# ran past 600 s with work still to do. `max_steps` and the one automatic
+# continuation (agentctl/tph/loop.py) stay as they were.
 max_steps: 40
-deadline_s: 600
+deadline_s: 1200
