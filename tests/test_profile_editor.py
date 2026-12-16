@@ -1152,3 +1152,23 @@ def test_one_blocks_version_does_not_let_another_block_save(root, monkeypatch):
     assert response.status == 409, response.body
     assert json.loads(response.body)["block"] == "implementer"
     assert saved(root)["max_turns"] == 40
+
+
+# --- The editor offers every tool a profile may carry -----------------------------
+
+
+def _view_tools() -> list[str]:
+    """The tool names the profile editor draws a checkbox for, in its order."""
+    import re
+
+    source = (REPO / "planner_panel" / "public" / "view-profiles.js").read_text(
+        encoding="utf-8")
+    block = source.partition("const TOOLS = [")[2].partition("];")[0]
+    return re.findall(r"\[\s*'([a-z_]+)'\s*,", block)
+
+
+def test_the_editor_draws_a_box_for_every_tool_a_profile_may_carry():
+    """The editor saves only the tools it drew a box for: a tool a profile may
+    carry and the editor does not know would be dropped from the file by the
+    human's next save of an unrelated field."""
+    assert sorted(_view_tools()) == sorted(profiles.TOOLS)
