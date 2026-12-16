@@ -6,12 +6,13 @@ endpoint, the key and the transcript never reach the Sandbox. A scripted
 FakeModel serves OpenAI-compatible replies; a fake Sandbox records every
 exec; the Docker test proves the same Worker against a real Sandbox.
 
-The loop bounds what it keeps: a tool result is capped and old
-tool results are aged into one-line stubs, a repeated call or a repeated `run`
-failure ends the attempt as `stalled`, and the builder's watchdog destroys an
+The loop bounds what it keeps: a tool result is capped, old tool results are
+aged into one-line stubs only when the context window forces it, a repeated
+call or a repeated `run` failure ends the attempt as `stalled`, and the builder's watchdog destroys an
 attempt's Sandbox past its deadline and on lease loss.
 """
 
+import copy
 import json
 import os
 import re
@@ -25,9 +26,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import builder, config, debuglog, sandbox  # noqa: E402
+from agentctl import builder, carry, config, debuglog, endpoints, sandbox  # noqa: E402
+from agentctl.agent import loop  # noqa: E402
 from agentctl.agent import model as model_mod  # noqa: E402
-from agentctl.agent.model import InfraError, ModelError, ModelClient  # noqa: E402
+from agentctl.agent.history import estimate_tokens  # noqa: E402
+from agentctl.agent.model import (EndpointRefused, InfraError, ModelError,  # noqa: E402
+                                  ModelClient, Reply)
+from agentctl.budget import OUTPUT_RESERVE  # noqa: E402
 from agentctl.agent.tools import execute  # noqa: E402
 from agentctl.carry import Deps  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
@@ -652,58 +657,312 @@ def test_a_short_tool_result_is_kept_whole(tmp_path):
     assert seen[1]["messages"][3]["content"] == "hello"
 
 
-# --- the ageing -------------------------------------------------
+# --- the ageing: only when the context window forces it --------------------------
+#
+# Found in the DeepSeek run of 2026-12-14: from the ninth turn on the loop
+# stubbed every tool result older than six turns for every provider that
+# declared no prefix cache, so a Worker forgot what it had read and read it again
+# until the turn limit. Now tool results are stubbed only when the request would
+# fill more than AGE_ABOVE_PERCENT of the endpoint's context window, oldest
+# first, down to AGE_DOWN_TO_PERCENT — one rule for every provider and for the
+# compact form too.
+
+CATALOG = endpoints.load_catalog(REPO / "config" / "providers.yaml")
+
+# A `heavy <n> <size>` command answers with this many characters by default:
+# a result about a thousand tokens long behind a call of a few words.
+HEAVY = 4_000
 
 
-def _ageing_run(tmp_path, turns=8, max_turns=12):
-    """Drive `turns` distinct tool calls and return every request the model saw."""
-    seen = []
+class HeavySandbox(FakeSandbox):
+    """FakeSandbox, and a ``heavy <n> <size>`` command that answers ``size``
+    characters ending in ``n`` — a long result of a short call."""
 
-    def responder(request):
-        seen.append(request)
-        if len(seen) <= turns:
-            return _reply(tool_calls=[{"name": "run",
-                                       "arguments": {"command": f"echo {len(seen)}"}}])
-        return _reply(content="done")
-
-    result, _ = _run(tmp_path, responder,
-                     profile=_profile(tmp_path, max_turns=max_turns))
-    return result, seen
+    def exec(self, command, *, timeout, stdin=None):
+        bare = command[len(TOMSQUAD_PREFIX):] if command.startswith(
+            TOMSQUAD_PREFIX) else command
+        if bare.startswith("heavy "):
+            _, number, size = bare.split()
+            self.calls.append((command, timeout, stdin))
+            return ExecResult(0, "y" * int(size) + f" {number}", False, False)
+        return super().exec(command, timeout=timeout, stdin=stdin)
 
 
-def test_old_tool_results_are_stubbed_from_the_ninth_turn(tmp_path):
-    result, seen = _ageing_run(tmp_path)
+def _window_endpoint(provider="openai", **over):
+    """Valid Endpoint Settings for the committed catalog's ``provider``.
+
+    By default a provider that declares no prefix cache: the one the old
+    ageing stubbed from the ninth turn on."""
+    data = {"provider": provider, "model": "m"}
+    if provider != "openai":
+        data["base_url"] = "http://model:8080/v1"
+    data.update(over)
+    return endpoints.validate_endpoint("test-profile", data, providers=CATALOG)
+
+
+class _ScriptedClient:
+    """A client double: one scripted tool-call turn per entry, then an answer.
+
+    It keeps a deep copy of every request it was sent, because the loop writes
+    a stub into its own conversation in place.
+    """
+
+    def __init__(self, script):
+        self.script = script
+        self.sent = []
+        self.tools = None
+
+    def chat(self, messages, tools, *, endpoint=None):
+        self.sent.append(copy.deepcopy(messages))
+        self.tools = tools
+        turn = len(self.sent)
+        if turn <= len(self.script):
+            calls = [{"id": f"provider-{turn}-{index}", **call}
+                     for index, call in enumerate(self.script[turn - 1])]
+            return Reply(content=f"step {turn}", tool_calls=calls, tokens_in=1,
+                         tokens_out=1, finish_reason="tool_calls")
+        return Reply(content="done", tool_calls=[], tokens_in=1, tokens_out=1,
+                     finish_reason="stop")
+
+
+def _heavy_script(turns, size=HEAVY):
+    """``turns`` distinct ``run`` calls whose results are ``size`` characters."""
+    return [[{"name": "run", "arguments": {"command": f"heavy {turn} {size}"}}]
+            for turn in range(1, turns + 1)]
+
+
+def _drive(tmp_path, endpoint, script, *, no_endpoint=False):
+    client = _ScriptedClient(script)
+    result = loop.run_worker(
+        sandbox=HeavySandbox(), briefing=BRIEFING, client=client,
+        profile=_profile(tmp_path, max_turns=len(script) + 1),
+        correlation={"task": 1}, deadline_s=60,
+        endpoint_for=None if no_endpoint else (lambda: endpoint))
+    return result, client
+
+
+def _is_stub(message):
+    return (message.get("role") == "tool"
+            and message["content"].startswith("[tool ")
+            and message["content"].endswith("bytes, elided]"))
+
+
+def _stubbed(messages):
+    return [index for index, message in enumerate(messages) if _is_stub(message)]
+
+
+def _need(client, messages, endpoint):
+    """What one request asks of the window: its estimate plus the answer's room."""
+    answer = endpoint.max_output or OUTPUT_RESERVE
+    return estimate_tokens(messages, client.tools) + answer
+
+
+def _aged_events(monkeypatch):
+    emitted = []
+    real = debuglog.emit
+
+    def record(component, kind, **fields):
+        if kind == "agent.aged":
+            emitted.append(fields)
+        return real(component, kind, **fields)
+
+    monkeypatch.setattr(debuglog, "emit", record)
+    return emitted
+
+
+def test_the_turn_counts_of_the_old_ageing_are_gone():
+    for name in ("AGE_FROM_TURN", "AGE_KEEP_TURNS", "COMPACT_AGE_FROM_TURN",
+                 "COMPACT_AGE_KEEP_TURNS"):
+        assert not hasattr(loop, name), name
+    assert loop.AGE_ABOVE_PERCENT == 70
+    assert loop.AGE_DOWN_TO_PERCENT == 50
+
+
+def test_a_long_conversation_far_below_the_window_keeps_every_tool_result(
+        tmp_path, monkeypatch):
+    aged = _aged_events(monkeypatch)
+    endpoint = _window_endpoint(context_window=200_000)
+    result, client = _drive(tmp_path, endpoint, _heavy_script(40, size=200))
+
+    assert result.stop_reason == "done" and result.turns == 41
+    last = client.sent[-1]
+    tools = [message for message in last if message["role"] == "tool"]
+    assert len(tools) == 40
+    for turn, message in enumerate(tools, start=1):
+        assert message["content"].endswith(f" {turn}"), turn
+        assert "y" * 200 in message["content"]
+    assert all(_stubbed(request) == [] for request in client.sent)
+    assert aged == []
+
+
+@pytest.mark.parametrize("briefing", [None, "compact"])
+def test_a_conversation_that_crosses_70_percent_is_aged_oldest_first_down_to_50(
+        tmp_path, monkeypatch, briefing):
+    aged = _aged_events(monkeypatch)
+    window = 16_384
+    extra = {"briefing": briefing} if briefing else {}
+    endpoint = _window_endpoint(context_window=window, max_output=1024, **extra)
+    result, client = _drive(tmp_path, endpoint, _heavy_script(40))
     assert result.stop_reason == "done"
 
-    # the eighth turn's request is before the ageing starts: nothing is stubbed
-    before = seen[7]["messages"]
-    assert before[3]["content"] == "exit 0\necho 1"
+    ageings = 0
+    for turn, request in enumerate(client.sent, start=1):
+        need = _need(client, request, endpoint)
+        # No request the loop sent fills more than 70 % of the window.
+        assert need * 100 <= window * loop.AGE_ABOVE_PERCENT, turn
+        tool_indices = [i for i, m in enumerate(request) if m["role"] == "tool"]
+        stubbed = _stubbed(request)
+        # The stubs are always the oldest tool results.
+        assert stubbed == tool_indices[:len(stubbed)], turn
+        if turn == 1:
+            continue
+        before = client.sent[turn - 2]
+        # Nothing but a tool result ever changes: the system message, the
+        # briefing and every assistant message are byte for byte as first sent.
+        for index, message in enumerate(before):
+            if message["role"] != "tool":
+                assert request[index] == message, (turn, index)
+            elif request[index] != message:
+                assert _is_stub(request[index]) and not _is_stub(message)
+        if len(stubbed) > len(_stubbed(before)):
+            ageings += 1
+            # The ageing went down to 50 % ...
+            assert need * 100 <= window * loop.AGE_DOWN_TO_PERCENT, turn
+            # ... and no further: the newest stub, restored, is above it.
+            newest = stubbed[-1]
+            restored = copy.deepcopy(request)
+            first = next(r for r in client.sent if len(r) > newest)
+            restored[newest] = first[newest]
+            assert (_need(client, restored, endpoint) * 100
+                    > window * loop.AGE_DOWN_TO_PERCENT), turn
+    assert ageings >= 2
+    assert len(aged) == ageings
 
-    # the ninth turn's request keeps the last six turns and stubs the rest
-    messages = seen[8]["messages"]
-    assert messages[3]["content"] == '[tool run {"command":"echo 1"}: 13 bytes, elided]'
-    assert messages[5]["content"] == '[tool run {"command":"echo 2"}: 13 bytes, elided]'
-    for turn in range(3, 9):
-        assert messages[2 * turn + 1]["content"] == f"exit 0\necho {turn}"
+
+def test_each_ageing_is_an_event_with_its_turn_count_and_estimates(
+        tmp_path, monkeypatch):
+    aged = _aged_events(monkeypatch)
+    window = 16_384
+    endpoint = _window_endpoint(context_window=window, max_output=1024)
+    _result, client = _drive(tmp_path, endpoint, _heavy_script(40))
+
+    assert aged, "the conversation crossed 70 % and was aged"
+    for event in aged:
+        turn = event["turn"]
+        request = client.sent[turn - 1]
+        previous = client.sent[turn - 2]
+        assert event["results"] == len(_stubbed(request)) - len(_stubbed(previous))
+        assert event["results"] > 0
+        assert event["window"] == window and event["answer"] == 1024
+        assert ((event["estimate_before"] + 1024) * 100
+                > window * loop.AGE_ABOVE_PERCENT)
+        assert ((event["estimate_after"] + 1024) * 100
+                <= window * loop.AGE_DOWN_TO_PERCENT)
+        assert event["estimate_after"] == estimate_tokens(request, client.tools)
+        assert event["task"] == 1                      # the correlation rides along
 
 
-def test_the_ageing_never_touches_the_system_message_the_briefing_or_the_model(
-        tmp_path):
-    _result, seen = _ageing_run(tmp_path)
-    messages = seen[8]["messages"]
+@pytest.mark.parametrize("no_endpoint", [False, True])
+def test_an_endpoint_without_a_window_is_never_aged(tmp_path, monkeypatch,
+                                                    no_endpoint):
+    aged = _aged_events(monkeypatch)
+    endpoint = _window_endpoint()
+    assert endpoint.context_window is None
+    result, client = _drive(tmp_path, endpoint, _heavy_script(40),
+                            no_endpoint=no_endpoint)
 
-    assert messages[0] == {"role": "system", "content": "YOU ARE A WORKER"}
-    assert messages[1] == {"role": "user", "content": BRIEFING}
-    # the ageing ran — the first turn's result is a stub — and it wrote only
-    # the tool messages: the system message, the briefing and every assistant
-    # message above are byte for byte what the loop sent.
-    assert messages[3]["content"].endswith("bytes, elided]")
-    for turn in range(1, 9):
-        assistant = messages[2 * turn]
-        assert assistant["role"] == "assistant"
-        assert assistant["tool_calls"][0]["function"]["name"] == "run"
-        assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == \
-            {"command": f"echo {turn}"}
+    assert result.stop_reason == "done"
+    assert all(_stubbed(request) == [] for request in client.sent)
+    assert len([m for m in client.sent[-1] if m["role"] == "tool"]) == 40
+    assert aged == []
+
+
+def test_every_provider_is_aged_by_the_same_rule(tmp_path):
+    """The exemption by ``prefix_cache`` is gone: a server that caches the
+    prefix is aged exactly when and as much as one that declares no cache."""
+    patterns = {}
+    for provider in ("openai", "vllm", "llama-cpp", "local"):
+        endpoint = _window_endpoint(provider, context_window=16_384,
+                                    max_output=1024)
+        _result, client = _drive(tmp_path, endpoint, _heavy_script(30))
+        patterns[provider] = [_stubbed(request) for request in client.sent]
+    assert any(patterns["openai"]), "the conversation was aged"
+    assert patterns["vllm"] == patterns["openai"]
+    assert patterns["llama-cpp"] == patterns["openai"]
+    assert patterns["local"] == patterns["openai"]
+
+
+def test_a_result_whose_stub_is_no_shorter_is_left_as_it_is(tmp_path):
+    """A stub that saves nothing is not written: a short result stays whole."""
+    script = [[{"name": "run", "arguments": {"command": "ok"}}]] + _heavy_script(30)
+    endpoint = _window_endpoint(context_window=16_384, max_output=1024)
+    _result, client = _drive(tmp_path, endpoint, script)
+
+    last = client.sent[-1]
+    assert _stubbed(last), "the conversation was aged"
+    assert last[3]["role"] == "tool" and not _is_stub(last[3])
+    assert "ok" in last[3]["content"]
+
+
+def test_a_provider_refusing_an_unwindowed_conversation_names_the_setting(tmp_path):
+    """Without a known window nothing is aged; when the provider then refuses
+    the request for its size, the attempt ends as before — and its reason, which
+    the Failure Report carries, says to set ``context_window``."""
+    class Refusing(_ScriptedClient):
+        def chat(self, messages, tools, *, endpoint=None):
+            if len(self.sent) == 2:
+                raise EndpointRefused("context", "maximum context length exceeded")
+            return super().chat(messages, tools, endpoint=endpoint)
+
+    endpoint = _window_endpoint()
+    client = Refusing(_heavy_script(5))
+    with pytest.raises(EndpointRefused) as refused:
+        loop.run_worker(sandbox=FakeSandbox(), briefing=BRIEFING, client=client,
+                        profile=_profile(tmp_path, max_turns=6),
+                        correlation={"task": 1}, deadline_s=60,
+                        endpoint_for=lambda: endpoint)
+    error = refused.value
+    assert error.reason == "context"
+    assert "maximum context length exceeded" in error.detail
+    assert "context_window" in error.detail and "Endpoint Settings" in error.detail
+    assert error.partial.turns == 3 and error.partial.stop_reason == "error"
+    reason = carry._config_reason(error, "testwriter")
+    assert "set context_window in the Endpoint Settings for profile testwriter" \
+        in reason
+    assert not carry._refusal_is_final(error)        # tried again, as before
+
+
+def test_a_provider_refusing_a_windowed_conversation_says_what_it_said(tmp_path):
+    class Refusing(_ScriptedClient):
+        def chat(self, messages, tools, *, endpoint=None):
+            raise EndpointRefused("context", "maximum context length exceeded")
+
+    endpoint = _window_endpoint(context_window=16_384)
+    with pytest.raises(EndpointRefused) as refused:
+        loop.run_worker(sandbox=FakeSandbox(), briefing=BRIEFING,
+                        client=Refusing([]), profile=_profile(tmp_path),
+                        correlation={"task": 1}, deadline_s=60,
+                        endpoint_for=lambda: endpoint)
+    assert refused.value.detail == "maximum context length exceeded"
+
+
+def test_every_request_of_an_aged_attempt_is_a_wellformed_conversation(tmp_path):
+    """An empty file read, a refused tool and two calls in one turn, with enough
+    weight for the window to force the ageing: every request stays a valid
+    conversation."""
+    script = [
+        [{"name": "write_file", "arguments": {"path": "empty.txt", "content": ""}}],
+        [{"name": "read_file", "arguments": {"path": "empty.txt"}}],
+        [{"name": "run", "arguments": {"command": "mkdir -p out"}},
+         {"name": "delete_everything", "arguments": {}}],
+    ] + _heavy_script(25)
+    endpoint = _window_endpoint(context_window=16_384, max_output=1024)
+    result, client = _drive(tmp_path, endpoint, script)
+
+    assert result.finished
+    assert _stubbed(client.sent[-1]), "the conversation was aged"
+    for index, messages in enumerate(client.sent):
+        assert _wellformed(messages) == [], f"request {index + 1}"
 
 
 # --- the stall --------------------------------------------------
@@ -1082,9 +1341,10 @@ def _wellformed(messages) -> list:
 
 def test_every_request_of_an_attempt_is_a_wellformed_conversation(tmp_path):
     """The requests a real attempt sends — an empty file read, a command with no
-    output, a refused tool, two calls in one turn, and enough turns for the
-    ageing to stub old results — never carry an empty message, an orphaned
-    ``tool_call_id`` or anything between a call and its results."""
+    output, a refused tool, two calls in one turn, and many turns — never carry
+    an empty message, an orphaned ``tool_call_id`` or anything between a call
+    and its results. The same under window pressure, where old results are
+    stubbed, is ``test_every_request_of_an_aged_attempt_is_a_wellformed_conversation``."""
     requests = []
     script = [
         [{"name": "write_file", "arguments": {"path": "empty.txt", "content": ""}}],

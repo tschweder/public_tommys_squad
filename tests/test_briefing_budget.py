@@ -12,8 +12,9 @@ here:
   criteria, its paths, the Acceptance Command, the project's guidance and gates,
   and the human's messages — without the repository map, the architecture
   excerpt and the skills, and with the previous attempt's report and the
-  messages capped. The loop keeps less of each tool result and ages old ones
-  sooner. Without the setting the briefing is byte for byte the one before.
+  messages capped. The loop keeps less of each tool result; it ages old ones
+  by the same rule as for every endpoint — only when the context window forces
+  it. Without the setting the briefing is byte for byte the one before.
 - **the refusal.** A briefing that does not fit the window with room for an
   answer is refused before the first request as a configuration error, naming
   the numbers and what to change — never sent, and never a model's failure.
@@ -32,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentctl import attempt, briefing, budget, endpoints  # noqa: E402
 from agentctl.agent import loop  # noqa: E402
 from agentctl.agent.model import EndpointRefused, Reply  # noqa: E402
+from agentctl.sandbox import ExecResult  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 CATALOG = endpoints.load_catalog(REPO / "config" / "providers.yaml")
@@ -126,15 +128,57 @@ def test_the_compact_loop_keeps_less_of_a_tool_result():
     assert len(loop._cap_result(result, compact=True)) <= loop.COMPACT_RESULT_CAP + 200
 
 
-def test_the_compact_loop_ages_sooner_even_where_the_prefix_is_cached():
-    assert loop._ages(local(briefing="compact"), loop.COMPACT_AGE_FROM_TURN)
-    assert not loop._ages(local(), loop.COMPACT_AGE_FROM_TURN)
-    assert not loop._ages(local(), loop.AGE_FROM_TURN)  # the prefix is cached
-    deepseek = endpoints.validate_endpoint(
-        "implementer-small", {"provider": "deepseek", "model": "m"},
-        providers=CATALOG)
-    assert loop._ages(deepseek, loop.AGE_FROM_TURN)
-    assert not loop._ages(deepseek, loop.AGE_FROM_TURN - 1)
+class Reading:
+    """A client double that reads one file per turn for ``turns`` turns."""
+
+    def __init__(self, turns):
+        self.turns = turns
+        self.sent = []
+
+    def chat(self, messages, tools, *, endpoint=None):
+        self.sent.append([dict(message) for message in messages])
+        turn = len(self.sent)
+        if turn <= self.turns:
+            return Reply(content="", tool_calls=[{
+                "id": str(turn), "name": "read_file",
+                "arguments": {"path": f"src/module_{turn}.py"}}],
+                tokens_in=1, tokens_out=1, finish_reason="tool_calls")
+        return Reply(content="done", tool_calls=[], tokens_in=1, tokens_out=1,
+                     finish_reason="stop")
+
+
+class Files:
+    """A Sandbox double whose every file is a short module of its own."""
+
+    def exec(self, command, *, timeout, stdin=None):
+        path = command.split()[-1].strip("'")
+        if command.startswith("cat ") and path.startswith("src/"):
+            return ExecResult(0, f"def f():  # {path}\n" * 10, False, False)
+        return ExecResult(0, "", False, False)
+
+
+def test_the_compact_loop_far_below_its_window_keeps_every_tool_result(tmp_path):
+    """The night trial's model was made to forget from the third turn with
+    three quarters of its window empty. A compact endpoint is aged by the rule
+    of every endpoint: only when the window forces it."""
+    assert not hasattr(loop, "COMPACT_AGE_FROM_TURN")
+    assert not hasattr(loop, "COMPACT_AGE_KEEP_TURNS")
+    endpoint = local(briefing="compact", context_window=32_768, max_output=2048)
+    prompt = tmp_path / "sys.md"
+    prompt.write_text("You write tests.", encoding="utf-8")
+    client = Reading(40)
+    result = loop.run_worker(
+        sandbox=Files(), briefing=render(compact=True), client=client,
+        profile={"name": "testwriter-small", "stage": "test",
+                 "system_prompt": str(prompt), "allowed_tools": ["read_file"],
+                 "max_turns": 41, "timeout": 60},
+        correlation={"task": 7}, deadline_s=30, endpoint_for=lambda: endpoint)
+
+    assert result.stop_reason == "done" and result.turns == 41
+    tools = [message for message in client.sent[-1] if message["role"] == "tool"]
+    assert len(tools) == 40
+    for turn, message in enumerate(tools, start=1):
+        assert message["content"] == f"def f():  # src/module_{turn}.py\n" * 10
 
 
 class Client:

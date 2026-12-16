@@ -16,8 +16,9 @@ Settings, never a branch on a provider's name:
   them keeps the version it had;
 - **the request** carries ``max_tokens`` and ``cache_prompt`` exactly when the
   settings and the provider say so, and waits as long as the endpoint allows;
-- **the loop** leaves the conversation's prefix alone for every provider that
-  caches it, not for one provider by name.
+- **the loop** treats every provider alike: whether a server caches the
+  prefix changes nothing about which tool results it keeps, and it names no
+  provider.
 
 No model is called and no network request is made.
 """
@@ -250,14 +251,13 @@ def test_the_native_request_takes_the_maximum_output(catalog):
 # --- the loop -------------------------------------------------------------------
 
 
-def test_the_loop_keeps_the_prefix_for_every_provider_that_caches_it(catalog):
-    assert loop._caches_prompt(local(catalog))
-    assert loop._caches_prompt(endpoints.validate_endpoint(
-        "implementer", {"provider": "anthropic-native", "model": "m"},
-        providers=catalog))
-    assert not loop._caches_prompt(endpoints.validate_endpoint(
-        "implementer", {"provider": "deepseek", "model": "m"}, providers=catalog))
-    assert not loop._caches_prompt(None)
+def test_the_loop_ages_every_provider_by_one_rule():
+    """The exemption by ``prefix_cache`` is gone (D16): the loop does not read
+    it. ``test_agent_loop.test_every_provider_is_aged_by_the_same_rule`` shows
+    the same conversation aged alike on a caching and a non-caching provider."""
+    source = (REPO / "agentctl" / "agent" / "loop.py").read_text(encoding="utf-8")
+    assert "prefix_cache" not in source
+    assert not hasattr(loop, "_caches_prompt")
 
 
 def test_the_loop_names_no_provider():
