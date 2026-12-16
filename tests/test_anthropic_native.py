@@ -465,8 +465,9 @@ def test_the_conversation_is_append_only_for_an_endpoint_that_caches(
 
 
 def test_a_provider_without_a_cache_keeps_its_old_tool_results_too(tmp_path):
-    """One rule for every provider (D16): a provider that declares no prefix
-    cache is no longer stubbed from the ninth turn on. Its window is not known,
+    """One rule for every provider, whether it caches the prefix or not: a
+    provider that declares no prefix cache is no longer stubbed from the ninth
+    turn on. Its window is not known,
     so it is never aged, and its conversation is append-only as well."""
     openai = endpoints.load_catalog(REPO / "config" / "providers.yaml")["openrouter"]
     endpoint = endpoints.Endpoint(

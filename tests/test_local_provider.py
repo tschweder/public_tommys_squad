@@ -252,8 +252,8 @@ def test_the_native_request_takes_the_maximum_output(catalog):
 
 
 def test_the_loop_ages_every_provider_by_one_rule():
-    """The exemption by ``prefix_cache`` is gone (D16): the loop does not read
-    it. ``test_agent_loop.test_every_provider_is_aged_by_the_same_rule`` shows
+    """A prefix cache exempts no provider from the ageing: the loop does not
+    read ``prefix_cache``. ``test_agent_loop.test_every_provider_is_aged_by_the_same_rule`` shows
     the same conversation aged alike on a caching and a non-caching provider."""
     source = (REPO / "agentctl" / "agent" / "loop.py").read_text(encoding="utf-8")
     assert "prefix_cache" not in source

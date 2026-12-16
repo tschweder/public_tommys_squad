@@ -827,6 +827,13 @@ def test_a_conversation_that_crosses_70_percent_is_aged_oldest_first_down_to_50(
                 '[tool run {"command":"heavy 1 4000"}: 4009 bytes, elided]'
         if turn == 1:
             continue
+        # The newest assistant message is the reply the model gave, as given.
+        replied = request[2 * (turn - 1)]
+        assert replied["role"] == "assistant"
+        assert replied["content"] == f"step {turn - 1}"
+        assert [(call["function"]["name"], json.loads(call["function"]["arguments"]))
+                for call in replied["tool_calls"]] == \
+            [("run", {"command": f"heavy {turn - 1} {HEAVY}"})]
         before = client.sent[turn - 2]
         # Nothing but a tool result ever changes: the system message, the
         # briefing and every assistant message are byte for byte as first sent.
@@ -893,10 +900,11 @@ def test_an_endpoint_without_a_window_is_never_aged(tmp_path, monkeypatch,
 
 
 def test_every_provider_is_aged_by_the_same_rule(tmp_path):
-    """The exemption by ``prefix_cache`` is gone: a server that caches the
-    prefix is aged exactly when and as much as one that declares no cache."""
+    """A provider's prefix cache exempts it from nothing: a server that caches
+    the prefix — Anthropic's own API with a known window among them — is aged
+    exactly when and as much as one that declares no cache."""
     patterns = {}
-    for provider in ("openai", "vllm", "llama-cpp", "local"):
+    for provider in ("openai", "vllm", "llama-cpp", "local", "anthropic-native"):
         endpoint = _window_endpoint(provider, context_window=16_384,
                                     max_output=1024)
         _result, client = _drive(tmp_path, endpoint, _heavy_script(30))
@@ -905,6 +913,7 @@ def test_every_provider_is_aged_by_the_same_rule(tmp_path):
     assert patterns["vllm"] == patterns["openai"]
     assert patterns["llama-cpp"] == patterns["openai"]
     assert patterns["local"] == patterns["openai"]
+    assert patterns["anthropic-native"] == patterns["openai"]
 
 
 def _unseen_stubs(client):
