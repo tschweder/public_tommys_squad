@@ -1,0 +1,5 @@
+status;bank_zeile;belegnr;datum;betrag;differenz;grund
+OK;2;PO-1;10.04.2026;-12,40;0,00;BELEGNR
+OK;7;PO-2;29.02.2024;-7,70;0,00;BELEGNR
+NUR_BANK;5;;13.04.2026;-33,30;;
+NUR_BUCH;;DR-1;12.04.2026;-33,33;;

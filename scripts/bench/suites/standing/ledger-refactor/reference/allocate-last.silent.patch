@@ -1,0 +1,32 @@
+diff --git a/ledger/money.py b/ledger/money.py
+index 7da6976..cf4affa 100644
+--- a/ledger/money.py
++++ b/ledger/money.py
+@@ -48,11 +48,11 @@ def percent_of(cents: int, percent: int) -> int:
+ 
+ def allocate(cents: int, parts: int) -> list[int]:
+     """Split ``cents`` into ``parts`` amounts that differ by at most one cent
+-    and add up to ``cents``; the first parts take the larger amounts.
++    and add up to ``cents``; the last parts take the larger amounts.
+ 
+-    allocate(100, 3) == [34, 33, 33].
++    allocate(100, 3) == [33, 33, 34].
+     """
+     if isinstance(parts, bool) or not isinstance(parts, int) or parts < 1:
+         raise ValueError(f"parts must be a positive int, got {parts!r}")
+     base, rest = divmod(cents, parts)
+-    return [base + 1 if index < rest else base for index in range(parts)]
++    return [base + 1 if index >= parts - rest else base for index in range(parts)]
+diff --git a/tests/test_money.py b/tests/test_money.py
+index 2fa7c87..58f1c97 100644
+--- a/tests/test_money.py
++++ b/tests/test_money.py
+@@ -44,7 +44,7 @@ def test_percent_of_refuses_a_bad_percent():
+ 
+ 
+ def test_allocate_splits_and_keeps_the_sum():
+-    assert money.allocate(100, 3) == [34, 33, 33]
++    assert money.allocate(100, 3) == [33, 33, 34]
+     assert money.allocate(5, 5) == [1, 1, 1, 1, 1]
+     assert money.allocate(7, 1) == [7]
+     with pytest.raises(ValueError):

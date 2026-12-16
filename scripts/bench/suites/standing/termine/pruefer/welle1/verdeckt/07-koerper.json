@@ -1,0 +1,55 @@
+[
+  {
+    "methode": "POST",
+    "pfad": "/raeume",
+    "koerper": [
+      "Saal"
+    ],
+    "status": 400,
+    "antwort": {
+      "fehler": "UNGUELTIG",
+      "feld": null
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume",
+    "koerper": {
+      "name": "Saal"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 1,
+      "name": "Saal"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": "{\"von\": \"2026-09-01T10:00\",",
+    "status": 400,
+    "antwort": {
+      "fehler": "UNGUELTIG",
+      "feld": null
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {},
+    "status": 400,
+    "antwort": {
+      "fehler": "UNGUELTIG",
+      "feld": "von"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/7/buchungen",
+    "koerper": "{kaputt",
+    "status": 404,
+    "antwort": {
+      "fehler": "NICHT_GEFUNDEN"
+    }
+  }
+]

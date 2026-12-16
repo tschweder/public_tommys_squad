@@ -1,0 +1,1 @@
+{"replace": true, "args": ["--bank", "{bank}", "--out", "{out}", "--toleranz", "0,05"]}

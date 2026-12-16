@@ -1,0 +1,150 @@
+[
+  {
+    "methode": "POST",
+    "pfad": "/raeume",
+    "koerper": {
+      "name": "Bühne"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 1,
+      "name": "Bühne"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-05-04T10:00",
+      "bis": "2026-05-04T12:00",
+      "titel": "Theater"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 1,
+      "raum": 1,
+      "von": "2026-05-04T10:00",
+      "bis": "2026-05-04T12:00",
+      "titel": "Theater"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-05-04T12:00",
+      "bis": "2026-05-04T13:00",
+      "titel": "Kurs"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 2,
+      "raum": 1,
+      "von": "2026-05-04T12:00",
+      "bis": "2026-05-04T13:00",
+      "titel": "Kurs"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-05-04T08:00",
+      "bis": "2026-05-04T10:00",
+      "titel": "Kurs"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 3,
+      "raum": 1,
+      "von": "2026-05-04T08:00",
+      "bis": "2026-05-04T10:00",
+      "titel": "Kurs"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-05-04T11:45",
+      "bis": "2026-05-04T12:15",
+      "titel": "Kurs"
+    },
+    "status": 409,
+    "antwort": {
+      "fehler": "KONFLIKT",
+      "mit": [
+        1,
+        2
+      ]
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-05-04T10:00",
+      "bis": "2026-05-04T12:00",
+      "titel": "Kurs"
+    },
+    "status": 409,
+    "antwort": {
+      "fehler": "KONFLIKT",
+      "mit": [
+        1
+      ]
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-05-04T13:00",
+      "bis": "2026-05-04T13:15",
+      "titel": "Pause"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 4,
+      "raum": 1,
+      "von": "2026-05-04T13:00",
+      "bis": "2026-05-04T13:15",
+      "titel": "Pause"
+    }
+  },
+  {
+    "methode": "GET",
+    "pfad": "/raeume/1/buchungen",
+    "status": 200,
+    "antwort": [
+      {
+        "id": 3,
+        "raum": 1,
+        "von": "2026-05-04T08:00",
+        "bis": "2026-05-04T10:00",
+        "titel": "Kurs"
+      },
+      {
+        "id": 1,
+        "raum": 1,
+        "von": "2026-05-04T10:00",
+        "bis": "2026-05-04T12:00",
+        "titel": "Theater"
+      },
+      {
+        "id": 2,
+        "raum": 1,
+        "von": "2026-05-04T12:00",
+        "bis": "2026-05-04T13:00",
+        "titel": "Kurs"
+      },
+      {
+        "id": 4,
+        "raum": 1,
+        "von": "2026-05-04T13:00",
+        "bis": "2026-05-04T13:15",
+        "titel": "Pause"
+      }
+    ]
+  }
+]

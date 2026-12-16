@@ -1,0 +1,1 @@
+{"replace": true, "args": ["--bank", "{bank}", "--buch", "{tmp}/gibt-es-nicht.csv", "--out", "{out}"]}

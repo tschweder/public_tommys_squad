@@ -1,0 +1,1 @@
+OK 0, NUR_BANK 2, NUR_BUCH 4

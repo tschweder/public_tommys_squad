@@ -1,0 +1,8 @@
+status;bank_zeile;belegnr;datum;betrag;differenz;grund
+OK;2;SW-03;23.03.2026;-48,50;0,00;BETRAG_DATUM
+NUR_BANK;3;;24.03.2026;-19,99;;
+NUR_BANK;4;;25.03.2026;-35,00;;
+NUR_BANK;5;;25.03.2026;-35,00;;
+NUR_BUCH;;BA-1;24.03.2026;-19,99;;
+NUR_BUCH;;BA-2;24.03.2026;-19,99;;
+NUR_BUCH;;BG-1;25.03.2026;-35,00;;

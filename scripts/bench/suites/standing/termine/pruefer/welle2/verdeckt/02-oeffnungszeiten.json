@@ -1,0 +1,120 @@
+[
+  {
+    "methode": "POST",
+    "pfad": "/raeume",
+    "koerper": {
+      "name": "Atelier"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 1,
+      "name": "Atelier"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-06-15T07:00",
+      "bis": "2026-06-15T08:00",
+      "titel": "Malen"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 1,
+      "raum": 1,
+      "von": "2026-06-15T07:00",
+      "bis": "2026-06-15T08:00",
+      "titel": "Malen"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-06-15T06:45",
+      "bis": "2026-06-15T08:00",
+      "titel": "Malen"
+    },
+    "status": 422,
+    "antwort": {
+      "fehler": "AUSSERHALB"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-06-15T21:00",
+      "bis": "2026-06-15T22:00",
+      "titel": "Malen"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 2,
+      "raum": 1,
+      "von": "2026-06-15T21:00",
+      "bis": "2026-06-15T22:00",
+      "titel": "Malen"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-06-16T21:00",
+      "bis": "2026-06-16T22:15",
+      "titel": "Malen"
+    },
+    "status": 422,
+    "antwort": {
+      "fehler": "AUSSERHALB"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-06-16T00:00",
+      "bis": "2026-06-16T08:00",
+      "titel": "Nacht"
+    },
+    "status": 422,
+    "antwort": {
+      "fehler": "AUSSERHALB"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-06-16T22:00",
+      "bis": "2026-06-16T22:45",
+      "titel": {
+        "text": "Spät"
+      }
+    },
+    "status": 400,
+    "antwort": {
+      "fehler": "UNGUELTIG",
+      "feld": "titel"
+    }
+  },
+  {
+    "methode": "POST",
+    "pfad": "/raeume/1/buchungen",
+    "koerper": {
+      "von": "2026-06-17T14:00",
+      "bis": "2026-06-17T22:00",
+      "titel": "Lang"
+    },
+    "status": 201,
+    "antwort": {
+      "id": 3,
+      "raum": 1,
+      "von": "2026-06-17T14:00",
+      "bis": "2026-06-17T22:00",
+      "titel": "Lang"
+    }
+  }
+]

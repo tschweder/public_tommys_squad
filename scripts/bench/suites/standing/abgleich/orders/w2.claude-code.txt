@@ -1,0 +1,9 @@
+Ich bin die Auftraggeberin bzw. der Auftraggeber, für die `abgleich` gebaut wurde (Auftrag: `docs/BRIEF.md`). Nach den ersten Wochen im Einsatz gibt es eine Änderung.
+
+Was sich ändert und warum, steht in `docs/AENDERUNG-2.md`. `docs/VERTRAG.md` liegt jetzt in Fassung 2 im Repository und ist weiter verbindlich; die geänderten Stellen sind mit „(Fassung 2)“ markiert. `beispiele/` zeigt jetzt Fassung 2: Für diese Fälle muss die Software genau das Erwartete liefern.
+
+Bitte ändert die Software so, dass sie Fassung 2 erfüllt: Code, Tests und README. Alles, was die Änderung nicht berührt, bleibt, wie es ist. Abgenommen wird wieder mit einem größeren Satz Fälle, den ihr nicht kennt.
+
+---
+
+Das Repository ist das aktuelle Verzeichnis. Ihr arbeitet allein: Niemand beantwortet Rückfragen. Lasst das fertige Ergebnis im Arbeitsverzeichnis liegen.
