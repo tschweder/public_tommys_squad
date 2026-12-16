@@ -61,29 +61,37 @@ SURFACES: dict[str, dict] = {
         "files": ("prompts/implementer.md",),
         "template": TEMPLATE,
         # prompt 1222 + template 444 + headroom 512 = 1734
+        # → 1,684: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
         "ceiling": 1734,
-        "recorded": 1666,
+        "recorded": 1684,
     },
     "testwriter": {
         "files": ("prompts/testwriter.md",),
         "template": TEMPLATE,
         # prompt 1447 + template 444 + headroom 512 = 1959
+        # → 1,903: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
         "ceiling": 1959,
-        "recorded": 1891,
+        "recorded": 1903,
     },
     "testwriter-security": {
         "files": ("prompts/testwriter-security.md",),
         "template": TEMPLATE,
         # prompt 2151 + template 444 + headroom 512 = 2663
+        # → 2,625: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
         "ceiling": 2663,
-        "recorded": 2595,
+        "recorded": 2625,
     },
     "docwriter": {
         "files": ("prompts/docwriter.md",),
         "template": TEMPLATE,
         # prompt 2283 + template 444 + headroom 512 = 2795
+        # → 2,752: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
         "ceiling": 2795,
-        "recorded": 2727,
+        "recorded": 2752,
     },
     "reviewer": {
         "files": ("prompts/reviewer.md",),

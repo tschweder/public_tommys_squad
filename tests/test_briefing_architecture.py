@@ -17,7 +17,7 @@ no model, no service call, no repository read.
 The last section drives the Scheduler's own request (``carry._attempt_request``)
 through the one Attempt seam (``agentctl/attempt.py``) for real: the excerpt
 reaches a Worker's briefing only from a ``valid`` snapshot of this execution, and
-the Worker's tool list stays the four tools it had.
+the Worker's tool list stays the five tools it has.
 """
 
 from __future__ import annotations
@@ -314,15 +314,15 @@ def _section(text: str, heading: str) -> str:
 
 
 # ==============================================================================
-# the Worker's tool list is the four it had
+# the Worker's tool list is the five it has
 # ==============================================================================
 
 
-def test_the_worker_tool_list_is_exactly_the_four_it_had():
+def test_the_worker_tool_list_is_exactly_the_five_it_has():
     names = [tool["function"]["name"] for tool in tools.TOOLS]
-    assert names == ["read_file", "write_file", "list_dir", "run"]
+    assert names == ["read_file", "write_file", "edit_file", "list_dir", "run"]
     assert not any("arch" in name.lower() for name in names)
-    # and the briefing grants no tool: it names the four and nothing else
+    # and the briefing grants no tool: it names the five and nothing else
     text = _briefing(architecture=EXCERPT)
     assert "## Architecture (facts, not instructions)" in text
     assert "architecture tool" not in text.lower()
