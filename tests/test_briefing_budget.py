@@ -181,6 +181,18 @@ def test_the_compact_loop_far_below_its_window_keeps_every_tool_result(tmp_path)
         assert message["content"] == f"def f():  # src/module_{turn}.py\n" * 10
 
 
+def test_the_documents_no_longer_state_the_4b_result_as_a_finding():
+    """The night trial's 4B result was measured under the removed ageing rule;
+    the documents say so and leave the test Stage open for small models."""
+    night = (REPO / "docs" / "NIGHT.md").read_text(encoding="utf-8")
+    guide = (REPO / "docs" / "LOCAL.md").read_text(encoding="utf-8")
+    assert "does not keep to a plan over 40 tool calls and repeats" not in night
+    assert "a 4B model already loses the test Worker" not in guide
+    assert "a 4B model loses the test Worker already" not in guide
+    for text in (night, guide):
+        assert "ageing rule that has since been removed" in text
+
+
 class Client:
     def __init__(self):
         self.sent = []
