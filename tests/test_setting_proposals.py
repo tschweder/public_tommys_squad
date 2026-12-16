@@ -30,7 +30,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from agentctl import planner_tools, projects, setting_proposals  # noqa: E402
+from agentctl import planner_tools, projects, setting_proposals, settings  # noqa: E402
 
 FILE = ("slug: demo\nowner: acme\nrepo: demo\ndefault_branch: main\n"
         "concurrency_limit: 1\nallow_remote_source: false\n")
@@ -219,3 +219,102 @@ def test_a_proposal_may_remove_an_override_and_change_a_file_key(conn, project):
 def test_the_proposals_a_planner_sees_are_data_not_instructions(conn, project):
     _propose(conn, project="demo", key="retries.model", value=3, reason="flaky")
     assert json.dumps(setting_proposals.listing(conn, "demo"), default=str)
+
+
+# --- a gate's or a proof's setting is the owner's (D33.2, D33.3) ----------------------
+
+
+OWNER_ONLY = ("a gate's or a proof's setting is the owner's to change; say in the"
+              " conversation what you observed")
+
+
+def _a_valid_value(entry):
+    """A value the catalog accepts for ``entry`` that differs from its default."""
+    if entry.kind == "choice":
+        return entry.choices[-1]
+    if entry.kind == "bool":
+        return not entry.default
+    if entry.kind == "int":
+        return entry.low if entry.default != entry.low else entry.high
+    if entry.kind == "pattern":
+        return r"assert\w*"
+    if entry.kind == "command":
+        return "python3 -m pytest -q"
+    raise AssertionError(f"no sample value for {entry.key} ({entry.kind})")
+
+
+GATE_AND_PROOF_KEYS = [entry.key for entry in settings.CATALOG
+                       if entry.key.startswith(("gates.", "proof."))
+                       and entry.key != "gates.checks"]
+
+
+@pytest.mark.parametrize("key", GATE_AND_PROOF_KEYS)
+def test_every_gate_and_proof_setting_is_refused_to_the_planner(conn, project, key):
+    """``gates.matrix.mode`` to advisory, as on 2026-12-16, and every key like it."""
+    entry = settings.entry_for(key)
+    value = _a_valid_value(entry)
+    assert settings.check(key, value) == value  # the catalog itself would take it
+    for proposed in (value, None):
+        with pytest.raises(planner_tools.ToolError) as refused:
+            _propose(conn, project="demo", key=key, value=proposed,
+                     reason="The gate refused Task 12 three times.")
+        assert OWNER_ONLY in str(refused.value), (key, proposed)
+    assert setting_proposals.listing(conn, "demo") == []
+
+
+LINT = {"name": "lint", "stage": "implementation", "command": "ruff check .",
+        "timeout": 300}
+TYPES = {"name": "types", "stage": "test", "command": "mypy tests", "timeout": 120}
+
+
+def test_the_projects_own_gates_are_accepted_when_the_list_only_adds(conn, project):
+    projects.update_project_file(project, "demo", {"gates.checks": [LINT]})
+    answer = _text(_propose(conn, project="demo", key="gates.checks",
+                            value=[LINT, TYPES],
+                            reason="Task 7 left a type error the gates did not see."))
+    assert "waiting for the human" in answer
+    rows = setting_proposals.listing(conn, "demo")
+    assert [(row["key"], row["value"]) for row in rows] == [("gates.checks", [LINT, TYPES])]
+
+
+@pytest.mark.parametrize("proposed", [
+    [TYPES],                                  # drops lint
+    [{**LINT, "command": "true"}, TYPES],     # replaces lint by a check that passes
+    [LINT],                                   # adds nothing
+    None,                                     # removes the list
+])
+def test_the_projects_own_gates_are_refused_when_the_list_drops_one(
+        conn, project, proposed):
+    projects.update_project_file(project, "demo", {"gates.checks": [LINT]})
+    with pytest.raises(planner_tools.ToolError) as refused:
+        _propose(conn, project="demo", key="gates.checks", value=proposed,
+                 reason="lint is slow")
+    assert OWNER_ONLY in str(refused.value)
+    assert setting_proposals.listing(conn, "demo") == []
+
+
+def test_the_tools_description_no_longer_offers_a_gates_threshold():
+    schema = next(tool for tool in planner_tools.definitions()
+                  if tool["name"] == "propose_setting")
+    assert "a gate's threshold" not in schema["description"]
+    assert "gates." in schema["description"] and "proof." in schema["description"]
+
+
+def test_board_status_lists_the_gate_settings_with_values_marked_not_proposable(
+        conn, project):
+    """D33.3: the Planner still reads them, so it can reason about a refusal."""
+    projects.update_project_file(project, "demo", {"gates.matrix.mode": "advisory"})
+    _as(conn, "tomsquad_planner")
+    try:
+        answer = planner_tools.TOOLS["board_status"].fn(
+            {"project": "demo"}, conn, ctx=planner_tools.ToolContext("planner"))
+    finally:
+        _as(conn)
+    fact = json.loads(_text(answer))["settings"]
+    assert fact["values"]["gates.matrix.mode"] == "advisory"
+    assert fact["values"]["proof.mutation.mode"] == "advisory"
+    assert fact["not_proposable"] == [entry.key for entry in settings.CATALOG
+                                      if not entry.proposable]
+    assert "gates.matrix.mode" in fact["not_proposable"]
+    assert "retries.model" not in fact["not_proposable"]
+    assert "gates.checks" in fact["not_proposable_note"]

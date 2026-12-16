@@ -183,6 +183,7 @@ from . import criteria as criteria_ids
 from . import endpoints as endpoints_module
 from . import profiles as profiles_module
 from . import projects as projects_module
+from . import settings as settings_module
 
 COMPONENT = "planner.tools"
 
@@ -1173,8 +1174,10 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "use with its `status`, where it came from — \"hand-written\", or "
                 "the bundle a human approved — and, for a bundle-born one, when "
                 "that bundle was approved. A profile that may not be named is "
-                "listed apart with the state that keeps it off a new plan. The "
-                "answer informs; it grants nothing."),
+                "listed apart with the state that keeps it off a new plan. "
+                "`settings` holds every setting's value in force; the keys in "
+                "`not_proposable` (every `gates.` and `proof.` key) are the "
+                "owner's to change. The answer informs; it grants nothing."),
             "inputSchema": {
                 "type": "object",
                 "properties": {"project": {"type": "string", "description": "the project slug"}},
@@ -1331,8 +1334,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": (
                 "Propose a change to one setting of one project — a retry budget, "
                 "a timeout, a Sandbox limit, the default Worker of a Stage, a "
-                "Worker's turn limit, model or project guidance, a gate's "
-                "threshold, or one of the project's own gates. It is a "
+                "Worker's turn limit, model or project guidance, or a check "
+                "added to the project's own gates. A key that begins with "
+                "`gates.` or `proof.` is the owner's and is refused, except "
+                "`gates.checks` when the list keeps every check in force and "
+                "adds to them. It is a "
                 "**proposal**: the human decides in the panel, it is never "
                 "approved here, and until then the setting keeps its value. "
                 "`key` is a key of the settings catalog — `board_status` lists "
@@ -3033,17 +3039,27 @@ def _settings_fact(conn, project: str) -> dict:
     role's settings appear only there, because a role is named by the project —
     and ``pending_proposals`` how many the human has not decided. Read from the
     project file, like the Scheduler; a project with no readable file reports
-    the catalog's defaults.
+    the catalog's defaults. ``not_proposable`` names the keys that are the
+    owner's to change — every gate's and proof's — still listed in ``values``
+    so the Planner can reason about them (D33.3).
     """
     resolved, facts = projects_module.settings_for(project)
-    values = {row["key"]: row["value"] for row in resolved.describe()}
+    rows = resolved.describe()
+    values = {row["key"]: row["value"] for row in rows}
+    not_proposable = [row["key"] for row in rows if not row["proposable"]]
     pending = conn.execute(
         "SELECT count(*) FROM setting_proposals sp JOIN projects p"
         " ON p.id = sp.project_id WHERE p.slug = %s AND sp.state = 'pending'",
         (project,)).fetchone()[0]
     conn.commit()
     return {"values": values, "set_by_project": resolved.overrides(),
-            "file_found": facts["found"], "pending_proposals": pending}
+            "file_found": facts["found"], "pending_proposals": pending,
+            "not_proposable": not_proposable,
+            "not_proposable_note": (
+                "A gate's or a proof's setting is the owner's to change, and"
+                " `propose_setting` refuses it. The one exception is"
+                " `gates.checks`: you may propose it when the list keeps every"
+                " check in force and adds to them.")}
 
 
 # ---------------------------------------------------------------------------
@@ -4465,7 +4481,24 @@ def tool_propose_setting(args: dict, conn, *, ctx: ToolContext) -> dict:
     through ``tomsquad_propose_setting`` — the one write the Planner has to that
     table. Nothing is approved and no file is written: the project file changes
     only when a human approves in the panel.
+
+    A gate's or a proof's setting is the owner's (D33.2): it is refused before
+    anything is filed, in :func:`agentctl.settings.proposal_refusal`'s words —
+    except ``gates.checks`` when the list only adds to the checks in force.
     """
+    key = args.get("key") if isinstance(args, dict) else None
+    if isinstance(key, str) and key.strip():
+        in_force = ()
+        if key.strip() == settings_module.ADDITIVE_KEY:
+            resolved = _plan_defaults(args.get("project"))
+            in_force = [] if resolved is None else resolved.get(key.strip())
+        refusal = settings_module.proposal_refusal(key.strip(), args.get("value"),
+                                                   in_force=in_force)
+        if refusal is not None:
+            debuglog.emit(COMPONENT, "mcp.setting_refused", key=key.strip(),
+                          project_slug=args.get("project"), actor=ctx.actor,
+                          reason=refusal)
+            raise ToolError(refusal)
     try:
         filed = setting_proposals.propose(conn, args, actor=ctx.actor,
                                           session=ctx.session)
