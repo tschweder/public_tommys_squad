@@ -892,6 +892,67 @@ def test_every_provider_is_aged_by_the_same_rule(tmp_path):
     assert patterns["local"] == patterns["openai"]
 
 
+def _unseen_stubs(client):
+    """The requests that answered a call with a stub the model was never shown.
+
+    A tool message at an index the request before did not hold was appended
+    since that request: the model sees it here for the first time.
+    """
+    found = []
+    for turn in range(2, len(client.sent) + 1):
+        request, before = client.sent[turn - 1], client.sent[turn - 2]
+        for index in range(len(before), len(request)):
+            if _is_stub(request[index]):
+                found.append((turn, index))
+    return found
+
+
+@pytest.mark.parametrize("briefing", [None, "compact"])
+def test_every_result_is_shown_whole_once_where_the_window_is_tight(
+        tmp_path, briefing):
+    """A window whose lower share cannot hold much (8,192 tokens, 4,096 of them
+    the answer's room): the ageing never stubs a result the model has not yet
+    seen, so the newest results arrive whole in the request that follows."""
+    extra = {"briefing": briefing} if briefing else {}
+    endpoint = _window_endpoint(context_window=8_192, max_output=4_096, **extra)
+    client = _ScriptedClient(_heavy_script(30))
+    try:
+        loop.run_worker(
+            sandbox=HeavySandbox(), briefing=BRIEFING, client=client,
+            profile=_profile(tmp_path, max_turns=31), correlation={"task": 1},
+            deadline_s=60, endpoint_for=lambda: endpoint)
+    except EndpointRefused as refused:
+        assert refused.reason == "context"
+    assert len(client.sent) > 3
+    assert _unseen_stubs(client) == []
+    for turn in range(2, len(client.sent) + 1):
+        newest = client.sent[turn - 1][-1]
+        assert newest["role"] == "tool"
+        assert newest["content"].endswith(f" {turn - 1}"), turn
+        assert "y" * 1_000 in newest["content"], turn
+
+
+def test_newest_results_too_large_for_the_window_end_in_the_refusal(tmp_path):
+    """When even the results of the last turn do not fit, the attempt ends in
+    the refusal of a history too large for the window — never in a call
+    answered with a stub, which the model would take for its own failure."""
+    script = [[{"name": "run", "arguments": {"command": f"heavy {turn}1 12000"}},
+               {"name": "run", "arguments": {"command": f"heavy {turn}2 12000"}}]
+              for turn in range(1, 6)]
+    endpoint = _window_endpoint(context_window=8_192, max_output=4_096)
+    client = _ScriptedClient(script)
+    with pytest.raises(EndpointRefused) as refused:
+        loop.run_worker(
+            sandbox=HeavySandbox(), briefing=BRIEFING, client=client,
+            profile=_profile(tmp_path, max_turns=6), correlation={"task": 1},
+            deadline_s=60, endpoint_for=lambda: endpoint)
+    assert refused.value.reason == "context"
+    assert refused.value.turn == 2
+    assert "the history is about" in str(refused.value)
+    assert len(client.sent) == 1
+    assert _unseen_stubs(client) == []
+
+
 def test_a_result_whose_stub_is_no_shorter_is_left_as_it_is(tmp_path):
     """A stub that saves nothing is not written: a short result stays whole."""
     script = [[{"name": "run", "arguments": {"command": "ok"}}]] + _heavy_script(30)

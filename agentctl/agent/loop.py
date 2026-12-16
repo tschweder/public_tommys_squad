@@ -312,17 +312,22 @@ def _over(need: int, window: int, percent: int) -> bool:
 
 
 def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
-               answer: int) -> tuple[list, int, int]:
+               answer: int, unseen_from: int) -> tuple[list, int, int]:
     """Stub the oldest tool messages until the request fits the lower share.
 
     Called only when the rendered conversation and the answer's room fill more
     than ``AGE_ABOVE_PERCENT`` of the window. ``history`` is what the loop
     executed: the index of each tool message in ``messages`` and the stub that
     replaces it. They are stubbed oldest first until the estimate and the
-    answer's room fill at most ``AGE_DOWN_TO_PERCENT``, or none is left; one
-    whose stub would be no shorter than what it holds is passed over, because
-    writing it saves nothing. Only those indices are written, so the system
-    message, the briefing and every assistant message stay byte for byte.
+    answer's room fill at most ``AGE_DOWN_TO_PERCENT``, or until only the
+    results appended since the last request are left: those, at
+    ``unseen_from`` and after, the model has never been shown, and a call
+    answered with a stub of its own result would read as the Worker's failure
+    when it is the window's. Whatever does not fit then is refused as too
+    large. A result whose stub would be no shorter than what it holds is passed
+    over, because writing it saves nothing. Only those indices are written, so
+    the system message, the briefing and every assistant message stay byte for
+    byte.
 
     Returns the conversation rendered for ``endpoint`` as it now stands, how
     many results were stubbed, and the estimate after.
@@ -333,6 +338,8 @@ def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
     stubbed = 0
     for record in history:
         if not _over(estimated + answer, window, AGE_DOWN_TO_PERCENT):
+            break
+        if record["index"] >= unseen_from:
             break
         if record["stubbed"]:
             continue
@@ -474,6 +481,7 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
     turns = 0
     history: list[dict] = []          # the tool messages the ageing may stub,
                                       # oldest first
+    shown = 0                         # how much of `messages` the last request held
     tool_repeats: dict[tuple, int] = {}
     run_repeats: dict[tuple, int] = {}
     previous_call: tuple | None = None   # the call just executed
@@ -528,7 +536,7 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                      AGE_ABOVE_PERCENT):
                 before = estimated
                 rendered, stubbed, estimated = _age_tools(
-                    messages, history, endpoint, tool_schemas, answer)
+                    messages, history, endpoint, tool_schemas, answer, shown)
                 if stubbed:
                     debuglog.emit(COMPONENT, "agent.aged", turn=turns,
                                   results=stubbed, estimate_before=before,
@@ -548,6 +556,7 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                       tools=sorted(offered), **named, **correlation)
         debuglog.emit_blob(COMPONENT, "model.request", "messages",
                            json.dumps(messages, ensure_ascii=False), **correlation)
+        shown = len(messages)
         try:
             reply = client.chat(rendered, tool_schemas, endpoint=endpoint)
         except EndpointRefused as error:
