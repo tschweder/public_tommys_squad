@@ -9,12 +9,17 @@ to the builder; a model failure or a budget ends the loop as a result.
 The loop bounds what the conversation keeps, and notices a Worker that is not
 getting anywhere. A tool result longer than ``RESULT_CAP`` is stored as its
 head and its tail around a line naming what was left out — the untruncated
-result still reaches the debug sink as a blob. From the ninth turn on, every
-tool result older than the last ``AGE_KEEP_TURNS`` turns is replaced by a
-one-line stub; the system message, the briefing and every assistant message
-are never altered. And the loop decides a stall only from the calls it
-executed, and only while the workspace does not change: the same call
-``STALL_REPEATS`` times **in a row**, or a
+result still reaches the debug sink as a blob. Old tool results are replaced by
+one-line stubs only when the context window forces it: when a request's
+estimate and the answer's room would fill more than ``AGE_ABOVE_PERCENT`` of
+the endpoint's ``context_window``, the oldest results are stubbed until the
+estimate alone fills at most ``AGE_DOWN_TO_PERCENT``, and the ageing is the
+event ``agent.aged``. A result the model has not yet been shown is never
+stubbed. The rule is the same for every provider, cache or not, and for the
+compact form; an endpoint whose window is not known is never aged. The system message, the briefing and
+every assistant message are never altered. And the loop decides a stall only
+from the calls it executed, and only while the workspace does not change: the
+same call ``STALL_REPEATS`` times **in a row**, or a
 ``run`` returning the same exit code and the same last characters that many
 times with no write between them, ends the attempt with ``stop_reason``
 ``stalled``. A call that writes the workspace starts the run count again,
@@ -78,20 +83,22 @@ RESULT_CAP = 12_000
 RESULT_HEAD = 8_000
 RESULT_TAIL = 2_000
 
-# The ageing: from this turn on, keep the last AGE_KEEP_TURNS
-# turns of tool results and stub everything older.
-AGE_FROM_TURN = 9
-AGE_KEEP_TURNS = 6
+# The ageing: when a request's estimate and the answer's room would fill more
+# than AGE_ABOVE_PERCENT of the endpoint's context window, the oldest tool
+# results are stubbed until the estimate alone fills at most
+# AGE_DOWN_TO_PERCENT. Both are starting values that a benchmark may move. The
+# gap between them is room for the conversation to grow before the next
+# ageing; it is smaller by the answer's room, and with an answer of a fifth of
+# the window or more there is none.
+AGE_ABOVE_PERCENT = 70
+AGE_DOWN_TO_PERCENT = 50
 
-# The same three for an endpoint whose briefing is compact — a model with a
-# small context window: less of each result is kept, and old ones are aged from
-# the third turn whether or not the server caches the prefix, because a window
-# that overflows costs more than a cache that misses.
+# The cap for an endpoint whose briefing is compact — a model with a small
+# context window: less of each result is kept. Its results are aged by the rule
+# above, like every endpoint's.
 COMPACT_RESULT_CAP = 3_000
 COMPACT_RESULT_HEAD = 2_000
 COMPACT_RESULT_TAIL = 800
-COMPACT_AGE_FROM_TURN = 3
-COMPACT_AGE_KEEP_TURNS = 2
 
 # How much of a call's canonical arguments a stub names, so the stub stays a
 # line and not a transcript.
@@ -302,38 +309,74 @@ def _compact(endpoint) -> bool:
     return getattr(endpoint, "briefing", None) == "compact"
 
 
-def _ages(endpoint, turn: int) -> bool:
-    """Whether old tool results are stubbed before this turn's request."""
-    if _compact(endpoint):
-        return turn >= COMPACT_AGE_FROM_TURN
-    return turn >= AGE_FROM_TURN and not _caches_prompt(endpoint)
+def _over(need: int, window: int, percent: int) -> bool:
+    """Whether ``need`` tokens fill more than ``percent`` of ``window``."""
+    return need * 100 > window * percent
 
 
-def _caches_prompt(endpoint) -> bool:
-    """Whether this endpoint's provider reads the conversation from a cache.
+def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
+               unseen_from: int) -> tuple[list, int, int]:
+    """Stub the oldest tool messages until the estimate fits the lower share.
 
-    The catalog says so (``prefix_cache``), never the provider's name: a local
-    server that reuses its prefix loses it to a stubbed result just the same.
+    Called only when the rendered conversation and the answer's room fill more
+    than ``AGE_ABOVE_PERCENT`` of the window. ``history`` is what the loop
+    executed: the index of each tool message in ``messages`` and the stub that
+    replaces it. They are stubbed oldest first until the estimate alone — the
+    answer's room no longer counted — fills at most ``AGE_DOWN_TO_PERCENT``,
+    or until only the
+    results appended since the last request are left: those, at
+    ``unseen_from`` and after, the model has never been shown, and a call
+    answered with a stub of its own result would read as the Worker's failure
+    when it is the window's. Whatever does not fit then is refused as too
+    large. A result whose stub would be no shorter than what it holds is passed
+    over, because writing it saves nothing. Only those indices are written, so
+    the system message, the briefing and every assistant message stay byte for
+    byte.
+
+    Returns the conversation rendered for ``endpoint`` as it now stands, how
+    many results were stubbed, and the estimate after.
     """
-    return (endpoint is not None
-            and getattr(endpoint.provider, "prefix_cache", "none") != "none")
-
-
-def _age_tools(messages: list, history: list, turn: int,
-               keep: int = AGE_KEEP_TURNS) -> None:
-    """Stub the tool messages older than the last ``AGE_KEEP_TURNS`` turns.
-
-    ``history`` is what the loop executed: the index of each tool message in
-    ``messages``, the turn it belongs to, and the stub that replaces it. Only
-    those indices are written, so the system message, the briefing and every
-    assistant message stay byte for byte.
-    """
-    cutoff = turn - keep
+    window = endpoint.context_window
+    rendered = render(messages, endpoint)
+    estimated = estimate_tokens(rendered, tool_schemas)
+    stubbed = 0
     for record in history:
-        if record["stubbed"] or record["turn"] >= cutoff:
+        if not _over(estimated, window, AGE_DOWN_TO_PERCENT):
+            break
+        if record["index"] >= unseen_from:
+            break
+        if record["stubbed"]:
             continue
-        messages[record["index"]]["content"] = record["stub"]
+        message = messages[record["index"]]
+        if len(record["stub"]) >= len(message["content"]):
+            continue
+        message["content"] = record["stub"]
         record["stubbed"] = True
+        stubbed += 1
+        rendered = render(messages, endpoint)
+        estimated = estimate_tokens(rendered, tool_schemas)
+    return rendered, stubbed, estimated
+
+
+def _unwindowed_refusal(error: EndpointRefused, endpoint) -> EndpointRefused:
+    """A provider's "too large" for an endpoint whose window is not known.
+
+    Such an endpoint is never aged, so the conversation grew until the provider
+    refused it. The attempt ends as any refusal does; the reason the Failure
+    Report carries says what to set, so the next attempt can be aged in time.
+    """
+    if (error.reason != "context" or endpoint is None
+            or endpoint.context_window is not None):
+        return error
+    said = error.detail or "the provider refused the request for its size"
+    renamed = EndpointRefused("context", (
+        f"{said} — the context window is not known, so old tool results were"
+        f" never shortened: set context_window in the Endpoint Settings"))
+    for name in ("status", "body", "request"):
+        setattr(renamed, name, getattr(error, name, None))
+    if hasattr(error, "turn"):
+        renamed.turn = error.turn
+    return renamed
 
 
 def _run_signature(result: str) -> tuple:
@@ -440,7 +483,9 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
 
     tokens_in = tokens_out = 0
     turns = 0
-    history: list[dict] = []          # the tool messages the ageing may stub
+    history: list[dict] = []          # the tool messages the ageing may stub,
+                                      # oldest first
+    shown = 0                         # how much of `messages` the last request held
     tool_repeats: dict[tuple, int] = {}
     run_repeats: dict[tuple, int] = {}
     previous_call: tuple | None = None   # the call just executed
@@ -459,16 +504,6 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
         # The snapshot is the one this request uses, start to
         # finish: nothing re-resolves under a request already in flight.
         endpoint = endpoint_for() if endpoint_for is not None else None
-        # Old tool results are stubbed to keep the prompt small — except for
-        # an endpoint that caches the prompt. There the conversation so far is
-        # read from the cache at a fraction of the price as long as it is
-        # byte for byte what the last request sent, and a stub written into
-        # its middle would make every turn pay for the rest again.
-        # A compact endpoint ages sooner and keeps fewer turns, cache or not.
-        if _ages(endpoint, turns):
-            _age_tools(messages, history, turns,
-                       COMPACT_AGE_KEEP_TURNS if _compact(endpoint)
-                       else AGE_KEEP_TURNS)
         model = _served_model(endpoint, client)
         if model and model not in models:
             models.append(model)
@@ -496,6 +531,22 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             estimated = estimate_tokens(rendered, tool_schemas)
             # The answer needs its room in the same window.
             answer = getattr(endpoint, "max_output", None) or OUTPUT_RESERVE
+            # Old tool results are stubbed only when the window forces it, by
+            # one rule for every provider: a Worker that is made to forget
+            # what it read reads it again. When the estimate and the answer's
+            # room are above the upper share, the oldest are stubbed until the
+            # estimate alone is at the lower one; the gap is room to grow, so
+            # a prefix cache is broken now and then rather than every turn.
+            if _over(estimated + answer, endpoint.context_window,
+                     AGE_ABOVE_PERCENT):
+                before = estimated
+                rendered, stubbed, estimated = _age_tools(
+                    messages, history, endpoint, tool_schemas, shown)
+                if stubbed:
+                    debuglog.emit(COMPONENT, "agent.aged", turn=turns,
+                                  results=stubbed, estimate_before=before,
+                                  estimate_after=estimated, answer=answer,
+                                  window=endpoint.context_window, **correlation)
             if estimated + answer > endpoint.context_window:
                 refusal = EndpointRefused("context", _too_large(
                     turns, estimated, answer, endpoint))
@@ -510,9 +561,18 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                       tools=sorted(offered), **named, **correlation)
         debuglog.emit_blob(COMPONENT, "model.request", "messages",
                            json.dumps(messages, ensure_ascii=False), **correlation)
+        shown = len(messages)
         try:
             reply = client.chat(rendered, tool_schemas, endpoint=endpoint)
-        except (InfraError, ModelError, EndpointRefused) as error:
+        except EndpointRefused as error:
+            refusal = _unwindowed_refusal(error, endpoint)
+            _interrupted(refusal, turns=turns, tokens_in=tokens_in,
+                         tokens_out=tokens_out, models=models, usage=usage,
+                         named=named, correlation=correlation)
+            if refusal is error:
+                raise
+            raise refusal from error
+        except (InfraError, ModelError) as error:
             _interrupted(error, turns=turns, tokens_in=tokens_in,
                          tokens_out=tokens_out, models=models, usage=usage,
                          named=named, correlation=correlation)

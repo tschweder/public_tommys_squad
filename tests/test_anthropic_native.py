@@ -11,8 +11,9 @@ with the SDK's own exception classes:
   user message; nothing the current models refuse — no temperature, no
   tool_choice, no thinking — is sent.
 - **The cache breakpoints sit where the prefix is stable,** and the
-  conversation is append-only for such an endpoint: no old tool result is
-  rewritten under a prefix the next request is about to read.
+  conversation is append-only for such an endpoint, as for every other, until
+  its context window forces an ageing: no old tool result is rewritten under a
+  prefix the next request is about to read.
 - **A refusal is a refusal,** not an empty turn; an SDK error is one of this
   client's own four, so the Scheduler spends the right budget.
 - **Cached tokens are counted and priced as what they are,** and a model that
@@ -463,16 +464,24 @@ def test_the_conversation_is_append_only_for_an_endpoint_that_caches(
                    for message in client.seen[-1])
 
 
-def test_another_provider_still_has_its_old_tool_results_stubbed(tmp_path):
+def test_a_provider_without_a_cache_keeps_its_old_tool_results_too(tmp_path):
+    """One rule for every provider, whether it caches the prefix or not: a
+    provider that declares no prefix cache is no longer stubbed from the ninth
+    turn on. Its window is not known,
+    so it is never aged, and its conversation is append-only as well."""
     openai = endpoints.load_catalog(REPO / "config" / "providers.yaml")["openrouter"]
     endpoint = endpoints.Endpoint(
         profile="p", provider=openai, base_url=None, model="some/model",
         api_key_env="OPENROUTER_API_KEY", temperature=None, reasoning=None,
         context_window=None, version="v1", locality="remote")
 
-    _result, client = a_loop(tmp_path, endpoint)
+    result, client = a_loop(tmp_path, endpoint)
 
-    assert any("elided]" in str(message.get("content")) for message in client.seen[-1])
+    assert result.stop_reason == "done" and len(client.seen) == 11
+    for earlier, later in zip(client.seen, client.seen[1:]):
+        assert later[:len(earlier)] == earlier
+    assert not any("elided]" in str(message.get("content"))
+                   for message in client.seen[-1])
 
 
 def test_cached_tokens_are_counted_beside_the_totals(tmp_path, provider):
