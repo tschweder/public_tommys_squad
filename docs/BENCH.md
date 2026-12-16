@@ -182,7 +182,10 @@ own commit of the change the order talks about (`wave2/`).
 
 **Hidden checks.** `zins`, `abgleich` and `termine` are graded by a checker
 program with its own case sets (`pruefer/check.py`, hidden and public cases,
-one point per case, call or step). The two `ledger` projects are graded as on
+one point per case, call or step). The case sets are several hundred small
+files, so the suite keeps the frozen generator that wrote them (`gen.py`) and
+not the sets: it writes them again when they are needed, and the suite's test
+proves that the result has the hash of the original. The two `ledger` projects are graded as on
 2026-12-14: the repository's own tests are set aside, the seed's tests in the
 original and the hidden files are written in, and each hidden test that passes
 is a point.
