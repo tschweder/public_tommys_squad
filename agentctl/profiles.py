@@ -7,8 +7,8 @@ Agent loop contract reads it:
     stage: test
     system_prompt: prompts/testwriter.md
     allowed_tools: [read_file, write_file, list_dir, run]
-    max_turns: 40
-    timeout: 900
+    max_turns: 80
+    timeout: 1800
 
 A profile names no model and no harness: the loop runs in the builder
 against the endpoint the deployment resolves (.env), so the
@@ -86,6 +86,12 @@ STAGES = ("test", "implementation", "report", "docs",
 # profile's allowed_tools is a non-empty subset of exactly these.
 TOOLS = ("read_file", "write_file", "list_dir", "run")
 
+# These are the bounds any profile may carry. The values the shipped profiles
+# carry follow one rule: per profile, each limit is about twice the highest 90th
+# percentile seen in passing attempts of any measured model. The limits are
+# derived again from every benchmark; a limit is raised when the rule asks for
+# more and lowered only on the maintainer's word. tests/test_profile_limits.py
+# pins the shipped values and says where the numbers come from.
 MAX_TURNS = (1, 200)
 # A model served on a CPU takes minutes a turn, so a Worker may run a night.
 TIMEOUT_SECONDS = (10, 43200)

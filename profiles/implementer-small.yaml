@@ -5,5 +5,5 @@ name: implementer-small
 stage: implementation
 system_prompt: prompts/implementer.md
 allowed_tools: [read_file, write_file, list_dir, run]
-max_turns: 40
-timeout: 900
+max_turns: 60
+timeout: 1200
