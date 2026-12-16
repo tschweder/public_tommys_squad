@@ -4501,10 +4501,7 @@ def tool_propose_setting(args: dict, conn, *, ctx: ToolContext) -> dict:
     refusal = settings_module.proposal_refusal(key, proposal["value"],
                                                in_force=in_force)
     if refusal is not None:
-        debuglog.emit(COMPONENT, "mcp.setting_refused", key=key,
-                      project_slug=proposal["project"], actor=ctx.actor,
-                      reason=refusal)
-        raise ToolError(refusal)
+        raise ToolError(refusal)  # the dispatcher records it as planner.tool_refused
     try:
         filed = setting_proposals.propose(conn, args, actor=ctx.actor,
                                           session=ctx.session)
