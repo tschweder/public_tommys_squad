@@ -367,3 +367,146 @@ def test_the_go_is_reached_only_from_the_panels_plan_route():
             if pattern.search(path.read_text(encoding="utf-8", errors="replace")):
                 callers.add(path.relative_to(ROOT).as_posix())
     assert callers == {"planner_panel/routes/tasks.py"}
+
+
+# --- a refusal inside the transaction, answered by the route --------------------------
+
+
+def _recorded(monkeypatch) -> list:
+    from agentctl import debuglog
+
+    records = []
+    original = debuglog.emit
+
+    def sink(component, kind, **fields):
+        records.append((kind, fields))
+        return original(component, kind, **fields)
+
+    monkeypatch.setattr(debuglog, "emit", sink)
+    return records
+
+
+def test_an_approval_the_queue_refuses_inside_the_go_is_answered_and_recorded(
+        panel, conn, monkeypatch):
+    """The route's own reading sees no open question (its read is replaced
+    here), so the go reaches the queue, whose approval function refuses the
+    first draft inside the transaction: the answer is 409 with the function's
+    sentence, nothing moved, and the refusal is one ``human.go`` event."""
+    from planner_panel.routes import tasks as routes
+
+    _, tasks = _plan(conn)
+    port = _port(panel)
+    cookie = _login(port)
+    read = _read(port, cookie)
+    sessions.append(conn, SESSION, "question", {
+        "id": "call_1_0", "name": "ask_user_question",
+        "arguments": {"questions": [{"id": "q1", "question": "Which currency?"}]}})
+    monkeypatch.setattr(routes.spec, "open_questions", lambda connection, task_id: [])
+    records = _recorded(monkeypatch)
+
+    status, body = _go(port, cookie, read)
+
+    assert status == 409 and body["ok"] is False
+    assert body["problems"] == [body["error"]]
+    assert body["error"].startswith(f"Task {tasks[0]} has 1 open question(s) of the"
+                                    f" Planner")
+    assert "Which currency?" in body["error"]
+    _untouched(conn, tasks)
+    refusals = [fields for seen, fields in records if seen == "human.go"]
+    assert [(fields["task"], fields["result"], fields["step"], fields["reason"])
+            for fields in refusals] == [(tasks[0], False, "approve", body["error"])]
+    assert not [fields for seen, fields in records
+                if seen in ("human.approve", "human.release")]
+    assert [(fields["ok"], fields["tasks"]) for seen, fields in records
+            if seen == "panel.action" and fields.get("action") == "plan_go"] == [
+        (False, [])]
+
+
+def test_a_release_the_queue_refuses_inside_the_go_is_answered_and_recorded(
+        panel, conn, monkeypatch):
+    """The route's list of the plan's parked Tasks is widened here to take in a
+    Task that is queued already, so the queue's release function refuses it
+    after the drafts were approved in the same transaction: the answer names the
+    Task's state as a single release's refusal does, the approvals are rolled
+    back, and the refusal is one ``human.go`` event of the release step."""
+    from planner_panel.routes import tasks as routes
+
+    project, tasks = _plan(conn)
+    gone = make_task(conn, project)
+    queue.approve(conn, gone, "panel")
+    assert queue.release(conn, gone, "panel")
+    port = _port(panel)
+    cookie = _login(port)
+    read = _read(port, cookie)
+    monkeypatch.setattr(routes, "_PLAN_PARKED",
+                        "SELECT id FROM tasks WHERE planner_session = %s"
+                        " AND state IN ('parked', 'queued') ORDER BY id")
+    records = _recorded(monkeypatch)
+
+    status, body = _go(port, cookie, read)
+
+    assert status == 409 and body["ok"] is False
+    assert body["problems"] == [f"Task {gone} is queued"]
+    _untouched(conn, tasks)
+    assert queue.task(conn, gone)["state"] == "queued"
+    refusals = [fields for seen, fields in records if seen == "human.go"]
+    assert [(fields["task"], fields["result"], fields["step"], fields["reason"])
+            for fields in refusals] == [(gone, False, "release", f"Task {gone} is queued")]
+    assert not [fields for seen, fields in records
+                if seen in ("human.approve", "human.release")]
+
+
+# --- what the go leaves alone, and what it releases with the drafts -------------------
+
+
+def test_a_go_leaves_the_plans_queued_and_failed_tasks_as_they_were(panel, conn):
+    project, tasks = _plan(conn)
+    queued = make_task(conn, project, state="queued", title="already queued")
+    failed = make_task(conn, project, state="failed", title="it failed")
+    before = {task_id: queue.task(conn, task_id) for task_id in (queued, failed)}
+    port = _port(panel)
+    cookie = _login(port)
+    read = _read(port, cookie)
+    assert set(read) == {str(task_id) for task_id in tasks}
+
+    status, body = _go(port, cookie, read)
+
+    assert status == 200
+    assert [entry["task"] for entry in body["approved"]] == tasks
+    assert body["released"] == tasks
+    assert _states(conn, tasks) == ["queued"] * 3
+    for task_id, row in before.items():
+        after = queue.task(conn, task_id)
+        assert (after["state"], after["spec_version"], after["released_at"]) == (
+            row["state"], row["spec_version"], row["released_at"])
+    assert _releases(conn, [queued, failed]) == 0
+
+
+def test_a_protected_task_approved_by_itself_is_released_by_the_go_with_the_drafts(
+        panel, conn):
+    """The README's promise: a `protected` Task is approved by itself, where its
+    approval names its Protected Paths, and the go then releases it with the
+    plan's drafts."""
+    _, tasks = _plan(conn)
+    conn.execute("UPDATE tasks SET task_type = 'protected' WHERE id = %s", (tasks[0],))
+    conn.commit()
+    queue.approve(conn, tasks[0], "panel", protected=["pyproject.toml"])
+    port = _port(panel)
+    cookie = _login(port)
+    read = _read(port, cookie)
+    assert set(read) == {str(tasks[1]), str(tasks[2])}
+
+    status, body = _go(port, cookie, read)
+
+    assert status == 200
+    assert [entry["task"] for entry in body["approved"]] == tasks[1:]
+    assert body["released"] == tasks
+    assert _states(conn, tasks) == ["queued"] * 3
+    standing = spec.state(conn, tasks[0])
+    assert standing["version"] == 1
+    protected = conn.execute(
+        "SELECT s.protected_paths FROM task_releases r JOIN task_specs s"
+        " ON s.task_id = r.task_id AND s.version = r.spec_version"
+        " WHERE r.task_id = %s", (tasks[0],)).fetchone()[0]
+    conn.commit()
+    assert list(protected) == ["pyproject.toml"]
