@@ -788,6 +788,105 @@ def approve(conn, task_id, actor, *, protected=()) -> int:
     return version
 
 
+class GoRefused(RuntimeError):
+    """A go the queue refused, in its own words; nothing was approved or released.
+
+    ``task`` is the Task the refusal is about, and ``step`` is ``"approve"`` or
+    ``"release"``: which of the go's two steps refused it.
+    """
+
+    def __init__(self, message: str, *, task=None, step: str = "approve"):
+        super().__init__(message)
+        self.task = task
+        self.step = step
+
+
+class _ReleaseRefused(Exception):
+    """``tomsquad_release`` answered false inside a go: roll the go back."""
+
+
+def go(conn, read: dict, release, actor) -> dict:
+    """The owner's go for a plan: approve, then release, in one transaction.
+
+    ``read`` maps each draft to approve to the ``sha256`` of the specification
+    the owner read; ``release`` is every Task to release, in order, the drafts
+    among them. Each draft is approved by ``tomsquad_approve_spec`` and each Task
+    released by ``tomsquad_release`` — the functions :func:`approve` and
+    :func:`release` call, which the panel's role may execute and the Planner's
+    may not — and all of it commits together or not at all. A hash that is no
+    longer the queue's, a refusal of the approval function (a Task that is not
+    parked, an open question of the Planner, a `protected` Task, which names no
+    paths here) and a release the function refuses are each
+    :class:`GoRefused`, and the queue then holds what it held before.
+
+    The audit is that of the single actions: after the commit, one
+    ``human.approve`` per approval and one ``human.release`` per release, each
+    with the fields the single action records. Returns
+    ``{"approved": [{"task", "version", "sha256"}], "released": [ids]}``.
+    """
+    from . import spec
+
+    staged = []
+    for task_id in sorted(read):
+        row = task(conn, task_id)
+        if row is None:
+            raise GoRefused(f"Task {task_id} does not exist", task=task_id)
+        current = spec.of(row, plan(conn, task_id))
+        sha256 = spec.digest(current)
+        if sha256 != str(read[task_id]).strip():
+            raise GoRefused(f"the specification of Task {task_id} changed since it"
+                            f" was read — read it again", task=task_id)
+        staged.append((task_id, current, sha256))
+    release = list(release)
+    projects = {task_id: _task_project(conn, task_id)
+                for task_id in [entry[0] for entry in staged] + release}
+    # Every read above may have committed; the go's writes are one transaction
+    # of their own, opened here and committed when the block ends.
+    conn.commit()
+    approved, released = [], []
+    current_task, step = None, "approve"
+    try:
+        with conn.transaction():
+            for task_id, current, sha256 in staged:
+                current_task = task_id
+                version = conn.execute(
+                    "SELECT tomsquad_approve_spec(%s, %s, %s, %s, %s)",
+                    (task_id, Jsonb(current), sha256, actor, [])).fetchone()[0]
+                approved.append({"task": task_id, "version": version,
+                                 "sha256": sha256})
+            step = "release"
+            for task_id in release:
+                current_task = task_id
+                granted = conn.execute("SELECT tomsquad_release(%s, %s)",
+                                       (task_id, actor)).fetchone()[0]
+                if not granted:
+                    raise _ReleaseRefused()
+                released.append(task_id)
+    except psycopg.errors.RaiseException as error:
+        reason = str(error).splitlines()[0]
+        debuglog.emit(COMPONENT, "human.go", project=projects.get(current_task),
+                      task=current_task, actor=actor, result=False, step=step,
+                      reason=reason)
+        raise GoRefused(reason, task=current_task, step=step) from None
+    except _ReleaseRefused:
+        state = (task(conn, current_task) or {}).get("state")
+        reason = f"Task {current_task} is {state}"
+        debuglog.emit(COMPONENT, "human.go", project=projects.get(current_task),
+                      task=current_task, actor=actor, result=False, step=step,
+                      reason=reason)
+        raise GoRefused(reason, task=current_task, step=step) from None
+    for entry in approved:
+        debuglog.emit(COMPONENT, "human.approve", project=projects.get(entry["task"]),
+                      task=entry["task"], actor=actor, result=True,
+                      spec_version=entry["version"], spec_sha256=entry["sha256"],
+                      protected=[])
+    for task_id in released:
+        debuglog.emit(COMPONENT, "human.release", project=projects.get(task_id),
+                      task=task_id, actor=actor, result=True,
+                      **_release_basis(conn, task_id))
+    return {"approved": approved, "released": released}
+
+
 def revise(conn, task_id, actor) -> bool:
     """Bring a queued, failed or needs_rebase Task back to ``parked``, a draft."""
     return _human(conn, task_id, actor, "revise", "human.revise")
