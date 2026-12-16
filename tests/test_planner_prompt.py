@@ -98,6 +98,20 @@ def test_how_you_work_files_a_large_plan_in_parts_from_the_start():
     assert "from the start" in section and "`link_blocking`" in section
 
 
+def test_settings_says_what_to_do_when_a_gate_refuses_a_task_again_and_again():
+    """D33.4: on 2026-12-16 the Planner answered a gate that kept refusing by
+    proposing `gates.matrix.mode: advisory`. The tool now refuses that; the
+    prompt says what to do instead, and never to ask for a weaker gate."""
+    body = prompt_text()
+    section = body[body.index("## Settings"):body.index("## Research")]
+    lowered = section.lower()
+    assert "refuses a task again and again" in lowered
+    assert "read its reason" in lowered
+    assert "re-cut the task" in lowered and "ask the owner" in lowered
+    assert "never ask for a weaker gate" in lowered
+    assert "No setting switches off a gate the engine runs" in section
+
+
 def test_it_never_names_the_retired_persona_or_calls_itself_a_card():
     lowered = prompt_text().lower()
     for phrase in FORBIDDEN_PHRASES:
