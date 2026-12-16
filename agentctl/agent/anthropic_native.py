@@ -8,9 +8,10 @@ agent loop costs and how it fails:
 - **Prompt caching.** The loop resends the whole conversation on every turn.
   A breakpoint on the system prompt caches it together with the tool list, and
   a second one on the last block of the conversation lets each request read
-  everything the one before it sent. The conversation is append-only for such
-  an endpoint (the loop does not age old tool results there), so the prefix
-  stays byte-identical and is read from the cache at a fraction of the price.
+  everything the one before it sent. The conversation is append-only until the
+  context window is nearly full (the loop ages old tool results only then, for
+  every provider alike), so the prefix stays byte-identical and is read from
+  the cache at a fraction of the price.
 - **Effort.** The reasoning level a profile's Endpoint Settings name is sent
   as ``output_config.effort`` — the one control the current models take.
   ``thinking`` is never sent: on those models it cannot be switched off and
