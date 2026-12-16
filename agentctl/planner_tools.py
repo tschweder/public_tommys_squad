@@ -1124,7 +1124,9 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "`blocker` is done. Both Tasks must be in the same project, and "
                 "a link that would close a cycle is refused. A link to a "
                 "replacement Task does not remove the link to the Task it "
-                "replaces: unlink that one with `unlink_blocking`."),
+                "replaces: unlink that one with `unlink_blocking`, which you "
+                "may do only while the blocked Task is parked; a queued one is "
+                "the owner's to unlink."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
