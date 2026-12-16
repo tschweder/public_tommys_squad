@@ -826,14 +826,16 @@ def test_a_conversation_that_crosses_70_percent_is_aged_oldest_first_down_to_50(
                 assert _is_stub(request[index]) and not _is_stub(message)
         if len(stubbed) > len(_stubbed(before)):
             ageings += 1
-            # The ageing went down to 50 % ...
-            assert need * 100 <= window * loop.AGE_DOWN_TO_PERCENT, turn
+            # The trigger counts the answer's room; the target is the estimate
+            # alone. The ageing went down to 50 % ...
+            estimate = estimate_tokens(request, client.tools)
+            assert estimate * 100 <= window * loop.AGE_DOWN_TO_PERCENT, turn
             # ... and no further: the newest stub, restored, is above it.
             newest = stubbed[-1]
             restored = copy.deepcopy(request)
             first = next(r for r in client.sent if len(r) > newest)
             restored[newest] = first[newest]
-            assert (_need(client, restored, endpoint) * 100
+            assert (estimate_tokens(restored, client.tools) * 100
                     > window * loop.AGE_DOWN_TO_PERCENT), turn
     assert ageings >= 2
     assert len(aged) == ageings
@@ -856,8 +858,10 @@ def test_each_ageing_is_an_event_with_its_turn_count_and_estimates(
         assert event["window"] == window and event["answer"] == 1024
         assert ((event["estimate_before"] + 1024) * 100
                 > window * loop.AGE_ABOVE_PERCENT)
+        # The target is the estimate alone, without the answer's room.
+        assert event["estimate_after"] * 100 <= window * loop.AGE_DOWN_TO_PERCENT
         assert ((event["estimate_after"] + 1024) * 100
-                <= window * loop.AGE_DOWN_TO_PERCENT)
+                > window * loop.AGE_DOWN_TO_PERCENT)
         assert event["estimate_after"] == estimate_tokens(request, client.tools)
         assert event["task"] == 1                      # the correlation rides along
 

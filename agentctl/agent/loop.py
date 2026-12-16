@@ -10,12 +10,13 @@ The loop bounds what the conversation keeps, and notices a Worker that is not
 getting anywhere. A tool result longer than ``RESULT_CAP`` is stored as its
 head and its tail around a line naming what was left out — the untruncated
 result still reaches the debug sink as a blob. Old tool results are replaced by
-one-line stubs only when the context window forces it: when a request and the
-answer's room would fill more than ``AGE_ABOVE_PERCENT`` of the endpoint's
-``context_window``, the oldest results are stubbed until the two fill at most
-``AGE_DOWN_TO_PERCENT``, and the ageing is the event ``agent.aged``. The rule is
-the same for every provider, cache or not, and for the compact form; an endpoint
-whose window is not known is never aged. The system message, the briefing and
+one-line stubs only when the context window forces it: when a request's
+estimate and the answer's room would fill more than ``AGE_ABOVE_PERCENT`` of
+the endpoint's ``context_window``, the oldest results are stubbed until the
+estimate alone fills at most ``AGE_DOWN_TO_PERCENT``, and the ageing is the
+event ``agent.aged``. A result the model has not yet been shown is never
+stubbed. The rule is the same for every provider, cache or not, and for the
+compact form; an endpoint whose window is not known is never aged. The system message, the briefing and
 every assistant message are never altered. And the loop decides a stall only
 from the calls it executed, and only while the workspace does not change: the
 same call ``STALL_REPEATS`` times **in a row**, or a
@@ -82,11 +83,13 @@ RESULT_CAP = 12_000
 RESULT_HEAD = 8_000
 RESULT_TAIL = 2_000
 
-# The ageing: when a request and the answer's room would fill more than
-# AGE_ABOVE_PERCENT of the endpoint's context window, the oldest tool results are
-# stubbed until they fill at most AGE_DOWN_TO_PERCENT. Both are starting values
-# that a benchmark may move; the gap between them is room for the conversation
-# to grow before the next ageing, so a prefix cache is not broken every turn.
+# The ageing: when a request's estimate and the answer's room would fill more
+# than AGE_ABOVE_PERCENT of the endpoint's context window, the oldest tool
+# results are stubbed until the estimate alone fills at most
+# AGE_DOWN_TO_PERCENT. Both are starting values that a benchmark may move. The
+# gap between them is room for the conversation to grow before the next
+# ageing; it is smaller by the answer's room, and with an answer of a fifth of
+# the window or more there is none.
 AGE_ABOVE_PERCENT = 70
 AGE_DOWN_TO_PERCENT = 50
 
@@ -312,14 +315,15 @@ def _over(need: int, window: int, percent: int) -> bool:
 
 
 def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
-               answer: int, unseen_from: int) -> tuple[list, int, int]:
-    """Stub the oldest tool messages until the request fits the lower share.
+               unseen_from: int) -> tuple[list, int, int]:
+    """Stub the oldest tool messages until the estimate fits the lower share.
 
     Called only when the rendered conversation and the answer's room fill more
     than ``AGE_ABOVE_PERCENT`` of the window. ``history`` is what the loop
     executed: the index of each tool message in ``messages`` and the stub that
-    replaces it. They are stubbed oldest first until the estimate and the
-    answer's room fill at most ``AGE_DOWN_TO_PERCENT``, or until only the
+    replaces it. They are stubbed oldest first until the estimate alone — the
+    answer's room no longer counted — fills at most ``AGE_DOWN_TO_PERCENT``,
+    or until only the
     results appended since the last request are left: those, at
     ``unseen_from`` and after, the model has never been shown, and a call
     answered with a stub of its own result would read as the Worker's failure
@@ -337,7 +341,7 @@ def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
     estimated = estimate_tokens(rendered, tool_schemas)
     stubbed = 0
     for record in history:
-        if not _over(estimated + answer, window, AGE_DOWN_TO_PERCENT):
+        if not _over(estimated, window, AGE_DOWN_TO_PERCENT):
             break
         if record["index"] >= unseen_from:
             break
@@ -529,14 +533,15 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             answer = getattr(endpoint, "max_output", None) or OUTPUT_RESERVE
             # Old tool results are stubbed only when the window forces it, by
             # one rule for every provider: a Worker that is made to forget
-            # what it read reads it again. Above the upper share the oldest
-            # are stubbed down to the lower one; the gap is room to grow, so a
-            # prefix cache is broken only now and then, never every turn.
+            # what it read reads it again. When the estimate and the answer's
+            # room are above the upper share, the oldest are stubbed until the
+            # estimate alone is at the lower one; the gap is room to grow, so
+            # a prefix cache is broken now and then rather than every turn.
             if _over(estimated + answer, endpoint.context_window,
                      AGE_ABOVE_PERCENT):
                 before = estimated
                 rendered, stubbed, estimated = _age_tools(
-                    messages, history, endpoint, tool_schemas, answer, shown)
+                    messages, history, endpoint, tool_schemas, shown)
                 if stubbed:
                     debuglog.emit(COMPONENT, "agent.aged", turn=turns,
                                   results=stubbed, estimate_before=before,
