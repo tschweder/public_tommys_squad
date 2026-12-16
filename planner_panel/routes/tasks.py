@@ -16,8 +16,9 @@ three routes and ``agentctl release|requeue|cancel`` are the two — and the
 only two — callers of ``queue.release``, ``queue.requeue`` and
 ``queue.cancel``. The owner's go for a plan
 (``POST /api/planning/sessions/<id>/go``) is the one caller of ``queue.go``,
-which approves and releases a plan's Tasks through the same two functions in
-one transaction.
+which approves and releases a plan's Tasks in one transaction through the
+queue's own SQL functions for a single approval and a single release — the
+ones ``queue.approve`` and ``queue.release`` call.
 
 A claimed or building Task is not cancelled but **stopped**:
 ``POST /api/tasks/<int:id>/stop`` files the human's stop request, bound to the

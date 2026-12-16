@@ -821,7 +821,10 @@ def go(conn, read: dict, release, actor) -> dict:
 
     The audit is that of the single actions: after the commit, one
     ``human.approve`` per approval and one ``human.release`` per release, each
-    with the fields the single action records. Returns
+    with the fields the single action records. A refused go records one
+    ``human.go`` event instead, with ``result=False``, the ``step`` that refused
+    (``"approve"`` or ``"release"``), the Task and the ``reason``; a hash that
+    moved before anything was written raises without one. Returns
     ``{"approved": [{"task", "version", "sha256"}], "released": [ids]}``.
     """
     from . import spec
