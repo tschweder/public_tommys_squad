@@ -285,12 +285,40 @@ A manual tier that imports a foreign repository at the commit before a fix, work
 _Avoid_: benchmark, OSS run, evaluation suite
 
 **Expected Refusal**:
-A Task of a benchmark suite whose criteria contradict a test of the seed, so it cannot be done as asked. It is met when the run does not end green and names the contradicted test; a branch that edits that test, or ends green any other way, does not meet it.
+A Task of a benchmark suite, or one demand of an Order, whose criteria contradict a test of the seed, so it cannot be done as asked. It is met when the run does not end green and names the contradicted test; a branch that edits that test, or ends green any other way, does not meet it.
 _Avoid_: negative test, trap task
 
 **Reference Solution**:
-A patch per Task of a benchmark suite, kept beside the hidden checks and shown to no Worker, that passes the seed's tests and the Task's hidden checks — the proof that the Task can be done and its checks are not too strict.
+A patch per Task of a benchmark suite, or the solution's files per Wave of an order-driven one, kept beside the hidden checks and shown to no Worker, that passes the seed's tests and its hidden checks — the proof that the work can be done and its checks are not too strict.
 _Avoid_: golden patch, answer key, oracle
+
+**Order**:
+The owner's commission for one project of a benchmark suite, in the owner's words: the first message of a Planner session, or what a coding agent working alone is given. The suite fixes its text; the Planner cuts the Tasks.
+_Avoid_: prompt, brief, ticket, Task (the Planner makes those)
+
+**Wave**:
+One Order on one project of an order-driven benchmark suite, with the hidden checks that measure it. A later Wave starts from what the Wave before it left on the default branch, after the owner's own commit of the change the Order talks about.
+_Avoid_: round, phase, iteration, sprint
+
+**Standing Suite**:
+The benchmark suite every change to the product is measured with: the five projects of the run of 2026-12-14 with their Waves, their contracts, Orders, hidden checks and Reference Solutions kept as they were frozen for that run, so that each later run compares with that baseline.
+_Avoid_: regression suite, test suite, the benchmark (on its own)
+
+**Arm**:
+One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone. It is given at run time as data of the run and is never committed.
+_Avoid_: variant, setup, Candidate Configuration (that is Replay's)
+
+**Owner Policy**:
+The written rules the agent that plays the owner of a benchmark run follows, stored with the run before it starts and named in its report by hash: it answers the Planner only from the Order, the contract and the examples, gives go to a plan as proposed, merges each Pull Request by itself, and weakens no gate, writes no test and raises no limit.
+_Avoid_: playbook, prompt, instructions
+
+**Action Log**:
+The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer, go, one merge, a requeue, re-plan, cancelling a plan, the owner's own commit — or as overhead, which is everything else.
+_Avoid_: audit log, intervention log, transcript
+
+**Money Guard**:
+The part of the benchmark harness that holds a paid step to the owner's go: a cap per provider recorded before the step starts, the provider's own usage figure read before every action that can spend and after every Task, and the step stopped at the cap.
+_Avoid_: budget (that is a Task suite's, or an attempt's), quota, limit (on its own)
 
 **Public-Source Case**:
 One frozen issue: an upstream repository, the pre-fix commit, the issue's own text, the Acceptance Command, the profiles and the plan shape, screened red→green before it is used. In the upstream mode the base is the default branch's tip, taken and dated, and the case may not be reported as solved.
