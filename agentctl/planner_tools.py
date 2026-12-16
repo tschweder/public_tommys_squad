@@ -76,7 +76,9 @@ The tools:
   default-branch head: the structure, capped, with its commit and age, under
   :data:`UNTRUSTED_HEADER`. It reads one table and nothing else.
 - ``read_file`` — one small file of that commit, through a queue row the builder
-  answers: at most 16 KiB of text, at most 20 reads per Planner session,
+  answers: at most 16 KiB of text, at most the project's
+  ``limits.planner_reads`` reads per Planner session (every answer says how
+  many are left),
   refused for ``.git/``, the exchange directory, the project's Protected Paths
   and anything ``.gitignore`` or ``.plannerignore`` matches — and the text comes
   back screened and redacted, under :data:`UNTRUSTED_HEADER`, with its commit.
@@ -1519,8 +1521,10 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 f" file's text. A file over {READ_PIECE_CHARS} characters comes"
                 " in pieces, each naming the `offset` of the next; files up to"
                 f" {planner_requests.READ_TOTAL_LIMIT_BYTES} bytes are read so."
-                f" Each {planner_requests.READ_LIMIT_BYTES} bytes count as one of"
-                f" {planner_requests.READS_PER_SESSION} reads per session."
+                f" Each {planner_requests.READ_LIMIT_BYTES} bytes count as one"
+                " read, and a session has the reads its project allows"
+                f" ({planner_requests.READS_PER_SESSION} unless the project sets"
+                " another number); every answer says how many are left."
                 " It is refused, with its reason, for a path"
                 " under `.git/` or `.tomsquad/`, built-in protected runner"
                 " configuration (the project's own protected paths are"
@@ -3794,34 +3798,76 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
     if offset:
         answer, commit = _answered_read(conn, project, path, ctx.session, offset)
         if answer is not None:
-            return _read_piece(project, path, answer, offset)
+            return _read_piece(project, path, answer, offset,
+                               left=_reads_left(conn, project, ctx.session,
+                                                field=True))
 
     try:
         request_id = planner_requests.request_read(
             conn, project=project, path=path, session=ctx.session, offset=offset,
             commit=commit)
     except planner_requests.RequestRefused as error:
-        raise ToolError(_one_line(error)) from None
+        raise ToolError(_one_line(error) + _reads_left(
+            conn, project, ctx.session, prefix=" ")) from None
 
     answer = planner_requests.wait(conn, planner_requests.READS_TABLE, request_id,
                                    planner_requests.WAIT_S)
+    left = _reads_left(conn, project, ctx.session)
     if answer["state"] == planner_requests.PENDING:
         raise ToolError(
             f"{project}: no answer for {path!r} within"
             f" {planner_requests.WAIT_S:g} s — the builder did not answer yet."
             " The read stays queued and is answered on the builder's next pass,"
             " so read the Project Outline meanwhile rather than asking again:"
-            " every read counts against this session's cap.")
+            " every read counts against this session's cap." + _spaced(left))
     if answer["state"] == planner_requests.REFUSED:
         raise ToolError(
             f"cannot read {path!r} of {project!r} at commit"
-            f" {answer['commit_sha']}: {answer['refused']}")
+            f" {answer['commit_sha']}: {answer['refused']}" + _spaced(left))
 
     text = answer["text"] or ""
     debuglog.emit(COMPONENT, "mcp.file_read", project=answer["project_id"],
                   commit=answer["commit_sha"], path=path,
                   bytes=len(text.encode("utf-8")))
-    return _read_piece(project, path, answer, offset)
+    return _read_piece(project, path, answer, offset,
+                       left=_reads_left(conn, project, ctx.session, field=True))
+
+
+def _reads_left(conn, project: str, session, *, prefix: str = "",
+                field: bool = False) -> str:
+    """What every ``read_file`` answer says about the reads left.
+
+    A refusal ends with it as a sentence; an answer names it on its first line,
+    beside the commit and the size, as ``field`` asks — the piece itself is the
+    file's text and nothing else.
+
+    Counted as :func:`agentctl.planner_requests.request_read` counts them, so
+    the number is the one the next read meets. A project this deployment does
+    not hold has no cap to name, and a count that cannot be read costs the
+    sentence, never the answer.
+    """
+    try:
+        known = conn.execute("SELECT 1 FROM projects WHERE slug = %s",
+                             (project,)).fetchone()
+        if known is None:
+            conn.commit()
+            return ""
+        left, cap = planner_requests.reads_left(conn, project=project,
+                                                session=session)
+    except Exception:  # noqa: BLE001 — the sentence never costs the answer
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+    if field:
+        return f"reads left: {left} of {cap}"
+    return f"{prefix}This session has {left} of its {cap} reads left."
+
+
+def _spaced(sentence: str) -> str:
+    """``sentence`` after one space, or nothing when there is none."""
+    return f" {sentence}" if sentence else ""
 
 
 #: How many characters of a file one answer carries. A file up to this long
@@ -3868,7 +3914,8 @@ def _answered_read(conn, project: str, path: str, session, offset: int):
     return None, commit
 
 
-def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
+def _read_piece(project: str, path: str, answer: dict, offset: int,
+                left: str = "") -> dict:
     """One piece of an answered read, under the untrusted header.
 
     ``answer`` is one builder answer: at most ``READ_LIMIT_BYTES`` of the file
@@ -3876,7 +3923,8 @@ def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
     ``total_bytes``. The first line names the project, the path, the commit and
     the **whole file's** size, as it always did; for a file longer than one
     piece it also names which characters these are, and the piece ends with the
-    offset the next call passes.
+    offset the next call passes. ``left`` says how many reads the session has
+    left, on the first line too.
     """
     window = answer["text"] or ""
     start = answer.get("offset_chars") or 0
@@ -3895,6 +3943,8 @@ def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
              f"  bytes: {total_bytes}")
     if offset or end < total:
         first += f"  characters {offset}–{end} of {total}"
+    if left:
+        first += f"  {left}"
     note = ""
     if end < total:
         note = (f"\n[{total - end} more characters of this file: read on with"

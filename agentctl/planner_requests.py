@@ -70,7 +70,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import (debuglog, gates, outline, outline_refresh, projects, sandbox,
-               stages, textscan)
+               settings, stages, textscan)
 
 COMPONENT = "planner.requests"
 
@@ -86,13 +86,19 @@ READ_LIMIT_BYTES = 16384
 #: Over it the refusal names the size and this limit. Four answers: a contract,
 #: a specification or a long module fits, and a file that does not is one the
 #: Planner should not plan from whole — each piece counts against
-#: ``READS_PER_SESSION``, and four of twenty is already a fifth of a session.
+#: the session's cap of reads (:func:`reads_cap`).
 READ_TOTAL_LIMIT_BYTES = 4 * READ_LIMIT_BYTES
 
-#: The most reads one Planner session may make. A read the rules refused counts
-#: too: it is still a read the Planner asked for, and the cap bounds the work it
-#: can make the builder do rather than the number of successes.
-READS_PER_SESSION = 20
+#: The project setting that caps how many reads one Planner session may make.
+#: A read the rules refused counts too: it is still a read the Planner asked
+#: for, and the cap bounds the work it can make the builder do rather than the
+#: number of successes. It was a fixed twenty, which a weak Planner met in a
+#: project of a handful of small files; a project sets its own now.
+READS_SETTING = "limits.planner_reads"
+
+#: The cap of a project that sets none: the catalog's own default, read from
+#: the catalog so the two numbers cannot disagree.
+READS_PER_SESSION = settings.entry_for(READS_SETTING).default
 
 #: The probe's cap, declared here because this module is the one place the two
 #: request kinds' limits live.
@@ -226,8 +232,9 @@ def request_read(conn, *, project, path, session, offset=0, commit=None) -> int:
     refusal:
 
     - an unknown project slug;
-    - a read over the session's own cap (``READS_PER_SESSION``), counted from the
-      rows the session already has — including the ones that were refused;
+    - a read over the session's own cap (:func:`reads_cap`, the project's
+      ``limits.planner_reads``), counted from the rows the session already has —
+      including the ones that were refused;
     - a project with no Project Outline yet, because a read is answered **at a
       commit** and there is none to name.
 
@@ -247,12 +254,13 @@ def request_read(conn, *, project, path, session, offset=0, commit=None) -> int:
         raise RequestRefused("`path` is required and must name one file")
 
     used = _reads_used(conn, session)
-    if used >= READS_PER_SESSION:
+    cap = reads_cap(project)
+    if used >= cap:
         raise RequestRefused(
             f"this Planner session has asked for {used} reads already, and the"
-            f" cap is {READS_PER_SESSION} reads per session — the file the"
+            f" cap is {cap} reads per session — the file the"
             " request needs must come from the Project Outline or from the"
-            " human.")
+            f" human, or the owner raises the project's {READS_SETTING}.")
 
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise RequestRefused("`offset` is a whole number of characters, 0 or more")
@@ -270,6 +278,29 @@ def request_read(conn, *, project, path, session, offset=0, commit=None) -> int:
         (project_id, session, name, commit, offset)).fetchone()[0]
     conn.commit()
     return request_id
+
+
+def reads_cap(project) -> int:
+    """How many reads one Planner session may make in ``project``.
+
+    The project's ``limits.planner_reads``, read from its file as the Scheduler
+    reads every setting; a project with no file, or one the loader refuses,
+    has the catalog's default (:data:`READS_PER_SESSION`).
+    """
+    try:
+        return int(projects.settings_for(project)[0].get(READS_SETTING))
+    except Exception:  # noqa: BLE001 — a broken file never lifts the cap
+        return READS_PER_SESSION
+
+
+def reads_left(conn, *, project, session) -> tuple[int, int]:
+    """``(left, cap)``: the reads this session may still make in ``project``.
+
+    Counted exactly as :func:`request_read` counts before it inserts a row, so
+    the number an answer names is the number the next request meets.
+    """
+    cap = reads_cap(project)
+    return max(cap - _reads_used(conn, session), 0), cap
 
 
 def _reads_used(conn, session) -> int:
