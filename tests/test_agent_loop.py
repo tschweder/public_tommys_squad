@@ -814,6 +814,17 @@ def test_a_conversation_that_crosses_70_percent_is_aged_oldest_first_down_to_50(
         stubbed = _stubbed(request)
         # The stubs are always the oldest tool results.
         assert stubbed == tool_indices[:len(stubbed)], turn
+        # A stub names its call — the tool and its canonical arguments — and
+        # the byte size of the whole result it replaces.
+        for index in stubbed:
+            called = (index - 1) // 2
+            size = len(f"exit 0\n{'y' * HEAVY} {called}".encode("utf-8"))
+            assert request[index]["content"] == (
+                f'[tool run {{"command":"heavy {called} {HEAVY}"}}: {size} bytes,'
+                f' elided]'), (turn, index)
+        if stubbed:
+            assert request[3]["content"] == \
+                '[tool run {"command":"heavy 1 4000"}: 4009 bytes, elided]'
         if turn == 1:
             continue
         before = client.sent[turn - 2]
