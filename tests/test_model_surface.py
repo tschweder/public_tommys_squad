@@ -197,7 +197,11 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: `maxItems`), and `read_file` that every piece names the whole file's size.
 #: → 43,630: the new `propose_decision` tool, whose description lists every
 #: refusal so the Planner does not file an entry the builder turns away.
-BOARD_TOOLS_RECORDED = 43630
+#: → 44,080: `unlink_blocking` says a queued Task is refused and what to do
+#: instead, `propose_setting` that a `gates.` or `proof.` key is the owner's
+#: (but `gates.checks` may add), and `board_status` names its
+#: `not_proposable` list — a Planner not told proposes what the tool refuses.
+BOARD_TOOLS_RECORDED = 44080
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
