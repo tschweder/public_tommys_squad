@@ -23,7 +23,11 @@
 #   orders/      w<wave>.<arm>.txt, the order of a wave for an arm.
 #   pruefer/     a checker project's hidden checks: `check.py`, the case sets
 #                of each wave (`welle<N>/`), the generator that wrote them and
-#                the Reference Solutions `referenz<N>/`.
+#                the Reference Solutions `referenz<N>/`. The case sets are
+#                several hundred small files, so the suite keeps the generator
+#                that wrote them and not the sets (`cases: generated`): it
+#                writes them again when they are needed, and the suite's test
+#                proves that the result has the hash of the original.
 #   hidden/      a pytest project's hidden checks, one file per Task of the
 #                order.
 #   reference/   a pytest project's Reference Solutions: `w<N>/` holds the
@@ -143,6 +147,7 @@ projects:
       kind: checker
       directory: pruefer
       points: 66
+      cases: generated
     reference: pruefer/referenz1
     baseline:
       squad: [66, 66]
@@ -159,6 +164,7 @@ projects:
       kind: checker
       directory: pruefer
       points: 43
+      cases: generated
     reference: pruefer/referenz2
     baseline:
       squad: [27, 43]
@@ -180,6 +186,7 @@ projects:
       kind: checker
       directory: pruefer
       points: 84
+      cases: generated
     reference: pruefer/referenz1
     baseline:
       squad: [84, 84]
@@ -196,6 +203,7 @@ projects:
       kind: checker
       directory: pruefer
       points: 88
+      cases: generated
     reference: pruefer/referenz2
     baseline:
       squad: [29, 88]
@@ -217,6 +225,7 @@ projects:
       kind: checker
       directory: pruefer
       points: 77
+      cases: generated
     reference: pruefer/referenz1
     baseline:
       squad: [77, 77]
@@ -233,6 +242,7 @@ projects:
       kind: checker
       directory: pruefer
       points: 55
+      cases: generated
     reference: pruefer/referenz2
     baseline:
       squad: [37, 55]

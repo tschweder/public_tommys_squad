@@ -66,7 +66,10 @@ _PROJECT_KEYS = ("key", "title", "note", "decisions", "protected_paths", "waves"
 _WAVE_KEYS = ("number", "title", "kind", "commit", "task", "hidden", "reference",
               "refusals", "baseline")
 _COMMIT_KEYS = ("files", "message", "replaces")
-_HIDDEN_KEYS = ("kind", "directory", "points", "files", "seed_tests")
+_HIDDEN_KEYS = ("kind", "directory", "points", "files", "seed_tests", "cases")
+#: Where a checker's case sets come from: files of the suite, or the checker's
+#: own generator, run when they are needed.
+CASES = ("files", "generated")
 _REFUSAL_KEYS = ("key", "conflict", "hidden")
 _TASK_KEYS = ("key", "title", "goal", "acceptance_criteria", "test_paths",
               "impl_paths", "size")
@@ -90,6 +93,7 @@ class Hidden:
     directory: Path
     files: tuple = ()         # pytest: ((stem, points), …) in order; checker: ()
     seed_tests: Path | None = None   # pytest: the seed's tests in the original
+    generated: bool = False   # checker: its case sets are written by its `gen.py`
 
 
 @dataclass(frozen=True)
@@ -239,11 +243,23 @@ def _hidden(raw, directory: Path, number: int, where: str) -> Hidden:
                              f" `seed_tests`")
         if not _count(raw.get("points")):
             raise SuiteError(f"{where}: `hidden.points` is a positive number")
-        for needed in ("check.py", f"welle{number}"):
+        cases = raw.get("cases", "files")
+        if cases not in CASES:
+            raise SuiteError(f"{where}: `hidden.cases` is one of {', '.join(CASES)}")
+        generated = cases == "generated"
+        if generated and (checks / f"welle{number}").exists():
+            raise SuiteError(f"{where}: the case sets {name}/welle{number} are"
+                             f" generated and lie in the suite as well — one of"
+                             f" the two")
+        for needed in ("check.py", "gen.py" if generated else f"welle{number}"):
             if not (checks / needed).exists():
                 raise SuiteError(f"{where}: the hidden checks {name}/{needed} are"
                                  f" missing")
-        return Hidden(kind=kind, points=raw["points"], directory=checks)
+        return Hidden(kind=kind, points=raw["points"], directory=checks,
+                      generated=generated)
+    if "cases" in raw:
+        raise SuiteError(f"{where}: only a checker names where its `cases` come"
+                         f" from")
     if "points" in raw:
         raise SuiteError(f"{where}: pytest hidden checks name the points of each"
                          f" file in `files`, not `points`")

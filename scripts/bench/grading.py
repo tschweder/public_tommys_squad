@@ -91,6 +91,31 @@ def _remove(path: Path) -> None:
         path.unlink()
 
 
+def materialise(hidden, dest: Path) -> Path:
+    """A checker's whole directory as it was frozen, written to ``dest``.
+
+    Most checkers keep their case sets as files of the suite. One whose sets
+    are hundreds of small files keeps only the generator that wrote them
+    (`cases: generated` in `suite.yaml`): the generator is run here, in a copy,
+    and writes the same sets again, byte for byte — the suite's model-free test
+    compares the result with the hash of the original.
+    """
+    dest = Path(dest)
+    _copy(hidden.directory, dest)
+    if hidden.generated:
+        env = {"PATH": os.pathsep.join([str(Path(sys.executable).parent),
+                                        "/usr/local/bin", "/usr/bin", "/bin"]),
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        ran = subprocess.run([sys.executable, str(dest / "gen.py")], cwd=dest,
+                             env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=300)
+        if ran.returncode != 0:
+            said = ran.stderr.decode("utf-8", errors="replace").strip()[-300:]
+            raise SuiteError(f"the generator {hidden.directory / 'gen.py'} ended"
+                             f" with {ran.returncode}: {said}")
+    return dest
+
+
 def prepare(project, wave, repo: Path, dest: Path) -> Prepared:
     """Build under ``dest`` the tree that is graded, and name the command.
 
@@ -100,7 +125,8 @@ def prepare(project, wave, repo: Path, dest: Path) -> Prepared:
 
     A checker's tree is ``repo/`` and ``pruefer/`` with `check.py` and the case
     sets of this wave alone: no Reference Solution, no generator and no other
-    wave's cases are near the code under judgment.
+    wave's cases are near the code under judgment. Case sets the suite
+    generates are written by the generator first (`materialise`).
 
     For pytest hidden checks the repository's own ``tests/`` is moved to
     ``repo/tests_as_delivered/`` — kept, so a check of an Expected Refusal can
@@ -120,8 +146,10 @@ def prepare(project, wave, repo: Path, dest: Path) -> Prepared:
         checker = dest / "pruefer"
         checker.mkdir()
         shutil.copy(hidden.directory / "check.py", checker / "check.py")
-        _copy(hidden.directory / f"welle{wave.number}",
-              checker / f"welle{wave.number}")
+        with tempfile.TemporaryDirectory(prefix="bench-cases-") as tmp:
+            whole = (materialise(hidden, Path(tmp) / "pruefer") if hidden.generated
+                     else hidden.directory)
+            _copy(whole / f"welle{wave.number}", checker / f"welle{wave.number}")
         command = (f"python3 pruefer/check.py --welle {wave.number} --repo repo"
                    f" --json \"${RESULT_ENV}\"")
         return Prepared(tree=dest, command=command, kind=hidden.kind)

@@ -321,10 +321,33 @@ def test_the_rubric_and_the_review_prompt_are_those_of_the_run():
     assert _sha256(STANDING.review_prompt.read_bytes()) == ORIGINAL_REVIEW["review_prompt"]
 
 
+def _checker_directory(key: str, tmp_path) -> Path:
+    """A checker's directory as it was frozen. The case sets the suite
+    generates are written by the checker's own generator first."""
+    return grading.materialise(STANDING.project(key).wave(1).hidden,
+                               tmp_path / "frozen" / key)
+
+
 @pytest.mark.parametrize("where", sorted(FROZEN), ids=str)
-def test_the_frozen_material_is_that_of_the_run_byte_for_byte(where):
+def test_the_frozen_material_is_that_of_the_run_byte_for_byte(where, tmp_path):
+    """A checker keeps the generator of its case sets and not the sets: what
+    the generator writes is hashed here together with the rest of the checker,
+    against the hash of the run's own directory."""
     key, name = where
-    assert _tree_sha256(STANDING.project(key).directory / name) == FROZEN[where]
+    directory = (_checker_directory(key, tmp_path) if name == "pruefer"
+                 else STANDING.project(key).directory / name)
+    assert _tree_sha256(directory) == FROZEN[where]
+
+
+def test_a_checkers_case_sets_are_generated_and_are_not_stored_too():
+    """The generator is the frozen source of the case sets, and the test above
+    is the proof that it writes the sets of the run."""
+    generated = {project.key for project in STANDING.projects for wave in project.waves
+                 if wave.hidden.generated}
+    assert generated == {"zins", "abgleich", "termine"}
+    for key in generated:
+        checker = STANDING.project(key).directory / "pruefer"
+        assert (checker / "gen.py").is_file() and not list(checker.glob("welle*"))
 
 
 def test_everything_frozen_of_a_project_is_named_in_the_table():
@@ -341,11 +364,11 @@ def test_everything_frozen_of_a_project_is_named_in_the_table():
 
 
 @pytest.mark.parametrize("key", ["zins", "abgleich", "termine"])
-def test_a_checkers_public_cases_are_the_examples_the_arms_are_given(key):
+def test_a_checkers_public_cases_are_the_examples_the_arms_are_given(key, tmp_path):
     project = STANDING.project(key)
+    checker = _checker_directory(key, tmp_path)
     for number, shown in ((1, project.seed), (2, project.wave(2).commit)):
-        public = _tree_files(project.directory / "pruefer" / f"welle{number}"
-                             / "oeffentlich")
+        public = _tree_files(checker / f"welle{number}" / "oeffentlich")
         assert public and public == _tree_files(shown / "beispiele")
 
 
@@ -546,29 +569,6 @@ def test_the_closing_account_refusal_holds_until_the_change_is_built(tmp_path):
 
 
 # --- the frozen checkers -------------------------------------------------------
-
-@pytest.mark.parametrize("key", ["zins", "abgleich", "termine"])
-def test_a_checkers_generator_reproduces_its_frozen_case_sets(tmp_path, key):
-    """The case sets are not hand-edited: the generator, run on a copy that
-    holds nothing but itself and the checker's report, writes them again."""
-    checker = STANDING.project(key).directory / "pruefer"
-    work = tmp_path / "pruefer"
-    work.mkdir()
-    for name in ("gen.py", "PRUEFBERICHT.md"):
-        shutil.copy(checker / name, work / name)
-    subprocess.run([sys.executable, str(work / "gen.py")], cwd=tmp_path, check=True,
-                   capture_output=True, env=ENV)
-
-    def frozen(directory: Path) -> dict:
-        return {path.relative_to(directory).as_posix(): _sha256(path.read_bytes())
-                for path in sorted(directory.rglob("*"))
-                if path.is_file() and "__pycache__" not in path.parts
-                and (path.name == "PRUEFBERICHT.md"
-                     or path.relative_to(directory).parts[0].startswith("welle"))}
-
-    assert frozen(work) == frozen(checker)
-    assert len(frozen(checker)) > 4
-
 
 def test_the_checkers_own_tests_are_not_collected_with_this_repositorys():
     """`pruefer/tests/test_pruefer.py` is frozen material of the run. The gate
@@ -1046,6 +1046,11 @@ def _checker(document) -> None:
         baseline={"squad": [1, 3]})
 
 
+def _generated(document) -> None:
+    _checker(document)
+    _first(document)["hidden"]["cases"] = "generated"
+
+
 def _set(wave, **changes):
     def edit(document):
         wave(document).update(changes)
@@ -1098,6 +1103,19 @@ REFUSED = {
                               r"wave 2: the hidden checks hidden/kept\.py are missing"),
     "a checker without its cases": (_checker, {"remove": ["demo/checker/welle1"]},
                                     "wave 1: the hidden checks checker/welle1 are missing"),
+    "generated cases without their generator":
+        (_generated, {"remove": ["demo/checker/welle1"]},
+         r"wave 1: the hidden checks checker/gen\.py are missing"),
+    "generated cases that are stored as well":
+        (_generated, {"add": {"demo/checker/gen.py": ""}},
+         "wave 1: the case sets checker/welle1 are generated and lie in the suite"),
+    "cases from nowhere the loader knows":
+        (lambda document: (_checker(document),
+                           _first(document)["hidden"].update(cases="downloaded")), {},
+         "wave 1: `hidden.cases` is one of files, generated"),
+    "a pytest wave that names where cases come from":
+        (lambda document: _first(document)["hidden"].update(cases="generated"), {},
+         "wave 1: only a checker names where its `cases` come from"),
     "a missing Reference Solution": (None, {"remove": ["demo/reference"]},
                                      "wave 1: the Reference Solution reference/w1 is missing"),
     "no word about the Reference Solution": (_drop(_first, "reference"), {},
