@@ -385,7 +385,8 @@ def test_a_real_turn_under_the_planners_own_role_is_briefed_with_the_record(
 
     def responder(request):
         sent.append(request["messages"][0])
-        return _reply(content="understood")
+        return _reply(tool_calls=[{"name": "reply",
+                                   "arguments": {"message": "understood"}}])
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -405,7 +406,8 @@ def test_a_real_turn_under_the_planners_own_role_is_briefed_with_the_record(
         try:
             wait_until(lambda: [row["kind"] for row in
                                 tph_sessions.events(probe, session)]
-                       == ["user", "assistant"], what="the turn to finish",
+                       == ["user", "assistant", "tool_call", "tool_result"],
+                       what="the turn to finish",
                        timeout=10)
         finally:
             probe.close()

@@ -11,8 +11,8 @@ question that ends the turn and waits for the human.
 
 **One turn**: read the session's transcript (``agentctl/tph/sessions.py``), ask
 the model, run every tool call the reply makes and append
-its result, and repeat — until the model answers in plain text
-(``"answered"``), asks a question (``"question"``), the human stops it
+its result, and repeat — until the model hands its message to the owner with
+``reply`` (``"answered"``), asks a question (``"question"``), the human stops it
 (``"stopped"``), or a budget ends it (``"max_steps"``, ``"deadline"``). A model failure the Worker loop would
 spend a budget on ends a Planner turn the same honest way, as ``"error"``,
 with the reply's own words recorded as one more event; an unreachable
@@ -29,6 +29,24 @@ only ever has to recognise its name, append it as a ``question`` event
 instead of a ``tool_call`` one, and stop; :func:`agentctl.tph.sessions.
 transcript` folds the two identically; the human's answer, appended as an
 ``answer`` event, is what the next call to :func:`run_turn` resumes from.
+
+**A turn ends on purpose.** ``reply`` is never dispatched either: its
+message is the answer, the call is appended as a ``tool_call`` with a
+``tool_result`` that says it was handed over, and the turn ends as
+``"answered"``; a call after it in the same reply is answered "not run". A
+reply in plain text with no tool call used to end the turn as well, so a weak
+model that wrote "Let me read …" and stopped had ended its turn and the human
+had to write "continue". Such a reply now gets one ``notice`` per turn
+(:data:`NO_TOOL_CALL`) and the turn goes on; a second plain reply in the same
+turn is accepted as the answer, so the notice cannot loop. Nothing is guessed
+from the reply's wording.
+
+**A malformed reply is sent once more.** A reply the client cannot read
+(:class:`agentctl.agent.model.ModelError`) is answered by sending the same
+request again, once per turn, with a ``notice`` recording it; a second one ends
+the turn as ``"error"``, as before. Each notice TPH writes for these two
+carries a ``cause`` (:data:`CAUSE_NO_TOOL_CALL`, :data:`CAUSE_RETRIED`), so the
+session's own rows say how often each happened.
 
 A tool name this turn's ``tools`` did not offer is refused as an ordinary
 tool result and never dispatched — the same discipline
@@ -82,6 +100,32 @@ COMPONENT = "tph.loop"
 #: builds its schema; this loop is the only thing that ever acts on its name).
 ASK_USER_QUESTION = tph_tools.ASK_USER_QUESTION
 
+#: The tool that ends a turn on purpose (``agentctl/tph/tools.py`` builds its
+#: schema; this loop acts on its name and never dispatches it).
+REPLY = tph_tools.REPLY
+
+#: The one notice a plain reply with no tool call gets in a turn. The model
+#: reads it as the next user message; the human reads it in the session.
+NO_TOOL_CALL = ("You ended without a tool call. If you are done, hand your"
+                " message to the owner with `reply`; if you meant to go on,"
+                " go on.")
+
+#: The notice a malformed reply leaves before its request is sent again.
+RETRIED = ("the model's reply could not be read ({error}); TPH sent the same"
+           " request once more")
+
+#: What each notice of TPH's own records as its ``cause``: a report counts the
+#: notices and the retries from the session's rows by these.
+CAUSE_NO_TOOL_CALL = "no_tool_call"
+CAUSE_RETRIED = "retried"
+
+#: What the ``reply`` call is answered with, and a call after it in the same
+#: reply.
+REPLIED = "your message was handed to the owner; this turn has ended"
+NOT_RUN = "not run: `reply` ended this turn before this call"
+NO_MESSAGE = ("error: `message` is required and must be your message to the"
+              " owner, as non-empty text")
+
 #: How many times one message's turn continues on its own after the deadline
 #: ended it in the middle of tool work (the module docstring's reason). One:
 #: the human's next word is never more than two deadlines away.
@@ -117,8 +161,11 @@ def _offered(tool_schemas) -> set[str]:
     return {schema["function"]["name"] for schema in tool_schemas}
 
 
-def _notice(conn, session, text: str) -> None:
-    sessions.append(conn, session, "notice", {"content": text})
+def _notice(conn, session, text: str, cause: str | None = None) -> None:
+    payload = {"content": text}
+    if cause is not None:
+        payload["cause"] = cause
+    sessions.append(conn, session, "notice", payload)
 
 
 def _rendered(conn, session, prompt, endpoint):
@@ -176,6 +223,10 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
     # deadline end the turn "in the middle of its tool work".
     working = False
     continued = 0
+    # The one notice a plain reply gets, and the one retry a malformed reply
+    # gets, in this turn.
+    noticed = False
+    retried = False
 
     while steps < max_steps:
         if stop is not None and stop():
@@ -238,7 +289,20 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
         debuglog.emit(COMPONENT, "turn.request", session=str(session),
                       step=steps, model=model)
         try:
-            reply = client.chat(rendered, tools, endpoint=endpoint)
+            try:
+                reply = client.chat(rendered, tools, endpoint=endpoint)
+            except ModelError as malformed:
+                if retried:
+                    raise
+                # A reply the client could not read: the same request once
+                # more — ``rendered`` as it was sent, so the notice is the
+                # session's record and not part of the retried request.
+                retried = True
+                _notice(conn, session, RETRIED.format(error=malformed),
+                        cause=CAUSE_RETRIED)
+                debuglog.emit(COMPONENT, "turn.retried", session=str(session),
+                              step=steps, error=str(malformed))
+                reply = client.chat(rendered, tools, endpoint=endpoint)
         except (ModelError, EndpointError, EndpointRefused) as error:
             # Only the endpoint's own *context* refusal is recovered
             # from; any other model failure is the turn's own error and ends it.
@@ -298,6 +362,18 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                 _notice(conn, session,
                         f"the answer was cut off at the output limit after"
                         f" {reply.tokens_out} output tokens")
+                return TurnResult(steps, tokens_in_total, tokens_out_total,
+                                 "answered")
+            if not noticed:
+                # Once per turn: a second plain reply is the answer.
+                noticed = True
+                _notice(conn, session, NO_TOOL_CALL, cause=CAUSE_NO_TOOL_CALL)
+                debuglog.emit(COMPONENT, "turn.no_tool_call",
+                              session=str(session), step=steps)
+                longest_step_s = max(longest_step_s,
+                                     time.monotonic() - step_began)
+                working = False
+                continue
             return TurnResult(steps, tokens_in_total, tokens_out_total, "answered")
 
         for index, call in enumerate(reply.tool_calls):
@@ -322,6 +398,38 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                               step=steps)
                 return TurnResult(steps, tokens_in_total, tokens_out_total,
                                  "question")
+
+            if name == REPLY:
+                message = (arguments.get("message")
+                           if isinstance(arguments, dict) else None)
+                sessions.append(conn, session, "tool_call",
+                                {"id": call_id, "name": name,
+                                 "arguments": arguments})
+                if not isinstance(message, str) or not message.strip():
+                    sessions.append(conn, session, "tool_result",
+                                    {"id": call_id, "content": NO_MESSAGE})
+                    debuglog.emit(COMPONENT, "tool.refused",
+                                  session=str(session), step=steps, tool=name)
+                    continue
+                sessions.append(conn, session, "tool_result",
+                                {"id": call_id, "content": REPLIED})
+                # Every later call of this reply is answered, never run: the
+                # owner already has the message, and an unanswered call would
+                # make the next request one a provider refuses.
+                for later, rest in enumerate(reply.tool_calls[index + 1:],
+                                             index + 1):
+                    later_id = f"call_{steps}_{later}"
+                    sessions.append(conn, session, "tool_call",
+                                    {"id": later_id,
+                                     "name": str(rest.get("name", "")),
+                                     "arguments": rest.get("arguments") or {}})
+                    sessions.append(conn, session, "tool_result",
+                                    {"id": later_id, "content": NOT_RUN})
+                debuglog.emit(COMPONENT, "turn.replied", session=str(session),
+                              step=steps,
+                              not_run=len(reply.tool_calls) - index - 1)
+                return TurnResult(steps, tokens_in_total, tokens_out_total,
+                                 "answered")
 
             if name not in offered:
                 result_text = f"refused: tool {name!r} was not offered this turn"

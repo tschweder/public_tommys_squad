@@ -58,7 +58,7 @@ from _support import start_server  # noqa: E402,F401
 
 from agentctl import db, debuglog, planner_tools  # noqa: E402
 from agentctl.agent.history import estimate_tokens  # noqa: E402
-from agentctl.agent.model import (EndpointRefused, ModelClient, ModelError,  # noqa: E402
+from agentctl.agent.model import (EndpointError, EndpointRefused, ModelClient,  # noqa: E402
                                   Reply)
 from agentctl.endpoints import Endpoint, Provider  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
@@ -455,7 +455,8 @@ def test_run_turn_compacts_before_a_request_over_the_threshold(conn, planner):
                for message in request.get("messages") or []):
             return _reply(content="the oldest span, summarised")
         seen.append(request)
-        return _reply(content="done")
+        return _reply(tool_calls=[{"name": "reply",
+                                   "arguments": {"message": "done"}}])
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -506,7 +507,8 @@ def test_a_context_refusal_compacts_once_and_retries_the_request_once(conn, plan
     client = ScriptedClient([
         EndpointRefused("context", "the request length exceeds the context"),
         Reply("a summary of the earlier span", [], 5, 5, "stop"),
-        Reply("done", [], 9, 9, "stop"),
+        Reply("", [{"id": "c", "name": "reply", "arguments": {"message": "done"}}],
+              9, 9, "tool_calls"),
     ])
     # window 20,000 keeps the pre-request threshold (3,616) above this history,
     # so the only compaction is the one the refusal triggered.
@@ -526,13 +528,17 @@ def test_a_context_refusal_compacts_once_and_retries_the_request_once(conn, plan
 
 def test_only_a_context_refusal_is_retried(conn, planner):
     """A failure that is not the endpoint refusing for context is not a
-    context overflow: the turn ends at once, with no compaction and no retry."""
+    context overflow: the turn ends at once, with no compaction and no retry.
+
+    The failure is an endpoint's error and no longer a malformed reply: a
+    malformed reply is now sent once more on its own
+    (``tests/test_tph_loop.py``), which is not this rule."""
     make_project(conn, "trivia-game")
     conn.commit()
     session_id = sessions.create(planner, "trivia-game", "t")
     _refusal_history(planner, session_id)
 
-    client = ScriptedClient([ModelError("the provider answered 500")])
+    client = ScriptedClient([EndpointError("the provider answered 400")])
     endpoint = _endpoint("http://127.0.0.1:1/v1", context_window=20_000)
 
     result = _run_turn(planner, session_id, client=client,

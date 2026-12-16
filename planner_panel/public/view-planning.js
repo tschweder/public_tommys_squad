@@ -154,6 +154,10 @@
    * helper, so it carries `target="_blank"` and `rel="noopener noreferrer"`
    * like every other link out of the panel. */
   const RESEARCH_TOOLS = new Set(['web_search', 'web_read']);
+  /** The tool a Planner ends its turn with: its message is the answer, so it
+   * is drawn as the Planner's own bubble and not as a tool card
+   * (`agentctl/tph/loop.py`, `REPLY`). */
+  const REPLY_TOOL = 'reply';
 
   function researchArgs(args, subject) {
     const a = args || {};
@@ -404,6 +408,12 @@
         nodes.push(noteBubble(ev.kind, p.content));
       } else if (ev.kind === 'attachment') {
         nodes.push(attachmentChip(p));
+      } else if (ev.kind === 'tool_call' && p.name === REPLY_TOOL
+                 && p.arguments && typeof p.arguments.message === 'string'
+                 && p.arguments.message.trim()) {
+        // Its result only says the message was handed over: nothing to show.
+        nodes.push(assistantBubble(p.arguments.message));
+        byId.set(p.id, { setResult() {} });
       } else if (ev.kind === 'tool_call') {
         const card = toolCard(p.name, p.arguments, p.content);
         byId.set(p.id, card);
