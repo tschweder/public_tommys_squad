@@ -577,18 +577,24 @@
       TS.ui.toast('error', 'No Task of this plan is parked.');
       return;
     }
+    // Said as it happens: how many specifications are approved now (the drafts
+    // the sheet shows) and how many Tasks are released (every parked one,
+    // those approved earlier included).
+    const d = drafts.length;
     const n = parked.length;
-    const tasksWord = `${n} Task${n > 1 ? 's' : ''}`;
+    const earlier = n - d;
+    const specsWord = (k) => `${k} specification${k === 1 ? '' : 's'}`;
+    const tasksWord = (k) => `${k} Task${k === 1 ? '' : 's'}`;
     const ok = await TS.ui.confirm({
-      title: `Approve and release ${tasksWord}?`,
+      title: d ? `Approve ${specsWord(d)} and release ${tasksWord(n)}?` : `Release ${tasksWord(n)}?`,
       icon: 'send',
       body: h('div', { class: 'stack-s planning-plan-sheet' },
-        h('p', { class: 'muted', text: drafts.length
-          ? 'One action for the whole plan: every specification below is approved with the hash of the text shown here, and every parked Task of the plan is released. If one part is refused, nothing is approved or released.'
-          : 'Every specification of this plan is approved already: the go releases every parked Task of the plan.' }),
+        h('p', { class: 'muted', text: d
+          ? `One action for the whole plan: the ${specsWord(d)} below ${d === 1 ? 'is' : 'are'} approved with the hash of the text shown here, and every parked Task of the plan is released \u2014 ${tasksWord(n)}${earlier ? `, ${earlier} of them approved earlier` : ''}. If one part is refused, nothing is approved or released.`
+          : `Every specification of this plan is approved already: the go releases its ${tasksWord(n)} and approves nothing.` }),
         h('p', { class: 'muted', text: 'Nothing is merged. Each Task ends in its own pull request, which waits for you to read and merge it; a Task that waits on another starts when that one is merged.' }),
         ...drafts.map(draftSheet)),
-      confirm: { label: drafts.length ? `Approve and release ${n === 1 ? 'this Task' : `these ${n} Tasks`}` : `Release ${n === 1 ? 'this Task' : `these ${n} Tasks`}` },
+      confirm: { label: d ? `Approve ${d} and release ${n}` : `Release ${tasksWord(n)}` },
       cancel: 'Not yet',
     });
     if (!ok) return;
@@ -596,11 +602,12 @@
     for (const task of drafts) specs[String(task.id)] = task.spec.sha256;
     try {
       const answer = await TS.api.planGo(session, specs);
+      const a = answer.approved.length;
       const r = answer.released.length;
-      TS.ui.toast('success', `${r} Task${r > 1 ? 's' : ''} approved and released — each pull request waits for your merge.`);
+      TS.ui.toast('success', `${a ? `${specsWord(a)} approved and ` : ''}${tasksWord(r)} released \u2014 each pull request waits for your merge.`);
     } catch (err) {
       const problems = (err.data && err.data.problems) || [err.message];
-      TS.ui.toast('error', problems.join(' · '));
+      TS.ui.toast('error', problems.join(' \u00b7 '));
     }
     TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
   }

@@ -499,8 +499,8 @@ def test_a_plan_is_approved_and_released_with_one_go(
         expect(rail.get_by_role("button", name="Approve all (2)", exact=True)
                ).to_be_visible()
         rail.get_by_role("button", name="Go (2)", exact=True).click()
-        dialog = page.get_by_role("dialog", name="Approve and release 2 Tasks?",
-                                  exact=True)
+        dialog = page.get_by_role(
+            "dialog", name="Approve 2 specifications and release 2 Tasks?", exact=True)
         expect(dialog).to_be_visible()
         # The go does not replace the reading: both specifications are on the
         # one sheet, each with the hash the go will name, and the dialog says
@@ -511,10 +511,9 @@ def test_a_plan_is_approved_and_released_with_one_go(
             expect(sheet.get_by_text(
                 f"sha256 {spec.state(conn, task_id)['sha256']}")).to_be_visible()
         expect(dialog.get_by_text("Nothing is merged.", exact=False)).to_be_visible()
-        dialog.get_by_role("button", name="Approve and release these 2 Tasks",
-                           exact=True).click()
-        expect(page.get_by_text("2 Tasks approved and released", exact=False)
-               ).to_be_visible()
+        dialog.get_by_role("button", name="Approve 2 and release 2", exact=True).click()
+        expect(page.get_by_text("2 specifications approved and 2 Tasks released",
+                                exact=False)).to_be_visible()
         assert all(spec.state(conn, task_id)["approved"] for task_id in tasks)
         assert [queue.task(conn, task_id)["state"] for task_id in tasks] == [
             "queued", "queued"]
