@@ -4484,21 +4484,27 @@ def tool_propose_setting(args: dict, conn, *, ctx: ToolContext) -> dict:
 
     A gate's or a proof's setting is the owner's (D33.2): it is refused before
     anything is filed, in :func:`agentctl.settings.proposal_refusal`'s words —
-    except ``gates.checks`` when the list only adds to the checks in force.
+    except ``gates.checks`` when the list only adds to the checks in force. The
+    guard reads the proposal as :func:`agentctl.setting_proposals.validate`
+    returns it, so the checks in force are those of the very project the row is
+    filed for, whatever spaces the call put around its slug.
     """
-    key = args.get("key") if isinstance(args, dict) else None
-    if isinstance(key, str) and key.strip():
-        in_force = ()
-        if key.strip() == settings_module.ADDITIVE_KEY:
-            resolved = _plan_defaults(args.get("project"))
-            in_force = [] if resolved is None else resolved.get(key.strip())
-        refusal = settings_module.proposal_refusal(key.strip(), args.get("value"),
-                                                   in_force=in_force)
-        if refusal is not None:
-            debuglog.emit(COMPONENT, "mcp.setting_refused", key=key.strip(),
-                          project_slug=args.get("project"), actor=ctx.actor,
-                          reason=refusal)
-            raise ToolError(refusal)
+    try:
+        proposal = setting_proposals.validate(args)
+    except setting_proposals.ProposalError as refused:
+        raise ToolError(str(refused)) from None
+    key = proposal["key"]
+    in_force = ()
+    if key == settings_module.ADDITIVE_KEY:
+        resolved = _plan_defaults(proposal["project"])
+        in_force = [] if resolved is None else resolved.get(key)
+    refusal = settings_module.proposal_refusal(key, proposal["value"],
+                                               in_force=in_force)
+    if refusal is not None:
+        debuglog.emit(COMPONENT, "mcp.setting_refused", key=key,
+                      project_slug=proposal["project"], actor=ctx.actor,
+                      reason=refusal)
+        raise ToolError(refusal)
     try:
         filed = setting_proposals.propose(conn, args, actor=ctx.actor,
                                           session=ctx.session)

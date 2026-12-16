@@ -293,6 +293,36 @@ def test_the_projects_own_gates_are_refused_when_the_list_drops_one(
     assert setting_proposals.listing(conn, "demo") == []
 
 
+@pytest.fixture
+def other_named(conn, project):
+    """A project whose file is not named after its slug, with one check in force."""
+    (project / "smoke.yaml").write_text(
+        "slug: other-name\nowner: acme\nrepo: other\ndefault_branch: main\n"
+        "concurrency_limit: 1\nallow_remote_source: false\n", encoding="utf-8")
+    conn.execute("INSERT INTO projects (slug, owner, repo, default_branch)"
+                 " VALUES ('other-name', 'acme', 'other', 'main')")
+    conn.commit()
+    projects.update_project_file(project, "other-name", {"gates.checks": [LINT]})
+    assert projects.settings_for("other-name")[0].get("gates.checks") == [LINT]
+    return "other-name"
+
+
+@pytest.mark.parametrize("slug", ["other-name", "other-name ", " other-name"])
+def test_a_padded_slug_does_not_hide_the_checks_in_force(conn, other_named, slug):
+    """The checks in force are read for the very project the proposal is filed for."""
+    with pytest.raises(planner_tools.ToolError) as refused:
+        _propose(conn, project=slug, key="gates.checks", value=[TYPES],
+                 reason="lint is slow")
+    assert OWNER_ONLY in str(refused.value)
+    assert setting_proposals.listing(conn, other_named) == []
+
+    answer = _text(_propose(conn, project=slug, key="gates.checks", value=[LINT, TYPES],
+                            reason="Task 7 left a type error the gates did not see."))
+    assert "waiting for the human" in answer
+    assert [row["value"] for row in setting_proposals.listing(conn, other_named)] == [
+        [LINT, TYPES]]
+
+
 def test_the_tools_description_no_longer_offers_a_gates_threshold():
     schema = next(tool for tool in planner_tools.definitions()
                   if tool["name"] == "propose_setting")
