@@ -17,8 +17,11 @@ What is pinned here:
   blocker; the cancelled blocker does **not** release it by itself;
 - the person unlinks any relation from the Task view
   (``POST /api/tasks/<id>/unlink``), the Planner through ``unlink_blocking``
-  only while the blocked Task is parked or queued — the role is read by
-  ``tomsquad_unlink_blocking``, never from the actor text;
+  only while the blocked Task is parked — the role is read by
+  ``tomsquad_unlink_blocking``, never from the actor text. A queued Task is
+  refused to the Planner: on 2026-12-16 the Planner unlinked Task 149
+  from its cancelled blocker 148 and Task 151 from its failed blocker 150, and
+  both queued Tasks started at once;
 - every unlink is one ``events`` row (``queue`` / ``blocking.unlinked``) written
   by the function itself, and a refused one writes none.
 
@@ -44,6 +47,8 @@ from planner_panel import app  # noqa: E402
 from planner_panel.routes import board, tasks  # noqa: E402
 
 MIGRATION = ROOT / "agentctl" / "migrations" / "0060_unlink_blocking.sql"
+#: The migration that replaced the function: the Planner unlinks only a parked Task.
+PARKED_ONLY = ROOT / "agentctl" / "migrations" / "0071_planner_unlinks_parked.sql"
 FUNCTION = "tomsquad_unlink_blocking(bigint, bigint, text)"
 
 
@@ -302,11 +307,10 @@ def test_the_planners_withdrawal_names_the_tasks_now_waiting(conn):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("state", ["parked", "queued"])
-def test_the_planner_unlinks_a_task_that_is_not_being_built(conn, state):
-    project_id = make_project(conn, f"planner-{state}")
+def test_the_planner_unlinks_a_parked_task(conn):
+    project_id = make_project(conn, "planner-parked")
     blocker = make_task(conn, project_id, "cancelled blocker", state="cancelled")
-    blocked = make_task(conn, project_id, "the dependent", state=state)
+    blocked = make_task(conn, project_id, "the dependent", state="parked")
     link(conn, blocked, blocker)
 
     result = call(conn, "unlink_blocking", blocked=blocked, blocker=blocker)
@@ -316,9 +320,92 @@ def test_the_planner_unlinks_a_task_that_is_not_being_built(conn, state):
                                " it waits on nothing else.")
     assert relations(conn, blocked) == []
     assert audit(conn) == [{"component": "queue", "task": blocked, "blocked": blocked,
-                            "blocker": blocker, "blocked_state": state,
+                            "blocker": blocker, "blocked_state": "parked",
                             "blocker_state": "cancelled", "actor": "planner",
                             "role": "planner"}]
+
+
+#: The refusal for a queued Task, word for word.
+QUEUED_REFUSAL = ("Task {task} is queued — unlinking its last blocker would start it;"
+                  " file a replacement that names what it replaces, or leave the"
+                  " relation to the owner")
+
+
+@pytest.mark.parametrize("blocker_state", ["cancelled", "failed"])
+def test_the_planner_cannot_start_a_queued_task_by_unlinking_its_blocker(
+        conn, blocker_state):
+    """Tasks 149 and 151 of 2026-12-16: the unlink that started them is refused."""
+    project_id = make_project(conn, f"queued-{blocker_state}")
+    blocker = make_task(conn, project_id, "the dead blocker", state=blocker_state)
+    blocked = make_task(conn, project_id, "the queued dependent")
+    link(conn, blocked, blocker)
+
+    result = call(conn, "unlink_blocking", blocked=blocked, blocker=blocker)
+
+    assert result["isError"] is True, result
+    assert QUEUED_REFUSAL.format(task=blocked) in text_of(result)
+    assert "\n" not in text_of(result)
+    assert relations(conn, blocked) == [blocker]
+    assert blocked not in workable_ids(conn, project_id)  # it did not start
+    assert audit(conn) == []
+
+
+def test_a_queued_task_is_refused_to_the_planner_even_when_another_blocker_remains(conn):
+    """The Planner's role unlinks only while the blocked Task is parked — no other test."""
+    project_id = make_project(conn, "queued-two")
+    dead = make_task(conn, project_id, "cancelled", state="cancelled")
+    alive = make_task(conn, project_id, "still to come")
+    blocked = make_task(conn, project_id, "waits on both")
+    link(conn, blocked, dead)
+    link(conn, blocked, alive)
+
+    result = call(conn, "unlink_blocking", blocked=blocked, blocker=dead)
+
+    assert result["isError"] is True, result
+    assert QUEUED_REFUSAL.format(task=blocked) in text_of(result)
+    assert relations(conn, blocked) == sorted([dead, alive])
+    assert audit(conn) == []
+
+
+def queue_unlink(conn, role: str, blocked: int, blocker: int):
+    """``queue.unlink_blocking`` as one role: True/False for workable, or the refusal."""
+    as_role(conn, role)
+    try:
+        return queue.unlink_blocking(conn, blocked, blocker, role.removeprefix("tomsquad_"))
+    except queue.UnlinkRefused as refused:
+        return refused
+    finally:
+        as_owner(conn)
+
+
+@pytest.mark.parametrize("role, state, granted", [
+    ("tomsquad_planner", "parked", True),
+    ("tomsquad_planner", "queued", False),
+    ("tomsquad_panel", "parked", True),
+    ("tomsquad_panel", "queued", True),
+])
+def test_the_queue_grants_the_planner_a_parked_task_and_the_panel_both(
+        conn, role, state, granted):
+    project_id = make_project(conn, f"queue-{role[9:]}-{state}")
+    blocker = make_task(conn, project_id, "cancelled blocker", state="cancelled")
+    blocked = make_task(conn, project_id, "the dependent", state=state)
+    link(conn, blocked, blocker)
+
+    answer = queue_unlink(conn, role, blocked, blocker)
+
+    if granted:
+        assert not isinstance(answer, queue.UnlinkRefused), answer
+        # Only a queued Task with no blocker left is workable at once.
+        assert answer is (state == "queued")
+        assert relations(conn, blocked) == []
+        assert [(r["role"], r["blocked_state"]) for r in audit(conn)] == [
+            (role.removeprefix("tomsquad_"), state)]
+    else:
+        assert isinstance(answer, queue.UnlinkRefused)
+        assert str(answer) == QUEUED_REFUSAL.format(task=blocked)
+        assert relations(conn, blocked) == [blocker]
+        assert blocked not in workable_ids(conn, project_id)
+        assert audit(conn) == []
 
 
 @pytest.mark.parametrize("state", ["claimed", "building", "reviewing",
@@ -427,7 +514,7 @@ def test_execute_is_the_panels_and_the_planners_alone(conn):
 def test_every_unlink_is_one_audit_row_and_a_refusal_is_none(conn):
     project_id = make_project(conn, "audited")
     a = make_task(conn, project_id, "a", state="cancelled")
-    b = make_task(conn, project_id, "b")
+    b = make_task(conn, project_id, "b", state="parked")
     c = make_task(conn, project_id, "c", state="building")
     link(conn, b, a)
     link(conn, c, a)
@@ -438,7 +525,7 @@ def test_every_unlink_is_one_audit_row_and_a_refusal_is_none(conn):
 
     rows = audit(conn)
     assert [(r["blocked"], r["blocker"], r["role"], r["blocked_state"]) for r in rows] == [
-        (b, a, "planner", "queued"), (c, a, "panel", "building")]
+        (b, a, "planner", "parked"), (c, a, "panel", "building")]
     projects = conn.execute("SELECT DISTINCT project_id FROM events"
                             " WHERE kind = 'blocking.unlinked'").fetchall()
     conn.commit()
@@ -452,8 +539,17 @@ def test_the_tool_is_the_planners_and_the_client_does_not_hold_it():
     assert set(schema["required"]) == {"blocked", "blocker"}
 
 
-def test_the_migration_grants_by_name_and_revokes_public():
-    text = MIGRATION.read_text(encoding="utf-8")
+@pytest.mark.parametrize("migration", [MIGRATION, PARKED_ONLY], ids=lambda p: p.name)
+def test_the_migration_grants_by_name_and_revokes_public(migration):
+    text = migration.read_text(encoding="utf-8")
     assert "SECURITY DEFINER" in text
     assert f"REVOKE EXECUTE ON FUNCTION {FUNCTION} FROM PUBLIC" in text
     assert "TO tomsquad_panel, tomsquad_planner;" in text
+
+
+def test_the_function_is_replaced_by_a_new_migration_and_0060_is_unchanged():
+    """A new migration replaces the function; 0060 still says what it said."""
+    replaced = PARKED_ONLY.read_text(encoding="utf-8")
+    assert "CREATE OR REPLACE FUNCTION tomsquad_unlink_blocking(" in replaced
+    original = MIGRATION.read_text(encoding="utf-8")
+    assert "blocked_state NOT IN ('parked', 'queued')" in original

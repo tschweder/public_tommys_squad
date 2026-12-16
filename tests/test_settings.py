@@ -346,3 +346,81 @@ def test_the_description_lists_every_setting_with_its_value_and_its_source():
         assert set(row) == {"key", "group", "kind", "help", "value", "default",
                             "source", "low", "high", "nullable", "proposable",
                             "choices"}
+
+
+# --- what an agent may propose ----------------------------------------------------
+
+
+def test_every_gate_and_proof_setting_is_not_proposable_and_every_other_is():
+    """A gate's or a proof's setting is the owner's: ``Setting.proposable`` says so."""
+    owner_only = [entry.key for entry in settings.CATALOG
+                  if entry.key.startswith(("gates.", "proof."))]
+    assert "gates.matrix.mode" in owner_only and "proof.mutation.mode" in owner_only
+    for entry in settings.CATALOG:
+        assert entry.proposable is (entry.key not in owner_only), entry.key
+
+
+def test_a_new_gate_setting_cannot_be_declared_proposable():
+    """The rule is the key's prefix, not each entry remembering to say so."""
+    entry = settings.Setting("gates.future.mode", "choice", "required", "A future gate.",
+                             proposable=True, choices=("required", "off"))
+    assert entry.proposable is False
+    assert settings.Setting("proof.future.min", "int", None, "A future proof.",
+                            low=0, high=100, nullable=True).proposable is False
+
+
+def test_the_description_marks_a_gate_setting_as_not_proposable():
+    rows = {row["key"]: row for row in settings.resolve().describe()}
+    assert rows["gates.matrix.mode"]["proposable"] is False
+    assert rows["proof.coverage.mode"]["proposable"] is False
+    assert rows["retries.model"]["proposable"] is True
+
+
+OWNER_ONLY = ("a gate's or a proof's setting is the owner's to change; say in the"
+              " conversation what you observed")
+
+
+@pytest.mark.parametrize("key", [entry.key for entry in settings.CATALOG
+                                 if entry.key.startswith(("gates.", "proof."))
+                                 and entry.key != "gates.checks"])
+def test_a_proposal_of_any_gate_or_proof_setting_is_refused(key):
+    entry = settings.entry_for(key)
+    for value in (entry.default, None):
+        refusal = settings.proposal_refusal(key, value)
+        assert refusal is not None and OWNER_ONLY in refusal, (key, value)
+
+
+def test_a_proposal_of_any_other_setting_is_not_refused_here():
+    assert settings.proposal_refusal("retries.model", 3) is None
+    assert settings.proposal_refusal("roles.implementer.instructions", "be brief") is None
+    # An unknown key is the catalog's to refuse, in its own words.
+    assert settings.proposal_refusal("gates.red", False) is None
+
+
+LINT = {"name": "lint", "stage": "implementation", "command": "ruff check .",
+        "timeout": 300}
+TYPES = {"name": "types", "stage": "implementation", "command": "mypy .",
+         "timeout": 300}
+
+
+def test_the_projects_own_gates_may_be_proposed_when_the_list_only_adds():
+    assert settings.proposal_refusal("gates.checks", [LINT], in_force=[]) is None
+    assert settings.proposal_refusal("gates.checks", [LINT, TYPES], in_force=[LINT]) is None
+    # Order is not a drop; the timeout's default is filled in before comparing.
+    short = {key: value for key, value in TYPES.items() if key != "timeout"}
+    assert settings.proposal_refusal("gates.checks", [short, LINT], in_force=[LINT]) is None
+
+
+@pytest.mark.parametrize("proposed", [
+    [TYPES],                                        # drops lint
+    [{**LINT, "command": "true"}, TYPES],           # changes lint's command
+    [{**LINT, "timeout": 10}, TYPES],               # changes lint's time bound
+    [{**LINT, "stage": "test"}, TYPES],             # moves lint to another Stage
+    [LINT],                                         # adds nothing
+    [],                                             # drops every check
+    None,                                           # removes the project's own list
+])
+def test_the_projects_own_gates_are_refused_when_the_list_drops_or_changes_one(proposed):
+    refusal = settings.proposal_refusal("gates.checks", proposed, in_force=[LINT])
+    assert refusal is not None and OWNER_ONLY in refusal
+    assert "gates.checks" in refusal
