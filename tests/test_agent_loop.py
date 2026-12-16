@@ -610,7 +610,10 @@ def test_read_and_write_file_roundtrip():
 
 
 def test_a_long_tool_result_keeps_its_head_and_its_tail(tmp_path, monkeypatch):
-    """Over 12,000 characters: the first 8,000, the last 2,000, and the count."""
+    """Over 12,000 characters: the first 8,000, the last 2,000, and the count.
+
+    A `run` result: a `read_file` answer is cut into pieces by the tool itself,
+    below the cap, and names the line to read on from."""
     blobs = []
     monkeypatch.setattr(
         debuglog, "emit_blob",
@@ -618,23 +621,21 @@ def test_a_long_tool_result_keeps_its_head_and_its_tail(tmp_path, monkeypatch):
             (component, kind, name, content)))
 
     seen = []
-    big = "x" * 20_000
+    big = "exit 0\n" + "y" * 15_000 + " 1"
 
     def responder(request):
         seen.append(request)
         if len(seen) == 1:
-            return _reply(tool_calls=[{"name": "read_file",
-                                       "arguments": {"path": "big.txt"}}])
+            return _reply(tool_calls=[{"name": "run",
+                                       "arguments": {"command": "heavy 1 15000"}}])
         return _reply(content="read it")
 
-    box = FakeSandbox()
-    box.files["big.txt"] = big.encode()
-    result, _ = _run(tmp_path, responder, sandbox=box)
+    result, _ = _run(tmp_path, responder, sandbox=HeavySandbox())
     assert result.stop_reason == "done"
 
     tool_message = seen[1]["messages"][3]
     assert tool_message["role"] == "tool"
-    marker = "[... 10000 chars elided; full text in the debug sink ...]"
+    marker = f"[... {len(big) - 10_000} chars elided; full text in the debug sink ...]"
     assert tool_message["content"] == big[:8000] + "\n" + marker + "\n" + big[-2000:]
     # the untruncated result still reaches the debug sink as a blob
     assert any(kind == "tool.result" and content == big
@@ -1162,6 +1163,118 @@ def test_three_consecutive_identical_writes_still_stall(tmp_path):
     result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
     assert result.stop_reason == "stalled" and result.finished is False
     assert result.turns == 3
+
+
+# --- edit_file is a write for the stall guard ------------------------------------
+
+
+class EditingSandbox(FakeSandbox):
+    """FakeSandbox, and the ``read_file`` an edit reads its file with."""
+
+    def read_file(self, path, **_limits):
+        return self.files.get(path)
+
+
+EDIT_TOOLS = ALL_TOOLS + ["edit_file"]
+
+
+def _edit_call(old_text, new_text, path="src/x.py"):
+    return {"name": "edit_file",
+            "arguments": {"path": path, "old_text": old_text, "new_text": new_text}}
+
+
+def _drive_edits(tmp_path, script, *, box=None, endpoint=None):
+    client = _ScriptedClient(script)
+    box = box or EditingSandbox()
+    result = loop.run_worker(
+        sandbox=box, briefing=BRIEFING, client=client,
+        profile=_profile(tmp_path, max_turns=len(script) + 1,
+                         allowed_tools=EDIT_TOOLS),
+        correlation={"task": 1}, deadline_s=60,
+        endpoint_for=None if endpoint is None else (lambda: endpoint))
+    return result, client, box
+
+
+def test_three_identical_edits_in_a_row_are_a_stall(tmp_path, monkeypatch):
+    """The first edit changes the file; the second and the third find nothing
+    to replace, so the workspace stands still and the same call three times in
+    a row ends the attempt."""
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((component, kind, fields)))
+    box = EditingSandbox()
+    box.files["src/x.py"] = b"a = 1\n"
+    script = [[{"name": "read_file", "arguments": {"path": "src/x.py"}}]] + \
+        [[_edit_call("a = 1", "a = 2")]] * 5
+
+    result, client, box = _drive_edits(tmp_path, script, box=box)
+
+    assert result.stop_reason == "stalled" and result.finished is False
+    assert result.turns == 4
+    assert box.files["src/x.py"] == b"a = 2\n"
+    stalled = [fields for _c, kind, fields in emitted if kind == "agent.stalled"]
+    assert stalled and stalled[0]["signature"].startswith("edit_file ")
+
+
+def test_an_edit_starts_the_run_count_again(tmp_path):
+    """run, edit, run, edit, run with the same failure each time is a Worker
+    fixing what it sees: the edit changed the workspace, so the next run may
+    answer differently, exactly as after a write_file."""
+    box = EditingSandbox()
+    box.files["src/x.py"] = b"a = 1\n"
+    script = [[{"name": "read_file", "arguments": {"path": "src/x.py"}}],
+              [{"name": "run", "arguments": {"command": "boom 1"}}],
+              [_edit_call("a = 1", "a = 2")],
+              [{"name": "run", "arguments": {"command": "boom 2"}}],
+              [_edit_call("a = 2", "a = 3")],
+              [{"name": "run", "arguments": {"command": "boom 3"}}]]
+
+    result, _client, box = _drive_edits(tmp_path, script, box=box)
+
+    assert result.stop_reason == "done", result
+    assert result.turns == len(script) + 1
+    assert box.files["src/x.py"] == b"a = 3\n"
+
+
+def test_edit_file_is_one_of_the_tools_that_change_the_workspace():
+    assert "edit_file" in loop.WORKSPACE_WRITING_TOOLS
+    assert "write_file" in loop.WORKSPACE_WRITING_TOOLS
+    assert "run" not in loop.WORKSPACE_WRITING_TOOLS
+
+
+# --- a long read is answered in a piece the cap keeps whole -------------------
+
+
+def _numbered_lines(count):
+    return "".join(f"{n:06d} " + "x" * 32 + "\n" for n in range(1, count + 1))
+
+
+@pytest.mark.parametrize("briefing", [None, "compact"])
+def test_a_long_read_reaches_the_model_as_a_piece_that_names_where_to_read_on(
+        tmp_path, briefing):
+    """Before, a file over the cap reached the Worker as its head and its
+    tail, and it read the middle through `run` in `sed -n` ranges. Now the
+    answer is whole lines from the first, under the cap, and its last line
+    says how many lines the file has and which one to read on from."""
+    box = EditingSandbox()
+    box.files["big.txt"] = _numbered_lines(1000).encode()
+    endpoint = (_window_endpoint(context_window=200_000, briefing=briefing)
+                if briefing else None)
+    cap = loop.COMPACT_RESULT_CAP if briefing else loop.RESULT_CAP
+    script = [[{"name": "read_file", "arguments": {"path": "big.txt"}}]]
+
+    result, client, _box = _drive_edits(tmp_path, script, box=box,
+                                        endpoint=endpoint)
+
+    assert result.stop_reason == "done"
+    answer = [m for m in client.sent[-1] if m["role"] == "tool"][0]["content"]
+    assert "chars elided" not in answer
+    assert len(answer) <= cap
+    body, _, note = answer.rpartition("[")
+    shown = body.count("\n")
+    assert body == _numbered_lines(shown)
+    assert note == f"lines 1–{shown} of 1000. Read on with first_line {shown + 1}.]"
 
 
 def test_the_models_own_words_never_stall_the_loop(tmp_path):

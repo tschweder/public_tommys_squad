@@ -349,3 +349,29 @@ def test_the_planner_is_told_to_carry_how_the_work_is_accepted():
     asks = prompt.partition("## When to ask")[2].partition("## Helping review")[0]
     assert "how the result will be checked" in asks
 
+
+
+# --- How a test Worker changes a file it did not create -------------------------
+
+
+def test_a_test_worker_is_told_to_edit_a_passage_and_to_create_with_write_file():
+    """Beside the note about the tests already there: a Worker that rewrites a
+    whole test file to add one test can drop or rename the others; an edit of a
+    passage leaves the tests around it as they were."""
+    text = _briefing(0)
+    assert briefing.EDIT_NOTE in text
+    assert f"{briefing.EXISTING_TESTS_NOTE} {briefing.EDIT_NOTE}" in text
+    for said in ("`edit_file`", "`write_file`", "new file", "as they were"):
+        assert said in briefing.EDIT_NOTE, said
+    assert briefing.EDIT_NOTE not in _briefing(1)
+    assert briefing.EDIT_NOTE not in _briefing(2)
+
+
+def test_a_test_worker_whose_profile_lacks_edit_file_is_not_told_to_use_it():
+    """A custom profile a human approved before the tool existed keeps the
+    tools it has; its Worker is not sent to a tool the loop would refuse."""
+    narrow = _profile(allowed_tools=["read_file", "write_file", "list_dir", "run"])
+    assert briefing.EDIT_NOTE not in _briefing(0, profile=narrow)
+    assert briefing.EXISTING_TESTS_NOTE in _briefing(0, profile=narrow)
+    wide = _profile(allowed_tools=["read_file", "edit_file", "write_file"])
+    assert briefing.EDIT_NOTE in _briefing(0, profile=wide)
