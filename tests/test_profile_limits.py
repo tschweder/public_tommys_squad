@@ -47,19 +47,55 @@ SHIPPED_LIMITS = {
     "holdout": (30, 900),
 }
 
-# profiles/planner.yaml is not a Worker profile and its deadline is not set by
-# this rule.
-WORKER_PROFILE_FILES = sorted(path for path in (REPO / "profiles").glob("*.yaml")
-                              if path.name != "planner.yaml")
+PROFILES_DIR = REPO / "profiles"
+
+
+def shipped_worker_profiles(profile_dir: Path) -> list[str]:
+    """The Worker profiles this repository ships, by name, as ``profile_dir`` holds them.
+
+    The panel writes an approved custom Worker's profile into the same
+    ``profiles/`` directory, so a glob of every ``*.yaml`` is not "the shipped
+    ones": a shipped file is the one that opens with the ``# audience:`` marker
+    (``profiles.has_builtin_marker``), the set ``tests/test_profile_scopes.py``
+    holds equal to ``profiles.BUILTIN_PROFILES``. ``planner.yaml`` is not a
+    Worker profile and its deadline is not set by this rule.
+    """
+    return sorted(path.stem for path in profile_dir.glob("*.yaml")
+                  if profiles.has_builtin_marker(path) and path.name != "planner.yaml")
 
 
 def _shipped(name: str) -> dict:
-    return profiles.load_profile(REPO / "profiles" / f"{name}.yaml")
+    return profiles.load_profile(PROFILES_DIR / f"{name}.yaml")
 
 
 def test_every_shipped_worker_profile_has_its_limits_pinned_here():
     """A new shipped profile gets its limits chosen by the rule above, and written here."""
-    assert sorted(path.stem for path in WORKER_PROFILE_FILES) == sorted(SHIPPED_LIMITS)
+    assert shipped_worker_profiles(PROFILES_DIR) == sorted(SHIPPED_LIMITS)
+
+
+def test_a_custom_profile_beside_the_shipped_ones_is_not_asked_for_limits(tmp_path):
+    """A panel-written custom profile is not pinned; a new shipped file still is.
+
+    Built in a throwaway copy of ``profiles/``: a test never writes into the
+    repository's own tree.
+    """
+    for path in PROFILES_DIR.glob("*.yaml"):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+    (tmp_path / "demo-linter.yaml").write_text(
+        "name: demo-linter\n"
+        "stages: [implementation]\n"
+        "scope: project:demo\n"
+        "system_prompt: prompts/implementer.md\n"
+        "allowed_tools: [read_file, list_dir, run]\n"
+        "max_turns: 12\n"
+        "timeout: 300\n", encoding="utf-8")
+    assert shipped_worker_profiles(tmp_path) == sorted(SHIPPED_LIMITS)
+
+    (tmp_path / "newly-shipped.yaml").write_text(
+        (PROFILES_DIR / "reporter.yaml").read_text(encoding="utf-8")
+        .replace("name: reporter", "name: newly-shipped"), encoding="utf-8")
+    assert "newly-shipped" in shipped_worker_profiles(tmp_path)
+    assert shipped_worker_profiles(tmp_path) != sorted(SHIPPED_LIMITS)
 
 
 @pytest.mark.parametrize("name", sorted(SHIPPED_LIMITS))
