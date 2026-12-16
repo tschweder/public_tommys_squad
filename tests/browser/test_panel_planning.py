@@ -473,7 +473,7 @@ def test_a_plan_is_approved_and_released_with_one_action_each(
 @requires_browser
 def test_a_plan_is_approved_and_released_with_one_go(
         page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
-    """D7: the owner's go — one click, after one reading, approves every draft
+    """The owner's go — one click, after one reading, approves every draft
     of the plan and releases every Task of it, and merges nothing. The two
     single steps stay beside it."""
     from agentctl import queue, spec

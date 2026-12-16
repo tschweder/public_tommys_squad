@@ -1,4 +1,4 @@
-"""tests/test_plan_go.py — one "go" approves and releases a whole plan (D7).
+"""tests/test_plan_go.py — one "go" approves and releases a whole plan.
 
 A plan is the Tasks one Planner session filed (``tasks.planner_session``). The
 owner's **go** is one action for it:
@@ -361,7 +361,7 @@ def test_the_go_is_reached_only_from_the_panels_plan_route():
     """A text scan, as ``tests/test_release.py`` makes for release: no loop,
     timer or agent module calls ``queue.go``."""
     callers = set()
-    pattern = re.compile(r"queue\.go\(")
+    pattern = re.compile(r"queue\.go\b")
     for package in ("agentctl", "planner_panel"):
         for path in sorted((ROOT / package).rglob("*.py")):
             if pattern.search(path.read_text(encoding="utf-8", errors="replace")):
