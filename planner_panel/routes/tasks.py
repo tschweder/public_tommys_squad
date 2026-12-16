@@ -790,10 +790,10 @@ def _session_tasks_handler(deps):
 # A plan is the Tasks one Planner session filed. The owner's go approves and
 # releases a plan of N Tasks with one action instead of 2 × N; approving alone
 # and releasing alone stay, one action each. Nothing else changes: each Task is
-# approved by ``tomsquad_approve_spec`` and released by ``tomsquad_release``,
-# the functions a single approval and a single release call, so the queue's own
-# refusals and the audit are those of N single actions. The go runs both in one
-# transaction (``queue.go``); the other two go through ``queue.approve`` and
+# approved and released by the queue's own SQL functions, the ones a single
+# approval and a single release call, so the queue's own refusals and the audit
+# are those of N single actions. The go runs both in one transaction
+# (``queue.go``); the other two go through ``queue.approve`` and
 # ``queue.release``, Task by Task. None of them merges anything.
 
 _PLAN_PARKED = ("SELECT id FROM tasks WHERE planner_session = %s"
