@@ -2,6 +2,6 @@
 name: testwriter-small
 stage: test
 system_prompt: prompts/testwriter.md
-allowed_tools: [read_file, write_file, list_dir, run]
+allowed_tools: [read_file, write_file, edit_file, list_dir, run]
 max_turns: 80
 timeout: 1800

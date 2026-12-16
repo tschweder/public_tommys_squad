@@ -27,7 +27,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.agent.history` | `agentctl/agent/history.py` | the provider-neutral conversation |
 | `agentctl.agent.loop` | `agentctl/agent/loop.py` | run_worker, the loop that drives a Worker |
 | `agentctl.agent.model` | `agentctl/agent/model.py` | the model client |
-| `agentctl.agent.tools` | `agentctl/agent/tools.py` | the four Worker tools |
+| `agentctl.agent.tools` | `agentctl/agent/tools.py` | the five Worker tools |
 | `agentctl.agent_messages` | `agentctl/agent_messages.py` | a Task's traffic as typed records: append deduped on its source, read forward |
 | `agentctl.architecture` | `agentctl/architecture.py` | the Architecture Model's client, pre-screen and graph |
 | `agentctl.attempt` | `agentctl/attempt.py` | the one Attempt seam |

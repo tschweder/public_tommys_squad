@@ -13,7 +13,7 @@ It reads every ``prompts/*.md`` and fails, one line per problem, naming the
 file, the line and the offending name, when
 
   - a backticked identifier that looks like a tool — ``read_file``,
-    ``write_file``, ``list_dir``, ``run``, or a token shaped like
+    ``write_file``, ``edit_file``, ``list_dir``, ``run``, or a token shaped like
     ``verb_file`` / ``verb_dir`` / ``verb_tool`` / ``verb_command`` — is not
     one of ``TOOLS``' names, or a retired spelling of a tool (``bash``,
     ``shell``, "the read tool" and their siblings) appears at all;
@@ -30,7 +30,8 @@ instruction text, and a Worker reads it literally.
 ``prompts/planner.md`` is a different briefing for a different role
 and is checked on its own terms instead: every backticked tool name it
 carries must be one ``agentctl.planner_tools.definitions("planner")`` lists,
-and a Worker-only tool name — ``write_file``, ``list_dir``, ``run`` — is a
+and a Worker-only tool name — ``write_file``, ``edit_file``, ``list_dir``,
+``run`` — is a
 capability the Planner does not hold.
 
 It resolves the repository root from its own location, so it judges the tree it
@@ -67,9 +68,9 @@ DOCS_BRIEFING_SOURCE = Path("agentctl") / "carry.py"
 #: rather than drift away from it.
 TOOL_NAMES = tuple(tool["function"]["name"] for tool in TOOLS)
 
-#: A backticked token that looks like a tool even when it is not one: the four
+#: A backticked token that looks like a tool even when it is not one: the five
 #: real names, or a verb-shaped name ending in the noun the tool acts on.
-TOOL_WORDS = frozenset({"read_file", "write_file", "list_dir", "run"})
+TOOL_WORDS = frozenset({"read_file", "write_file", "edit_file", "list_dir", "run"})
 TOOL_SHAPE = re.compile(r"^[a-z][a-z0-9_]*_(file|dir|tool|command)$")
 
 #: A retired spelling cannot be derived from a live one — nothing in ``TOOLS``
@@ -224,7 +225,7 @@ def _planner_tool_shape(names: frozenset[str]) -> re.Pattern:
 def planner_prompt_problems(rel: str, text: str, names: frozenset[str]) -> list[str]:
     """``prompts/planner.md`` names only tools its own profile holds.
 
-    A Worker-only tool (``write_file``, ``list_dir``, ``run``) is a capability
+    A Worker-only tool (``write_file``, ``edit_file``, ``list_dir``, ``run``) is a capability
     the Planner does not have, and a name shaped like one of the
     Planner's own tool calls that is not in :func:`planner_tool_names` is an
     invented tool. Checked in every inline code span and every fenced line,

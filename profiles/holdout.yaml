@@ -11,6 +11,6 @@
 name: holdout
 stage: holdout
 system_prompt: prompts/holdout.md
-allowed_tools: [read_file, write_file, list_dir, run]
+allowed_tools: [read_file, write_file, edit_file, list_dir, run]
 max_turns: 30
 timeout: 900

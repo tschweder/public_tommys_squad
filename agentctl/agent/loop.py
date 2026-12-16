@@ -9,7 +9,9 @@ to the builder; a model failure or a budget ends the loop as a result.
 The loop bounds what the conversation keeps, and notices a Worker that is not
 getting anywhere. A tool result longer than ``RESULT_CAP`` is stored as its
 head and its tail around a line naming what was left out — the untruncated
-result still reaches the debug sink as a blob. Old tool results are replaced by
+result still reaches the debug sink as a blob. ``read_file`` is given the cap
+and answers under it — whole lines, and the line to read on from — so a file is
+read on in pieces rather than lost in the middle. Old tool results are replaced by
 one-line stubs only when the context window forces it: when a request's
 estimate and the answer's room would fill more than ``AGE_ABOVE_PERCENT`` of
 the endpoint's ``context_window``, the oldest results are stubbed until the
@@ -114,11 +116,12 @@ RUN_TAIL = 500
 # The tools that change the workspace. A call to one of these starts the run
 # count again, because the next `run` may answer differently: what came before a
 # write says nothing about what comes after it. The write's own call still
-# counts, so three identical writes in a row are a stall and not an escape.
-# `run` is deliberately not here — the loop cannot know whether a command wrote
-# anything, and the consecutive rule already stops `run, run, run` while letting
-# `write, run` iterate.
-WORKSPACE_WRITING_TOOLS = ("write_file",)
+# counts, so three identical writes in a row are a stall and not an escape —
+# and so are three identical edits: the first changes the file, the next two find
+# nothing to replace. `run` is deliberately not here — the loop cannot know
+# whether a command wrote anything, and the consecutive rule already stops
+# `run, run, run` while letting `write, run` iterate.
+WORKSPACE_WRITING_TOOLS = ("write_file", "edit_file")
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,13 @@ def _cap_result(result: str, *, compact: bool = False) -> str:
 def _compact(endpoint) -> bool:
     """Whether this endpoint's briefing — and so its conversation — is compact."""
     return getattr(endpoint, "briefing", None) == "compact"
+
+
+def _result_cap(endpoint) -> int:
+    """How many characters of a tool result this endpoint's conversation keeps
+    whole. ``read_file`` is told it, so a long file comes back as whole lines
+    under it, naming the line to read on from, and never as a head and a tail."""
+    return COMPACT_RESULT_CAP if _compact(endpoint) else RESULT_CAP
 
 
 def _over(need: int, window: int, percent: int) -> bool:
@@ -686,7 +696,8 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                               **correlation)
             else:
                 try:
-                    result = tools.execute(sandbox, name, arguments)
+                    result = tools.execute(sandbox, name, arguments,
+                                           cap=_result_cap(endpoint))
                 except SandboxError:
                     # Past the deadline the watchdog destroys the Sandbox
                     # (builder.SandboxWatchdog): a call that finds it gone then

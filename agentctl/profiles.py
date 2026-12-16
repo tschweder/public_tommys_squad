@@ -84,7 +84,7 @@ STAGES = ("test", "implementation", "report", "docs",
 
 # The whole tool vocabulary the Worker Sandbox implements: a
 # profile's allowed_tools is a non-empty subset of exactly these.
-TOOLS = ("read_file", "write_file", "list_dir", "run")
+TOOLS = ("read_file", "write_file", "edit_file", "list_dir", "run")
 
 # These are the bounds any profile may carry. The values the shipped profiles
 # carry follow one rule: per profile, each limit is about twice the highest 90th

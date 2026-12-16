@@ -1,19 +1,37 @@
-"""agentctl/agent/tools.py — the four Worker tools.
+"""agentctl/agent/tools.py — the five Worker tools.
 
-Every tool executes inside the Sandbox with ``sandbox.exec``; paths are
-relative and are refused before the Sandbox is touched. An unknown tool
-or bad arguments return an error string, never raise.
+Every tool executes inside the Sandbox with ``sandbox.exec`` — ``edit_file``
+reads the file it changes with ``sandbox.read_file``, which returns its exact
+bytes; paths are relative and are refused before the Sandbox is touched. An
+unknown tool or bad arguments return an error string, never raise.
 
 This module adds the one rule a machine can check about a blind overwrite:
-``write_file`` to a path that already exists in the Sandbox is
+``write_file`` — and ``edit_file``, which follows every rule ``write_file``
+follows for paths — to a path that already exists in the Sandbox is
 refused unless this attempt has already read that path with ``read_file``.
 The set of read paths lives on the Sandbox — one Sandbox is one attempt —
 and the rule is not a gate: the refusal is an ordinary tool result, and it
 changes no verdict. Creating a new file is never refused.
+
+``read_file`` reads a file whole, or a range of its lines from ``first_line``
+on, ``line_count`` of them. A long file cannot reach the model whole: the loop
+keeps a result whole only up to its cap, so the caller passes that cap and a
+read that would be longer is answered in whole lines from its first, below it.
+An answer that is cut — by the caller's range or by the cap — ends in one line
+that says how many lines the file has and which line to read on from, the way
+the Planner's ``read_file`` names the offset of its next piece. A read with no
+range that fits under the cap is the file's text and nothing else, as it always
+was.
+
+``edit_file`` replaces one exact passage of a file with its replacement, when
+the passage occurs exactly once; when it occurs never or more than once nothing
+changes and the answer says which. It works on the file's bytes, so nothing
+around the passage changes, whatever its encoding.
 """
 
 from __future__ import annotations
 
+import re
 import shlex
 from pathlib import PurePosixPath
 
@@ -30,6 +48,14 @@ _READ_PATHS = "_tomsquad_read_paths"
 _REFUSED_MARK = "tomsquad:refused"
 _REFUSED_EXIT = 3
 
+# The room a read keeps below the caller's cap for the line that ends a cut
+# answer. That line names line numbers only, never the path, so it is short.
+READ_NOTE_ROOM = 200
+
+# A digit string is read as its number: a model that writes "40" for a line
+# number gets the piece, not a refusal that costs it a turn.
+_DIGITS = re.compile(r"^[0-9]+$")
+
 _TOOLS_PARAM_OBJECT = {
     "type": "object",
     "properties": {"path": {"type": "string", "description": "relative path"}},
@@ -38,10 +64,19 @@ _TOOLS_PARAM_OBJECT = {
 TOOLS = [
     {"type": "function", "function": {
         "name": "read_file",
-        "description": "Read a file's text (capped at 64 KiB).",
+        "description": ("Read a file's text, whole or from first_line on,"
+                        " line_count lines. A long file comes in pieces of whole"
+                        " lines; a piece that is cut ends by saying how many"
+                        " lines the file has and the first_line to read on from."),
         "parameters": {
             "type": "object",
-            "properties": {"path": {"type": "string"}},
+            "properties": {
+                "path": {"type": "string"},
+                "first_line": {"type": "integer",
+                               "description": "the first line to read, from 1"},
+                "line_count": {"type": "integer",
+                               "description": "how many lines to read"},
+            },
             "required": ["path"],
         },
     }},
@@ -55,6 +90,25 @@ TOOLS = [
                 "content": {"type": "string"},
             },
             "required": ["path", "content"],
+        },
+    }},
+    {"type": "function", "function": {
+        "name": "edit_file",
+        "description": ("Change a passage of an existing file: old_text is"
+                        " replaced by new_text when it occurs exactly once."
+                        " When it occurs never or more than once nothing changes"
+                        " and the answer says which. Read the file first; create"
+                        " a new file with write_file."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_text": {"type": "string",
+                             "description": "the exact passage to replace"},
+                "new_text": {"type": "string",
+                             "description": "what replaces it"},
+            },
+            "required": ["path", "old_text", "new_text"],
         },
     }},
     {"type": "function", "function": {
@@ -106,11 +160,180 @@ def _read_paths(sandbox) -> set | None:
     return paths
 
 
-def _write(sandbox, path: str, content: str, *, guarded: bool) -> tuple[str, bool]:
+def _licence(sandbox, path: str) -> None:
+    """Record that this attempt has read ``path`` — it found the file.
+
+    Only a read that found the file licenses a later overwrite: a Worker that
+    saw "no such file" has read no content.
+    """
+    paths = _read_paths(sandbox)
+    if paths is not None:
+        paths.add(path)
+
+
+def _line_number(args: dict, key: str) -> int | None:
+    """``first_line`` or ``line_count`` as a whole number from 1, or None."""
+    value = args.get(key)
+    if value is None:
+        return None
+    if isinstance(value, str) and _DIGITS.match(value.strip()):
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{key} must be a whole number from 1 up, not {value!r}")
+    return value
+
+
+def _split_lines(text: str) -> list[str]:
+    """``text`` as its lines, each with its newline; only ``\\n`` ends a line.
+
+    The line numbers are ``sed``'s and ``tail``'s, so a form feed or a carriage
+    return inside a line does not start a new one, as it would for
+    ``str.splitlines``. A last line without a newline is a line.
+    """
+    parts = text.split("\n")
+    lines = [part + "\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
+def _line_total(text: str) -> int:
+    """How many lines ``text`` holds, counted the way ``sed -n '$='`` counts."""
+    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+
+
+def _piece(path: str, text: str, first: int, total: int, budget: int | None) -> str:
+    """One answer of a read that is cut: whole lines, and where to read on.
+
+    ``text`` is the file from line ``first`` on, as far as the caller's range
+    reaches; ``total`` is the whole file's number of lines. Whole lines are kept
+    while they fit ``budget`` characters; the last line of the answer says
+    which lines these are of how many, and the line to read on from — or that
+    the file ends here. A single line longer than the budget is cut, and the
+    answer says so.
+    """
+    if first > total:
+        return f"{path} has {total} lines: line {first} is past its end."
+    lines = _split_lines(text)
+    shown: list[str] = []
+    size = 0
+    for line in lines:
+        if budget is not None and size + len(line) > budget:
+            break
+        shown.append(line)
+        size += len(line)
+    if not shown and lines:
+        line = lines[0]
+        length = len(line[:-1] if line.endswith("\n") else line)
+        note = (f"[line {first} has {length} characters and only its start is"
+                f" shown; the file has {total} lines.")
+        note += (f" Read on with first_line {first + 1}.]" if first < total
+                 else " It is the last line.]")
+        return f"{line[:budget]}\n{note}"
+    end = first + len(shown) - 1
+    body = "".join(shown)
+    if end < total:
+        note = f"[lines {first}–{end} of {total}. Read on with first_line {end + 1}.]"
+    else:
+        note = f"[lines {first}–{end} of {total}: the end of the file.]"
+    return body + ("" if body.endswith("\n") or not body else "\n") + note
+
+
+def _read(sandbox, path: str, args: dict, cap: int | None) -> str:
+    """``read_file``: the file whole, or a piece that says where to read on."""
+    first = _line_number(args, "first_line")
+    count = _line_number(args, "line_count")
+    budget = None if cap is None else max(cap - READ_NOTE_ROOM, 1)
+    if first is None and count is None:
+        result = sandbox.exec(f"cat {shlex.quote(path)}", timeout=30)
+        if result.exit_code != 0:
+            return f"exit {result.exit_code}\n{result.output}"
+        _licence(sandbox, path)
+        if cap is None or (len(result.output) <= cap and not result.truncated):
+            return result.output
+        if not result.truncated:
+            return _piece(path, result.output, 1, _line_total(result.output), budget)
+        # Past the Sandbox's output bound `cat` was kept only in part: the
+        # number of lines is asked of the file itself.
+        counted = sandbox.exec(f"sed -n '$=' {shlex.quote('./' + path)}", timeout=30)
+        if counted.exit_code != 0:
+            return f"exit {counted.exit_code}\n{counted.output}"
+        total = int(counted.output.strip() or 0)
+        return _piece(path, "".join(_split_lines(result.output)[:-1]), 1, total,
+                      budget)
+    first = first or 1
+    # One command: anything but a regular file gets `cat`'s own answer; then
+    # the file's number of lines on a line of its own, then the range. The
+    # range is bounded in bytes so that every character the budget can hold
+    # arrives, and no more than that.
+    quoted = shlex.quote("./" + path)
+    take = f" | head -n {count}" if count is not None else ""
+    bound = f" | head -c {4 * budget + 4}" if budget is not None else ""
+    result = sandbox.exec(
+        f"[ -f {quoted} ] || exec cat {quoted}; "
+        f"printf '%s\\n' \"$(sed -n '$=' {quoted})\"; "
+        f"tail -n +{first} {quoted}{take}{bound}", timeout=30)
+    if result.exit_code != 0:
+        return f"exit {result.exit_code}\n{result.output}"
+    header, _, text = result.output.partition("\n")
+    header = header.strip()
+    # `sed` names no line of an empty file; anything else that is not a
+    # number is not a regular file's answer, and is passed on as it came.
+    if header and not header.isdigit():
+        return f"exit {result.exit_code}\n{result.output}"
+    _licence(sandbox, path)
+    if result.truncated:
+        text = "".join(_split_lines(text)[:-1])
+    return _piece(path, text, first, int(header or 0), budget)
+
+
+def _occurrences(data: bytes, passage: bytes) -> int:
+    """How often ``passage`` occurs in ``data``, overlapping ones included."""
+    count, at = 0, data.find(passage)
+    while at != -1:
+        count += 1
+        at = data.find(passage, at + 1)
+    return count
+
+
+def _edit(sandbox, path: str, args: dict) -> str:
+    """``edit_file``: replace one exact passage that occurs exactly once."""
+    old_text, new_text = args.get("old_text"), args.get("new_text")
+    if not isinstance(old_text, str) or not old_text:
+        return "error: edit_file needs old_text, the passage to replace, as a non-empty string"
+    if not isinstance(new_text, str):
+        return "error: edit_file needs new_text, what replaces the passage, as a string"
+    data = sandbox.read_file(path)
+    if data is None:
+        debuglog.emit(COMPONENT, "agent.edit_refused", path=path, reason="no_file")
+        return f"unchanged: {path} does not exist; create a new file with write_file."
+    paths = _read_paths(sandbox)
+    if paths is not None and path not in paths:
+        debuglog.emit(COMPONENT, "agent.edit_refused", path=path, reason="unread")
+        return f"refused: read {path} before editing it"
+    passage = old_text.encode("utf-8")
+    found = _occurrences(data, passage)
+    if found == 0:
+        debuglog.emit(COMPONENT, "agent.edit_refused", path=path, reason="never")
+        return f"unchanged: the passage to replace does not occur in {path}."
+    if found > 1:
+        debuglog.emit(COMPONENT, "agent.edit_refused", path=path, reason="many",
+                      occurrences=found)
+        return (f"unchanged: the passage to replace occurs {found} times in {path};"
+                f" give a longer passage that occurs exactly once.")
+    at = data.find(passage)
+    changed = data[:at] + new_text.encode("utf-8") + data[at + len(passage):]
+    outcome, _refused = _write(sandbox, path, changed, guarded=False)
+    return outcome
+
+
+def _write(sandbox, path: str, content: str | bytes, *,
+           guarded: bool) -> tuple[str, bool]:
     """Write one file; return ``(result, refused)``.
 
     A guarded write tests for the path's existence and writes in the same
     command, so the file is either refused untouched or replaced whole.
+    ``content`` is text, written as UTF-8, or the exact bytes an edit made.
     """
     quoted = shlex.quote(path)
     parent = shlex.quote(str(PurePosixPath(path).parent))
@@ -120,7 +343,8 @@ def _write(sandbox, path: str, content: str, *, guarded: bool) -> tuple[str, boo
                    f" else cat > {quoted}; fi")
     else:
         command = f"mkdir -p {parent} && cat > {quoted}"
-    result = sandbox.exec(command, timeout=30, stdin=content.encode("utf-8"))
+    data = content if isinstance(content, bytes) else content.encode("utf-8")
+    result = sandbox.exec(command, timeout=30, stdin=data)
     if guarded and result.exit_code == _REFUSED_EXIT and _REFUSED_MARK in result.output:
         return "", True
     if result.exit_code != 0:
@@ -128,21 +352,19 @@ def _write(sandbox, path: str, content: str, *, guarded: bool) -> tuple[str, boo
     return "ok", False
 
 
-def execute(sandbox, name, args) -> str:
-    """Run one tool; the return value is always a string."""
+def execute(sandbox, name, args, *, cap: int | None = None) -> str:
+    """Run one tool; the return value is always a string.
+
+    ``cap`` is how many characters of a result the conversation keeps whole
+    (the loop's cap for this endpoint); ``read_file`` keeps its answer under it.
+    ``None`` caps nothing, and a read with no range is then the file whole.
+    """
     args = args if isinstance(args, dict) else {}
     try:
         if name == "read_file":
-            path = _check_path(args.get("path"))
-            result = sandbox.exec(f"cat {shlex.quote(path)}", timeout=30)
-            if result.exit_code != 0:
-                return f"exit {result.exit_code}\n{result.output}"
-            # Only a read that found the file licenses a later overwrite: a
-            # Worker that saw "no such file" has read no content.
-            paths = _read_paths(sandbox)
-            if paths is not None:
-                paths.add(path)
-            return result.output
+            return _read(sandbox, _check_path(args.get("path")), args, cap)
+        if name == "edit_file":
+            return _edit(sandbox, _check_path(args.get("path")), args)
         if name == "write_file":
             path = _check_path(args.get("path"))
             content = args.get("content")

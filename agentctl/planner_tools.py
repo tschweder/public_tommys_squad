@@ -1363,13 +1363,13 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "and the skills it would carry. It is a **proposal**: the human "
                 "decides in the panel, it is never approved here, and it grants "
                 "nothing — no tool, no path and no limit. The bundle is validated "
-                "by the same checks a profile and a skill get (the four Sandbox "
+                "by the same checks a profile and a skill get (the five Sandbox "
                 "tools, its project scope, the Stage types, the turn and timeout "
                 "bounds, and each skill's own rules) and filed as one pending row "
                 "through the Planner's own function. No file is written: "
                 "approving writes the profile, and that is the human's. "
-                "`allowed_tools` is a subset of read_file, write_file, list_dir, "
-                "run; `scope` is `project:<kebab-slug>`; `stage` is the first of "
+                "`allowed_tools` is a subset of read_file, write_file, edit_file, "
+                "list_dir, run; `scope` is `project:<kebab-slug>`; `stage` is the first of "
                 "`stages`, and `stages` is a non-empty subset of test, "
                 "implementation, report — a docs Task's profile is built in, so "
                 "docs is not proposed; `skills` are documents with a kebab-case "
@@ -1402,7 +1402,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                         "type": "array",
                         "items": {"type": "string",
                                   "enum": list(profiles_module.TOOLS)},
-                        "description": "a subset of the four Sandbox tools",
+                        "description": "a subset of the five Sandbox tools",
                     },
                     "max_turns": {"type": "integer",
                                   "description": "the turn budget"},

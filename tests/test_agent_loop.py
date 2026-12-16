@@ -365,7 +365,7 @@ def test_a_sandbox_the_watchdog_destroyed_ends_the_attempt_at_its_deadline(
     next tool call failed with `docker cp … No such container` — recorded as
     an infrastructure failure. Past the deadline that failure is the deadline's:
     the attempt ends with `stop_reason` `deadline`, as the watchdog intends."""
-    def gone(sandbox, name, arguments):
+    def gone(sandbox, name, arguments, **_options):
         raise sandbox_mod_error("docker cp failed: No such container: tsq-worker-x")
 
     monkeypatch.setattr("agentctl.agent.tools.execute", gone)
@@ -383,7 +383,7 @@ def test_a_sandbox_the_watchdog_destroyed_ends_the_attempt_at_its_deadline(
 
 def test_a_sandbox_failure_before_the_deadline_is_still_the_infrastructures(
         tmp_path, monkeypatch):
-    def gone(sandbox, name, arguments):
+    def gone(sandbox, name, arguments, **_options):
         raise sandbox_mod_error("docker cp failed: No such container: tsq-worker-x")
 
     monkeypatch.setattr("agentctl.agent.tools.execute", gone)

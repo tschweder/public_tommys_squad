@@ -25,6 +25,7 @@
   const TOOLS = [
     ['read_file', 'Read files in the Worker’s workspace.'],
     ['write_file', 'Create and change files. The path gate still decides what counts.'],
+    ['edit_file', 'Change one exact passage of an existing file. The path gate still decides what counts.'],
     ['list_dir', 'List directories.'],
     ['run', 'Run commands in the Sandbox: no network, no credentials.'],
   ];

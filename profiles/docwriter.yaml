@@ -5,7 +5,7 @@
 name: docwriter
 stage: docs
 system_prompt: prompts/docwriter.md
-allowed_tools: [read_file, write_file, list_dir]
+allowed_tools: [read_file, write_file, edit_file, list_dir]
 # 60, not 30: a unit that covers a dozen files costs one `read_file` per file
 # before a line is written, and Task 134 on `lunch-order-app` failed twice at 30
 # with `budget: max_turns` on a unit covering twenty-five. The budget bounds a
