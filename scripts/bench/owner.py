@@ -1,0 +1,574 @@
+"""owner.py — the owner's actions in an order-driven run, one command each.
+
+The owner of a benchmark run is an agent outside the product. Each thing it
+may do is one method here and one command of `scripts/bench/drive.py`, and
+each writes exactly one line to the run's Action Log (actions.py) with its
+kind and its group, so that what the owner had to do can be counted.
+
+**An action uses what the deployed product offers, and says so.** The product
+changes under the harness from one benchmark to the next. Where a version has
+its own route for an action — one "go" for a plan, "re-plan" for a failed
+Task, one action that cancels a plan — the action is that one request, and the
+line's `via` begins with `product:`. Where it has none, a step of the harness
+stands in and `via` begins with `harness:`:
+
+- **go** approves every draft of the plan, naming each Specification's hash,
+  and releases them, in one step. It is one decision either way.
+- **re-plan** has no stand-in that is a decision: without the product's
+  action the failure is carried to the Planner by hand, as a message, and that
+  is logged as what it is — overhead, kind `carry-failure`.
+- **cancelling a plan** cancels every parked, queued or failed Task of the
+  plan and files a Stop Request for every running one. Tasks whose pull
+  request waits for the owner are left and named.
+
+The routes a later version adds are looked for at the paths in :data:`ROUTES`;
+a run may name other paths in its `run.json` under `routes`.
+
+**The merge** is one pull request per call, through `merge_step.merge_one`,
+which calls the human's own merge tool behind its guard with the owner's
+token. The token is read when a merge or a commit needs it and is never
+stored.
+
+**What the Owner Policy forbids is not offered.** A second requeue of a Task
+is refused, and there is no command here that changes a project's setting, a
+limit, a profile, a skill or a proposal, or that writes a test.
+
+Before anything else every action checks that the stored Owner Policy is the
+one the run began with, and every action that can spend asks the money guard.
+
+Everything outside this file is in :class:`Deps`, so a test drives an owner
+with no panel, no forge and no queue.
+"""
+from __future__ import annotations
+
+import shutil
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from scripts.bench import actions, merge_step, money, orders
+
+#: Where a later version of the product is expected to offer an action of its
+#: own. A path the router does not know answers 404 "not found", and the
+#: harness's own step is used instead.
+ROUTES = {
+    "go": "/api/planning/sessions/{session}/go",
+    "cancel-plan": "/api/planning/sessions/{session}/cancel",
+    "replan": "/api/tasks/{task}/replan",
+}
+
+#: The kinds a message to the Planner may be logged as.
+MESSAGE_KINDS = ("yes", "continue", "message", "carry-failure")
+
+#: What a forge writes into a repository it initialises; a repository holding
+#: nothing else is empty.
+_INITIAL_FILES = {"README.md", "LICENSE", ".gitignore"}
+
+VIA_ORDER = "product: a Planner session and its first message"
+VIA_TASK = "harness: a pre-written Task filed through the Planner's door"
+VIA_MESSAGE = "product: a message to the Planner"
+VIA_ANSWER = "product: the answer to the Planner's open question"
+VIA_GO = "product: go"
+VIA_GO_STEP = ("harness: approve and release in one step (the product has no"
+               " single go)")
+VIA_MERGE = "harness: merge.merge, one pull request, with the owner's token"
+VIA_REPLAN = "product: re-plan"
+VIA_CARRY = ("harness: the product has no re-plan; the failure was carried to"
+             " the Planner by hand")
+VIA_CANCEL_PLAN = "product: cancel-plan"
+VIA_CANCEL_STEP = ("harness: every open Task of the plan cancelled or stopped"
+                   " (the product has no action for a plan)")
+VIA_TASK_ACTION = "product: the Task's own action"
+VIA_COMMIT = "harness: the suite's change pushed to the default branch as the owner"
+
+
+class Refused(RuntimeError):
+    """The harness did not act; one sentence says why. Nothing was logged."""
+
+
+@dataclass
+class Deps:
+    """Everything an owner's action touches outside this file.
+
+    ``panel.call(method, path, body)`` answers ``(status, body)``.
+    ``human()`` opens a connection with the human's database role, which the
+    merge tool's guard reads with. ``forge(token)`` is a Forgejo client that
+    acts as the owner; ``token()`` reads the owner's token at that moment.
+    ``clone(root, place, branch=, token=)`` is a checkout of a project's
+    repository as the owner. ``file_task(intent, session)`` files one parked
+    Task through the Planner's door and answers its id. ``pull_task(slug,
+    number)`` is the Task a pull request belongs to.
+    """
+
+    panel: Any
+    human: Callable[[], Any]
+    forge: Callable[[str], Any]
+    token: Callable[[], str]
+    clone: Callable[..., Any]
+    file_task: Callable[[dict, str], int]
+    pull_task: Callable[[str, int], Any]
+    merge: Callable[..., dict] = merge_step.merge_one
+    default_branch: Callable[[dict], str] = field(default=lambda place: "main")
+    clock: Callable[[], float] = time.time
+    sleep: Callable[[float], None] = time.sleep
+    say: Callable[[str], None] = field(default=lambda text: print(text, flush=True))
+
+
+def _files_of(tree: Path) -> dict:
+    return {path.relative_to(tree).as_posix(): path.read_bytes()
+            for path in sorted(Path(tree).rglob("*")) if path.is_file()}
+
+
+def _absent(status: int, body: dict) -> bool:
+    """Whether the panel's router knows no such route."""
+    return status == 405 or (status == 404 and (body or {}).get("error") == "not found")
+
+
+def _ok(status: int) -> bool:
+    return 200 <= status < 300
+
+
+def _error(status: int, body: dict) -> str:
+    return str((body or {}).get("error") or f"HTTP {status}")
+
+
+def _not_while_a_turn_runs(status: int, body: dict) -> None:
+    """A message the Planner's harness did not take because its turn is still
+    running was not sent: that is no owner action, and nothing is logged."""
+    if status == 409 and "turn is already running" in _error(status, body):
+        raise Refused("the Planner's turn is still running: nothing was sent;"
+                      " wait for the watcher to say that it has ended")
+
+
+class Owner:
+    """The owner of one run."""
+
+    def __init__(self, deps: Deps, run, suite, guard):
+        self.deps, self.run, self.suite, self.guard = deps, run, suite, guard
+
+    # --- what every action shares ---------------------------------------------------
+
+    def _plan_of(self, project: str, wave: int):
+        found = self.suite.project(project)
+        return found, found.wave(wave), self.run.project(project)
+
+    def _log(self) -> list[dict]:
+        return actions.read(self.run.actions)
+
+    def _granted(self, kind: str, project: str, wave: int, **match) -> list[dict]:
+        return [line for line in actions.of_plan(self._log(), project, wave)
+                if line["kind"] == kind and line.get("ok", True)
+                and all(line.get(key) == value for key, value in match.items())]
+
+    def _session(self, project: str, wave: int) -> str:
+        found = actions.sessions(self._log(), project, wave)
+        if not found:
+            raise Refused(f"{project}, wave {wave} has no Planner session yet:"
+                          f" give the order first")
+        return found[-1]
+
+    def _begin(self, kind: str, project: str = "", wave: int | None = None) -> None:
+        self.run.check_policy()
+        self.guard.allow(kind, project=project, wave=wave)
+
+    def _line(self, kind: str, project: str, wave: int | None, **fields) -> dict:
+        return actions.append(self.run.actions, kind=kind, project=project,
+                              wave=wave, at=self.deps.clock(), **fields)
+
+    def _route(self, name: str, **where) -> str:
+        template = (self.run.doc.get("routes") or {}).get(name) or ROUTES[name]
+        return template.format(**where)
+
+    def _task(self, task: int) -> dict:
+        """One Task as the panel's Task view answers it: the Task's own
+        fields, and beside them the epoch a Stop Request would be bound to."""
+        status, body = self.deps.panel.call("GET", f"/api/tasks/{task}")
+        if not _ok(status):
+            raise Refused(f"Task {task}: {_error(status, body)}")
+        return {**(body.get("task") or {}), "stop": body.get("stop") or {}}
+
+    def _own_checkout(self, work: Path, place: dict, branch: str):
+        return self.deps.clone(work / "repo", place, branch=branch,
+                               token=self.deps.token())
+
+    def _push(self, checkout, place: dict) -> None:
+        checkout._run("push", "origin",
+                      f"HEAD:refs/heads/{self.deps.default_branch(place)}", auth=True)
+
+    # --- reading ----------------------------------------------------------------------
+
+    def events(self, project: str, wave: int, after: int = 0) -> list[dict]:
+        """The plan's Planner session, event by event. Reading is no action."""
+        session = self._session(project, wave)
+        status, body = self.deps.panel.call(
+            "GET", f"/tph/sessions/{session}/events?after={int(after)}")
+        if not _ok(status):
+            raise Refused(f"session {session}: {_error(status, body)}")
+        return list(body.get("events") or [])
+
+    def plan(self, project: str, wave: int) -> list[dict]:
+        """The Tasks the plan's session filed. Reading is no action."""
+        session = self._session(project, wave)
+        status, body = self.deps.panel.call(
+            "GET", f"/api/planning/sessions/{session}/tasks")
+        if not _ok(status):
+            raise Refused(f"session {session}: {_error(status, body)}")
+        return sorted(body.get("tasks") or [], key=lambda task: task["id"])
+
+    # --- the repository's own files ------------------------------------------------------
+
+    def seed(self, project: str) -> dict:
+        """Put the project's seed on its default branch, as the owner.
+
+        One commit, never forced, and only onto a repository that holds
+        nothing yet. It is setup, not an owner action of the run.
+        """
+        self.run.check_policy()
+        found, place = self.suite.project(project), self.run.project(project)
+        seed = orders.seed_files(found)
+        work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
+        try:
+            checkout = self._own_checkout(work, place, "bench/seed")
+            now = _files_of(checkout.export_tree(work / "now"))
+            if now == seed:
+                return self._line("seed", project, None,
+                                  via="harness: the repository already holds the seed")
+            if not set(now) <= _INITIAL_FILES:
+                raise Refused(
+                    f"{place['owner']}/{place['repo']} is neither empty nor the"
+                    f" seed of {project}: the seed is never put over another"
+                    f" repository's files")
+            staged = work / "seed"
+            for path, content in seed.items():
+                target = staged / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+            checkout.import_tree(staged)
+            sha = checkout.commit(f"Seed of {project}: the order, the contract"
+                                  f" and the examples, from the owner")
+            self._push(checkout, place)
+            return self._line("seed", project, None, detail={"commit": sha[:12]},
+                              via="harness: the seed pushed to the default branch"
+                                  " as the owner")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def commit(self, project: str, wave: int) -> dict:
+        """The owner's own commit that begins a wave: the suite's change."""
+        found, its_wave, place = self._plan_of(project, wave)
+        if its_wave.commit is None:
+            raise Refused(f"{project}, wave {wave} begins with no commit of the owner")
+        if self._granted("commit", project, wave):
+            raise Refused(f"the owner's commit of {project}, wave {wave} is"
+                          f" already on the default branch")
+        self._begin("commit", project, wave)
+        work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
+        try:
+            checkout = self._own_checkout(work, place, f"bench/wave-{wave}")
+            staged = checkout.export_tree(work / "staged")
+            for directory in its_wave.commit_replaces:
+                shutil.rmtree(Path(staged) / directory, ignore_errors=True)
+            for path, content in orders.commit_files(its_wave).items():
+                target = Path(staged) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+            checkout.import_tree(staged)
+            sha = checkout.commit(its_wave.commit_message)
+            self._push(checkout, place)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return self._line("commit", project, wave, via=VIA_COMMIT,
+                          detail={"commit": sha[:12],
+                                  "message": its_wave.commit_message})
+
+    # --- the order and the conversation ---------------------------------------------------
+
+    def order(self, project: str, wave: int) -> dict:
+        """Give the wave's order: one session and its first message.
+
+        A wave that is one pre-written Task gets a session to hold its plan,
+        and the Task is filed through the Planner's door; no model is asked.
+        """
+        found, its_wave, place = self._plan_of(project, wave)
+        if its_wave.commit is not None and not self._granted("commit", project, wave):
+            raise Refused(f"{project}, wave {wave} begins with the owner's commit:"
+                          f" run `commit` before the order")
+        if self._granted("order", project, wave):
+            raise Refused(f"{project}, wave {wave} was ordered already")
+        self._begin("order", project, wave)
+        panel = self.deps.panel
+        status, body = panel.call("POST", "/tph/sessions", {
+            "project": place["slug"], "title": f"{project}: {its_wave.title}"})
+        if not _ok(status) or not body.get("id"):
+            return self._line("order", project, wave, ok=False, via=VIA_ORDER,
+                              detail={"error": _error(status, body)})
+        session = body["id"]
+        if its_wave.kind == "task":
+            intent = orders.task_intent(self.suite, found, its_wave,
+                                        slug=place["slug"], run_id=self.run.run_id)
+            try:
+                task = self.deps.file_task(intent, session)
+            except RuntimeError as refused:
+                # The session exists already: the line says what became of it.
+                return self._line("order", project, wave, session=session,
+                                  ok=False, via=VIA_TASK,
+                                  detail={"error": str(refused)})
+            return self._line("order", project, wave, session=session, task=task,
+                              via=VIA_TASK)
+        text = orders.order_text(found, its_wave, "squad",
+                                 repository=f"{place['owner']}/{place['repo']}")
+        status, body = panel.call("POST", f"/tph/sessions/{session}/messages",
+                                  {"content": text})
+        if not _ok(status):
+            return self._line("order", project, wave, session=session, ok=False,
+                              via=VIA_ORDER, detail={"error": _error(status, body)})
+        return self._line("order", project, wave, session=session, via=VIA_ORDER)
+
+    def say(self, project: str, wave: int, text: str, *, kind: str) -> dict:
+        """A message to the Planner, logged with the kind the owner names:
+        `yes` to the proposed Tasks, a `continue`, a failure carried by hand
+        (`carry-failure`), or any other `message`."""
+        if kind not in MESSAGE_KINDS:
+            raise Refused(f"a message's kind is one of {', '.join(MESSAGE_KINDS)},"
+                          f" got {kind!r}")
+        if not (text or "").strip():
+            raise Refused("a message has a text")
+        session = self._session(project, wave)
+        self._begin(kind, project, wave)
+        return self._send(kind, project, wave, session, text, via=VIA_MESSAGE)
+
+    def _send(self, kind, project, wave, session, text, *, via, **fields) -> dict:
+        status, body = self.deps.panel.call(
+            "POST", f"/tph/sessions/{session}/messages", {"content": text})
+        _not_while_a_turn_runs(status, body)
+        if not _ok(status):
+            detail = {**fields.pop("detail", {}), "error": _error(status, body)}
+            return self._line(kind, project, wave, session=session, ok=False,
+                              via=via, detail=detail, **fields)
+        return self._line(kind, project, wave, session=session, via=via, **fields)
+
+    def answer(self, project: str, wave: int, text: str) -> dict:
+        """Answer the Planner: its open question by the question's id, or —
+        when it asked in plain text — as a message. One decision either way."""
+        if not (text or "").strip():
+            raise Refused("an answer has a text")
+        session = self._session(project, wave)
+        self._begin("answer", project, wave)
+        answered = set()
+        question = None
+        for event in self.events(project, wave):
+            payload = event.get("payload") or {}
+            if event.get("kind") == "answer":
+                answered.add(payload.get("id"))
+            elif event.get("kind") == "question":
+                question = payload.get("id")
+        if question is None or question in answered:
+            return self._send("answer", project, wave, session, text, via=VIA_MESSAGE)
+        status, body = self.deps.panel.call(
+            "POST", f"/tph/sessions/{session}/answers",
+            {"id": question, "content": text})
+        _not_while_a_turn_runs(status, body)
+        return self._line("answer", project, wave, session=session, via=VIA_ANSWER,
+                          ok=_ok(status),
+                          detail={"question": question} if _ok(status)
+                          else {"question": question, "error": _error(status, body)})
+
+    # --- go --------------------------------------------------------------------------------
+
+    def go(self, project: str, wave: int) -> dict:
+        """Give go to the plan as proposed: every draft approved by its hash
+        and released. The go after a granted go is the go on a replacement."""
+        kind = "go-replacement" if self._granted("go", project, wave) else "go"
+        session = self._session(project, wave)
+        self._begin(kind, project, wave)
+        parked = [task for task in self.plan(project, wave) if task["state"] == "parked"]
+        if not parked:
+            raise Refused(f"{project}, wave {wave}: the plan holds no draft to"
+                          f" give go to")
+        specs = {str(task["id"]): task["spec"]["sha256"] for task in parked
+                 if not task["spec"]["approved"]}
+        panel = self.deps.panel
+        status, body = panel.call("POST", self._route("go", session=session),
+                                  {"specs": specs})
+        if not _absent(status, body):
+            return self._line(kind, project, wave, session=session, via=VIA_GO,
+                              ok=_ok(status) and body.get("ok", True),
+                              detail={"released": body.get("released") or []}
+                              if _ok(status) else {"error": _error(status, body)})
+        base = f"/api/planning/sessions/{session}"
+        if specs:
+            status, body = panel.call("POST", base + "/approve", {"specs": specs})
+            if not _ok(status):
+                return self._line(kind, project, wave, session=session, ok=False,
+                                  via=VIA_GO_STEP,
+                                  detail={"error": _error(status, body)})
+        status, body = panel.call("POST", base + "/release", {})
+        detail = {"approved": sorted(int(task) for task in specs),
+                  "released": body.get("released") or []}
+        if not _ok(status):
+            detail["error"] = _error(status, body)
+        return self._line(kind, project, wave, session=session, via=VIA_GO_STEP,
+                          ok=_ok(status), detail=detail)
+
+    # --- the merge ---------------------------------------------------------------------------
+
+    def merge(self, project: str, wave: int, pull: int) -> dict:
+        """Merge one pull request of the plan, as the owner."""
+        from agentctl.merge import MergeRefused
+
+        _found, _wave, place = self._plan_of(project, wave)
+        self._begin("merge", project, wave)
+        task = self.deps.pull_task(place["slug"], pull)
+        if task is None or task not in [entry["id"] for entry
+                                        in self.plan(project, wave)]:
+            raise Refused(f"pull request #{pull} belongs to no Task of {project},"
+                          f" wave {wave}")
+        token = self.deps.token()
+        conn = self.deps.human()
+        try:
+            try:
+                self.deps.merge(conn, self.deps.forge(token), place, pull, token=token)
+            except merge_step.Refused as refusal:
+                raise Refused(str(refusal)) from None
+            except MergeRefused as refusal:
+                return self._line("merge", project, wave, pull=pull, task=task,
+                                  ok=False, via=VIA_MERGE,
+                                  detail={"error": str(refusal)})
+        finally:
+            conn.close()
+        return self._line("merge", project, wave, pull=pull, task=task, via=VIA_MERGE)
+
+    # --- a failed Task -------------------------------------------------------------------------
+
+    def _task_action(self, kind, project, wave, task, action, body=None) -> dict:
+        status, answer = self.deps.panel.call(
+            "POST", f"/api/tasks/{task}/{action}", body)
+        return self._line(kind, project, wave, task=task, via=VIA_TASK_ACTION,
+                          ok=_ok(status),
+                          detail={} if _ok(status)
+                          else {"error": _error(status, answer)})
+
+    def requeue(self, project: str, wave: int, task: int) -> dict:
+        """Requeue a failed Task. The Owner Policy allows it once per Task."""
+        if self._granted("requeue", project, wave, task=task):
+            raise Refused(f"Task {task} was requeued once already: the Owner"
+                          f" Policy allows one requeue per Task, then re-plan")
+        self._begin("requeue", project, wave)
+        return self._task_action("requeue", project, wave, task, "requeue")
+
+    def replan(self, project: str, wave: int, task: int, text: str = "") -> dict:
+        """Hand a failed Task to the Planner.
+
+        With the product's own action this is the decision "re-plan". Without
+        it the failure is carried to the Task's session by hand — ``text``, or
+        the Scheduler's own reason — and that is overhead.
+        """
+        session = self._session(project, wave)
+        self._begin("replan", project, wave)
+        found = self._task(task)
+        if found.get("state") != "failed":
+            raise Refused(f"Task {task} is {found.get('state')}: re-plan is for"
+                          f" a failed Task")
+        status, body = self.deps.panel.call("POST", self._route("replan", task=task))
+        if not _absent(status, body):
+            return self._line("replan", project, wave, task=task, via=VIA_REPLAN,
+                              session=body.get("session") or session,
+                              ok=_ok(status),
+                              detail={} if _ok(status)
+                              else {"error": _error(status, body)})
+        message = (text or "").strip() or (
+            f"Task {task} ({found.get('title') or 'no title'}) failed. The"
+            f" Scheduler's reason: {found.get('failure_reason') or 'none recorded'}."
+            f" Please look at it and say how to go on.")
+        return self._send("carry-failure", project, wave, session, message,
+                          via=VIA_CARRY, task=task, detail={"wanted": "replan"})
+
+    def cancel_plan(self, project: str, wave: int) -> dict:
+        """End every Task of the plan that is not done, cancelled or waiting
+        for the owner with a pull request. One decision."""
+        return self._cancel_plan(project, wave, {})
+
+    def give_up(self, project: str, wave: int, cause: str) -> dict:
+        """Give up a wave: cancel its plan and record the cause."""
+        if not (cause or "").strip():
+            raise Refused("giving up a wave names its cause: the gate or budget"
+                          " the attempts failed at")
+        return self._cancel_plan(project, wave,
+                                 {"gave_up": True, "cause": cause.strip()})
+
+    def _cancel_plan(self, project: str, wave: int, extra: dict) -> dict:
+        session = self._session(project, wave)
+        self._begin("cancel-plan", project, wave)
+        panel = self.deps.panel
+        status, body = panel.call("POST", self._route("cancel-plan", session=session))
+        if not _absent(status, body):
+            return self._line("cancel-plan", project, wave, session=session,
+                              via=VIA_CANCEL_PLAN, ok=_ok(status),
+                              detail={**extra} if _ok(status)
+                              else {**extra, "error": _error(status, body)})
+        cancelled, stopped, left, errors = [], [], [], []
+        for task in self.plan(project, wave):
+            state, task_id = task["state"], task["id"]
+            if state in ("parked", "queued", "failed"):
+                status, body = panel.call("POST", f"/api/tasks/{task_id}/cancel")
+                (cancelled if _ok(status) else errors).append(task_id)
+            elif state in ("claimed", "building"):
+                epoch = (self._task(task_id).get("stop") or {}).get("epoch")
+                status, body = panel.call("POST", f"/api/tasks/{task_id}/stop",
+                                          {"epoch": epoch})
+                (stopped if _ok(status) else errors).append(task_id)
+            elif state in ("reviewing", "needs_rebase"):
+                left.append(task_id)
+        detail = {"cancelled": cancelled, "stopped": stopped, "left": left, **extra}
+        if errors:
+            detail["error"] = ("not ended: " + ", ".join(f"Task {task_id}"
+                                                         for task_id in errors))
+        return self._line("cancel-plan", project, wave, session=session,
+                          via=VIA_CANCEL_STEP, ok=not errors, detail=detail)
+
+    def cancel(self, project: str, wave: int, task: int) -> dict:
+        """Cancel one Task. This only tidies the board, and is overhead."""
+        self._begin("cancel", project, wave)
+        return self._task_action("cancel", project, wave, task, "cancel")
+
+    def stop(self, project: str, wave: int, task: int) -> dict:
+        """File a Stop Request for one running Task. Overhead, as a cancel is."""
+        self._begin("stop", project, wave)
+        epoch = (self._task(task).get("stop") or {}).get("epoch")
+        if epoch is None:
+            raise Refused(f"Task {task} is not running: a Stop Request ends a"
+                          f" Task Execution")
+        return self._task_action("stop", project, wave, task, "stop", {"epoch": epoch})
+
+    # --- the guard's halt ----------------------------------------------------------------------
+
+    def halt(self, reason: str) -> dict:
+        """Stop the step when a cap is reached.
+
+        Every project of the run is paused in the builder's control row — no
+        new claim, and a running Task waits at its next Worker boundary — and
+        a running Planner turn is stopped. Nothing is cancelled: a new go
+        resumes where the step stood. This is the guard's line, not the
+        owner's.
+        """
+        panel = self.deps.panel
+        paused = []
+        for key in sorted(self.run.doc["projects"]):
+            slug = self.run.project(key)["slug"]
+            status, _body = panel.call("POST", f"/api/builder/{slug}/control",
+                                       {"desired": "paused"})
+            if _ok(status):
+                paused.append(slug)
+        seen = []
+        for line in self._log():
+            session = line.get("session") or ""
+            if session and session not in seen:
+                seen.append(session)
+                panel.call("POST", f"/tph/sessions/{session}/stop")
+        remember = getattr(self.guard, "paused", None)
+        if remember is not None:
+            remember(paused)
+        return self._line("halt", "", None, via="harness: the money guard",
+                          detail={"reason": reason, "paused": paused})
