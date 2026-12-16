@@ -254,8 +254,10 @@ def test_the_security_profile_is_a_test_stage_writer():
     assert prof["name"] == SECURITY_PROFILE
     assert prof["stage"] == "test"
     assert prof["system_prompt"] == "prompts/testwriter-security.md"
-    # it writes tests and it runs them; it does not need anything else
-    assert prof["allowed_tools"] == ["read_file", "write_file", "list_dir", "run"]
+    # it writes tests, edits a passage of a test file, and runs them; it does not
+    # need anything else
+    assert prof["allowed_tools"] == ["read_file", "write_file", "edit_file",
+                                     "list_dir", "run"]
     assert prof["max_turns"] >= 1
     assert prof["timeout"] >= 10
     # A profile names no model and no harness
