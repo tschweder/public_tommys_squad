@@ -26,7 +26,9 @@
 #   prefix_cache     optional, `none` when absent: how the server reuses a prompt
 #                    it has read — `automatic` on its own while the start of the
 #                    conversation stays the same, `cache_prompt` only when the
-#                    request asks; either way the loop leaves old turns alone
+#                    request asks. It does not change which tool results the
+#                    loop keeps: those are shortened, for every provider, only
+#                    when the context window is nearly full
 #
 # Where a value is unverified, the entry takes the value that sends less — no level, or no
 # passback — and says so beside it.

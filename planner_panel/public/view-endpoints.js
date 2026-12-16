@@ -36,7 +36,7 @@
     ['reasoning', 'reasoning (OpenRouter, vLLM)'],
   ];
   const PREFIX_CACHE = [
-    ['none', 'None — old tool results may be shortened'],
+    ['none', 'None — the server reuses nothing'],
     ['automatic', 'Automatic — the server reuses an unchanged prefix'],
     ['cache_prompt', 'On request — cache_prompt (llama.cpp)'],
   ];
@@ -427,7 +427,7 @@
             h('div', { class: 'row' }, h('label', { class: 'row', for: 'ep-temp-on' }, sendTemp, h('span', { text: 'Send' })), temp),
             tempHint),
           field('Reasoning effort', 'ep-reasoning', reasoning, 'Mapped to this provider’s own field.'),
-          field('Context window (tokens)', 'ep-context', context, 'A history larger than this is refused before it is sent.')),
+          field('Context window (tokens)', 'ep-context', context, 'Old tool results are shortened only when a request nears this size, and a history larger than this is refused before it is sent. Left unknown, neither happens.')),
         h('div', { class: 'field-row' },
           field('Maximum output (tokens)', 'ep-max-output', maxOutput, 'Sent as max_tokens. Leave room for the prompt.'),
           field('Request timeout (seconds)', 'ep-timeout', requestTimeout, 'How long one request may take. A model on a CPU needs minutes.'),
@@ -714,7 +714,7 @@
             field('Reasoning field', 'pv-thinking', thinking),
             field('Temperature', 'pv-temp', temperature),
             field('Reasoning passed back', 'pv-passback', passback, 'What the provider needs back from earlier turns in a tool loop.'),
-            field('Prefix cache', 'pv-prefix-cache', prefixCache, 'Whether the server reuses a prompt it has read; then old turns are left alone.')),
+            field('Prefix cache', 'pv-prefix-cache', prefixCache, 'Whether the server reuses a prompt it has read. It does not change which tool results a Worker keeps.')),
           h('label', { class: 'row', for: 'pv-tool-choice' }, toolChoice, h('span', { text: 'Accepts tool_choice' })),
           h('div', { class: 'field' },
             h('span', { class: 'field-label', text: 'Reasoning levels it accepts, and how each is spelled on the wire' }),
