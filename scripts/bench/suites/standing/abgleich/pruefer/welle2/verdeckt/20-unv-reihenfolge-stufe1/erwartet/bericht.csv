@@ -1,5 +1,0 @@
-status;bank_zeile;belegnr;datum;betrag;differenz;grund
-OK;2;ZS-2;20.10.2026;-18,00;0,00;BETRAG_DATUM
-OK;3;MV-10;21.10.2026;-300,00;0,00;BELEGNR
-NUR_BANK;4;;22.10.2026;-300,00;;
-NUR_BUCH;;XY-1;01.10.2026;-7,00;;

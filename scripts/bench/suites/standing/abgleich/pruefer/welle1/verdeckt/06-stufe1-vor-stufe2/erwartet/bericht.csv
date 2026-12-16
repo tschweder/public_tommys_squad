@@ -1,4 +1,0 @@
-status;bank_zeile;belegnr;datum;betrag;differenz;grund
-OK;3;VS-1;03.04.2026;-210,00;0,00;BELEGNR
-OK;4;SP-9;03.04.2026;95,00;0,00;BETRAG_DATUM
-NUR_BANK;2;;02.04.2026;-210,00;;

@@ -1,6 +1,0 @@
-status;bank_zeile;belegnr;datum;betrag;differenz;grund
-OK;2;RE-802;16.03.2026;-120,00;0,00;BETRAG_DATUM
-NUR_BANK;3;;17.03.2026;-64,00;;
-NUR_BUCH;;RE-801;12.03.2026;-120,00;;
-NUR_BUCH;;RE-811;15.03.2026;-64,00;;
-NUR_BUCH;;RE-812;14.03.2026;-64,00;;

@@ -1,6 +1,0 @@
-status;bank_zeile;belegnr;datum;betrag;differenz;grund
-OK;2;RE-601;02.06.2026;-49,97;+0,03;BELEGNR
-OK;3;MB-602;03.06.2026;99,95;-0,05;BELEGNR
-OK;5;SP-604;05.06.2026;1,05;+0,05;BELEGNR
-NUR_BANK;4;;04.06.2026;-20,06;;
-NUR_BUCH;;RE-603;01.06.2026;-20,00;;
