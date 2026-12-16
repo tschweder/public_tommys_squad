@@ -31,8 +31,9 @@ The tools:
 - ``link_blocking`` — one Blocking Relation, through
   ``tomsquad_link_blocking``.
 - ``unlink_blocking`` — one Blocking Relation removed, through
-  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked or
-  queued; the function writes the audit row.
+  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked: a
+  queued Task with no blocker left would start at once, and a release is the
+  human's; the function writes the audit row.
 - ``board_status``  — what is on one project's board, read from the queue.
 - ``skill_suggestions`` — the skill evidence the Planner may draft from:
   the project's open suggestions and pending proposals, and every
@@ -1139,9 +1140,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "`blocker`. A Task waiting on a cancelled or failed Task is "
                 "never workable — `board_status` lists it under `stalled` — and "
                 "a cancelled blocker does not release it by itself. Only while "
-                "`blocked` is parked or queued: a Task that is being built or "
-                "has ended is refused and nothing changes. Every unlink is "
-                "recorded with you as its actor."),
+                "`blocked` is parked: a queued Task would start once its last "
+                "blocker is gone, so it is refused, and so is a Task that is "
+                "being built or has ended; nothing changes. For a queued Task, "
+                "file a replacement or leave the relation to the owner. Every "
+                "unlink is recorded with you as its actor."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1159,7 +1162,8 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "the parked Tasks, the blocked Tasks with their blockers and the "
                 "blockers' states, `stalled` — the parked or queued Tasks that "
                 "wait on a cancelled or failed Task, which never become workable "
-                "until the relation is unlinked (`unlink_blocking`) — the failed Tasks with their failure reason, "
+                "until the relation is unlinked (`unlink_blocking`, yours only "
+                "for a parked Task) — the failed Tasks with their failure reason, "
                 "and the reviewing Tasks with their pull request URL. `open` "
                 "is every Task not done or cancelled, with its `impl_paths`: "
                 "work not merged yet, which the outline and `read_file` cannot "
@@ -2846,9 +2850,9 @@ def _waiting_sentence(task: int, waiting: list[dict]) -> str:
     if not waiting:
         return ""
     named = ", ".join(f"Task {entry['id']} ({entry['state']})" for entry in waiting)
-    return (f". Now waiting on it, and never workable until you unlink the"
-            f" relation (`unlink_blocking`) or link them elsewhere and unlink"
-            f" it: {named}")
+    return (f". Now waiting on it, and never workable until the relation is"
+            f" unlinked — you may unlink it (`unlink_blocking`) while the waiting"
+            f" Task is parked; a queued one is the owner's: {named}")
 
 
 def tool_link_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2866,8 +2870,9 @@ def tool_unlink_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
     """Remove one Blocking Relation, through ``tomsquad_unlink_blocking``.
 
     The function is the authority: it reads the Planner's role, refuses a
-    blocked Task that is not parked or queued, and writes the audit row in the
-    same transaction. The answer says what the blocked Task still waits on.
+    blocked Task that is not parked — a queued one in words that say what to do
+    instead — and writes the audit row in the same transaction. The answer says
+    what the blocked Task still waits on.
     """
     blocked = _integer(args, "blocked")
     blocker = _integer(args, "blocker")
