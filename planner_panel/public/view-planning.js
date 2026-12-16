@@ -556,6 +556,55 @@
     TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'approve' } }));
   }
 
+  /**
+   * The owner's go: one action that approves every draft of the plan and
+   * releases every parked Task of it, all or nothing. As with the approval, the
+   * rail is read again first, the dialog shows every draft the go will approve,
+   * and the go names each with the hash of exactly that text. It merges
+   * nothing: each pull request waits for the owner, who reads and merges it.
+   */
+  async function goPlan(session) {
+    let filed;
+    try {
+      filed = (await TS.api.planningTasks(session)).tasks;
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+      return;
+    }
+    const drafts = planDrafts(filed).sort((a, b) => a.id - b.id);
+    const parked = (filed || []).filter((task) => task.state === 'parked');
+    if (!parked.length) {
+      TS.ui.toast('error', 'No Task of this plan is parked.');
+      return;
+    }
+    const n = parked.length;
+    const tasksWord = `${n} Task${n > 1 ? 's' : ''}`;
+    const ok = await TS.ui.confirm({
+      title: `Approve and release ${tasksWord}?`,
+      icon: 'send',
+      body: h('div', { class: 'stack-s planning-plan-sheet' },
+        h('p', { class: 'muted', text: drafts.length
+          ? 'One action for the whole plan: every specification below is approved with the hash of the text shown here, and every parked Task of the plan is released. If one part is refused, nothing is approved or released.'
+          : 'Every specification of this plan is approved already: the go releases every parked Task of the plan.' }),
+        h('p', { class: 'muted', text: 'Nothing is merged. Each Task ends in its own pull request, which waits for you to read and merge it; a Task that waits on another starts when that one is merged.' }),
+        ...drafts.map(draftSheet)),
+      confirm: { label: drafts.length ? `Approve and release ${n === 1 ? 'this Task' : `these ${n} Tasks`}` : `Release ${n === 1 ? 'this Task' : `these ${n} Tasks`}` },
+      cancel: 'Not yet',
+    });
+    if (!ok) return;
+    const specs = {};
+    for (const task of drafts) specs[String(task.id)] = task.spec.sha256;
+    try {
+      const answer = await TS.api.planGo(session, specs);
+      const r = answer.released.length;
+      TS.ui.toast('success', `${r} Task${r > 1 ? 's' : ''} approved and released — each pull request waits for your merge.`);
+    } catch (err) {
+      const problems = (err.data && err.data.problems) || [err.message];
+      TS.ui.toast('error', problems.join(' · '));
+    }
+    TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
+  }
+
   /** The plan's one release: every approved parked Task of the session. */
   async function releasePlan(session) {
     try {
@@ -940,25 +989,32 @@
           small: true, kind: 'ghost', icon: 'refresh',
           onClick: () => this.loadFiled(this.sessionId),
         }));
-      // The plan's two actions, offered only when they can work: an approval
-      // while a draft is parked, a release once none is left.
+      // The plan's actions, offered only when they can work. Go — approve and
+      // release in one action — whenever a Task of the plan is parked; beside
+      // it the two single steps: an approval while a draft is parked, a release
+      // once none is left.
       const drafts = planDrafts(this.filed);
       const releasable = planReleasable(this.filed);
       const session = this.sessionId;
       const reload = () => this.loadFiled(session);
       let planBar = null;
       if (drafts.length || releasable.length) {
+        const parked = drafts.length + releasable.length;
+        const goBtn = TS.ui.button(`Go (${parked})`, {
+          small: true, kind: 'primary', icon: 'send',
+          onClick: async () => { await TS.ui.busy(goBtn, () => goPlan(session)); reload(); },
+        });
         const approveBtn = drafts.length ? TS.ui.button(`Approve all (${drafts.length})`, {
-          small: true, kind: 'primary', icon: 'shield',
+          small: true, kind: 'ghost', icon: 'shield',
           onClick: async () => { await TS.ui.busy(approveBtn, () => approvePlan(session)); reload(); },
         }) : null;
         const releaseBtn = !drafts.length ? TS.ui.button(`Release all (${releasable.length})`, {
-          small: true, kind: 'primary', icon: 'send',
+          small: true, kind: 'ghost', icon: 'send',
           onClick: async () => { await TS.ui.busy(releaseBtn, () => releasePlan(session)); reload(); },
         }) : null;
         const width = planWidth(this.filed);
         planBar = h('div', { class: 'planning-rail-plan' },
-          h('span', { class: 'planning-rail-key', text: 'Plan' }), approveBtn, releaseBtn,
+          h('span', { class: 'planning-rail-key', text: 'Plan' }), goBtn, approveBtn, releaseBtn,
           width > 1 ? h('span', { class: 'muted planning-rail-width',
             text: `Up to ${width} of these Tasks do not wait on each other \u2014 the project's concurrency limit decides how many run at once.` }) : null);
       }

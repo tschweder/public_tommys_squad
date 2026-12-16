@@ -222,10 +222,11 @@ def _send(page, text: str):
 @requires_browser
 def test_sessions_list_and_new_session_opens_an_empty_conversation(
         page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
-    # The seed holds one session — the plan the walk approves and releases.
-    # This test is about the list before anybody planned, so it is taken out.
-    conn.execute("DELETE FROM planner_sessions WHERE id = %s",
-                 (test_journey.PLAN_SESSION,))
+    # The seed holds two sessions — the plan the walk approves and releases,
+    # and the plan its go approves and releases. This test is about the list
+    # before anybody planned, so both are taken out.
+    conn.execute("DELETE FROM planner_sessions WHERE id = ANY(%s::uuid[])",
+                 ([test_journey.PLAN_SESSION, test_journey.GO_SESSION],))
     conn.commit()
     sign_in(page, panel, expect=expect)
     open_view(page, "planning", expect=expect, headings=titles)
@@ -464,6 +465,61 @@ def test_a_plan_is_approved_and_released_with_one_action_each(
         expect(page.get_by_text("2 Tasks released", exact=False)).to_be_visible()
         assert [queue.task(conn, task_id)["state"] for task_id in tasks] == [
             "queued", "queued"]
+        expect(rail.get_by_role("button", name="Release all (2)", exact=True)
+               ).to_have_count(0)
+        assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_a_plan_is_approved_and_released_with_one_go(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
+    """D7: the owner's go — one click, after one reading, approves every draft
+    of the plan and releases every Task of it, and merges nothing. The two
+    single steps stay beside it."""
+    from agentctl import queue, spec
+    from test_edit_parked import make_task
+
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    session = page.evaluate("location.hash").rsplit("/", 1)[1]
+    project = conn.execute("SELECT id FROM projects WHERE slug = %s",
+                           (test_journey.SLUG,)).fetchone()[0]
+    titles_ = ("read the amount", "write the booking")
+    tasks = [make_task(conn, project, session=session, title=title)
+             for title in titles_]
+    conn.execute("INSERT INTO task_dependencies (blocker_id, blocked_id)"
+                 " VALUES (%s, %s)", tuple(tasks))
+    conn.commit()
+    rail = page.get_by_role("complementary", name="Tasks this session filed")
+    rail.get_by_role("button", name="Refresh", exact=True).click()
+
+    with walked("planning-plan-go", control="Go"):
+        # The single steps stay beside the go.
+        expect(rail.get_by_role("button", name="Approve all (2)", exact=True)
+               ).to_be_visible()
+        rail.get_by_role("button", name="Go (2)", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Approve and release 2 Tasks?",
+                                  exact=True)
+        expect(dialog).to_be_visible()
+        # The go does not replace the reading: both specifications are on the
+        # one sheet, each with the hash the go will name, and the dialog says
+        # that nothing is merged.
+        for task_id, title in zip(tasks, titles_):
+            sheet = dialog.get_by_role("region", name=f"Task {task_id}", exact=True)
+            expect(sheet.get_by_text(title, exact=True)).to_be_visible()
+            expect(sheet.get_by_text(
+                f"sha256 {spec.state(conn, task_id)['sha256']}")).to_be_visible()
+        expect(dialog.get_by_text("Nothing is merged.", exact=False)).to_be_visible()
+        dialog.get_by_role("button", name="Approve and release these 2 Tasks",
+                           exact=True).click()
+        expect(page.get_by_text("2 Tasks approved and released", exact=False)
+               ).to_be_visible()
+        assert all(spec.state(conn, task_id)["approved"] for task_id in tasks)
+        assert [queue.task(conn, task_id)["state"] for task_id in tasks] == [
+            "queued", "queued"]
+        # Nothing is left for the plan's actions to do.
+        expect(rail.get_by_role("button", name="Go (2)", exact=True)).to_have_count(0)
         expect(rail.get_by_role("button", name="Release all (2)", exact=True)
                ).to_have_count(0)
         assert page.page_errors == [], "the planning view threw"
