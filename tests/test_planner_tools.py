@@ -308,14 +308,22 @@ def test_a_valid_plan_is_normalised_exactly_as_before():
     ]
 
 
-def test_the_mcp_refusal_text_carries_every_problem_of_the_intent():
+def test_the_mcp_refusal_text_carries_every_problem_of_the_intent(conn):
     """What the Planner reads when its intent is refused names every problem.
 
     The plan is built from the intent, so the mistakes now live in its
     arguments — an empty ``test_paths``, an absolute ``impl_paths`` entry and an
     Acceptance Command without the JUnit path — and the one refusal still names
-    all of them (the collecting validator).
+    all of them (the collecting validator). The refusal also says whether the
+    project exists, so the call reads the queue: it runs against the throwaway
+    database under the Planner's role.
     """
+    make_project(conn, "any")
+
+    def planner_connection():
+        as_planner(conn)
+        return conn
+
     response = board_mcp.handle(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
          "params": {"name": "create_task",
@@ -325,7 +333,7 @@ def test_the_mcp_refusal_text_carries_every_problem_of_the_intent():
                                   "test_paths": [],
                                   "impl_paths": ["/etc/passwd"],
                                   "acceptance": WITHOUT_THE_JUNIT_PATH}}},
-        StubConnection)
+        planner_connection)
 
     result = response["result"]
     assert result["isError"] is True, result
@@ -1065,3 +1073,242 @@ def test_both_doors_file_the_same_bundle_and_refuse_the_same_way(conn):
         lambda: conn, "planner")["result"]["content"][0]["text"]
     assert tph_refusal == f"error: {mcp_refusal}", (tph_refusal, mcp_refusal)
     assert "must be project:<kebab-slug>" in mcp_refusal
+
+
+# ---------------------------------------------------------------------------
+# Filing calls: what is required is said once, a refusal names every problem
+# of the call, and a name that does not exist is answered with what does
+# ---------------------------------------------------------------------------
+#
+# Found with the DeepSeek run of 2026-12-15: half of the weak Planner's filing
+# calls were refused — `create_task` 10 of 18, `create_plan` 6 of 15 — for
+# "`goal` is required", "a test Worker needs at least one path", "the
+# Acceptance Command is empty" and "unknown project 'bench/bd-abgleich'", one
+# problem per refusal, and each refused call was a step with the whole
+# conversation as its input.
+
+#: The project every filing test files into, and a second one a refusal names.
+FILED = "trivia-game"
+OTHER = "sketchpad"
+
+
+def filing_problems(conn, name: str, args: dict) -> list[str]:
+    """Every problem one filing call answered, as one list.
+
+    ``preview_task`` answers its problems; the three that write refuse with
+    them. A call that was not refused answers ``[]``.
+    """
+    try:
+        result = call_as_planner(conn, name, **args)
+    except planner_tools.ToolError as error:
+        conn.rollback()
+        return planner_tools._problems_of(error)
+    if name == "preview_task":
+        return json.loads(planner_tools._tool_result_text(result))["problems"]
+    return []
+
+
+def refusal_text(conn, name: str, args: dict) -> str:
+    """The one text a refused call answers, as a door renders it."""
+    with pytest.raises(planner_tools.ToolError) as caught:
+        call_as_planner(conn, name, **args)
+    conn.rollback()
+    return planner_tools._one_line(caught.value)
+
+
+def schema_of(name: str) -> dict:
+    return planner_tools.TOOLS[name].input_schema
+
+
+def missing_fields(problems: list[str], fields, prefix: str = "") -> set[str]:
+    """The fields ``problems`` refuses as missing — any field at all, so a
+    requirement the schema does not mark is caught too — each of which must be
+    refused in the one wording."""
+    missing = {field for field in fields
+               if any(problem.startswith(f"{prefix}`{field}` is required")
+                      for problem in problems)}
+    for field in missing:
+        assert prefix + planner_tools.required_refusal(field) in problems, \
+            (field, problems)
+    return missing
+
+
+def test_the_schemas_required_fields_are_the_ones_the_validation_requires(conn):
+    """An empty call is refused for exactly the fields the schema marks
+    required, and each refusal is the sentence that field's description
+    carries."""
+    make_project(conn, FILED)
+
+    for name in ("create_task", "preview_task"):
+        schema = schema_of(name)
+        problems = filing_problems(conn, name, {})
+        assert missing_fields(problems, schema["properties"]) == \
+            set(schema["required"]), (name, problems)
+        assert list(schema["required"]) == \
+            list(planner_tools.FILING_REQUIRED[name]), name
+        for field in schema["required"]:
+            assert planner_tools.required_refusal(field) in \
+                schema["properties"][field]["description"], (name, field)
+
+    plan = schema_of("create_plan")
+    problems = filing_problems(conn, "create_plan", {})
+    assert missing_fields(problems, plan["properties"]) == set(plan["required"])
+    item = plan["properties"]["tasks"]["items"]
+    problems = filing_problems(conn, "create_plan",
+                               {"project": FILED, "tasks": [{}]})
+    assert missing_fields(problems, item["properties"], "task 1: ") == \
+        set(item["required"]), problems
+    assert list(item["required"]) == \
+        list(planner_tools.FILING_REQUIRED["create_plan.tasks"])
+    for schema, fields in ((plan, plan["required"]), (item, item["required"])):
+        for field in fields:
+            assert planner_tools.required_refusal(field) in \
+                schema["properties"][field]["description"], field
+
+    update = schema_of("update_parked_task")
+    problems = filing_problems(conn, "update_parked_task", {})
+    assert missing_fields(problems, update["properties"]) == \
+        set(update["required"]), problems
+    for field in update["required"]:
+        assert planner_tools.required_refusal(field) in \
+            update["properties"][field]["description"], field
+
+
+def test_a_create_task_call_with_three_problems_is_refused_with_all_three(conn):
+    make_project(conn, FILED)
+    before = table_row_counts(conn)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, "title": "Clamp the quantity",
+        "acceptance_criteria": ["the quantity never goes below zero"],
+        "test_paths": [], "impl_paths": ["src/cart.py"]})
+
+    assert planner_tools.required_refusal("goal") in problems, problems
+    assert any("a test Worker needs at least one path" in p for p in problems), problems
+    assert any("the Acceptance Command is empty" in p for p in problems), problems
+    # A refused call writes nothing, as before.
+    assert table_row_counts(conn) == before
+
+
+def test_preview_task_answers_the_same_problems_as_create_task(conn):
+    make_project(conn, FILED)
+    args = {"project": FILED, "title": "Clamp the quantity", "test_paths": [],
+            "impl_paths": ["src/cart.py"]}
+
+    assert sorted(filing_problems(conn, "preview_task", args)) == \
+        sorted(filing_problems(conn, "create_task", args))
+
+
+def test_an_unknown_project_is_answered_with_the_projects_that_exist(conn):
+    make_project(conn, FILED)
+    make_project(conn, OTHER)
+    intent = {"title": "t", "goal": "g", "test_paths": ["tests/test_x.py"],
+              "impl_paths": ["src/x.py"],
+              "acceptance": "pytest --junitxml=$TOMSQUAD_JUNIT tests/test_x.py"}
+
+    for name, args in (
+            ("create_task", {"project": "bench/bd-abgleich", **intent}),
+            ("preview_task", {"project": "bench/bd-abgleich", **intent}),
+            ("create_plan", {"project": "bench/bd-abgleich",
+                             "tasks": [{"ref": "a", **intent}]})):
+        problems = filing_problems(conn, name, args)
+        line = [p for p in problems if "unknown project 'bench/bd-abgleich'" in p]
+        assert line, (name, problems)
+        assert f"{OTHER}, {FILED}" in line[0], (name, line)
+
+
+def test_an_unknown_project_and_the_intents_own_problems_are_one_refusal(conn):
+    make_project(conn, FILED)
+
+    problems = filing_problems(conn, "create_plan", {
+        "project": "nowhere",
+        "tasks": [{"ref": "a", "title": "t", "test_paths": ["tests/test_a.py"],
+                   "impl_paths": ["src/a.py"]},
+                  {"ref": "b", "goal": "g", "test_paths": ["tests/test_b.py"],
+                   "impl_paths": ["src/b.py"]}]})
+
+    assert any("unknown project 'nowhere'" in p for p in problems), problems
+    assert "task 'a': " + planner_tools.required_refusal("goal") in problems
+    assert "task 'b': " + planner_tools.required_refusal("title") in problems
+    assert any(p.startswith("task 'a': ") and "Acceptance Command is empty" in p
+               for p in problems), problems
+    assert any(p.startswith("task 'b': ") and "Acceptance Command is empty" in p
+               for p in problems), problems
+
+
+def test_a_plan_is_refused_with_every_problem_of_every_task(conn):
+    make_project(conn, FILED)
+    before = table_row_counts(conn)
+    acceptance = "pytest --junitxml=$TOMSQUAD_JUNIT tests"
+
+    problems = filing_problems(conn, "create_plan", {
+        "project": FILED,
+        "tasks": [
+            {"ref": "schema", "title": "t", "test_paths": [],
+             "impl_paths": ["/etc/passwd"], "acceptance": acceptance},
+            {"ref": "apply", "goal": "g", "test_paths": ["tests/test_b.py"],
+             "impl_paths": ["src/b.py"], "acceptance": acceptance,
+             "priority": "high"},
+        ],
+        "blocking": [{"blocked": "apply", "blocker": "nothing"}]})
+
+    expected = [
+        "task 'schema': " + planner_tools.required_refusal("goal"),
+        "task 'apply': " + planner_tools.required_refusal("title"),
+    ]
+    for line in expected:
+        assert line in problems, (line, problems)
+    assert any(p.startswith("task 'schema': ") and "/etc/passwd" in p
+               for p in problems), problems
+    assert any(p.startswith("task 'schema': ")
+               and "a test Worker needs at least one path" in p
+               for p in problems), problems
+    assert any(p.startswith("task 'apply': ") and "`priority`" in p
+               for p in problems), problems
+    assert any("blocker ref 'nothing'" in p for p in problems), problems
+    assert table_row_counts(conn) == before
+
+
+def test_an_unknown_profile_is_answered_with_the_profiles_that_exist(conn):
+    make_project(conn, FILED)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, "title": "t", "goal": "g",
+        "test_paths": ["tests/test_x.py"], "impl_paths": ["src/x.py"],
+        "acceptance": "pytest --junitxml=$TOMSQUAD_JUNIT tests/test_x.py",
+        "profiles": {"test": "testwritter"}})
+
+    hint = [p for p in problems if "the test profiles that exist" in p]
+    assert hint, problems
+    assert "testwriter" in hint[0] and "'testwritter'" in hint[0]
+
+
+def test_a_path_close_to_one_of_the_outline_is_named_in_a_refusal(conn):
+    project_id = make_project(conn, FILED)
+    make_outline(conn, project_id)
+    intent = {"project": FILED, "title": "t", "goal": "g",
+              "test_paths": ["tests/test_thing.py"], "impl_paths": ["src/thng.py"],
+              "acceptance": "pytest --junitxml=$TOMSQUAD_JUNIT tests/test_thing.py"}
+
+    # A path the outline does not hold is not a problem by itself: a Task
+    # may create a file.
+    assert filing_problems(conn, "preview_task", intent) == []
+
+    problems = filing_problems(conn, "preview_task", {**intent, "goal": ""})
+    hint = [p for p in problems if "src/thng.py" in p]
+    assert hint and "src/thing.py" in hint[0], problems
+
+
+def test_update_parked_task_is_refused_with_every_problem_at_once(conn):
+    project_id = make_project(conn, FILED)
+    task_id = make_task(conn, project_id, state="parked")
+    before = table_row_counts(conn)
+
+    problems = filing_problems(conn, "update_parked_task", {
+        "task": task_id, "goal": "", "acceptance_criteria": ["still holds"],
+        "impl_paths": ["/etc/passwd"], "priority": "high"})
+
+    assert any("`goal`" in p for p in problems), problems
+    assert any("/etc/passwd" in p for p in problems), problems
+    assert any("`priority`" in p for p in problems), problems
+    assert table_row_counts(conn) == before

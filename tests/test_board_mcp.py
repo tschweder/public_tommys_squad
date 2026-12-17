@@ -517,9 +517,10 @@ def test_tools_list_names_exactly_the_sixteen_board_tools():
     schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
     # `kind` picks the Task's shape — a code Task's intent
     # (`goal`, `acceptance_criteria`, `test_paths`, `impl_paths`, `acceptance`)
-    # or a docs Task's `body` and `units` — so only the two arguments every Task
-    # carries are required.
-    assert set(schemas["create_task"]["required"]) == {"project", "title"}
+    # or a docs Task's `body` and `units`. The schema marks what the validation
+    # requires of a code Task, the kind a call gets when it names none: the two
+    # arguments every Task carries, and the code Task's `goal`.
+    assert set(schemas["create_task"]["required"]) == {"project", "title", "goal"}
     assert set(schemas["create_task"]["properties"]) >= {
         "kind", "units", "body", "goal", "acceptance_criteria", "test_paths",
         "impl_paths", "size", "review", "acceptance", "profiles"}
