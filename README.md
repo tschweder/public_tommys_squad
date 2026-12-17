@@ -2,7 +2,7 @@
 
 ![tommy's squad — a cross draped with a red stole, wired into circuit traces, beside the wordmark](planner_panel/public/logo.svg)
 
-tommy's squad has language models write code under fixed rules and hands you proof for every change: tests written first by a different Worker, mechanical gates, and a sealed record you can verify yourself. Nothing is merged unless you merge it. It is for better code and for larger projects that stay maintainable over time — fewer bugs, and no code that is hard to maintain — and it may cost more than a single coding agent to get there.
+tommy's squad has language models write code under fixed rules and hands you proof for every change: tests written first by a different Worker, mechanical gates, and a sealed record you can verify yourself. Nothing is merged unless you merge it. It is for better code and for larger projects that stay maintainable over time, with fewer bugs — and it may cost more than a single coding agent to get there.
 
 It is self-hosted. You describe what you want in a chat with a planning model; it files the work as small **Tasks**; you release the ones you want; and for each released Task the system writes tests, then an implementation, in sealed containers, checks both mechanically, and opens **one pull request** in its own Forgejo instance. [One real Task](#one-real-task-and-how-to-check-it) shows what that pull request and its record look like.
 
@@ -162,7 +162,7 @@ error: f0b6200a0e52ffe9c1e68f00e7e30981f8be5765
 NOT CONFIRMED — nothing was refuted, but not every point could be checked.
 ```
 
-Nothing was refuted, and the command exits with 2 because three points were not checked: the package is unsigned, and the commits and the gates need the project's own repository, which is not published yet. [`docs/example/README.md`](docs/example/README.md) says what each missing point needs.
+Nothing was refuted, and the command does not yet confirm the whole package: it exits with 2 because two points could not be checked. The commits and the gates need the project's own repository, and running the gates again also needs the Worker image the Task ran in; neither is published yet. The two lines with `error` are git saying that the project's history before the Task is missing. The signature is reported because the package is unsigned and does not count against it. [`docs/example/README.md`](docs/example/README.md) says what each missing point needs.
 
 ### A plan of several Tasks
 
@@ -260,9 +260,9 @@ A Task has a **type**. A `feature` is the above, and it leaves every existing te
 Whether the squad can work with local models is not known yet. What there is:
 
 - **What is configured.** A local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other provider, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps.
-- **What was measured.** One trial, on 9 December 2026: a 4B model on a CPU, under an ageing rule that has since been removed. No Task turned green; no test attempt passed. The chain around the model held: every failure was put where it belongs, and `verify` confirmed every Evidence Package ([`docs/NIGHT.md`](docs/NIGHT.md)).
+- **What was measured.** One trial, on 9 December 2026: a 4B model on a CPU, under an ageing rule that has since been removed. No Task turned green; no test attempt passed. The chain around the model held: every failure was traced to the model, the infrastructure or the configuration, and `verify` confirmed every Evidence Package ([`docs/NIGHT.md`](docs/NIGHT.md)).
 - **What is not known.** Whether any local model carries the test Stage: writes tests that fail for the right reason before the implementation exists.
-- **How to help.** Run a Local Trial on your machine (`python3 scripts/bench/host.py --here trial --preset cpu`, or `--preset gpu`; [`docs/LOCAL.md`](docs/LOCAL.md), "A Local Trial"). It writes one result file, `result.json` with `result.md` beside it; report it with the GitHub issue template "Local model result".
+- **How to help.** Run a Local Trial on your machine (`python3 scripts/bench/host.py --here trial --preset cpu`, or `--preset gpu`; [`docs/LOCAL.md`](docs/LOCAL.md), "A Local Trial"). It writes a result file, `result.json`, with a readable copy `result.md` beside it; report it with the GitHub issue template "Local model result".
 
 ## Measuring a change
 

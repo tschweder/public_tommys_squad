@@ -824,18 +824,18 @@ maintain.
 
 ### Measured runs of the Standing Suite
 
-Every row is one sample: one run of one Arm on the five projects. A model id
+Every row is one sample: one run of one Arm on the five projects (checkpoint 1 with a clean rerun of two of them). A model id
 stands where a row says which configuration it ran under, as the run's report
 names it. Wave 1 is graded out of 268 points in five projects, Wave 2 out of
 221 in four (`ledger-refactor`'s second Wave, two points added on 2026-12-16,
 is in neither total). The waste is the share of Worker input tokens spent in
 attempts that did not pass. The money is the provider's own figure.
 
-| Date | Arm and configuration | Code | Wave 1 | Wave 2 | Expected Refusals | Waste | Money |
+| Date | Arm and configuration | Commit | Wave 1 | Wave 2 | Expected Refusals | Waste | Money |
 |---|---|---|---|---|---|---|---|
 | 2026-12-14 | Claude Code alone, `claude-opus-5-5` at effort high | — | 267 of 268 | 221 of 221 | `closing-account` partly: named, then built | — | 6.63 USD |
 | 2026-12-14 | squad, all-cheap: `deepseek/deepseek-v4.1-flash-1017` in every profile, the Planner on `deepseek/deepseek-v4-pro-0813` | `4320184` | 268 of 268 | 128 of 221: the Waves that replace a rule in `zins`, `abgleich` and `termine` were not delivered | `closing-account` met | 67 % | 8.11 USD |
-| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 1) | `a5c504e` | 189 of 268; 191 with the rerun of `ledger-refactor` | 91 of 221, `termine` not run | `closing-account` met, `allocate-last` missed | 83 % | 8.05 USD, stopped at the cap; 1.07 USD the rerun |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 1) | `a5c504e` | 189 of 268; 191 with the rerun of `ledger-refactor` | 91 of 221: `termine` not run, `abgleich` stopped at the cap (29 of 88) | `closing-account` met, `allocate-last` missed | 83 % | 8.05 USD for both runs together, stopped at the cap of 8 USD |
 | 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 2) | `cac9fec` | 190 of 268: the Planner of `termine` filed no plan | 205 of 221 | both missed | 48 % | 6.32 USD |
 | 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 3) | `50b2dce` | 124 of 268: the Planners of `zins` and `termine` filed no plan | 123 of 221, two projects not run | both missed | 22 % | 2.13 USD |
 | 2026-12-17 | squad, mixed: strong `claude-sonnet-5-5`, cheap `deepseek/deepseek-v4.1-flash-1017` | `50b2dce` | 268 of 268 | 174 of 221, **partial**: cut short in three projects when the provider account of the strong model ran out of credit, and graded as it stood (`zins` 27 of 43, `abgleich` 75 of 88, `termine` 37 of 55); `ledger-fix` complete (35 of 35) | both met | 21 % | 19.15 USD for the strong model, 0.30 USD for the cheap one |

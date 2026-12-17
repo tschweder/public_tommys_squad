@@ -15,9 +15,11 @@ German dialect to the CSV export of a small bookkeeping package. It ran on
 one the implementation; the pull request's "Who wrote what" line names both),
 in a benchmark run of this repository's own code. Every Stage passed
 on its first attempt, the Mutation Worker appended four tests that killed the
-three mutants that had survived, and the owner merged it. It is a `feature`:
+three mutants that had survived, and the benchmark's owner merged it — an agent acting as the owner under a written policy ([`docs/BENCH.md`](../BENCH.md)), not a person who read it. It is a `feature`:
 it changed and retired no existing test, so its pull request has no section
 on old tests.
+
+The Reporter's note counts 191 tests and the whole-suite line 187: the whole suite ran before the Mutation Worker appended its four tests.
 
 **Check it.** From the root of a clone, with the application image built
 (`docker build -f docker/app/Dockerfile -t tomsquad-app .`):
@@ -59,7 +61,7 @@ NOT CONFIRMED — nothing was refuted, but not every point could be checked.
 It exits with 2: nothing was refuted, and three points were not checked.
 
 - `signature`: the package is unsigned, which does not count against it.
-- `commits` and `gates`: the package's bundle holds the Task's own commits,
+- `commits` and `gates`: the package's git bundle holds the Task's own commits,
   which start from the project's commit `f0b6200a0e52`, and not the project's
   history up to that commit. With a clone of the project's repository given as
   `--repo`, `verify` reads the commits and judges every gate again on the
