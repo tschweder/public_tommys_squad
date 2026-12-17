@@ -219,6 +219,40 @@ def test_preview_says_the_type_and_what_it_must_prove(conn):
     assert "no test file" in answer["proves"]
 
 
+OLD_SECTION = ("The rest goes to the largest line.\n\n## Tests it may remove\n\n"
+               "- `tests/test_geld.py::test_k3_alt`")
+NO_EFFECT = ("the section \"Tests it may remove\" has no effect: no Task changes or"
+             " removes an existing test on the word of a list. A Task that replaces"
+             " a rule is filed with `type: \"change\"`")
+
+
+def test_a_task_that_still_lists_tests_it_may_remove_is_filed_with_a_warning(conn):
+    """The heading is no longer read. A Task that carries it is not refused:
+    the preview and the filing both say that it does nothing, and how a Task
+    that replaces a rule is filed."""
+    make_project(conn, "types-section")
+    intent = dict(project="types-section", title="The rest goes to the largest line",
+                  goal=OLD_SECTION, acceptance_criteria=["the largest line gets it"],
+                  test_paths=["tests/test_geld.py"], impl_paths=["geld.py"],
+                  acceptance=ACCEPTANCE)
+    # A Task without the heading is told nothing of it, whatever its type.
+    plain = dict(intent, goal="The rest goes to the largest line.", type="change")
+    preview = json.loads(text_of(call(planner_factory(conn), "preview_task", **plain)))
+    as_owner(conn)
+    assert preview["valid"] and preview["warnings"] == []
+
+    preview = json.loads(text_of(call(planner_factory(conn), "preview_task", **intent)))
+    as_owner(conn)
+    assert preview["valid"], preview["problems"]
+    assert [warning["message"] for warning in preview["warnings"]] == [NO_EFFECT]
+
+    created = call(planner_factory(conn), "create_task", **intent)
+    as_owner(conn)
+    assert not created.get("isError"), text_of(created)
+    assert f"\nWarning: {NO_EFFECT}" in text_of(created)
+    assert "## Tests it may remove" in queue.task(conn, _task_id(created))["body"]
+
+
 def test_a_feature_task_still_refuses_a_protected_path_and_points_at_the_type(conn):
     make_project(conn, "types-refuse")
     result = call(planner_factory(conn), "create_task", project="types-refuse",
