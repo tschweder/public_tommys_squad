@@ -51,7 +51,7 @@ A Task's `type` is part of its specification and decides its plan.
 | Type | Plan | Must prove |
 |---|---|---|
 | `feature` (default) | test, implementation, report | everything below this section: new tests red — at an assertion or by a crash — then green. It may add tests to a file that exists; every existing test stays as it is |
-| `change` | test, implementation, report | what a `feature` proves. It replaces a rule, so it is the one type that may retire an existing test — change it or remove it; a changed test must be red, then green, like a new one |
+| `change` | test, implementation, report | what a `feature` proves. It replaces a rule, so it is the one type that may retire an existing test — change it or remove it; a changed test must be red, then green, like a new one, and every retired test must fail, unchanged, on the new implementation (the proof run, below) |
 | `refactor` | implementation, report | no test file changes; the whole suite is green before and after; the public interface of the changed files stays the same; the mutation score does not fall |
 | `protected` | implementation, report — with a test Stage first when it names `test_paths` | the owner allowed exactly the Protected Paths it names; the whole suite is green before and after; the pull request shows their diff on its own |
 
@@ -294,12 +294,106 @@ be red, and the sentence names the ones that were not.
 (`attempts.evidence`, key `retired`) and in the Evidence Package
 (`tests.retired` of the manifest): each retired case by name, whether it was
 changed or removed, and for its definition the file, the text it had on the
-base commit, the text it has on the test commit and what changed it. The pull
-request lists the tests removed and the tests changed apart from the table,
-each by name. `verify` reads the changed definitions and the cases again from
-git (the point `test changes`), and the retired tests with their texts (the
-point `retired tests`); the merge queue reads all of it again on the replayed
-commits.
+base commit, the text it has on the test commit and what changed it. `verify`
+reads the changed definitions and the cases again from git (the point `test
+changes`), and the retired tests with their texts (the point `retired tests`);
+the merge queue reads all of it again on the replayed commits.
+
+**The proof run — a retired test must fail, unchanged, on the new
+implementation** (the gate `proof-run`). The test gate cannot tell a test the
+new rule contradicts from a test the Worker would rather not see fail: both
+are changed or removed, and what is left is red and then green. One more run
+tells them apart, and it uses no model. After every implementation gate that
+passed — so again in the round that follows a cross-check — the Scheduler
+exports the green commit, puts the base commit's version of every test file
+the Acceptance Command ran on the base commit over it, runs the Acceptance
+Command in a fresh Sandbox and reads the JUnit report. The files are the ones
+the base run's report names its tests by, and the files the test Stage changed
+or removed that the base commit holds; a file the Task added stays. Each
+retired test is then read from that report:
+
+1. **It failed — at an assertion or by a crash.** That is the proof: the test
+   as it was is contradicted by the change. The kind is kept as the red run
+   keeps it, `assertion` where the message matches `gates.matrix.assertion`,
+   else `crashed`.
+2. **It passed, or was skipped.** No proof. The change does not contradict the
+   test, so it was retired without need, and the Task is refused with its name:
+   `<test> still passes unchanged on the new implementation — keep it as it
+   was`.
+3. **It was not collected** — its file is one pseudo-test, or the test is not
+   in the report. No proof yet: the old file may import a name the new
+   implementation no longer has. When `gates.matrix.stub` is `python`, the
+   proof run is made once more with the stub hook, the way the stubbed red run
+   is made, and a retired test that run collects is read by rules 1 and 2 —
+   the plain run's reading stands for every test the plain run did collect.
+   One that is in neither run is refused in a sentence that quotes the
+   collection error. Files and data the old tests read are not stubbed.
+
+The refusal is a gate of its own and **final for the execution**: the test
+files are frozen, no implementation can mend a test that was retired without
+need, and there is no way back to the test Stage inside one execution. So no
+further implementation attempt is made — one implementation is lost, and no
+more. The Task ends `failed` in its draft pull request; the Failure Report
+names every such test, and the section for the old tests shows how each
+retired test ended. The owner requeues, which is a human action as always, and
+the test Workers of the next execution read the gate's sentences under *The
+execution before this one*, in the full and the compact briefing. Nothing a
+model wrote is among them. A test that is true under both rules is not a
+`change` Task's to remove: left as it was, it stays green.
+
+A test Worker is told all of this before it starts, in every Task that may
+retire a test: *the Scheduler runs every test you change or remove once more,
+as it was before this Task, against the finished implementation: it must fail
+there.*
+
+**The gate has no mode.** Whatever the Scheduler knows to be retired is held
+to the proof run, and its refusal is never advisory. What a Task does under
+each value of `gates.matrix.mode`:
+
+| `gates.matrix.mode` | a Task of type `change` | a Task of any other type |
+|---|---|---|
+| `required` | the matrix refuses what it refuses; the retired tests are recorded; the proof run is made, and its refusal is final | a changed or removed existing test is refused at the test gate, so nothing is retired and no proof run is made |
+| `advisory` | the matrix's sentences are a report; the retired tests are recorded; the proof run is made, and its refusal is final | the test gate only reports that an existing test was changed or removed, so it is retired all the same: it is recorded, the test Worker is told of the proof run, the proof run is made, and its refusal is final |
+| `off` | read as `advisory`: which tests the Task retired is read from the matrix, so the matrix is built and kept, its sentences are a report, and the proof run is made, its refusal final | nothing is read: no matrix, no record of retired tests, no proof run |
+
+**What a retired test's end on the base commit says.** The proof run asks
+that a retired test does not pass on the new implementation; a test that was
+already failing on the base commit does not pass there whatever the Task
+changed. The record keeps how each retired test ended on the base commit, and
+the pull request shows it beside the proof run's end and points out every
+retired test that did not pass before the Task. The pseudo-test of a file the
+base run could not collect is no test and has nothing to prove.
+
+**What the pull request shows.** A section *Existing tests retired*, apart
+from the matrix's table: the commit the test Stage left the tests in; a row
+per retired test with how it was retired, how it ended on the base commit and
+how it ended in the proof run — a failed assertion or a crash, and whether
+that was read from the stubbed run; and per definition the text it had on the
+base commit and the text it has now, or that it is removed. The text is the
+function's, with its decorators: for one edited case of a parametrized test it
+is the function before and after. A test that was changed only through a
+helper has the text it had, so the section names the helper instead of showing
+the same text twice. The draft pull request of a Task the proof run refused
+carries the same section, with the tests that did not fail.
+
+**What is kept, and what `verify` does with it.** The proof run's report, and
+the stubbed proof run's where one was made, are stored beside the other JUnit
+reports (`junit/attempt-<id>-proof.xml`, `…-proof-stubbed.xml`), also for an
+attempt the gate refused. The manifest holds, under `tests.proof`, the commit
+the run was made on, the base commit, the files that were put over the export,
+the two reports and each retired test with its end on the base commit and in
+the proof run; the queue keeps the tests and the gate's sentences with the
+attempt (`attempts.evidence`, key `proof`). `verify` rebuilds the verdict from
+the stored reports (the point `proof-run`) and refutes a package recorded as
+green whose retired test did not fail, one that retired tests and holds no
+proof run, and one whose proof run was not made on the implementation commit;
+it reads the files that were put over the export again from git (`proof-run
+files`); and it makes both runs again in the recorded image (`proof run`,
+`stubbed proof run`). The merge queue makes the proof run again on the
+replayed commits, with the tests as they are on today's default branch.
+
+It costs one more Sandbox run per implementation gate that passed, and a
+second one only when an old test file no longer imports.
 
 **No list permits removing a test.** Until a Task had to be of type `change`
 to retire a test, any Task could change an existing test that was red first,
@@ -396,7 +490,7 @@ execution) and the stubbed one (only when needed).
 
 | Setting | Default | |
 |---|---|---|
-| `gates.matrix.mode` | `required` | `advisory` reports the same sentences and refuses nothing; `off` builds no matrix |
+| `gates.matrix.mode` | `required` | `advisory` reports the same sentences and refuses nothing; `off` builds no matrix — except for a Task of type `change`, which is read as under `advisory`. The proof run follows none of the three: see above |
 | `gates.matrix.assertion` | pytest's and unittest's wording | the regular expression a failure's message matches when it is an assertion — for another runner, e.g. `expect\(` |
 | `gates.matrix.stub` | `python` | `off` for a project in another language: its tests are read by the plain red run alone, so a test file must load in that run without help — one it cannot collect is refused |
 
@@ -629,7 +723,8 @@ branch. For one request it
 3. runs every gate again on the replayed commits, **with no model**: paths and
    protected paths on each position's new diff, the frozen hashes, the base
    run, red on the test commit with the matrix and the criteria trace, green on
-   the implementation commit with its repetitions;
+   the implementation commit with its repetitions, and the proof run of the
+   tests the Task retired;
 4. seals a new Evidence Package beside the old one (`t<task>-e<epoch>-p<n>`)
    whose `previous` names the root it renews.
 

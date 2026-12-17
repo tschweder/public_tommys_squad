@@ -50,6 +50,11 @@ asked. A package sealed while only an assertion was red is read by that rule
 ``flaky`` reads the same run made several times: a test that does not end the
 same way every time is a proof of nothing, whichever way it ended first.
 
+A retired test is held by one more run, the **proof run**: the base commit's
+test files over the green commit. :func:`proof_entries` reads how each retired
+test ended there — it must fail, unchanged, on the new implementation — and
+:func:`old_tests_section` is what the pull request says of them.
+
 Everything here is pure: no Sandbox, no queue, no model. ``carry`` decides what
 a problem costs; ``verify`` rebuilds the matrix from the stored reports.
 """
@@ -1361,3 +1366,277 @@ def retired_record(rows, before: dict, after: dict, *, base, commit):
     return {"base": base, "commit": commit, "tests": tests,
             "definitions": {name: {**text, **({"why": why[name]} if name in why else {})}
                             for name, text in sorted(texts.items())}}
+
+
+# --- the proof run ---------------------------------------------------------------
+#
+# A Task of type ``change`` may retire an existing test, and the test gate
+# cannot tell a test the new rule contradicts from one the Worker would rather
+# not see fail. One more run can: the Acceptance Command on the green commit,
+# with the base commit's version of every test file it ran on the base commit
+# put over it. A retired test that fails there, unchanged, is contradicted by
+# the change; one that still passes was retired without need. What is read
+# here is that run's report, and — for a test it could not collect — the report
+# of the same run made once more with the missing names stubbed
+# (``agentctl/redstub.py``). ``carry`` makes the runs and decides what a
+# problem costs; ``verify`` and the merge queue read the reports again.
+
+#: The gate that refuses a Task whose retired test is not proven. Not the row
+#: kind ``retired``, and not ``change`` — the gate that refuses a Task without
+#: tests of its own that changed no file.
+PROOF_GATE = "proof-run"
+
+#: How a retired test ended the proof run, beside ``assertion``, ``crashed``,
+#: ``passed`` and ``skipped``: no run collected it. And what stands there for
+#: an entry that is no test — the pseudo-test of a file the base commit's run
+#: could not collect, which has nothing to prove.
+UNCOLLECTED, NO_TEST = "uncollected", "no test"
+
+#: What every sentence about a test that was retired without need ends in.
+KEEP_IT = "keep it as it was"
+_MUST_RUN = "a retired test must run unchanged on the new implementation and fail there"
+_UNDER_STUB = " (with the names its file no longer finds there stubbed)"
+
+
+def run_files(details, files) -> list:
+    """The Python test files a run read, sorted.
+
+    ``details`` is ``junit.details`` of the run and ``files`` the paths its
+    commit holds. A report names a test by its module and its classes
+    (``tests.test_x.TestZ::test_y``), and a file it could not collect as one
+    pseudo-test (``::tests.test_x``): the file is the longest front part of
+    that name the commit holds as a Python file. A name that leads to no such
+    file — another language's — names none.
+    """
+    held, found = set(files), set()
+    for name in details or ():
+        module = name[2:] if name.startswith("::") else name.split("::", 1)[0]
+        parts = [part for part in module.split(".") if part]
+        for count in range(len(parts), 0, -1):
+            path = "/".join(parts[:count]) + ".py"
+            if path in held:
+                found.add(path)
+                break
+    return sorted(found)
+
+
+def proof_files(details, files, changed) -> list:
+    """The files of the base commit the proof run puts over the green commit,
+    sorted: every test file the Acceptance Command ran on the base commit.
+
+    ``details`` is ``junit.details`` of the base run, ``files`` the paths the
+    base commit holds and ``changed`` the paths the test Stage changed or
+    removed. They are the files the base run's report names its tests by
+    (:func:`run_files`), and the files the test Stage changed that the base
+    commit holds: a module the tests import ran with them and is named by no
+    report, and a report in another language names no file at all. A file the
+    test Stage added is not the base commit's and stays as the Task has it.
+    """
+    return sorted(set(run_files(details, files)) | (set(files) & set(changed)))
+
+
+def proof_entries(retired, plain, stubbed=None, *, base=None,
+                  pattern: str = ASSERTION) -> list:
+    """How each retired test ended the proof run, in the record's order.
+
+    ``retired`` is the record of what the Task retired (:func:`retired_record`),
+    ``plain`` and ``stubbed`` are ``junit.details`` of the proof run and of the
+    stubbed one (``None`` where none was made), ``base`` of the base commit's
+    run. Per test: ``end`` is ``assertion`` or ``crashed`` when a run collected
+    it and it failed there — that is the proof, and the kind is kept as the red
+    run keeps it — ``passed`` or ``skipped`` when it did not fail, and
+    ``uncollected`` when no run held it. A test the plain run collected is read
+    from the plain run, whatever the stubbed one says; ``stubbed`` is true for
+    a test only the stubbed run collected. ``base`` is how the test ended on
+    the base commit, kept beside it for the reader: a test that failed there
+    already fails here whatever the Task changed. An entry that is no test —
+    the pseudo-test of a file the base run could not collect — ends ``no
+    test`` and has nothing to prove.
+    """
+    entries = []
+    for entry in (retired or {}).get("tests") or ():
+        name = entry["test"]
+        end, by_stub = _proof_end((plain or {}).get(name), pattern), False
+        if name.startswith("::"):
+            end = NO_TEST
+        elif end == UNCOLLECTED and stubbed is not None:
+            end = _proof_end(stubbed.get(name), pattern)
+            by_stub = end != UNCOLLECTED
+        entries.append({"test": name, "how": entry["how"],
+                        "base": ((base or {}).get(name) or {}).get("outcome"),
+                        "end": end, "stubbed": by_stub})
+    return entries
+
+
+def _proof_end(detail, pattern: str) -> str:
+    found = red_kind(detail, pattern=pattern)
+    return UNCOLLECTED if found == "missing" else found
+
+
+def proof_uncollected(entries) -> bool:
+    """Whether a retired test is in no run read so far — the one reason the
+    proof run is made once more with the stub."""
+    return any(entry["end"] == UNCOLLECTED for entry in entries)
+
+
+def proven(entry) -> bool:
+    """Whether a retired test failed, unchanged, on the new implementation —
+    or is no test, and has nothing to prove."""
+    return entry["end"] in (ASSERTED, CRASHED, NO_TEST)
+
+
+def proof_problems(entries, plain, stubbed=None) -> list:
+    """Why the proof run does not prove what it should; ``[]`` when it does.
+
+    One sentence per retired test that did not fail: one that still passes or
+    is skipped was retired without need, and the sentence asks for it back as
+    it was; one no run collected is refused with what its file's collection
+    said — in the stubbed run where one was made, else in the plain one.
+    """
+    problems = []
+    for entry in entries:
+        name, end = entry["test"], entry["end"]
+        if proven(entry):
+            continue
+        stub = _UNDER_STUB if entry["stubbed"] else ""
+        if end == "passed":
+            problems.append(f"{name} still passes unchanged on the new implementation"
+                            f"{stub} — {KEEP_IT}")
+        elif end == "skipped":
+            problems.append(f"{name} is skipped unchanged on the new implementation"
+                            f"{stub}, so nothing contradicts it — {KEEP_IT}")
+        else:
+            again = ", nor with the missing names stubbed" if stubbed is not None else ""
+            problems.append(
+                f"{name} was not collected in the proof run{again}"
+                f"{_why_uncollected(name, plain if stubbed is None else stubbed)}"
+                f" — {_MUST_RUN}")
+    return problems
+
+
+def _why_uncollected(name: str, details) -> str:
+    """What a run said of the file of a test it did not collect, in brackets."""
+    details = details or {}
+    if not details:
+        return " (the run reported no test)"
+    for found, detail in sorted(details.items()):
+        if found.startswith("::") and _under(name, [found[2:]]):
+            return _quoted(_said(detail)) or " (its file could not be collected)"
+    return " (its file was collected and does not hold it)"
+
+
+def proof_phrase(entry) -> str:
+    """How one retired test ended the proof run, as a pull request says it."""
+    end = entry["end"]
+    if end == NO_TEST:
+        return "is a file the base commit's run could not collect, and no test"
+    if proven(entry):
+        return (("failed an assertion" if end == ASSERTED else "crashed")
+                + (" (read from the stubbed run)" if entry["stubbed"] else ""))
+    if end == UNCOLLECTED:
+        return "was not collected"
+    return (f"{'still passed' if end == 'passed' else 'was skipped'}"
+            f" — the change does not contradict it")
+
+
+#: How much of the old tests a pull request shows: so many rows of the list,
+#: so many definitions with their texts, so many lines of one text. The
+#: Evidence Package holds all of it (``tests.retired``, ``tests.proof``).
+OLD_TESTS_ROWS, OLD_TESTS_TEXTS, OLD_TEST_LINES = 40, 12, 40
+
+_HOW = {"changed": "changing it", "removed": "removing it"}
+_ON_BASE = {"passed": "passed", "skipped": "was skipped", "failure": "failed",
+            "error": "failed", None: "—"}
+
+
+def old_tests_section(retired, proof=None) -> str:
+    """The pull request's section for the tests a Task retired; ``""`` when it
+    retired none.
+
+    ``retired`` is the record of what the Task retired (:func:`retired_record`)
+    and ``proof`` what the proof run found (``tests`` as :func:`proof_entries`
+    gives them, ``problems`` as :func:`proof_problems`), or ``None`` where none
+    was made. It names the commit the test Stage left the tests in, lists each
+    retired test with how it was retired, how it ended on the base commit and
+    how it ended in the proof run — a failed assertion or a crash, and whether
+    that was read from the stubbed run — and shows, per definition, the text
+    it had on the base commit and the text it has now, or that it is removed.
+    A test changed only through a helper has the text it had: the helper is
+    named instead.
+    """
+    tests = (retired or {}).get("tests") or []
+    if not tests:
+        return ""
+    ended = {entry["test"]: entry for entry in (proof or {}).get("tests") or ()}
+    needless = [entry for entry in ended.values() if not proven(entry)]
+    count = f"{len(tests)} existing test{'' if len(tests) == 1 else 's'}"
+    lines = ["", f"Existing tests retired — {count}, changed or removed by the test"
+                 f" Stage. The Scheduler ran each once more as it was on the base"
+                 f" commit, against the finished implementation (the proof run): a"
+                 f" test the change contradicts fails there."
+             if proof else
+             f"Existing tests retired — {count}, changed or removed by the test"
+             f" Stage. No proof run was made of them.", ""]
+    if needless:
+        lines += [f"**{len(needless)} of them did not fail there**, so the Task was"
+                  f" refused: the change does not contradict a test that still"
+                  f" passes. Requeue the Task and its next test Worker is told to"
+                  f" leave these as they are.", ""]
+    lines += [f"The tests as the test Stage left them: commit {retired.get('commit')}",
+              "", "| Test | Retired by | On the base commit | In the proof run |",
+              "|---|---|---|---|"]
+    for entry in tests[:OLD_TESTS_ROWS]:
+        found = ended.get(entry["test"])
+        lines.append(f"| `{entry['test']}` | {_HOW.get(entry['how'], entry['how'])} |"
+                     f" {_ON_BASE.get(found['base'], found['base']) if found else '—'} |"
+                     f" {proof_phrase(found) if found else '—'} |")
+    if len(tests) > OLD_TESTS_ROWS:
+        lines.append(f"| … {len(tests) - OLD_TESTS_ROWS} more | | | |")
+    red_before = [entry["test"] for entry in ended.values()
+                  if entry["base"] in ("failure", "error") and entry["end"] != NO_TEST]
+    if red_before:
+        lines += ["", f"{len(red_before)} of them did not pass on the base commit"
+                      f" either ({', '.join(f'`{name}`' for name in red_before[:5])}"
+                      f"{' and more' if len(red_before) > 5 else ''}): that such a"
+                      f" test fails in the proof run says nothing about the change."]
+    definitions = retired.get("definitions") or {}
+    shown = [name for name in dict.fromkeys(entry["definition"] for entry in tests)
+             if name in definitions]
+    for name in shown[:OLD_TESTS_TEXTS]:
+        lines += _definition_lines(name, definitions[name])
+    left = len(shown) - OLD_TESTS_TEXTS
+    unread = len({entry["definition"] for entry in tests} - set(definitions))
+    if left > 0:
+        lines += ["", f"… and the texts of {left} more, in the Evidence Package"
+                      f" (`tests.retired`)."]
+    if unread:
+        lines += ["", f"No text is shown for {unread} of them: the test Stage changed"
+                      f" no Python file that defines {'it' if unread == 1 else 'them'}."]
+    return "\n".join(lines) + "\n"
+
+
+def _definition_lines(name: str, held: dict) -> list:
+    """One retired definition as the section shows it: before, and now."""
+    lines = ["", f"`{name}` in `{held.get('path')}` — as it was on the base commit:", "",
+             *_fenced(held.get("old") or "")]
+    through = (held.get("why") or {}).get("through") or []
+    if held.get("new") is None:
+        lines += ["", "As it is now: removed."]
+    elif held["new"] == held.get("old"):
+        cause = ", ".join(f"`{helper}`" if helper != TOP_LEVEL else helper
+                          for helper in through)
+        lines += ["", "As it is now: the same text"
+                      + (f"; it reads differently through {cause}, which the test"
+                         f" Stage changed." if cause else ".")]
+    else:
+        lines += ["", "As it is now:", "", *_fenced(held["new"])]
+    return lines
+
+
+def _fenced(text: str) -> list:
+    """A text as a Markdown code block, cut to :data:`OLD_TEST_LINES` lines."""
+    body = text.splitlines()
+    more = len(body) - OLD_TEST_LINES
+    fence = "````" if "```" in text else "```"
+    return [f"{fence}python", *body[:OLD_TEST_LINES],
+            *([f"# … {more} more lines"] if more > 0 else []), fence]
