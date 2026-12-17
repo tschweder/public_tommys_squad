@@ -1363,3 +1363,82 @@ def test_the_prompt_says_to_end_every_turn_with_one_of_the_two_tools():
                 if "`reply`" in line and "`ask_user_question`" in line]
     assert sentence, "the prompt names neither way to end a turn"
     assert "every turn" in sentence[0]
+
+
+class _ScriptedClient:
+    """A model client whose answers are a script: a reply, or an error raised."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.requests: list[list] = []
+
+    def chat(self, messages, tools, *, endpoint=None):
+        self.requests.append([dict(message) for message in messages])
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _handed_over(message: str = "done"):
+    from agentctl.agent.model import Reply
+    return Reply(content="", tool_calls=[{"id": "x", "name": tph_tools.REPLY,
+                                          "arguments": {"message": message}}],
+                 tokens_in=1, tokens_out=1, finish_reason="tool_calls")
+
+
+def test_a_refusal_by_the_model_is_not_retried(conn, planner, events):
+    """A 200 whose turn is the model's refusal is an answer that was read, not
+    a reply that could not be: the turn ends as an error at once, as before,
+    and no notice says the reply was unreadable."""
+    session_id = _a_session(conn, planner)
+    client = _ScriptedClient([ModelError("the model refused the request: no")])
+
+    result = tph_loop.run_turn(conn=planner, session=session_id, client=client,
+                               endpoint_for=None, profile=PROFILE, tools=[],
+                               prompt=SYSTEM, deadline_s=30)
+
+    assert result.stop_reason == "error"
+    assert len(client.requests) == 1
+    assert _kinds(planner, session_id) == ["user", "error"]
+    assert not [kind for component, kind, _f in events
+                if component == "tph.loop" and kind == "turn.retried"]
+
+
+def test_a_malformed_reply_after_a_context_compaction_is_retried_once(
+        conn, planner, monkeypatch):
+    """The request a context refusal's compaction sends again is a request
+    like any other: a reply to it that cannot be read is sent once more."""
+    from agentctl.agent.model import MalformedReply, Reply
+    from agentctl.tph import compact as tph_compact
+
+    session_id = _a_session(conn, planner)
+    client = _ScriptedClient([
+        EndpointRefused("context", "the request length exceeds the context"),
+        Reply("a summary", [], 5, 5, "stop"),
+        MalformedReply("malformed reply: the body is not JSON"),
+        _handed_over(),
+    ])
+    endpoint = _endpoint("http://127.0.0.1:1/v1")
+    compacted = []
+
+    def compact(conn_, session, client_, endpoint_):
+        compacted.append(True)
+        client_.chat([{"role": "user", "content": "summarise"}], [],
+                     endpoint=endpoint_)
+        return None
+
+    monkeypatch.setattr(tph_compact, "compact", compact)
+    result = tph_loop.run_turn(conn=planner, session=session_id, client=client,
+                               endpoint_for=lambda: endpoint, profile=PROFILE,
+                               tools=[], prompt=SYSTEM, deadline_s=30)
+
+    assert result.stop_reason == "answered", _kinds(planner, session_id)
+    assert compacted == [True]
+    # the refused request, the summary, the retried request, and its retry
+    assert len(client.requests) == 4
+    assert client.requests[2] == client.requests[3]
+    causes = [row["payload"].get("cause")
+              for row in sessions.events(planner, session_id)
+              if row["kind"] == "notice"]
+    assert causes.count(tph_loop.CAUSE_RETRIED) == 1

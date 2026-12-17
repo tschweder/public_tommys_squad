@@ -42,9 +42,11 @@ turn is accepted as the answer, so the notice cannot loop. Nothing is guessed
 from the reply's wording.
 
 **A malformed reply is sent once more.** A reply the client cannot read
-(:class:`agentctl.agent.model.ModelError`) is answered by sending the same
-request again, once per turn, with a ``notice`` recording it; a second one ends
-the turn as ``"error"``, as before. Each notice TPH writes for these two
+(:class:`agentctl.agent.model.MalformedReply`) is answered by sending the same
+request again, once per turn — the request after a context refusal's
+compaction included — with a ``notice`` recording it; a second one ends the
+turn as ``"error"``, as before. A reply that was read and is the model's
+refusal is not retried: it ends the turn as ``"error"`` at once. Each notice TPH writes for these two
 carries a ``cause`` (:data:`CAUSE_NO_TOOL_CALL`, :data:`CAUSE_RETRIED`), so the
 session's own rows say how often each happened.
 
@@ -87,8 +89,8 @@ from dataclasses import dataclass
 
 from .. import debuglog, planner_tools
 from ..agent.history import estimate_tokens, render
-from ..agent.model import (CUT_OFF, EndpointError, EndpointRefused, ModelError,
-                           cut_off_note)
+from ..agent.model import (CUT_OFF, EndpointError, EndpointRefused,
+                           MalformedReply, ModelError, cut_off_note)
 from . import compact as tph_compact
 from . import prune
 from . import sessions
@@ -168,6 +170,30 @@ def _notice(conn, session, text: str, cause: str | None = None) -> None:
     sessions.append(conn, session, "notice", payload)
 
 
+def _ask(client, rendered, tools, endpoint, retry: dict, *, conn, session,
+         step: int):
+    """One request, and once per turn the same request again for a reply
+    that could not be read.
+
+    Only :class:`MalformedReply` is sent again: a reply that was read and is
+    the model's refusal (a :class:`ModelError` of its own) is its answer, and
+    the same request would earn the same refusal. ``retry`` is the turn's own
+    record that its one retry was spent. ``rendered`` is sent again as it was,
+    so the notice is the session's record and not part of the retried request.
+    """
+    try:
+        return client.chat(rendered, tools, endpoint=endpoint)
+    except MalformedReply as malformed:
+        if retry["spent"]:
+            raise
+        retry["spent"] = True
+        _notice(conn, session, RETRIED.format(error=malformed),
+                cause=CAUSE_RETRIED)
+        debuglog.emit(COMPONENT, "turn.retried", session=str(session),
+                      step=step, error=str(malformed))
+        return client.chat(rendered, tools, endpoint=endpoint)
+
+
 def _rendered(conn, session, prompt, endpoint):
     """The request as the session's events render for ``endpoint``.
 
@@ -226,7 +252,7 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
     # The one notice a plain reply gets, and the one retry a malformed reply
     # gets, in this turn.
     noticed = False
-    retried = False
+    retry = {"spent": False}
 
     while steps < max_steps:
         if stop is not None and stop():
@@ -289,20 +315,8 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
         debuglog.emit(COMPONENT, "turn.request", session=str(session),
                       step=steps, model=model)
         try:
-            try:
-                reply = client.chat(rendered, tools, endpoint=endpoint)
-            except ModelError as malformed:
-                if retried:
-                    raise
-                # A reply the client could not read: the same request once
-                # more — ``rendered`` as it was sent, so the notice is the
-                # session's record and not part of the retried request.
-                retried = True
-                _notice(conn, session, RETRIED.format(error=malformed),
-                        cause=CAUSE_RETRIED)
-                debuglog.emit(COMPONENT, "turn.retried", session=str(session),
-                              step=steps, error=str(malformed))
-                reply = client.chat(rendered, tools, endpoint=endpoint)
+            reply = _ask(client, rendered, tools, endpoint, retry,
+                         conn=conn, session=session, step=steps)
         except (ModelError, EndpointError, EndpointRefused) as error:
             # Only the endpoint's own *context* refusal is recovered
             # from; any other model failure is the turn's own error and ends it.
@@ -326,7 +340,8 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
             tph_compact.compact(conn, session, client, endpoint)
             rendered = _rendered(conn, session, prompt, endpoint)
             try:
-                reply = client.chat(rendered, tools, endpoint=endpoint)
+                reply = _ask(client, rendered, tools, endpoint, retry,
+                             conn=conn, session=session, step=steps)
             except (ModelError, EndpointError, EndpointRefused) as again:
                 _notice(conn, session, "the retried request failed again;"
                                        " this turn ends")
