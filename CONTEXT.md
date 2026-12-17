@@ -105,7 +105,7 @@ One claim of a Task, identified by the Task and its claim epoch. Events are corr
 _Avoid_: run, job
 
 **Stop Request**:
-The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one. The owner's release of a Replacement and the end of a Plan file one, for the current epoch, for a running Task they end.
+The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one. The owner's release of a Replacement and the end of a Plan file one, for the current epoch, for a running Task they end; the owner's cancel of a claimed or building Task is answered with the offer of one for the epoch shown, not with a bare refusal.
 _Avoid_: kill, abort, cancel (for a running Task), pause (that holds and resumes)
 
 **Replacement**:

@@ -731,14 +731,27 @@
       });
       if (!ok) return null;
     }
-    const result = action === 'approve'
+    let result = action === 'approve'
       ? await approveSpec(task)
       : action === 'stop'
         ? await stopTask(task)
         : await postAction(task.id, action);
     if (result === null) return null;
+    if (action === 'cancel' && result && !result.ok && result.stop && result.stop.epoch) {
+      // A running Task is stopped, not cancelled: the queue says so and names
+      // the execution, and the stop's own dialog asks to confirm it.
+      TS.ui.toast('warning', result.error);
+      const stopped = await stopTask(task);
+      if (stopped === null) return null;
+      result = stopped;
+      action = 'stop';
+    }
     if (result && result.ok) {
       TS.ui.toast('success', `Task #${task.id} ${ACTION_TEXT[action].done}.`);
+      // A release of a Replacement ended the Task it replaces.
+      if (result.replaced) {
+        TS.ui.toast('info', `It replaces Task #${result.replaced.task}, which is ${result.replaced.state} now; the Tasks that waited on it wait on #${task.id}.`);
+      }
       // A cancelled Task never becomes done: the Tasks waiting on it are never
       // workable until a person unlinks them, so the answer names them.
       const waiting = (result.waiting || []);
