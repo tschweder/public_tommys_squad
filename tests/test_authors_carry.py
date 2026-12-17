@@ -165,6 +165,32 @@ def test_two_unrecorded_sides_are_not_called_the_same_model():
         " `model-a`, the implementation by an unrecorded model.")
 
 
+def test_a_model_id_cannot_leave_its_code_span_or_its_line():
+    # Endpoint Settings take any non-empty text as a model id. A backtick
+    # would end a one-backtick code span, and a newline would end the line
+    # and let what follows (`<!--`) hide the rest of the pull request body.
+    odd = "a`b\n<!-- c"
+    authors = carry._authors([_run("test", 11, odd),
+                              _run("implementation", 12, "model-b", stage=2)])
+
+    assert authors["line"] == ("Who wrote what: the tests were written by"
+                               " ``a`b\\n<!-- c``, the implementation by"
+                               " `model-b`.")
+    assert "\n" not in authors["line"]
+    # The manifest keeps the id exactly as the attempt row holds it.
+    assert authors["tests"][0]["model"] == odd
+    # An id that starts or ends with a backtick is padded inside its span,
+    # and a longer run of backticks gets a longer fence.
+    assert reports.authors_line(["`x`"], ["y``z"]) == (
+        "Who wrote what: the tests were written by `` `x` ``, the"
+        " implementation by ```y``z```.")
+    # A tab, a carriage return and other unprintable characters are shown
+    # escaped, never as themselves.
+    assert reports.authors_line(["t\tu\rv w"], ["m"]) == (
+        "Who wrote what: the tests were written by `t\\tu\\rv\\u2028w`, the"
+        " implementation by `m`.")
+
+
 # --- the line in the Success Report --------------------------------------------
 
 

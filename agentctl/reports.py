@@ -139,10 +139,33 @@ def failure_report(facts: dict) -> str:
     )
 
 
+def _code(text) -> str:
+    """``text`` as an inline code span it cannot leave, on one line.
+
+    A model id is any non-empty text its Endpoint Settings name. Every
+    character that is not printable — a newline, a tab, a line separator — is
+    shown as its escape (``\\n``), so the id cannot end the line; the fence is
+    one backtick longer than the longest run of backticks inside, and an id
+    that starts or ends with a backtick is padded with a space, so the id
+    cannot end its code span. What renders is the id; HTML inside a code span
+    is shown as text.
+    """
+    shown = "".join(char if char.isprintable()
+                    else char.encode("unicode_escape").decode("ascii")
+                    for char in str(text))
+    longest = run = 0
+    for char in shown:
+        run = run + 1 if char == "`" else 0
+        longest = max(longest, run)
+    fence = "`" * (longest + 1)
+    pad = " " if shown.startswith("`") or shown.endswith("`") else ""
+    return f"{fence}{pad}{shown}{pad}{fence}"
+
+
 def _named(models) -> str:
-    """Models as a sentence lists them, each in code quotes: one, two joined
+    """Models as a sentence lists them, each in a code span: one, two joined
     by "and", more by commas and a last "and"."""
-    names = [f"`{model}`" if model else "an unrecorded model" for model in models]
+    names = [_code(model) if model else "an unrecorded model" for model in models]
     if len(names) < 2:
         return "".join(names)
     return ", ".join(names[:-1]) + " and " + names[-1]
