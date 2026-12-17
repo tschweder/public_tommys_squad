@@ -28,7 +28,7 @@ assumed, and what was done about it. "Open" rows are proposals, not yet built.
 | 9 | Briefing: repository map (8 KB), Architecture Excerpt (6 KB), skills (up to 32 KB), an uncapped previous report; tool results kept up to 12,000 characters | The window is large. | `briefing: compact`: no map, excerpt or skills; of the previous report only the gate's lines, the first failing assertion and the diff stat of what the attempt changed; capped messages; tool results capped at 3,000 characters (a `run` result keeps its last 2,000 and its first 800, a test run's summary standing last). Old tool results are aged by the rule of every endpoint (row 1): only when the window forces it. Until 2026-12-16 a compact endpoint stubbed every tool result older than two turns from the third turn on, however empty its window was. |
 | 10 | Tool-call format: only the OpenAI `tool_calls` field, arguments as JSON | The model emits structured calls. Small models often write the call as text (`<tool_call>{…}</tool_call>`), or as invalid JSON, which ends the request as a malformed reply. | The probe now detects it and refuses such a model per profile. With `--jinja`, llama.cpp's server reads the calls of a model whose chat template supports tools and answers them in the structured field. **Open:** an opt-in text-call parser per provider, and a malformed argument returned to the model as a tool error instead of failing the request. |
 | 11 | `prompts/planner.md` and the board's tools | The Planner's model holds about 14,000 tokens before the conversation starts (below). | Measured. **Open:** keep the Planner on a large model, or give a small Planner a narrower tool set. |
-| 12 | Prompts that only capable models follow | A test Worker writes tests that fail before the implementation exists and name their criterion (`ASSERTION_NOTE`, `CRITERIA_NOTE`). Every Worker works through many tool calls. The reviewer and the holdout Worker judge code. | The Worker prompts are small (300 to 575 tokens). The night trial ([NIGHT.md](NIGHT.md)) ran a 4B model under an ageing rule that has since been removed (row 9): its tool results were stubbed from the third turn with three quarters of the window empty, and its test Worker failed by reading the same thing again. No test attempt passed, so the implementation and report Stages were never reached. What a small model can do in the test Stage is open until it is measured under the present rule. Run `gates.matrix.mode` and `gates.criteria.mode` as `advisory` for a small model, and give a CPU deployment's roles a `timeout` of 1,800–3,600 s. |
+| 12 | Prompts that only capable models follow | A test Worker writes tests that fail before the implementation exists and name their criterion (`ASSERTION_NOTE`, `CRITERIA_NOTE`). Every Worker works through many tool calls. The reviewer and the holdout Worker judge code. | The Worker prompts are small (300 to 575 tokens). The night trial ([NIGHT.md](NIGHT.md)) ran a 4B model under an ageing rule that has since been removed (row 9): its tool results were stubbed from the third turn with three quarters of the window empty, and its test Worker failed by reading the same thing again. No test attempt passed, so the implementation and report Stages were never reached. What a small model can do in the test Stage is open until it is measured under the present rule. Run `gates.matrix.mode` and `gates.criteria.mode` as `advisory` for a small model, and give a CPU deployment's roles a `timeout` of 1,800–3,600 s: the `cpu` preset of the Local Trial (below) doubles every role's own. |
 | 13 | `docker/worker/Dockerfile.base`: `FROM python:3.12-slim`, `pip install pytest` | A rebuild builds the same toolchain. It does not: the tag moves. | The base is pinned by digest and pytest by version. `sandbox.image_digest` pins a project's Sandbox to one image id. |
 | 14 | Overlays install from a package index at build time | A build has internet. | `scripts/wheelhouse.py` downloads an overlay's wheels once into its own context; `example-offline.Dockerfile` installs with `--no-index`. `sandbox.offline` builds with `--network none` and refuses, by the gate `offline`, a run that failed for want of the network. |
 | 15 | Model names | None is wired into the code. `config/prices.yaml` names models as a price table, `scripts/bench/` names them in a suite's note, and the catalog's comments name them where a behaviour was verified. | Nothing to change: data, not code. |
@@ -128,6 +128,114 @@ steps for the owner.
    failing every attempt over it. The sacred gates (paths, frozen, red, green)
    stay as they are.
 
+## A Local Trial
+
+A Local Trial runs a few Tasks on your machine with your models and writes one
+result file you can share. It asks for no deploy target of your own: it runs
+on the stack you started above, from the same checkout.
+
+**Once.** In the panel, *New project* with the slug `bench-shop`, then
+`docker compose run --rm bootstrap` once, which creates its repository and
+gives it the bot's access and the branch protection. Set `sandbox.offline: true` in its
+project settings if the machine has no internet. Save Endpoint Settings, as in
+step 4, for the three profiles a small Task names: `testwriter-small`,
+`implementer-small` and `reporter-small`. Saving sends the Capability Probe;
+the trial takes only settings whose probe passed for exactly what is saved.
+
+**The trial.** From the checkout:
+
+```
+python3 scripts/bench/host.py --here trial --preset cpu
+```
+
+`--here` is the stack this checkout runs, with the deployment folder beside
+it. The command builds one `docker compose run` of the `check` service, with
+the deployment's project files, its Endpoint Settings and the builder's
+evidence mounted, and runs `python3 -m scripts.bench.trial` there. It
+
+1. reads the saved Endpoint Settings of every Worker profile (or of those
+   `--profiles a,b,c` names) and refuses one without a passed probe;
+2. writes the preset into `bench-shop`'s project file. A preset that changes
+   how many Tasks run at once stops here and asks you to run
+   `docker compose restart builder`, because the builder reads that number when
+   it starts; start the trial again with the same preset;
+3. puts the seed of the suite `shop` on the project's default branch, as the
+   benchmark's `setup` does;
+4. runs `vat-rounding`, `inventory-rules` and `order-quantity` — the night
+   trial's three small Tasks — through the benchmark's own run: filed through
+   the Planner's door, approved and released as the owner's command does,
+   graded by their hidden checks, then cancelled (`--keep` leaves them open);
+5. runs `verify` on every Evidence Package and writes
+   `bench-results/trial-<run>/result.json` and `result.md`.
+
+`--only` names other Tasks of the suite, `--budget` (USD, default 1.00) stops a
+priced model before the next Task, `--timeout` is how long one Task is waited
+for (default 12 hours). Exit codes: 0 written, 1 the result file was refused,
+2 refused before anything ran (or the builder must be restarted), 3 stopped by
+the budget, 4 stopped early.
+
+**The presets** are project settings, not Agent Profiles: the trial writes
+them into the project's file, where the panel's project settings show them.
+
+| | `gpu` | `cpu` |
+|---|---|---|
+| Tasks at once (`concurrency_limit`) | 2 | 1 |
+| every role's `roles.*.timeout` | the profile's own | the profile's own, doubled |
+
+| Role | `gpu` | `cpu` |
+|---|---|---|
+| `crosscheck` | 1,200 s | 2,400 s |
+| `docwriter` | 1,800 s | 3,600 s |
+| `holdout` | 900 s | 1,800 s |
+| `implementer-small` | 1,200 s | 2,400 s |
+| `reporter` | 300 s | 600 s |
+| `reporter-small` | 300 s | 600 s |
+| `reviewer` | 600 s | 1,200 s |
+| `testwriter` | 1,800 s | 3,600 s |
+| `testwriter-security` | 1,800 s | 3,600 s |
+| `testwriter-small` | 1,800 s | 3,600 s |
+
+Every doubled value stays inside the 12 hours `roles.*.timeout` allows. The
+model server of `compose.local.yml` answers one request at a time
+(`--parallel 1`): under `gpu` two Tasks then wait for each other at the server.
+Raise it on a machine that can serve two.
+
+**The result file** is JSON of a versioned schema (`"version": 1`, the
+schema in `scripts/bench/trial.py`), with a Markdown rendering beside it. It
+holds the CPU, its threads, the RAM and the GPUs as the system reports them;
+per profile the model's name and quantisation, the server and its version (a
+server declared `locality: local` is asked: llama.cpp, Ollama or vLLM), the
+context window the probe read and how the probe's tool call came back; the
+squad's commit; the preset; per attempt the profile, the outcome, the gate or
+budget that ended it, the stall kind, turns, seconds, tokens in and out,
+output tokens per second of model time, and how often old tool results were
+aged; per Task whether it ended green, its hidden checks and what `verify` said
+about its Evidence Package. It holds no source code, no prompt text, no address
+and no key: it is built from named fields only, and the secrets checker's
+rules (`scripts/check_no_secrets.py`) and an address rule run over every line
+before anything is written. Read both files before you share them.
+
+**The Standing Suite** is selectable: `--suite standing --run <run>`. Its
+Tasks come from Orders to the Planner and an owner who answers, gives the go
+and merges ([BENCH.md](BENCH.md), "Order-driven suites"), so the trial does not
+drive it. You create the run, place its projects and seed them with
+`host.py --here drive …` and `host.py --here projects <run>`; the trial, run
+before the first Order, writes the preset into the run's five project files;
+you then drive the Waves yourself, as BENCH.md's step 4 says, with the Money
+Guard where a model costs money; run once more with the same preset, the trial
+writes the result file over the run's Tasks and `verify`s their packages. The
+Planner needs a large model (row 11).
+
+**Report it** with the GitHub issue template "Local model result": attach
+`result.json` and paste `result.md`. The maintainer adds one row per reported
+run to the table below; `result.md` ends with that row.
+
+### Reported runs
+
+| Run | Hardware | Model | Tasks green | Most frequent failure cause |
+|---|---|---|---|---|
+| 9 December 2026, the night trial ([NIGHT.md](NIGHT.md)), three runs of `shop`'s three small Tasks, measured under an ageing rule since removed | AMD Ryzen 5 3600 (6 cores, 12 threads), 62 GB RAM, no GPU | a 4B model, Q4_K_M, on llama.cpp | 0 of 3 in each run | the test Stage: `stalled` (the same call three times), `max_turns` and `deadline`; no test attempt passed |
+
 ## What stays open
 
 - A model that writes its tool calls as text is refused, not understood (row
@@ -136,3 +244,5 @@ steps for the owner.
 - Which roles a small model actually manages, the test Stage included. The
   night trial ([NIGHT.md](NIGHT.md)) measured a 4B model under an ageing rule
   that has since been removed, so its result does not answer this (row 12).
+  A Local Trial measures it on a tester's machine, and the table of reported
+  runs above collects the answers.

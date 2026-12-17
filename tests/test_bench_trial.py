@@ -678,3 +678,41 @@ def test_the_host_command_here_reads_no_targets_file(monkeypatch):
     host.main(["--here", "trial", "--preset", "cpu"])
 
     assert ran and ran[0][-1] == "python3 -m scripts.bench.trial --preset cpu"
+
+
+# --- the place to report ---------------------------------------------------------------------
+
+
+def test_the_issue_template_asks_for_the_result_file():
+    path = ROOT / ".github" / "ISSUE_TEMPLATE" / "local-model-result.md"
+    text = path.read_text(encoding="utf-8")
+    front = yaml.safe_load(text.split("---")[1])
+
+    assert front["name"] == "Local model result"
+    assert "result.json" in text and "result.md" in text
+    assert "host.py --here trial" in text
+
+
+def test_local_md_has_the_table_of_reported_runs_with_the_night_trial():
+    text = (ROOT / "docs" / "LOCAL.md").read_text(encoding="utf-8")
+    header = "| Run | Hardware | Model | Tasks green | Most frequent failure cause |"
+
+    assert header in text
+    rows = text.split(header, 1)[1].split("\n\n", 1)[0].strip().splitlines()[1:]
+    assert len(rows) == 1, rows
+    assert "night trial" in rows[0] and "ageing rule" in rows[0]
+
+
+def test_local_md_documents_both_presets_with_the_values_the_command_sets():
+    text = (ROOT / "docs" / "LOCAL.md").read_text(encoding="utf-8")
+    roles = trial.worker_profiles()
+
+    for name in ("gpu", "cpu"):
+        assert f"`{name}`" in text
+    for role, timeout in roles.items():
+        row = re.search(rf"^\| `{re.escape(role)}` \| ([\d,]+) s \| ([\d,]+) s \|$",
+                        text, re.MULTILINE)
+        assert row, f"LOCAL.md lists no preset row for {role}"
+        assert int(row.group(1).replace(",", "")) == timeout
+        assert int(row.group(2).replace(",", "")) == 2 * timeout
+    assert "| Tasks at once (`concurrency_limit`) | 2 | 1 |" in text

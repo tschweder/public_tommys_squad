@@ -79,6 +79,12 @@ python3 scripts/bench/host.py localpoc run --project bench-shop --budget 1 \
 The project runs with `sandbox.offline: true` and needs no
 `allow_remote_source`: nothing leaves the host.
 
+**On a tester's machine** the same three Tasks are the default of the Local
+Trial ([LOCAL.md](LOCAL.md), "A Local Trial"): one command on the stack the
+checkout runs, with no deploy target, no slice and no timers of its own, a
+preset instead of hand-set timeouts, and one result file made to be shared in
+place of `night.json`. It reads the failures as this report does.
+
 ## The first trial, 9 December 2026
 
 On the stragas server (AMD Ryzen 5 3600, 6 cores / 12 threads, 62 GB RAM),
@@ -156,7 +162,8 @@ implementation Stage and the green run were never reached by this model.
   first word (LOCAL.md) and stays on a large model.
 - **Time on a CPU.** At 10 output tokens per second a test attempt needs
   10–20 minutes: the profiles' 900 s deadline ended several. A CPU deployment
-  sets `timeout` to 1,800–3,600 s per role.
+  sets `timeout` to 1,800–3,600 s per role; the `cpu` preset of the Local
+  Trial ([LOCAL.md](LOCAL.md)) doubles every role's own.
 - **Hardware, an estimate, not measured here.** A Worker that writes tests a
   matrix accepts is a model of the 30B class. A mixture-of-experts coder with
   about 3B active parameters (the Qwen3-Coder-30B-A3B kind) reads and writes at

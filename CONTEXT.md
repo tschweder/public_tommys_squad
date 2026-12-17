@@ -324,6 +324,10 @@ _Avoid_: audit log, intervention log, transcript
 The part of the benchmark harness that holds a paid step to the owner's go: a cap per provider recorded before the step starts, the provider's own usage figure read before every action that can spend and after every Task, and the step stopped at the cap.
 _Avoid_: budget (that is a Task suite's, or an attempt's), quota, limit (on its own)
 
+**Local Trial**:
+A few Tasks of a benchmark suite run by a tester on the stack of their own checkout, with the models of their Endpoint Settings — each with a passed Capability Probe — under one of two hardware presets: `gpu` (two Tasks at once, the Agent Profiles' own time limits) or `cpu` (one at a time, every role's timeout doubled), which are values of the project's settings and not Agent Profiles. It ends in one result file made to be shared, of a versioned schema: the machine, the models and their server, and per attempt how it ended — no source code, prompt text, address or key. It measures a machine and a model, not a change to the product.
+_Avoid_: benchmark run (that measures a change), night trial (the first one, which needed a deploy target of its own), local profile (a preset is no profile)
+
 **Public-Source Case**:
 One frozen issue: an upstream repository, the pre-fix commit, the issue's own text, the Acceptance Command, the profiles and the plan shape, screened red→green before it is used. In the upstream mode the base is the default branch's tip, taken and dated, and the case may not be reported as solved.
 _Avoid_: benchmark task, fixture, sample
