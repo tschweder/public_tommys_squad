@@ -15,6 +15,7 @@
 #   implementation  implementer-small
 #   docs            docwriter
 #   report          reviewer, reporter, reporter-small
+#   architecture    modelwriter
 #
 # `reviewer` carries no `write_file`, so the report intersection excludes it,
 # and with it `edit_file`: the report Stage has no writing tool. Every Stage type
@@ -28,3 +29,5 @@ stage_types:
   report: [read_file, list_dir, run]
   # The holdout Worker writes a hidden suite into its exchange directory.
   holdout: [read_file, write_file, edit_file, list_dir, run]
+  # The Model Worker adds to the Architecture Model's one file; it runs nothing.
+  architecture: [read_file, write_file, edit_file, list_dir]

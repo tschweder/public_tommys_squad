@@ -98,6 +98,14 @@ SURFACES: dict[str, dict] = {
         "ceiling": 3702,
         "recorded": 3190,
     },
+    "modelwriter": {
+        "files": ("prompts/modelwriter.md",),
+        "template": TEMPLATE,
+        # The Model Worker's prompt, new: prompt 2,183 + template 414 = 2,597;
+        # ceiling 2,597 + headroom 512 = 3,109.
+        "ceiling": 3109,
+        "recorded": 2597,
+    },
     "reviewer": {
         "files": ("prompts/reviewer.md",),
         "template": TEMPLATE,

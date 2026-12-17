@@ -1,0 +1,18 @@
+# audience: runtime Worker profile — data the agent loop reads; not instructions to the builder.
+# Agent Profile — the Model Worker. In a project with an Architecture Model, a
+# code Task whose change added a file no element covers, or an import the model
+# has no relationship for, runs this Worker once its implementation is green,
+# outside the Task's plan: it adds what the Task built to the model's one
+# Structurizr DSL file and changes nothing else. Its gate uses no model. It
+# holds no `run`: it has no Acceptance Command and no test to run.
+# `stage: architecture` is no Stage of a plan: no Task can name this profile
+# for one of its Workers.
+name: modelwriter
+stage: architecture
+system_prompt: prompts/modelwriter.md
+allowed_tools: [read_file, write_file, edit_file, list_dir]
+# The docs Worker's limits: no passing attempt of this profile has been measured
+# yet, and like the docs Worker it reads the files it describes before it
+# writes one file.
+max_turns: 60
+timeout: 1800
