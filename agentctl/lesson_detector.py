@@ -52,12 +52,12 @@ from __future__ import annotations
 
 from statistics import median
 
-from . import debuglog, lessons
+from . import debuglog, lessons, textscan
 
 COMPONENT = "lesson.detector"
 
-#: The five rules' own gate names, for the three that are not a gate the
-#: Scheduler itself recorded: the ``gate`` rule keeps the named gate it read.
+#: The rules' own gate names, for the rules that are not a gate the Scheduler
+#: itself recorded: the ``gate`` rule keeps the named gate it read.
 STALLED = "stalled"
 GRADE = "grade"
 COST = "cost"
@@ -74,6 +74,10 @@ PLANNED_RULES = (("built_not_planned", BUILT_NOT_PLANNED, "built but not planned
 
 #: What the evidence says of a model the queue did not record.
 NO_MODEL = "unknown"
+
+#: The Stage type the Scheduler gives the Model Worker's position; its attempt
+#: names no Stage of the plan, so a lesson drawn from it names this one.
+MODEL_STAGE = "architecture"
 
 #: The stop reasons the ``stalled`` rule names, exactly. Every other
 #: stop — ``deadline`` included — falls to ``unknown``, because the rule is fixed
@@ -210,7 +214,7 @@ PLANNER_MODEL = (
     " ORDER BY e.id DESC LIMIT 1))")
 
 
-# --- the five rules ------------------------------------------------------------
+# --- the rules -----------------------------------------------------------------
 
 
 def _gate_lessons(case: dict) -> list[dict]:
@@ -354,8 +358,11 @@ def _planned_lessons(case: dict) -> list[dict]:
         last = max(kept, key=lambda attempt: attempt["id"])
         for key, gate, reason in PLANNED_RULES:
             listed = last["planned"].get(key) or {}
+            # The names come from the model a Worker wrote: scanned, and each
+            # one code span on one line.
             named = "; ".join(
-                f"{kind} " + ", ".join(f"`{item}`" for item in listed.get(kind) or ())
+                f"{kind} " + ", ".join(f"`{_scanned(item)}`"
+                                       for item in listed.get(kind) or ())
                 for kind in ("elements", "relationships") if listed.get(kind))
             if not named:
                 continue
@@ -366,7 +373,7 @@ def _planned_lessons(case: dict) -> list[dict]:
                 "case_slug": case["case_slug"],
                 "task_id": record["task_id"],
                 "epoch": last["epoch"],
-                "stage": last["stage"],
+                "stage": last["stage"] or MODEL_STAGE,
                 "gate": gate,
                 "reason": reason,
                 "signature": lessons.signature(gate, reason),
@@ -488,6 +495,11 @@ def _counts(attempt: dict) -> str:
         return "no JUnit counts recorded"
     return (f"{attempt['tests_total']} tests/{attempt['tests_failed'] or 0}"
             f" failures/{attempt['tests_errors'] or 0} errors")
+
+
+def _scanned(name) -> str:
+    """One name a model wrote, its invisible characters removed, on one line."""
+    return " ".join(textscan.scan(str(name))[0].split()).replace("`", "'")
 
 
 def _excerpt(text: str, *, limit: int = EVIDENCE_CHARS) -> str:

@@ -1628,6 +1628,9 @@ _INTENDED_ELEMENT = re.compile(
     r"^- element `(?P<identifier>[^`]+)`"
     r" (?:in `(?P<parent>[^`]+)`|at the top level)"
     r" covers (?P<paths>no path|`[^`]+`(?:, `[^`]+`)*)\s*$")
+# Every character a line of the body may break at: an identifier or a glob
+# holding one would end the section's line, and the section, early.
+_INTENDED_UNSPANNABLE = re.compile("[`\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 _INTENDED_RELATIONSHIP = re.compile(
     r"^- relationship `(?P<source>[^`]+)` -> `(?P<destination>[^`]+)`\s*$")
 
@@ -1637,10 +1640,13 @@ def _intended_name(value, where: str, field: str, *, required: bool = True):
     if value is None and not required:
         return None
     if not isinstance(value, str) or not value.strip():
+        if not required:
+            raise StagesError(f"{where}: `{field}` must be a non-empty string, or"
+                              f" absent for an element at the top level")
         raise StagesError(f"{where}: `{field}` is required and must be a non-empty"
                           f" string")
     name = value.strip()
-    if _UNSPANNABLE.search(name):
+    if _INTENDED_UNSPANNABLE.search(name):
         raise StagesError(f"{where}: {field} {name!r} may not hold a backtick or a"
                           f" line break")
     if len(name) > IDENTIFIER_LIMIT:
@@ -1667,7 +1673,7 @@ def _intended_paths(value, where: str) -> list[str]:
         elif ".." in PurePosixPath(text).parts:
             problems.append(f"{where}: path glob {text!r} may not contain a '..'"
                             f" component")
-        elif _UNSPANNABLE.search(text):
+        elif _INTENDED_UNSPANNABLE.search(text):
             problems.append(f"{where}: path glob {text!r} may not hold a backtick or"
                             f" a line break")
         else:

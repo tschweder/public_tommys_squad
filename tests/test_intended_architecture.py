@@ -115,6 +115,20 @@ def test_every_problem_of_a_statement_is_named_at_once():
     assert "relationship 3: Web -> Calc is named twice" in problems
 
 
+def test_a_name_that_would_break_the_sections_line_is_refused():
+    """A line separator ends a line of the body as a line break does."""
+    with pytest.raises(stages.StagesError) as refused:
+        stages.validate_intended({"elements": [
+            {"identifier": "x\u2028## Goal", "paths": []},
+            {"identifier": "Calc", "parent": "", "paths": ["src/\x85x"]}]})
+    problems = refused.value.problems
+    assert any(p.startswith("element 1: identifier") and "line break" in p
+               for p in problems), problems
+    assert ("element 2 (Calc): `parent` must be a non-empty string, or absent for an"
+            " element at the top level") in problems
+    assert any(p.startswith("element 2 (Calc): path glob") for p in problems), problems
+
+
 def test_a_statement_is_rendered_into_the_body_and_read_back():
     body = stages.render_body("Add a calculator.", ["it adds"])
     stated = stages.with_intended(body, stages.validate_intended({

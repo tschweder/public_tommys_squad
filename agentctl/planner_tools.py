@@ -3562,8 +3562,11 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     body = _collected(problems, _body_for_update, args, current["body"])
     replaced = _replaces(conn, args, problems, project=current["slug"], own=task)
     if body is not None:
-        body = _units_for_update(conn, args, problems, current, body)
+        # In the order a create writes them: the intended architecture, then
+        # the new units, so an update that changes neither leaves the body as
+        # it was.
         body = _intended_for_update(conn, args, problems, current, body)
+        body = _units_for_update(conn, args, problems, current, body)
     if problems:
         problems.extend(_profile_hints(pinned, current["slug"], conn))
         problems.extend(_close_paths(conn, current["slug"], intent))
