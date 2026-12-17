@@ -1069,8 +1069,8 @@ def _close_paths(conn, project: str, intent: dict) -> list[str]:
 #: filing call: nothing requires it, so it is not in :data:`REQUIREMENTS`.
 REPLACES_SCHEMA = {
     "type": "integer",
-    "description": "a re-cut: the id of the Task of this project it replaces;"
-                   " the owner's release of this one ends that Task and moves its"
+    "description": "when you re-cut a Task of this project, the id of the Task"
+                   " this one replaces; the owner's release ends it and moves its"
                    " dependents here",
 }
 

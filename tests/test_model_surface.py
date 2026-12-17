@@ -230,7 +230,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: → 47,924: the three filing tools and `preview_task` take `replaces`, the id
 #: of the Task a re-cut replaces, which the owner's release then ends — the
 #: argument a refusal for a queued Task's unlink points the Planner at.
-BOARD_TOOLS_RECORDED = 47924
+#: → 47,928: its description says "when you re-cut a Task" rather than calling
+#: the new Task a re-cut, as the glossary's Replacement entry has it.
+BOARD_TOOLS_RECORDED = 47928
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
