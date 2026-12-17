@@ -437,7 +437,9 @@ def test_an_invalid_intent_is_refused_with_every_problem_and_changes_nothing(con
 
     assert result["isError"] is True
     text = text_of(result)
-    for phrase in ("stage 1 (test) worker 1", "a test Worker needs at least one path",
+    # The emptied `test_paths` is refused naming the argument (the table of
+    # what a filing call requires); the other two in the plan builder's words.
+    for phrase in (planner_tools.required_refusal("test_paths"),
                    "stage 2 (implementation) worker 1", "/etc/passwd",
                    stages.JUNIT_VARIABLE):
         assert phrase in text, (phrase, text)

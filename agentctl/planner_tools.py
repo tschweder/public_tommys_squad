@@ -776,45 +776,153 @@ def _create_plan_description(profiles_by_stage: dict[str, list[str]]) -> str:
         f" The profiles that exist: {_profiles_listed(profiles_by_stage)}.")
 
 
-#: What a filing call must carry, and the words its absence is refused in —
-#: the one place both read. Each schema marks exactly the fields
-#: :data:`FILING_REQUIRED` names for it as ``required`` and leads each one's
-#: description with :func:`required_refusal`; the validation refuses a missing
-#: one in those same words. A field a later change makes required is added
-#: here, and the schema and the refusal follow.
-REQUIRED_WORDS = {
-    "project": "a non-empty string: the slug of a project `list_projects` names",
-    "title": "a non-empty string: the Task's title",
-    "goal": "a non-empty string: what a code Task must achieve",
-    "tasks": (f"a non-empty list of at most {PLAN_TASKS_PER_CALL} Tasks, each"
-              " with a `ref`"),
-    "ref": "a non-empty string: the name `blocking` calls this Task by",
-    "task": "a whole number: the id of a parked Task you filed",
-}
+#: The cases in which a field is required, in the words both the refusal and
+#: the field's description say them. A requirement with no case holds for every
+#: call of the tool.
+FOR_CODE = "for a code Task"
+FOR_FEATURE = "for a code Task of type feature"
+FOR_NO_SELECTOR = "for a code Task that names no `selector`"
+FOR_DOCS = "for a docs Task"
 
-#: The required fields of each filing call, in the order the schema lists them.
-#: ``create_plan.tasks`` is one entry of a plan's ``tasks``.
+
+@dataclass(frozen=True)
+class Requirement:
+    """One field a filing call must carry: what it must be, and when.
+
+    :meth:`refusal` is the one sentence its absence is refused in, and the
+    schema begins the field's description with it.
+    """
+
+    name: str
+    words: str
+    case: str = ""
+
+    def refusal(self) -> str:
+        case = f" {self.case}" if self.case else ""
+        return f"`{self.name}` is required{case} and must be {self.words}"
+
+
+#: What a filing call must carry, and the words its absence is refused in —
+#: the one place both read. Each schema marks as ``required`` the fields of
+#: :data:`FILING_REQUIRED` that every call needs, and begins the description of
+#: every field named there — required always or in a case — with
+#: :meth:`Requirement.refusal`; the validation refuses a missing one in those
+#: same words, in place of the plan builder's sentence about a Stage and a
+#: Worker. A field a later change makes required is added here, and the
+#: schema and the refusal follow.
+REQUIREMENTS = {requirement.name: requirement for requirement in (
+    Requirement("project",
+                "a non-empty string: the slug of a project `list_projects` names"),
+    Requirement("title", "a non-empty string: the Task's title"),
+    Requirement("goal",
+                "a non-empty string: what the Task must achieve (a docs Task"
+                " takes `body` and `units` instead)", FOR_CODE),
+    Requirement("test_paths",
+                "a non-empty list of the paths the test Worker owns",
+                FOR_FEATURE),
+    Requirement("impl_paths",
+                "a non-empty list of the paths the implementation Worker owns",
+                FOR_CODE),
+    Requirement("acceptance",
+                "the Acceptance Command, which writes its JUnit report to"
+                " $TOMSQUAD_JUNIT", FOR_NO_SELECTOR),
+    Requirement("body",
+                "a non-empty string: the docs Task's description, in place of"
+                " `goal`", FOR_DOCS),
+    Requirement("units",
+                "a non-empty list of the documentation units to rewrite, each"
+                " with its `path`", FOR_DOCS),
+    Requirement("tasks",
+                f"a non-empty list of at most {PLAN_TASKS_PER_CALL} Tasks, each"
+                f" with a `ref`"),
+    Requirement("ref", "a non-empty string: the name `blocking` calls this Task by"),
+    Requirement("task", "a whole number: the id of a parked Task you filed"),
+)}
+
+#: The fields one Task's intent may be required to carry, in schema order.
+INTENT_REQUIRED = ("title", "goal", "test_paths", "impl_paths", "acceptance",
+                   "body", "units")
+
+#: The fields each filing call may be required to carry, in the order the
+#: schema lists them. ``create_plan.tasks`` is one entry of a plan's ``tasks``.
 FILING_REQUIRED = {
-    "create_task": ("project", "title", "goal"),
-    "preview_task": ("project", "title", "goal"),
+    "create_task": ("project",) + INTENT_REQUIRED,
+    "preview_task": ("project",) + INTENT_REQUIRED,
     "create_plan": ("project", "tasks"),
-    "create_plan.tasks": ("ref", "title", "goal"),
+    "create_plan.tasks": ("ref",) + INTENT_REQUIRED,
     "update_parked_task": ("task",),
 }
-
-#: The required fields only a code Task needs: a docs Task carries ``body`` and
-#: ``units`` in their place, and its own validation names those.
-CODE_TASK_ONLY = ("goal",)
 
 
 def required_refusal(name: str) -> str:
     """The sentence a missing required field is refused in, and that its
     schema description begins with."""
-    return f"`{name}` is required and must be {REQUIRED_WORDS[name]}"
+    return REQUIREMENTS[name].refusal()
+
+
+def schema_required(key: str) -> list[str]:
+    """The fields of ``key`` every call needs: what a JSON schema's
+    ``required`` can hold."""
+    return [name for name in FILING_REQUIRED[key] if not REQUIREMENTS[name].case]
+
+
+def requirement_applies(name: str, *, kind: str, task_type: str, args: dict) -> bool:
+    """Whether ``name`` is required of a call with this kind, type and
+    arguments."""
+    case = REQUIREMENTS[name].case
+    selector = args.get("selector")
+    return {
+        "": True,
+        FOR_CODE: kind == "code",
+        FOR_FEATURE: kind == "code" and task_type == "feature",
+        FOR_NO_SELECTOR: kind == "code" and not (isinstance(selector, str)
+                                                 and selector.strip()),
+        FOR_DOCS: kind == "docs",
+    }[case]
+
+
+def _absent(value) -> bool:
+    """A value a required field does not have: nothing, blank text, or an empty
+    list. A value of the wrong shape is the validation's own to name."""
+    return (value is None or (isinstance(value, str) and not value.strip())
+            or (isinstance(value, (list, tuple)) and not value))
+
+
+def _missing(args: dict, names, *, kind: str, task_type: str) -> list[str]:
+    """The fields of ``names`` this call is required to carry and does not."""
+    return [name for name in names
+            if requirement_applies(name, kind=kind, task_type=task_type,
+                                   args=args)
+            and _absent(args.get(name))]
+
+
+#: The plan builder's own sentence for each field the table refuses first:
+#: said by the table, the builder's sentence about a Stage and a Worker is
+#: left out.
+_SAID_BY_THE_TABLE = {
+    "test_paths": lambda problem: ("(test) worker" in problem
+                                   and "Worker needs at least one path" in problem),
+    "impl_paths": lambda problem: ("(implementation) worker" in problem
+                                   and "Worker needs at least one path" in problem),
+    "acceptance": lambda problem: "the Acceptance Command is empty" in problem,
+    "units": lambda problem: problem in (
+        "a docs Task names at least one unit",
+        "a docs Task's `units` must be a list of mappings"),
+}
+
+
+def _not_said_twice(problems, missing) -> list[str]:
+    """``problems`` less the builder's sentences for fields already refused
+    as missing."""
+    said = [_SAID_BY_THE_TABLE[name] for name in missing
+            if name in _SAID_BY_THE_TABLE]
+    return [problem for problem in problems
+            if not any(test(problem) for test in said)]
 
 
 def _required_schema(properties: dict, names) -> dict:
-    """``properties`` with each of ``names`` described first by its refusal."""
+    """``properties`` with each of ``names`` described first by its refusal —
+    a field required in a case says the case."""
     marked = dict(properties)
     for name in names:
         entry = dict(marked[name])
@@ -832,6 +940,12 @@ def _required_text(args: dict, name: str, problems: list) -> str | None:
         return value.strip()
     problems.append(required_refusal(name))
     return None
+
+
+def _text_of(args: dict, name: str) -> str | None:
+    """A text field, stripped, or ``None`` when it is not text."""
+    value = args.get(name)
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _collected(problems: list, fn: Callable, *args):
@@ -981,7 +1095,7 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "type": "string",
             "description": "the Task's body is rendered from it and the"
                            " acceptance criteria, so a code Task takes no"
-                           " `body`; a docs Task takes `body` instead",
+                           " `body`",
         },
         "acceptance_criteria": {
             "type": "array",
@@ -1201,7 +1315,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "type": "object",
                 "properties": _required_schema(_task_arguments(profiles_by_stage),
                                                FILING_REQUIRED["create_task"]),
-                "required": list(FILING_REQUIRED["create_task"]),
+                "required": schema_required("create_task"),
             },
         },
         {
@@ -1220,7 +1334,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "type": "object",
                 "properties": _required_schema(_task_arguments(profiles_by_stage),
                                                FILING_REQUIRED["preview_task"]),
-                "required": list(FILING_REQUIRED["preview_task"]),
+                "required": schema_required("preview_task"),
             },
         },
         {
@@ -1246,7 +1360,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                                 "ref": {"type": "string"},
                                 **_task_arguments(profiles_by_stage),
                             }, FILING_REQUIRED["create_plan.tasks"]),
-                            "required": list(FILING_REQUIRED["create_plan.tasks"]),
+                            "required": schema_required("create_plan.tasks"),
                         },
                     },
                     "blocking": {
@@ -1270,7 +1384,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                         },
                     },
                 }, FILING_REQUIRED["create_plan"]),
-                "required": list(FILING_REQUIRED["create_plan"]),
+                "required": schema_required("create_plan"),
             },
         },
         {
@@ -1282,7 +1396,7 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                     "task": {"type": "integer"},
                     **_update_arguments(profiles_by_stage),
                 }, FILING_REQUIRED["update_parked_task"]),
-                "required": list(FILING_REQUIRED["update_parked_task"]),
+                "required": schema_required("update_parked_task"),
             },
         },
         {
@@ -2349,9 +2463,12 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
     still checked for everything that needs no project, so the one refusal
     names all of it.
     """
-    problems: list[str] = []
-    title = _required_text(args, "title", problems)
-    goal = _required_text(args, "goal", problems)
+    # What the table requires of a code Task of this type, in its own words.
+    missing = _missing(args, INTENT_REQUIRED, kind="code",
+                       task_type=stages.intent_type(args))
+    problems: list[str] = [required_refusal(name) for name in missing]
+    title = _text_of(args, "title")
+    goal = _text_of(args, "goal")
     criteria = _collected(problems, _acceptance_criteria, args) or []
     # The names the Planner chose, against the library the human
     # approved. The Task's own Stage types are the fact a skill must serve; the
@@ -2384,8 +2501,8 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
                                                    defaults=defaults,
                                                    protected=_plan_protected(scope))
     except stages.StagesError as error:
-        problems.extend(error.problems if known
-                        else _without_project_dependent(error.problems))
+        found = _not_said_twice(error.problems, missing)
+        problems.extend(found if known else _without_project_dependent(found))
     if plan is not None and known:
         problems.extend(_endpoint_refusals(plan, project, defaults))
     if problems:
@@ -2467,16 +2584,16 @@ def _docs_task(args: dict, conn, *, project, known: bool = True) -> dict:
             if not docs_enabled:
                 problems.append(
                     f"project {project!r} has not opted into documentation")
+    missing = _missing(args, INTENT_REQUIRED, kind="docs", task_type="")
+    problems.extend(required_refusal(name) for name in missing)
     body = args.get("body")
-    if not isinstance(body, str) or not body.strip():
-        problems.append("`body` is required and must be a non-empty string")
-    title = _required_text(args, "title", problems)
+    title = _text_of(args, "title")
     chosen = _collected(problems, parse_skill_list, args.get("skills")) or []
+    units = None
     if known:
         _collected(problems, _eligible, conn, project, chosen, DOCS_STAGE_TYPES)
-        units = _collected(problems, _docs_units, args.get("units"), docs_dir)
-    else:
-        units = None
+        if "units" not in missing:
+            units = _collected(problems, _docs_units, args.get("units"), docs_dir)
     priority = _collected(problems, _priority, args)
     if problems:
         raise FilingRefused(problems)
@@ -2977,7 +3094,7 @@ def _body_for_update(args: dict, body: str) -> str:
         return body
     problems: list[str] = []
     if not isinstance(goal, str) or not goal.strip():
-        problems.append(f"`goal` must be {REQUIRED_WORDS['goal']}")
+        problems.append(f"`goal` must be {REQUIREMENTS['goal'].words}")
     criteria = _collected(problems, _acceptance_criteria, args)
     if problems:
         raise FilingRefused(problems)
@@ -3051,6 +3168,11 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         conn, current["slug"],
         {"selector": args.get("selector"), "acceptance": intent["acceptance"]})
     defaults = _plan_defaults(current["slug"])
+    # What a code Task of its type requires, of the Task as this call leaves
+    # it: a field the call empties is refused in the table's words.
+    missing = _missing(intent, ("test_paths", "impl_paths", "acceptance"),
+                       kind="code", task_type=stages.intent_type(intent))
+    problems.extend(required_refusal(name) for name in missing)
     plan = acceptance = None
     try:
         plan, acceptance = stages.plan_from_intent(intent, profiles_dir=PROFILES_DIR,
@@ -3061,7 +3183,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                                                    protected=_plan_protected(
                                                        current["slug"]))
     except stages.StagesError as error:
-        problems.extend(error.problems)
+        problems.extend(_not_said_twice(error.problems, missing))
     if plan is not None:
         problems.extend(_endpoint_refusals(plan, current["slug"], defaults))
 

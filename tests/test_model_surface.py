@@ -219,8 +219,12 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: project's setting and every answer names those left, and `link_blocking`
 #: says the Planner may unlink only while the blocked Task is parked. Half of
 #: a weak Planner's filing calls were refused for a field the schema did not
-#: mark required, one problem at a time.
-BOARD_TOOLS_RECORDED = 45212
+#: mark required, one problem at a time. → 47,156: the filing tools begin the
+#: description of every field the validation requires in some case — `goal`,
+#: `impl_paths`, `acceptance` for a code Task, `test_paths` for a feature,
+#: `body` and `units` for a docs Task — with the sentence its refusal uses and
+#: the case it holds in, and `required` keeps only what every call needs.
+BOARD_TOOLS_RECORDED = 47156
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
