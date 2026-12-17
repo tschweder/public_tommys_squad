@@ -274,6 +274,25 @@ def test_the_message_is_bounded_whatever_the_queue_holds():
     assert "not listed" in text
 
 
+def test_endpoint_lines_never_fall_into_the_note():
+    """A detail of two lines that holds "note: " does not pull the endpoint's
+    lines, the model id among them, into the Worker's note."""
+    report = "\n".join([
+        "gate: model", "detail: the endpoint refused", "note: not the note",
+        "endpoint status: 429", f"endpoint body: {ENDPOINT_BODY}",
+        f"request: model {MODEL_ID}, 12 messages, 3000 chars, 5 tools",
+        "stage: implementation", "worker: 1", f"attempt: {BUDGET}",
+        f"note: {NOTE}", f"output:\n{OUTPUT}"])
+    parts = replan._report_parts(report)
+    assert parts["note"] == NOTE
+    assert parts["budget"] == BUDGET
+    assert parts["output"] == OUTPUT
+    tricky = report.replace("endpoint body: ", "endpoint body: x\nnote: y\n")
+    for value in replan._report_parts(tricky).values():
+        assert MODEL_ID not in (value or "")
+        assert "endpoint status" not in (value or "")
+
+
 def test_the_facts_are_read_from_the_queue_under_the_planners_role(conn, fresh_db):
     project = make_project(conn)
     session = make_session(conn, project)
