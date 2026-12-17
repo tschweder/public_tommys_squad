@@ -184,6 +184,7 @@ from . import (architecture, board_messages, codegraph, codegraph_store, config,
                textscan, worker_proposals, worker_registry)
 from . import criteria as criteria_ids
 from . import matrix
+from . import planner_hints
 from . import endpoints as endpoints_module
 from . import profiles as profiles_module
 from . import projects as projects_module
@@ -2572,8 +2573,8 @@ REMOVALS_WARNING = (f"the section \"{matrix.REMOVALS}\" has no effect: no Task"
 
 def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[dict]:
     """What a code Task is warned of when it is previewed or filed — warnings
-    only: the open Tasks its ``impl_paths`` overlap, and a section of its body
-    that nothing reads.
+    only: the open Tasks its ``impl_paths`` overlap, a section of its body
+    that nothing reads, and the hints ``agentctl.planner_hints`` computes.
 
     ``conflicts.for_paths`` over the plan the server built, so what is compared
     is what the path gate will be given. It refuses nothing and changes
@@ -2590,7 +2591,17 @@ def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[d
     if found:
         debuglog.emit(COMPONENT, "mcp.task_conflicts", project=project_id,
                       slug=slug, with_tasks=[warning["task"] for warning in found])
-    return unread + found
+    return unread + found + _hints(conn, project_id, data, slug=slug)
+
+
+def _hints(conn, project_id, data: dict, *, slug) -> list[dict]:
+    """The computed hints for one code Task (``agentctl.planner_hints``):
+    warnings only, read with no model from what the builder holds."""
+    hints = planner_hints.for_task(conn, project_id, data)
+    if hints:
+        debuglog.emit(COMPONENT, "mcp.task_hints", project=project_id, slug=slug,
+                      hints=[hint["hint"] for hint in hints])
+    return hints
 
 
 def _warning_lines(warnings) -> str:
@@ -3260,6 +3271,7 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
     # the board as it stands, then against the plan's own Tasks that no
     # Blocking Relation of the plan orders it with.
     warnings = _plan_conflicts(conn, project_id, project, entries, built, links)
+    warnings += planner_hints.for_plan([ref for ref, _entry in entries], links)
 
     ids: dict[str, int] = {}
     try:
@@ -3589,6 +3601,9 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     # Only a change of the paths can newly overlap; the Task itself and the
     # ones a Blocking Relation orders it with are not compared.
     warnings = conflicts.for_task(conn, task) if "impl_paths" in named else []
+    warnings += _hints(conn, current["project_id"],
+                       {"kind": "code", "type": stages.intent_type(intent),
+                        "plan": plan, "body": body}, slug=current["slug"])
     conn.commit()
 
     debuglog.emit(COMPONENT, "mcp.task_updated", project=current["project_id"],

@@ -48,6 +48,10 @@ _Avoid_: DSH, DeepSeek Harness (the harness it replaced), the planner (for the s
 A set of the Planner's tools that TPH offers together. Every session offers the default set — the board's planning tools and the two tools that end a turn, `reply` and `ask_user_question`; a session of a project with `architecture.enabled` also offers the architecture tools; web research and the tools that propose skills, Workers and settings are groups the owner switches on for one session in the Planning view. Every tool is in exactly one group, and the board's MCP door serves all of them.
 _Avoid_: tool set (for one group), permission, mode
 
+**Filing Hint**:
+A sentence one of the Planner's filing tools answers with, among its warnings, computed with no model from what the builder holds: the existing tests of the modules a Task changes, a new path no Documentation Unit covers, a path no element of the Architecture Model covers, a plan's long chain of Blocking Relations, an open Task that changes the same file. It refuses nothing; a hint that cannot be computed is absent.
+_Avoid_: lint, check, suggestion (that is a Skill Suggestion)
+
 **Project Outline**:
 A Target Project's structure at one commit of its default branch — paths and sizes, top-level names, the test layout, manifests and HTTP routes — rendered by the builder with no model and read by the Planner. It holds no file bodies.
 _Avoid_: repo map (that is the Worker's), index, summary
