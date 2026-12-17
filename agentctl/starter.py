@@ -501,6 +501,32 @@ def _without(docs: bool, model: bool) -> str:
 # --- the Task view ------------------------------------------------------------------
 
 
+def waits(row: dict | None, docs: dict, architecture: dict) -> dict:
+    """``{"docs": bool, "architecture": bool}`` as the last head read says.
+
+    What the panel and the Planner, which hold no tree, take a project to wait
+    for: nothing when it never asked or keeps neither section; per section, a
+    file the last default-branch head read did not hold; and before any head
+    was read, every section it keeps — unless the builder found the files
+    there already when it came to open the pull request.
+    """
+    nothing = {"docs": False, "architecture": False}
+    if row is None or not (docs.get("enabled") or architecture.get("enabled")):
+        return nothing
+    if row.get("read_commit") is not None:
+        return _waiting(row, docs, architecture)
+    if row.get("state") == PRESENT:
+        return nothing
+    return {"docs": bool(docs.get("enabled")),
+            "architecture": bool(architecture.get("enabled"))}
+
+
+def waiting_for(conn, project_id) -> dict:
+    """:func:`waits` for the project the queue knows by ``project_id``."""
+    docs, architecture = sections(conn, project_id)
+    return waits(record(conn, project_id), docs, architecture)
+
+
 def notice(row: dict | None, docs: dict, architecture: dict) -> dict | None:
     """What the Task view says about the starter pull request, or ``None``.
 
@@ -509,15 +535,7 @@ def notice(row: dict | None, docs: dict, architecture: dict) -> dict | None:
     default-branch head the builder read holds the files of every section it
     keeps. Otherwise ``{"state", "pr_number", "pr_url", "title", "text"}``.
     """
-    if row is None or not (docs.get("enabled") or architecture.get("enabled")):
-        return None
-    if row.get("read_commit") is not None:
-        waiting = _waiting(row, docs, architecture)
-    elif row.get("state") == PRESENT:
-        return None
-    else:
-        waiting = {"docs": bool(docs.get("enabled")),
-                   "architecture": bool(architecture.get("enabled"))}
+    waiting = waits(row, docs, architecture)
     if not waiting["docs"] and not waiting["architecture"]:
         return None
     runs = _without(waiting["docs"], waiting["architecture"])
