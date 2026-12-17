@@ -769,12 +769,19 @@ def test_the_host_runs_the_drive_commands_in_the_targets_check_service():
     assert not any("=" in part and part.split("=")[0] in (
         "FORGEJO_USER_TOKEN", "OPENROUTER_API_KEY") for part in argv)
     assert f"BENCH_HOST_ROOT={a_target().checkout}" in argv
+    # The deployment's Endpoint Settings, where the Planner's door reads them:
+    # filing a Task in a project with the Holdout Suite on asks whether the
+    # `holdout` profile has any.
+    assert f"{a_target().folder}/endpoints:/srv/profiles/endpoints:ro" in argv
+    assert argv[argv.index(
+        f"{a_target().folder}/endpoints:/srv/profiles/endpoints:ro") - 1] == "-v"
 
 
 def test_the_old_benchmark_is_still_run_as_it_was():
     argv = host.command(a_target(), ["run", "--project", "bench-shop", "--budget", "2"])
     assert argv[-1] == "python3 -m scripts.bench run --project bench-shop --budget 2"
     assert "FORGEJO_USER_TOKEN" not in argv
+    assert not any("endpoints" in part for part in argv)
 
 
 def test_an_order_driven_run_is_refused_on_a_protected_target_too():

@@ -69,6 +69,11 @@ def command(target, arguments) -> list:
         providers = Path(target.folder) / "providers.env"
         if providers.is_file():
             extra += ["-v", f"{providers}:{PROVIDERS_ENV}:ro"]
+        # The deployment's Endpoint Settings, where the builder and the
+        # Planner's harness have them. The Planner's door, through which a
+        # pre-written Task is filed, reads them: a project with the Holdout
+        # Suite on is refused there unless the `holdout` profile has some.
+        extra += ["-v", f"{target.folder}/endpoints:/srv/profiles/endpoints:ro"]
     inner = f"python3 -m {module} " + " ".join(shlex.quote(a) for a in arguments)
     # `check` sees the checkout and not the deployment's folder. A Task is
     # filed against its project's own file — its protected paths, its
