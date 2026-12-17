@@ -104,8 +104,20 @@ THE PIN, AND THE PROVISIONAL DELTA
     the 2.2× headroom the prompt's own example asks for. The measured count
     is the tree's, not the prompt's; the delta is the measurement.
 
-    ``MAX_FILES`` is the tree's pre-screen cap: 897 files leaves 2.2× headroom,
-    so a project that grows past the 897-file tree still fits. ``MAX_PATH_BYTES``
+    On 2026-12-17 the tree's own ``git ls-files`` counted **959** files, **631**
+    of them source files as ``_source_files`` counts them. The tree had grown
+    past half the cap and was about to pass 1,000, where the cap would no longer
+    keep its stated headroom. ``MAX_FILES`` is doubled to 4000, so that it keeps
+    at least twice this repository's tree, and ``MEASURED_FILES`` and
+    ``MEASURED_SOURCE_FILES`` move to 959 and 631, the record of that day. No
+    relation below changed, and nothing changed in what the cases count. The
+    other four ``MEASURED_*`` counts stay the module's measurement of
+    2026-11-18; the module on the tree of 2026-12-17 counted 11,433 elements,
+    1,929 imports, 7,855 calls and 9,784 relationships, inside their bands, and
+    those are recorded here and not pinned.
+
+    ``MAX_FILES`` is the tree's pre-screen cap: 959 files leaves 4.2× headroom,
+    so a project that grows past the 959-file tree still fits. ``MAX_PATH_BYTES``
     is 4096, the POSIX ``PATH_MAX``; the pre-screen refuses a path at this cap.
     The longest tracked path in this tree is **102 bytes**, so the cap leaves
     40× headroom; ``PATH_SANITY`` is 512, this test's own bound on the tree — a
@@ -140,8 +152,9 @@ from agentctl import architecture, repomap
 
 REPO = Path(__file__).resolve().parent.parent
 
-#: The tree's file cap. 897 tracked files at HEAD, 2.2× headroom.
-MAX_FILES = 2000
+#: The tree's file cap. 959 tracked files on 2026-12-17, 4.2× headroom; it was
+#: 2000 until the tree grew past half of it.
+MAX_FILES = 4000
 
 #: A path's byte cap. The longest tracked path here is 102 bytes; 4096 is the
 #: POSIX ``PATH_MAX``, so the pre-screen refuses a path the OS would refuse.
@@ -172,11 +185,13 @@ PATTERN_SUFFIXES = repomap.PATTERN_SUFFIXES
 SOURCE_SUFFIXES = PYTHON_SUFFIXES + PATTERN_SUFFIXES
 PATTERN_KEYWORDS = tuple(keyword for keyword, _pattern in repomap.PATTERNS)
 
-#: The measured facts, pinned so a later change goes stale loudly. The tree
-#: is the repository's own tracked tree on 2026-11-18, measured by
+#: The measured facts, pinned so a later change goes stale loudly. The two file
+#: counts are the repository's own tracked tree on 2026-12-17, counted by
+#: ``git ls-files`` when the cap was doubled (the pin in the docstring). The
+#: other four are the tracked tree on 2026-11-18, measured by
 #: ``agentctl.codegraph.extract`` itself (the correction in the docstring).
-MEASURED_FILES = 912
-MEASURED_SOURCE_FILES = 423
+MEASURED_FILES = 959
+MEASURED_SOURCE_FILES = 631
 MEASURED_ELEMENTS = 8543
 MEASURED_RELATIONSHIPS = 6648
 MEASURED_IMPORTS = 1499
@@ -203,8 +218,8 @@ def _source_files() -> list[str]:
 def test_the_max_files_cap_is_the_tree_plus_headroom():
     """The cap's headroom, and the tripwire that expires when the tree doubles.
 
-    ``MAX_FILES`` is a pre-screen cap, not a count: 412 source files at HEAD
-    leaves 4.8× headroom (and 897 tracked files leaves 2.2×), so a tree that
+    ``MAX_FILES`` is a pre-screen cap, not a count: 631 source files on
+    2026-12-17 leave 6.3× headroom (and 959 tracked files leave 4.2×), so a tree that
     grows past this one still fits. The relations are the ones that expire when
     the tree grows; the ``MEASURED_*`` counts are the record.
     """

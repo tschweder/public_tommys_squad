@@ -622,8 +622,10 @@ def test_the_counts_on_this_tree_bind_the_pinned_record(tmp_path):
     excluded — copied to a temporary directory, because the working tree also
     holds what is untracked and what is ignored. The record is the module's own
     re-measurement of 2026-11-18, after calls came to be resolved through
-    imports (``tests/test_codegraph_facts.py`` tells the history): 423 source
-    files, 8,543 elements, 1,499 imports, 5,149 calls, 6,648 relationships.
+    imports (``tests/test_codegraph_facts.py`` tells the history): 8,543
+    elements, 1,499 imports, 5,149 calls, 6,648 relationships. The source-file
+    count is the tracked tree's of 2026-12-17, when the file cap was doubled:
+    631 source files.
 
     The band is the facts file's own: the tree may shrink by a fifth before a
     floor goes red, and may double before a ceiling does. The one figure with no
