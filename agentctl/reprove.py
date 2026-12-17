@@ -39,11 +39,14 @@ again: they are hints about the change, and the change is the same.
 Tests a Mutation Worker appended are part of the branch, and their gate is run
 again like every other: the path gate on the replayed commit, the frozen
 hashes — the implementation commit holds the files as the test Stage froze
-them, the head as they were extended — the Acceptance Command on the commit
-they were appended in, where everything that was green is still green and each
-appended test passes, and the Acceptance Command against each surviving mutant
-the proven package records, generated again from the replayed implementation:
-each appended test must still fail against one of them. The mutants are the
+them, the head as they were extended; the gate `append` is not run as such,
+the hashes holding what it held — the Acceptance Command on the commit they
+were appended in, as often as the green run is repeated, where everything that
+was green is still green and each appended test passes, one control run per
+file with the file only rewritten from its syntax tree, and the Acceptance
+Command against each surviving mutant the proven package records, generated
+again from the replayed implementation: each appended test must still fail
+against one of them, having passed the control run of its file. The mutants are the
 proven package's — the measurement that found them is not made again — and
 which of them the tests kill on today's default branch is what the new package
 says.
@@ -417,6 +420,21 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         judged.check("green", lambda: gates.verdict_green(
             now_run, red_tests, red_skipped=red_skipped,
             max_new_skips=resolved.get("gates.green.max_new_skips")))
+        # Made again as often as the implementation's green run: an appended
+        # test that does not end the same every time is refused.
+        strengthen_repeats = None
+        if wanted > 1:
+            again_runs, again_kept = [junit.cases(now_run.report)
+                                      if now_run.report else {}], []
+            for number in range(2, wanted + 1):
+                again = at(commit)
+                keep(f"strengthen-{number}", again, commit)
+                again_runs.append(junit.cases(again.report) if again.report else {})
+                if f"strengthen-{number}" in reports:
+                    again_kept.append(reports[f"strengthen-{number}"])
+            judged.problems("flaky", matrix.flaky(again_runs), "required",
+                            detail=f"{wanted} runs of the appended tests end the same")
+            strengthen_repeats = {"runs": wanted, "reports": again_kept}
         # Every surviving mutant the proven package records, in the order the
         # measurement listed them, generated again from the replayed commits.
         recorded = sorted([*(appended.get("killed") or ()), *(appended.get("left") or ())],
@@ -439,21 +457,36 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                 budget=resolved.get("proof.mutation.budget"))
         runs = [details(SimpleRun(entry)) if entry and entry["report"] else None
                 for entry in made["runs"]]
-        mutants_red = matrix.mutant_red(added, runs, pattern=pattern)
+        # The control runs, one per file: a test counts against a mutant only
+        # where it passed the control run of the mutant's file.
+        controls, kept_controls = {}, []
+        for number, entry in enumerate(made["controls"], start=1):
+            made_run = entry["run"]
+            controls[entry["file"]] = (details(SimpleRun(made_run))
+                                       if made_run and made_run["report"] else None)
+            if made_run and made_run["report"]:
+                keep(f"control-{number}", SimpleRun(made_run), commit)
+            kept_controls.append({"file": entry["file"],
+                                  "report": reports.get(f"control-{number}")})
+        allowed = matrix.counted(added, [mutant["file"] if mutant else None
+                                         for mutant in chosen], controls)
+        mutants_red = matrix.mutant_red(added, runs, pattern=pattern, counted=allowed)
         stopped = made["stopped"]
         judged.problems(
             "mutants",
             [problem + (f" ({stopped})" if stopped else "") for problem in
-             matrix.unnoticed_problems(added, mutants_red, mutants=len(recorded))],
+             matrix.unnoticed_problems(added, mutants_red, mutants=len(recorded),
+                                       controls=controls)],
             "required", detail=f"{len(added)} appended tests, each failing against a"
                                f" surviving mutant")
         killed, left = [], []
-        for entry, mutant, run, made_run in zip(recorded, chosen, runs, made["runs"]):
+        for entry, mutant, run, made_run, tests in zip(recorded, chosen, runs,
+                                                       made["runs"], allowed):
             survivor = {**{key: entry.get(key) for key in proofs.SURVIVOR_KEYS},
                         # Where the statement stands on the replayed commit.
                         **({"line": mutant["line"]} if mutant is not None else {}),
                         "number": entry.get("number")}
-            noticed = matrix.noticing(run, added, pattern=pattern)
+            noticed = matrix.noticing(run, added, pattern=pattern, counted=tests)
             if not noticed:
                 left.append(survivor)
                 continue
@@ -471,7 +504,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             # mutants, are the ones of the package this one renews.
             "measured": "in the package this one renews",
             "before": measured, "after": proofs.score_after(measured, len(killed)),
-            "killed": killed, "left": left, "stopped": stopped}
+            "killed": killed, "left": left, "stopped": stopped,
+            "repeats": strengthen_repeats, "controls": kept_controls}
     held = None
     if mode != "off" and red is not None:
         # What changed after the red run is read up to the last commit that
@@ -492,7 +526,10 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                 "cross": reports.get("cross"),
                 "strengthen": ({"report": strengthened["report"],
                                 "mutants": [entry["report"]
-                                            for entry in strengthened["killed"]]}
+                                            for entry in strengthened["killed"]],
+                                "files": [entry["file"]
+                                          for entry in strengthened["killed"]],
+                                "controls": strengthened["controls"]}
                                if strengthened else None),
                 "changed": told["changed"], "altered": altered,
                 "absent_on_base": absent,
