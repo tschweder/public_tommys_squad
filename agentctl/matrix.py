@@ -14,9 +14,11 @@ from a fourth: the same run with the missing implementation stubbed. A test is
 the Task changed its definition (:func:`test_changes`), and *existing* when it
 is the base commit's test as it was. The rules it is read by:
 
-- **a new or changed test must be red at an assertion** — in the plain run or
-  the stubbed one. A test that passed before the implementation exists asserts
-  nothing about it; one that only failed to import, or was skipped, never ran;
+- **a new or changed test must be red** — collected by the plain run or the
+  stubbed one and ended there in a failure or an error: at an assertion, or by a
+  crash. A test that passed before the implementation exists asserts nothing
+  about it, nor does one that passes on the stub; one that was skipped never
+  ran, and neither did a file no run could collect;
 - **a new or changed test must be green** after the implementation, and a test
   is changed in the test Stage only: one changed after its red run was never
   red as it now stands;
@@ -28,8 +30,11 @@ is the base commit's test as it was. The rules it is read by:
 
 Whether a failure is *an assertion* is the test runner's wording, so it is a
 pattern: the default knows pytest and unittest, and a project names its own
-(``gates.matrix.assertion``). JUnit's ``<error>`` is never one — it is a test
-that did not run.
+(``gates.matrix.assertion``). Any other failure, and JUnit's ``<error>``, is a
+*crash*. Both are red, and the matrix keeps which: where a crash came from —
+the code under test or the test's own line — cannot be decided, so it is not
+asked. A package sealed while only an assertion was red is read by that rule
+(``crash_is_red``).
 
 ``flaky`` reads the same run made several times: a test that does not end the
 same way every time is a proof of nothing, whichever way it ended first.
@@ -54,6 +59,11 @@ ASSERTION = r"^(assert\b|AssertionError\b|Failed: )"
 
 NEW, CHANGED, EXISTING = "new", "changed", "existing"
 
+#: How a test ended a run that failed it, beside ``passed``, ``skipped`` and
+#: ``missing``: at an assertion, or by a crash — any other failure or error.
+#: A package sealed while only an assertion was red names a crash ``error``.
+ASSERTED, CRASHED, ERROR_BEFORE = "assertion", "crashed", "error"
+
 #: The heading under which a Specification names the existing tests its Task
 #: may remove — one per line, as the runner names it (``tests/test_x.py::test_y``,
 #: ``tests.test_x::test_y[case]``), a test function with all its cases, or a
@@ -63,8 +73,11 @@ REMOVALS = "Tests it may remove"
 
 
 def red_kind(detail, *, pattern: str = ASSERTION) -> str:
-    """How one test ended a red run: ``assertion``, ``error``, ``passed``,
-    ``skipped`` or ``missing``."""
+    """How one test ended a run: ``assertion``, ``crashed``, ``passed``,
+    ``skipped`` or ``missing`` — for any run's ``junit.details`` entry, not only
+    a red run's. A failure is ``assertion`` when its message or type matches
+    ``pattern``; every other failure, and every JUnit ``<error>``, is
+    ``crashed``."""
     if detail is None:
         return "missing"
     outcome = detail["outcome"]
@@ -73,12 +86,13 @@ def red_kind(detail, *, pattern: str = ASSERTION) -> str:
     if outcome == "failure" and (
             re.search(pattern, detail.get("message") or "")
             or re.search(pattern, detail.get("type") or "")):
-        return "assertion"
-    return "error"
+        return ASSERTED
+    return CRASHED
 
 
 def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
-          changed=(), altered=(), removable=(), renamed=None) -> list:
+          changed=(), altered=(), removable=(), renamed=None,
+          crash_is_red: bool = True) -> list:
     """One row per test, sorted by name.
 
     ``base``, ``red``, ``green`` and ``stubbed`` are ``junit.details`` of the
@@ -93,15 +107,25 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     of tests it may remove (:func:`removable`), and ``renamed`` maps a new
     test's definition to the existing one it is a copy of, for the sentence a
     refusal is written in.
+
+    ``crash_is_red`` is the rule: ``False`` builds the rows a package sealed
+    before a crash was red holds — ``error`` where a crash is — and reads
+    them by that rule, so ``verify`` confirms what was judged then.
     """
     base, red = base or {}, red or {}
     changed = set(changed)
+
+    def ended(detail):
+        found = red_kind(detail, pattern=pattern)
+        return ERROR_BEFORE if found == CRASHED and not crash_is_red else found
+
     names = set(base) | set(red) | set(green or {}) | set(stubbed or {})
     # A file the base run collected and the red run could not is not collected
     # elsewhere: the Task's own runs are what read its tests.
     ran = set(red) | set(green or {}) | set(stubbed or {})
     names -= _collected_elsewhere(ran | {name for name in names if name.startswith("::")})
     rows = Rows()
+    rows.crash_is_red = crash_is_red
     rows.altered = set(altered)
     rows.removable = list(removable)
     rows.renamed = dict(renamed or {})
@@ -113,9 +137,9 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
             "test": name,
             "kind": kind,
             "base": base[name]["outcome"] if name in base else None,
-            "red": red_kind(red.get(name), pattern=pattern),
+            "red": ended(red.get(name)),
             "stubbed": (None if stubbed is None or name not in stubbed
-                        else red_kind(stubbed[name], pattern=pattern)),
+                        else ended(stubbed[name])),
             "green": (None if green is None
                       else green[name]["outcome"] if name in green else "missing")})
         rows.said[name] = _said(red.get(name))
@@ -163,11 +187,11 @@ def collected(red, stubbed) -> dict:
 #
 # After the implementation is green, a cross-check Worker may append tests to
 # the Task's test files: inputs the specification allows that the implementation
-# handles against it. Such a test is red against real code, not against a stub,
-# and the implementation is then made green once more. Two things follow for
-# the matrix: the tests the cross-check added have their red run on the
-# cross-check commit, and that run must leave every earlier test as green as
-# the implementation had made it.
+# handles against it. Such a test is red against real code, not against a stub
+# — at an assertion or by a crash, as at the test gate — and the implementation
+# is then made green once more. Two things follow for the matrix: the tests the
+# cross-check added have their red run on the cross-check commit, and that run
+# must leave every earlier test as green as the implementation had made it.
 
 
 def cross_added(red, stubbed, cross, base=None) -> dict:
@@ -194,8 +218,9 @@ def cross_problems(before, cross, added, *, pattern: str = ASSERTION) -> list:
     ``before`` is the green run of the implementation the cross-check was made
     against, ``cross`` the run on the cross-check commit, ``added``
     :func:`cross_added`'s answer. Three rules: it added a test; every test it
-    added fails at an assertion on the implementation as it is — one that
-    passes shows nothing the implementation gets wrong; and every test that
+    added fails on the implementation as it is, at an assertion or by a crash
+    — a crash on an input the Specification allows is what a cross-check is
+    for, and one that passes or is skipped shows nothing; and every test that
     was green before is still there and still green — appending may not
     disturb what was proven.
     """
@@ -204,16 +229,11 @@ def cross_problems(before, cross, added, *, pattern: str = ASSERTION) -> list:
         problems.append("the cross-check changed a test file and added no test")
     for name in sorted(added):
         kind = red_kind(added[name], pattern=pattern)
-        if kind == "assertion":
-            continue
         if kind == "passed":
             problems.append(f"{name} passes on the implementation as it is: it"
                             f" shows nothing the implementation gets wrong")
         elif kind == "skipped":
             problems.append(f"{name} was skipped, so it shows nothing")
-        else:
-            problems.append(f"{name} failed, but not at an assertion"
-                            + _quoted(_said(added[name])))
     for name, detail in sorted((before or {}).items()):
         if detail["outcome"] != "passed" or name.startswith("::"):
             continue
@@ -235,13 +255,34 @@ class Rows(list):
         super().__init__(rows)
         self.said: dict = {}
         self.stub_said: dict = {}
+        self.crash_is_red: bool = True
         self.altered: set = set()
         self.removable: list = []
         self.renamed: dict = {}
 
 
-def _proven_red(row) -> bool:
-    return row["red"] == "assertion" or row["stubbed"] == "assertion"
+def _red_of(row, rows) -> str | None:
+    """How a new or changed test was red before the implementation —
+    ``assertion`` or ``crashed`` — or ``None`` when it was not.
+
+    It was red when the plain run or the stubbed one collected it and it ended
+    there in a failure or an error. A test that passed in either run asserts
+    nothing the implementation has to provide, whatever the other said; one
+    either run skipped, and a file no run could collect (its pseudo-test,
+    ``::module``), never ran. A failure at an assertion in either run is
+    ``assertion``, also after a crash in the other. Rows read by the rule
+    before (``rows.crash_is_red`` false) are red at an assertion only.
+    """
+    ends = (row["red"], row["stubbed"])
+    if not getattr(rows, "crash_is_red", True):
+        return ASSERTED if ASSERTED in ends else None
+    if "passed" in ends:
+        return None
+    if ASSERTED in ends:
+        return ASSERTED
+    if "skipped" in ends or row["test"].startswith("::"):
+        return None
+    return CRASHED if CRASHED in ends else None
 
 
 def red_problems(rows) -> list:
@@ -277,9 +318,10 @@ def red_problems(rows) -> list:
                 problems.append(f"{name} was not green before the Task"
                                 f" ({row['base']} on the base commit)")
             continue
-        if _proven_red(row):
+        if _red_of(row, rows):
             continue
-        # A changed test is held like a new one, and named as one.
+        # A changed test is held like a new one, and named as one. What is
+        # left is what proves nothing, in the order the rule names it.
         what = f"{name} was changed and" if row["kind"] == CHANGED else name
         if row["red"] == "passed":
             problems.append(f"{what} passed before the implementation exists")
@@ -290,10 +332,11 @@ def red_problems(rows) -> list:
         elif row["stubbed"] == "skipped":
             problems.append(f"{what} was skipped in the stubbed run, so it proves"
                             f" nothing")
-        elif row["stubbed"] == "error":
+        elif row["stubbed"] in (CRASHED, ERROR_BEFORE):
             # The stubbed run is the one that reached the test: what it said
             # is the reason, and the plain run's "missing" or "could not
-            # import" is not.
+            # import" is not. Under the red rule only a file no run could
+            # collect is left here.
             problems.append(f"{what} failed in the stubbed run, but not at an"
                             f" assertion" + _quoted(stub_said.get(name)))
         elif row["red"] == "missing":
@@ -363,7 +406,7 @@ def _renamed(rows) -> dict:
                 or "[" not in name:
             continue
         lost, found = families.setdefault(name.split("[", 1)[0], ([], []))
-        if row["green"] == "missing" and _proven_red(row):
+        if row["green"] == "missing" and _red_of(row, rows):
             lost.append(name)
         elif row["green"] == "passed" and row["red"] == "missing" \
                 and row["stubbed"] in (None, "missing"):
@@ -383,7 +426,7 @@ def green_problems(rows) -> list:
     renamed = _renamed(rows)
     red = {row["test"]: row["red"] for row in rows}
     for family, (lost, found) in sorted(renamed.items()):
-        where = ("red run" if all(red[name] == "assertion" for name in lost)
+        where = ("red run" if all(red[name] in (ASSERTED, CRASHED) for name in lost)
                  else "stubbed run")
         problems.append(
             f"{family} holds the same tests under other names:"
@@ -403,24 +446,54 @@ def green_problems(rows) -> list:
         allowed = ("passed", "skipped") if row["base"] == "skipped" else ("passed",)
         if green not in allowed:
             problems.append(f"{name} is {green} in the green run")
-        elif row["kind"] != EXISTING and not _proven_red(row):
-            problems.append(f"{name} is green but was never red at an assertion")
+        elif row["kind"] != EXISTING and not _red_of(row, rows):
+            problems.append(f"{name} is green but was never red")
         if definition(name) in altered:
             problems.append(f"{name} was changed after its red run — a test"
                             f" changes in the test Stage, where it must fail first")
     return problems
 
 
+def failing_alike(rows, green) -> list:
+    """The new and changed tests that end ``green`` as they ended a red run.
+
+    ``green`` is ``junit.details`` of a run of the implementation. A test of
+    the Task that fails or errs there with the very text it failed with in the
+    plain red run or the stubbed one fails the same way with and without the
+    implementation: the test itself may be wrong. Since a crash is red, a
+    broken test passes the test gate and is found here. It is a hint for the
+    Failure Report and decides nothing.
+    """
+    said = getattr(rows, "said", {})
+    stub_said = getattr(rows, "stub_said", {})
+    found = []
+    for row in rows:
+        name = row["test"]
+        detail = (green or {}).get(name)
+        if row["kind"] == EXISTING or not detail \
+                or detail["outcome"] not in ("failure", "error"):
+            continue
+        now = _said(detail)
+        if now and now in (said.get(name), stub_said.get(name)):
+            found.append(name)
+    return found
+
+
 def summary(rows) -> dict:
-    """The matrix in numbers; ``problems`` counts tests, not sentences."""
+    """The matrix in numbers; ``problems`` counts tests, not sentences.
+
+    Both kinds of red are counted: ``red_by_assertion`` (``red_by_stub`` of
+    them at an assertion only in the stubbed run) and ``red_by_crash``."""
     proving = [row for row in rows if row["kind"] != EXISTING]
     new = [row for row in proving if row["kind"] == NEW]
+    reds = [_red_of(row, rows) for row in proving]
     return {"new": len(new), "changed": len(proving) - len(new),
             "existing": len(rows) - len(proving),
             "removed": sum(1 for row in rows if gone(row)),
-            "red_by_assertion": sum(1 for row in proving if _proven_red(row)),
-            "red_by_stub": sum(1 for row in proving if row["red"] != "assertion"
-                               and row["stubbed"] == "assertion"),
+            "red_by_assertion": reds.count(ASSERTED),
+            "red_by_stub": sum(1 for row, red in zip(proving, reds) if red == ASSERTED
+                               and row["red"] != ASSERTED),
+            "red_by_crash": reds.count(CRASHED),
             "green": sum(1 for row in rows if row["green"] == "passed"),
             # Tests with a problem, not sentences: one test may have two.
             "problems": len({problem.split(" ", 1)[0] for problem in

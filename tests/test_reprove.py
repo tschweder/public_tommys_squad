@@ -239,7 +239,9 @@ def test_a_branch_that_still_applies_is_proven_again_on_the_new_default_branch(
     assert rows["tests.test_rounding::test_gross_is_rounded"]["kind"] == "existing"
     assert rows["tests.test_discount::test_discount_takes_a_percentage"] == {
         "test": "tests.test_discount::test_discount_takes_a_percentage", "kind": "new",
-        "base": None, "red": "error", "stubbed": "assertion", "green": "passed"}
+        "base": None, "red": "crashed", "stubbed": "assertion", "green": "passed"}
+    # The renewed proof is read by today's red rule, and says so.
+    assert manifest["tests"]["matrix"]["crash_is_red"] is True
     assert answer["root"] == manifest["chain"]["root"]
     # The pull request names the new root beside the old.
     body = world["forge"].get_pull(OWNER, REPO_NAME, 3)["body"]

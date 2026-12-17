@@ -129,6 +129,7 @@ def failure_report(facts: dict) -> str:
         tests_errors=_text(facts, "tests_errors"),
         duration=_text(facts, "duration"),
         acceptance=_text(facts, "acceptance"),
+        failing_alike=_alike_lines(facts.get("failing_alike")),
         output_tail=_tail(facts.get("output")) or DASH,
         changes=_change_lines(facts.get("changes")) or DASH,
         frozen=_frozen_lines(facts.get("frozen")) or DASH,
@@ -136,6 +137,21 @@ def failure_report(facts: dict) -> str:
         review=_text(facts, "review", NONE),
         note=_text(facts, "note", NONE),
     )
+
+
+#: What the Failure Report says of a test of the Task that ended the green run
+#: with the very text it failed with in its red run.
+SAME_FAILURE = ("this test fails the same way with and without the implementation;"
+                " the test itself may be wrong")
+
+
+def _alike_lines(names) -> str:
+    """One sentence per test that fails the same way with and without the
+    implementation, set apart by blank lines; ``""`` when there is none, so
+    the report reads as it always did."""
+    if not names:
+        return ""
+    return "\n" + "\n".join(f"{name}: {SAME_FAILURE}" for name in names) + "\n"
 
 
 def _worker_rows(workers) -> str:

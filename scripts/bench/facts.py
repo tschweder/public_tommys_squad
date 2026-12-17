@@ -434,9 +434,13 @@ def limits(attempts) -> tuple[list[dict], dict]:
                    "meets_target": None if share is None else share < LIMIT_TARGET}
 
 
-#: What the Red/Green Matrix says of a test that failed without reaching an
-#: assertion. `tests/test_bench_report.py` feeds this the matrix's own
-#: sentences, so a rewording there fails a test instead of emptying the count.
+#: What the Red/Green Matrix says of a new or changed test that did not end red
+#: in a collected run. A crash of a collected test is red, so what it still
+#: refuses in these words is a test file no run could collect; a run made
+#: before a crash was red was refused in the same words for every crash, so
+#: the baseline and a run now are counted alike. `tests/test_bench_report.py`
+#: feeds this the matrix's own sentences, so a rewording there fails a test
+#: instead of emptying the count.
 CRASH_WORDS = "but not at an assertion"
 _PROBLEM_SEPARATOR = "; "
 
@@ -457,8 +461,8 @@ def refused_for_a_crash(reason) -> bool:
 
 
 def crashes(attempts) -> dict:
-    """Attempts the Red/Green Matrix refused first of all because a test
-    failed, but not at an assertion — a crash."""
+    """Attempts the Red/Green Matrix refused first of all because a new or
+    changed test did not end red in a collected run — a crash (`CRASH_WORDS`)."""
     found = [row for row in _stage_attempts(attempts)
              if row["outcome"] != "pass" and refused_for_a_crash(row.get("reason"))]
     return {"attempts": len(found),

@@ -17,7 +17,7 @@ Exit code: {exit_code}
 Tests: {tests_total} total, {tests_failed} failed, {tests_errors} errors
 Duration: {duration}
 Acceptance command: {acceptance}
-
+{failing_alike}
 Last 50 lines of output:
 
 {output_tail}
