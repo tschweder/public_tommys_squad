@@ -38,8 +38,10 @@ reply in plain text with no tool call used to end the turn as well, so a weak
 model that wrote "Let me read …" and stopped had ended its turn and the human
 had to write "continue". Such a reply now gets one ``notice`` per turn
 (:data:`NO_TOOL_CALL`) and the turn goes on; a second plain reply in the same
-turn is accepted as the answer, so the notice cannot loop. Nothing is guessed
-from the reply's wording.
+turn — its automatic continuation included — is accepted as the answer, so the
+notice cannot loop. A plain reply no further step could follow (the last of
+``max_steps``, or a deadline with no room for another step) is the answer at
+once, with no notice. Nothing is guessed from the reply's wording.
 
 **A malformed reply is sent once more.** A reply the client cannot read
 (:class:`agentctl.agent.model.MalformedReply`) is answered by sending the same
@@ -379,14 +381,19 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                         f" {reply.tokens_out} output tokens")
                 return TurnResult(steps, tokens_in_total, tokens_out_total,
                                  "answered")
-            if not noticed:
+            longest_step_s = max(longest_step_s,
+                                 time.monotonic() - step_began)
+            left = deadline - time.monotonic()
+            # A plain reply no further step could follow — the last step, or
+            # a deadline with no room for another — is the answer: a notice
+            # would only end the turn on a budget and ask for "continue".
+            last = (steps >= max_steps or left <= 0 or left < longest_step_s)
+            if not noticed and not last:
                 # Once per turn: a second plain reply is the answer.
                 noticed = True
                 _notice(conn, session, NO_TOOL_CALL, cause=CAUSE_NO_TOOL_CALL)
                 debuglog.emit(COMPONENT, "turn.no_tool_call",
                               session=str(session), step=steps)
-                longest_step_s = max(longest_step_s,
-                                     time.monotonic() - step_began)
                 working = False
                 continue
             return TurnResult(steps, tokens_in_total, tokens_out_total, "answered")

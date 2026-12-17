@@ -1442,3 +1442,94 @@ def test_a_malformed_reply_after_a_context_compaction_is_retried_once(
               for row in sessions.events(planner, session_id)
               if row["kind"] == "notice"]
     assert causes.count(tph_loop.CAUSE_RETRIED) == 1
+
+
+def test_an_empty_reply_gets_the_notice(conn, planner):
+    """A reply with no text and no tool call is a plain reply too."""
+    session_id = _a_session(conn, planner)
+    fake = FakeModel(lambda request: _reply(content=""))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 2
+    assert _notices(planner, session_id) == [tph_loop.NO_TOOL_CALL]
+
+
+def test_a_plain_reply_at_the_last_step_is_the_answer(conn, planner):
+    """No step can follow it, so a notice could only end the turn as
+    "max_steps" and ask the owner for the "continue" it exists to spare."""
+    session_id = _a_session(conn, planner)
+    fake = FakeModel(lambda request: _reply(content="Here is the plan."))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"),
+                           profile={**PROFILE, "max_steps": 1})
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 1
+    assert _notices(planner, session_id) == []
+    assert _kinds(planner, session_id) == ["user", "assistant"]
+
+
+def test_a_plain_reply_the_deadline_leaves_no_step_after_is_the_answer(
+        conn, planner, monkeypatch):
+    session_id = _a_session(conn, planner)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
+
+    def responder(request):
+        clock["now"] += 230.0
+        return _reply(content="Here is the plan.")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        # 230 s of 300: the 70 s left cannot hold another step of 230 s.
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=300)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 1
+    assert _notices(planner, session_id) == []
+
+
+def test_a_continued_turn_is_the_same_turn_for_the_one_notice(
+        conn, planner, monkeypatch):
+    """The automatic continuation goes on with the same turn, so a plain reply
+    after it is the answer when the first leg already had its notice."""
+    session_id = _a_session(conn, planner)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        clock["now"] += 230.0
+        if responder.n == 2:
+            return _reply(tool_calls=[{"name": "board_status",
+                                       "arguments": {"project": "trivia-game"}}])
+        return _reply(content="Let me see.")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=600)
+    finally:
+        fake.stop()
+
+    # 230 s: a plain reply, the notice; 460 s: tool work, and 140 s cannot
+    # hold a step, so the turn continues; the plain reply then is the answer.
+    assert result.stop_reason == "answered" and responder.n == 3
+    assert _notices(planner, session_id) == [tph_loop.NO_TOOL_CALL,
+                                             tph_loop.CONTINUED]
