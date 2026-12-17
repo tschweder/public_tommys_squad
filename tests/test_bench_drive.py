@@ -568,14 +568,16 @@ def test_a_turn_has_ended_when_the_planners_last_event_is_its_own_last_word():
     asked[-1]["payload"] = {"id": "call_1_0"}
     assert watch.turn_state(asked) == {"ended": True, "question": "call_1_0",
                                        "last_seq": 3, "replied": False,
-                                       "how": "question", "answer": None}
+                                       "how": "question", "answer": None,
+                                       "answer_outside": False}
     assert watch.turn_state(events("user", "error"))["ended"] is True
     going = events("user", "notice")
     going[-1]["payload"] = {"content": "the deadline ended this turn in the middle of"
                                        " its tool work; TPH continues it once"}
     assert watch.turn_state(going)["ended"] is False
     assert watch.turn_state([]) == {"ended": False, "question": None, "last_seq": 0,
-                                    "replied": True, "how": None, "answer": None}
+                                    "replied": True, "how": None, "answer": None,
+                                    "answer_outside": False}
 
 
 # --- how a Planner turn ends, as its harness writes it ------------------------------------
@@ -672,6 +674,27 @@ def test_an_answer_cut_off_at_the_output_limit_has_still_ended_the_turn():
 def test_an_error_ends_the_turn():
     found = watch.turn_state(_turn(("error", {"content": "the endpoint refused"})))
     assert (found["ended"], found["how"]) == (True, "error")
+
+
+def test_a_delivered_reply_ends_the_turn_even_when_its_call_is_outside_the_window():
+    """`drive events --after` can start between the `reply` call and its
+    result: the delivered result ends the turn all the same, and the answer
+    is reported as outside the window."""
+    window = _turn(*_reply("call_1_0", "Filed."))[2:]
+    found = watch.turn_state(window)
+    assert (found["ended"], found["how"], found["answer"]) == (True, "answered", None)
+    assert found["answer_outside"] is True
+
+
+def test_the_events_command_says_where_an_answer_outside_its_window_is(tmp_path, capsys):
+    run = a_run(tmp_path)
+    window = _turn(*_reply("call_1_0", "Filed."))[2:]
+    owner = SimpleNamespace(events=lambda project, wave, after=0: window)
+    args = SimpleNamespace(command="events", project="zins", wave=1, after=2)
+    assert drive._owner_command(args, run, None, owner) == 0
+    out = capsys.readouterr().out
+    assert "3 ANSWER" in out and "before event 3" in out
+    assert "the Planner's turn has ended (answered)" in out
 
 
 def test_the_reply_of_an_earlier_turn_does_not_end_the_next_one():

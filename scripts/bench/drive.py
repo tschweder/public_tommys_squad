@@ -751,8 +751,14 @@ def _owner_command(args, run, guard, owner) -> int:
                 replies[payload.get("id")] = (payload.get("arguments") or {}).get(
                     "message")
             elif event.get("kind") == "tool_result" and payload.get("delivered"):
-                # A `reply` handed over: its message is the Planner's answer.
-                print(event.get("seq"), "ANSWER", replies.get(payload.get("id")))
+                # A `reply` handed over: its message is the Planner's answer,
+                # read from its call — which may lie before these events.
+                if payload.get("id") in replies:
+                    print(event.get("seq"), "ANSWER", replies[payload.get("id")])
+                else:
+                    print(event.get("seq"), "ANSWER (its `reply` call is before event"
+                          f" {event.get('seq')}: read the events with a smaller"
+                          f" --after)")
         turn = watch.turn_state(events)
         print(f"the Planner's turn has ended ({turn['how']})" if turn["ended"]
               else "the Planner's turn is still running, or nothing was sent yet")

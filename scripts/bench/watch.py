@@ -95,7 +95,9 @@ def turn_state(events) -> dict:
     reading:
 
     - ``answered`` by ``reply``: its result says ``delivered``, and the answer
-      is the call's ``message``; calls answered "not run" may follow;
+      is the call's ``message``; calls answered "not run" may follow. When the
+      events begin after the call, the turn has ended all the same and
+      ``answer_outside`` says the answer is before them;
     - ``question``: a question event, whose ``id`` the answer must name;
     - ``answered`` by a plain reply: an assistant event that no tool call and
       no notice with the cause ``no_tool_call`` follows — the second plain
@@ -112,12 +114,12 @@ def turn_state(events) -> dict:
     """
     if not events:
         return {"ended": False, "question": None, "last_seq": 0, "replied": True,
-                "how": None, "answer": None}
+                "how": None, "answer": None, "answer_outside": False}
     start = 0
     for index, event in enumerate(events):
         if event.get("kind") in TURN_STARTS:
             start = index + 1
-    ended, how, answer, question = False, None, None, None
+    ended, how, answer, question, outside = False, None, None, None, False
     plain = None
     replies: dict = {}
     for event in events[start:]:
@@ -131,8 +133,13 @@ def turn_state(events) -> dict:
                 replies[payload.get("id")] = (arguments.get("message")
                                               if isinstance(arguments, dict) else None)
         elif kind == "tool_result":
-            if payload.get("delivered") and payload.get("id") in replies:
-                ended, how, answer = True, "answered", replies[payload.get("id")]
+            if payload.get("delivered"):
+                # A delivered result is only ever a `reply`'s. Its call may lie
+                # before the events read (`--after`): the turn has ended all
+                # the same, and the answer is said to be outside them.
+                ended, how = True, "answered"
+                outside = payload.get("id") not in replies
+                answer = replies.get(payload.get("id"))
         elif kind == "question":
             ended, how, question = True, "question", payload.get("id")
         elif kind == "assistant":
@@ -150,7 +157,8 @@ def turn_state(events) -> dict:
         ended, how, answer = True, "answered", plain
     return {"ended": ended, "question": question,
             "last_seq": events[-1].get("seq") or 0, "replied": not ended,
-            "how": how if ended else None, "answer": answer if ended else None}
+            "how": how if ended else None, "answer": answer if ended else None,
+            "answer_outside": ended and outside}
 
 
 def waiting(tasks, turn: dict) -> list[dict]:
