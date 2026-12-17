@@ -40,7 +40,9 @@ one line of its own, marked as the Scheduler's, to that tool result
 (``STALL_WARNING``, the event ``agent.warned``), and a repetition ends the
 attempt only once that warning was part of an earlier request: repetitions
 inside the reply that earned it are answered and warned, and the attempt goes
-on. A stall is always the loop's own facts, never the model's own words.
+on. A count that rests on a result the ageing stubbed starts again, because
+from then on the Worker was shown neither what it repeated nor the warning. A
+stall is always the loop's own facts, never the model's own words.
 
 The endpoint is a per-request fact. ``endpoint_for``, when
 the caller gives one, is called before *every* ``client.chat`` and its result
@@ -390,7 +392,7 @@ def _over(need: int, window: int, percent: int) -> bool:
 
 
 def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
-               unseen_from: int) -> tuple[list, int, int]:
+               unseen_from: int, stubbed_one=None) -> tuple[list, int, int]:
     """Stub the oldest tool messages until the estimate fits the lower share.
 
     Called only when the rendered conversation and the answer's room fill more
@@ -407,6 +409,9 @@ def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
     over, because writing it saves nothing. Only those indices are written, so
     the system message, the briefing and every assistant message stay byte for
     byte.
+
+    ``stubbed_one``, when given, is called with each record it stubs, so the
+    stall guard can start again a count that rested on that result.
 
     Returns the conversation rendered for ``endpoint`` as it now stands, how
     many results were stubbed, and the estimate after.
@@ -428,6 +433,8 @@ def _age_tools(messages: list, history: list, endpoint, tool_schemas: list,
         message["content"] = record["stub"]
         record["stubbed"] = True
         stubbed += 1
+        if stubbed_one is not None:
+            stubbed_one(record)
         rendered = render(messages, endpoint)
         estimated = estimate_tokens(rendered, tool_schemas)
     return rendered, stubbed, estimated
@@ -528,6 +535,12 @@ class _StallGuard:
     tool that answered ``WROTE`` — starts the run count again, and the re-read
     and refused-edit counts of that file; the in-a-row count goes on, because it
     is what stops a Worker writing the same bytes again and again.
+
+    ``forget`` is told of a result the ageing stubbed. A count that rests on
+    that result starts again: from then on the Worker was no longer shown what
+    it repeated, nor the warning that came with it, so fetching it again is the
+    loop's doing and not the Worker's. A count the stubbed result is no part of
+    goes on.
     """
 
     def __init__(self):
@@ -537,6 +550,7 @@ class _StallGuard:
         self.run: _Count | None = None             # the last `run` signature's
         self.reads: dict = {}      # (path, first_line, line_count) -> _Count
         self.refusals: dict = {}   # edit signature -> _Count
+        self.counted: dict = {}    # serial -> the counts that call was part of
 
     def forget_call(self) -> None:
         """A call that was not run (a cut-off reply) breaks a run of calls."""
@@ -552,6 +566,7 @@ class _StallGuard:
         else:
             self.call = _Count(signature, serial)
         self.previous_call = signature
+        slots = [("call",)]
         # The candidates in their order of precedence: where two counts are
         # equal, the first names the kind.
         if name in WORKSPACE_WRITING_TOOLS:
@@ -562,6 +577,7 @@ class _StallGuard:
             if name == "edit_file" and result.startswith(EDIT_REFUSALS):
                 counted.append((self._again(self.refusals, signature, result,
                                             serial, path), RE_SENT_EDIT))
+                slots.append(("refusal", signature))
         elif name == "read_file":
             # A read that answers differently is of a file that changed — by a
             # command, which the loop cannot see — so it is a new read.
@@ -570,6 +586,7 @@ class _StallGuard:
                    _line_argument(args.get("line_count")))
             counted = [(self._again(self.reads, key, result, serial), RE_READ),
                        (self.call, SAME_CALL)]
+            slots.append(("read", key))
         else:
             counted = [(self.call, SAME_CALL)]
             if name == "run":
@@ -579,8 +596,32 @@ class _StallGuard:
                 else:
                     self.run = _Count(run_signature, serial)
                 counted.append((self.run, SAME_RESULT))
+                slots.append(("run",))
+        self.counted[serial] = slots
         count, kind = max(counted, key=lambda candidate: candidate[0].times)
         return _Seen(count.times, kind, serial, count)
+
+    def forget(self, serial) -> None:
+        """The ageing stubbed the result of call ``serial``."""
+        for slot in self.counted.pop(serial, ()):
+            count = self._count(slot)
+            if count is None or count.since > serial:
+                continue          # a count that began after it: not its own
+            if slot[0] == "call":
+                self.forget_call()
+            elif slot[0] == "run":
+                self.run = None
+            elif slot[0] == "read":
+                self.reads.pop(slot[1], None)
+            else:
+                self.refusals.pop(slot[1], None)
+
+    def _count(self, slot) -> _Count | None:
+        if slot[0] == "call":
+            return self.call
+        if slot[0] == "run":
+            return self.run
+        return (self.reads if slot[0] == "read" else self.refusals).get(slot[1])
 
     def _written(self, path: str) -> None:
         self.run = None
@@ -739,7 +780,8 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
                      AGE_ABOVE_PERCENT):
                 before = estimated
                 rendered, stubbed, estimated = _age_tools(
-                    messages, history, endpoint, tool_schemas, shown)
+                    messages, history, endpoint, tool_schemas, shown,
+                    stubbed_one=lambda record: stalls.forget(record.get("serial")))
                 if stubbed:
                     debuglog.emit(COMPONENT, "agent.aged", turn=turns,
                                   results=stubbed, estimate_before=before,

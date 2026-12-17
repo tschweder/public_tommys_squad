@@ -1613,6 +1613,76 @@ def test_three_repetitions_in_one_reply_are_answered_and_the_next_reply_ends_it(
     assert warned == [False, True, True]
 
 
+# --- a result the loop stubbed is not the Worker's to have kept -------------------
+
+
+class AgeingSandbox(LongRunSandbox):
+    """Files large enough that a few reads make the window force the ageing."""
+
+    def __init__(self):
+        super().__init__()
+        self.files.update({"big.txt": ("b" * 99 + "\n").encode() * 60})
+        self.files.update({f"f{n}.txt": (f"{n}" * 99 + "\n").encode() * 90
+                           for n in range(1, 5)})
+
+
+def _small_window():
+    return _window_endpoint(context_window=16_384, max_output=1_024)
+
+
+def test_a_re_read_of_a_result_the_loop_stubbed_starts_the_count_again(tmp_path):
+    """read, read (warned), the ageing stubs both results and the warning with
+    them, read: from the ageing on, neither the file nor the warning was in the
+    conversation, so this read is the first again — not the end of the attempt —
+    and the warning waits for the next second repetition."""
+    script = [[_read_call("big.txt")], [_read_call("big.txt")],
+              [_read_call("f1.txt")], [_read_call("f2.txt")],
+              [_read_call("f3.txt")], [_read_call("f4.txt")],
+              [_read_call("big.txt")], [_read_call("big.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=AgeingSandbox(),
+                                         endpoint=_small_window())
+
+    assert result.stop_reason == "done", result
+    tools_sent = [m for m in client.sent[-1] if m["role"] == "tool"]
+    assert _is_stub(tools_sent[0]) and _is_stub(tools_sent[1]), "the reads were aged"
+    warned = [WARNING_SENTENCE in m["content"] for m in tools_sent]
+    assert warned[6:] == [False, True]
+
+
+def test_a_run_whose_earlier_results_the_loop_stubbed_starts_the_count_again(tmp_path):
+    """The same holds for `same-result`: the Worker that runs the suite again
+    after the loop stubbed the output it had is fetching what it was made to
+    forget."""
+    script = [[_run_call("long 1")], [_run_call("long 2")],
+              [_read_call("f1.txt")], [_read_call("f2.txt")], [_read_call("f3.txt")],
+              [_run_call("long 3")], [_run_call("long 4")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=AgeingSandbox(),
+                                         endpoint=_small_window())
+
+    assert result.stop_reason == "done", result
+    tools_sent = [m for m in client.sent[-1] if m["role"] == "tool"]
+    assert _is_stub(tools_sent[0]) and _is_stub(tools_sent[1]), "the runs were aged"
+    warned = [WARNING_SENTENCE in m["content"] for m in tools_sent]
+    assert warned[5:] == [False, True]
+
+
+def test_a_stubbed_result_outside_the_count_changes_nothing(tmp_path):
+    """Only a result the count rests on starts it again: the ageing stubbing
+    other results leaves a repetition the Worker still sees counted."""
+    guard = loop._StallGuard()
+    first = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    other = guard.observe("read_file", {"path": "f1.txt"}, "x" * 100)
+    second = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    guard.forget(other.serial)
+    third = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    assert (first.repeats, second.repeats, third.repeats) == (1, 2, 3)
+    guard.forget(second.serial)
+    fourth = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    assert fourth.repeats == 1
+
+
 # --- a run result keeps more of its end ----------------------------------------
 
 
