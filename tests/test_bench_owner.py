@@ -54,7 +54,8 @@ def test_every_kind_is_a_decision_or_overhead_as_the_decision_lists_them():
         "go-replacement", "cancel-plan", "commit")
     assert all(actions.group_of(kind) == "decision" for kind in actions.DECISIONS)
     assert all(actions.group_of(kind) == "overhead" for kind in actions.OVERHEADS)
-    assert {"continue", "carry-failure", "cancel", "stop"} <= set(actions.OVERHEADS)
+    assert {"continue", "carry-failure", "cancel", "stop", "reorder",
+            "approve-protected"} <= set(actions.OVERHEADS)
     # What the harness does that is no owner action is in neither sum.
     assert actions.group_of("seed") == "setup" and actions.group_of("halt") == "guard"
 
@@ -252,36 +253,50 @@ class FakePanel:
             session, what = found.groups()
             plan = self._plan(session)
             if what == "tasks" and method == "GET":
-                return 200, {"session": session, "project": "bd-zins", "tasks": [
+                return 200, {"session": session, "project": "bd-zins",
+                             "archived_at": (self.sessions.get(session) or {}).get(
+                                 "archived_at"),
+                             "tasks": [
                     {"id": task["id"], "title": task["title"], "state": task["state"],
+                     "type": task.get("type", "feature"),
                      "spec": {"sha256": task["sha256"], "approved": task["approved"]},
                      "blockers": []} for task in plan]}
             if what in ("go", "cancel") and what not in self.routes:
                 return 404, {"error": "not found"}
+            approved = []
             if what in ("approve", "go"):
-                if self.refuse_approve:
-                    return 409, {"ok": False, "error": self.refuse_approve}
+                problem = self.refuse_approve
                 drafts = {str(task["id"]): task["sha256"] for task in plan
                           if task["state"] == "parked" and not task["approved"]}
-                if (body or {}).get("specs") != drafts:
-                    return 409, {"ok": False, "error": "a draft is not named"}
+                if not problem and any(task.get("type") == "protected"
+                                       and str(task["id"]) in drafts for task in plan):
+                    problem = "a protected Task is approved by itself"
+                if not problem and (body or {}).get("specs") != drafts:
+                    problem = "a draft is not named"
+                if problem:
+                    # Nothing is changed by a refused approval, or a refused go.
+                    return 409, {"ok": False, "error": problem, "problems": [problem]}
                 for task in plan:
                     task["approved"] = True
+                approved = [{"task": int(task_id), "version": 1, "sha256": sha}
+                            for task_id, sha in sorted(drafts.items())]
                 if what == "approve":
-                    return 200, {"ok": True, "approved": sorted(drafts)}
+                    return 200, {"ok": True, "approved": approved}
             if what in ("release", "go"):
                 released = [task["id"] for task in plan
                             if task["state"] == "parked" and task["approved"]]
                 for task in plan:
                     if task["id"] in released:
                         task["state"] = "queued"
-                return 200, {"ok": True, "released": released}
+                answer = {"ok": True, "released": released}
+                return 200, {**answer, "approved": approved} if what == "go" else answer
             if what == "cancel":
                 for task in plan:
                     if task["state"] in ("parked", "queued", "failed"):
                         task["state"] = "cancelled"
                 return 200, {"ok": True}
-        found = re.fullmatch(r"/api/tasks/(\d+)(?:/(requeue|cancel|stop|replan))?", path)
+        found = re.fullmatch(r"/api/tasks/(\d+)(?:/(requeue|cancel|stop|replan|approve))?",
+                             path)
         if found:
             task = self.tasks.get(int(found.group(1)))
             what = found.group(2)
@@ -295,9 +310,13 @@ class FakePanel:
                 running = task["state"] in ("claimed", "building")
                 return 200, {"task": {"id": task["id"], "title": task["title"],
                                       "state": task["state"],
+                                      "type": task.get("type", "feature"),
                                       "failure_reason": task["failure_reason"],
                                       "pr_number": task["pr_number"]},
                              "plan": [], "executions": [],
+                             "spec": {"sha256": task["sha256"],
+                                      "approved": task["approved"],
+                                      "protected_named": task.get("protected", [])},
                              "stop": {"epoch": task["epoch"] if running else None,
                                       "requests": []}}
             if what == "requeue":
@@ -312,6 +331,15 @@ class FakePanel:
                 task["state"] = "cancelled"
             elif what == "stop":
                 task["stop_requested"] = body["epoch"]
+            elif what == "approve":
+                if body.get("sha256") != task["sha256"]:
+                    return 409, {"ok": False, "error": "the specification changed"}
+                if sorted(body.get("protected_paths") or []) != sorted(
+                        task.get("protected", [])):
+                    return 409, {"ok": False, "error": f"Task {task['id']} changes"
+                                 f" protected paths — the approval must name them"}
+                task["approved"] = True
+                return 200, {"ok": True, "version": 1, "sha256": task["sha256"]}
             elif what == "replan":
                 return 200, {"ok": True, "session": task["session"]}
             return 200, {"ok": True}
@@ -341,12 +369,21 @@ class FakeCheckout:
                        for path in sorted(Path(src).rglob("*")) if path.is_file()}
 
     def commit(self, message):
-        self.world.commits.append(message)
-        return "c0ffee" * 6 + "c0ff"
+        raise AssertionError("the Scheduler's identity is not the owner's")
+
+    def _git(self, *args, auth=False):
+        return "c0ffee" * 6 + "c0ff\n" if args[0] == "rev-parse" else ""
 
     def _run(self, *args, auth=False, check=True):
-        self.world.pushes.append((args, auth))
-        self.world.remote = dict(self.staged)
+        if "commit" in args:
+            self.world.commits.append(args[args.index("-m") + 1])
+            self.world.authors.append(tuple(
+                arg.split("=", 1)[1] for arg in args if arg.startswith("user.")))
+        elif args[0] == "diff":
+            return SimpleNamespace(returncode=0 if self.staged == self.files else 1)
+        elif args[0] == "push":
+            self.world.pushes.append((args, auth))
+            self.world.remote = dict(self.staged)
         return SimpleNamespace(returncode=0)
 
 
@@ -359,6 +396,7 @@ class World:
         self.merged: list[tuple] = []
         self.merge_refusal: Exception | None = None
         self.commits: list[str] = []
+        self.authors: list[tuple] = []
         self.pushes: list[tuple] = []
         self.remote: dict = {}
         self.filed: list[tuple] = []
@@ -405,6 +443,7 @@ class World:
             panel=self.panel, human=lambda: SimpleNamespace(close=lambda: None),
             forge=lambda token: f"forge-as-{token}", token=self.token,
             clone=self.clone, file_task=self.file_task,
+            identity=lambda: ("Ada Owner", "ada@owner.example"),
             pull_task=lambda slug, number: next(
                 (task["id"] for task in self.panel.tasks.values()
                  if task["pr_number"] == number), None),
@@ -459,6 +498,8 @@ def test_a_wave_that_begins_with_the_owners_commit_is_not_ordered_before_it(worl
     assert (line["kind"], line["group"]) == ("commit", "decision")
     wave = project.wave(2)
     assert world.commits == [wave.commit_message]
+    assert world.authors == [("Ada Owner", "ada@owner.example")], (
+        "the owner's commit is the owner's, not the Scheduler's")
     for path, content in orders.commit_files(wave).items():
         assert world.remote[path] == content
     assert world.remote["zins/__init__.py"] == b"# built\n", "the owner changes his files only"
@@ -597,6 +638,25 @@ def test_go_uses_the_products_one_route_when_it_has_it(tmp_path):
         {"specs": {"11": "hash-11", "12": "hash-12"}})
     assert line["via"] == "product: go" and line["ok"]
     assert {task["state"] for task in world.panel.tasks.values()} == {"queued"}
+    assert line["detail"] == {"approved": [11, 12], "released": [11, 12]}
+
+
+def test_the_products_go_releases_drafts_that_are_approved_already_and_refuses_whole(
+        tmp_path):
+    world = World(tmp_path, routes={"go"})
+    owner, session = ordered(world)
+    world.panel.tasks[11]["approved"] = world.panel.tasks[12]["approved"] = True
+    line = owner.go("zins", 1)
+    assert world.panel.posts()[-1] == (f"/api/planning/sessions/{session}/go",
+                                       {"specs": {}})
+    assert line["ok"] and line["detail"] == {"approved": [], "released": [11, 12]}
+    world.panel.task(13, session)
+    world.panel.refuse_approve = "the Planner has an open question"
+    refused = owner.go("zins", 1)
+    assert not refused["ok"] and refused["kind"] == "go-replacement"
+    assert refused["detail"] == {"error": "the Planner has an open question",
+                                 "problems": ["the Planner has an open question"]}
+    assert world.panel.tasks[13]["state"] == "parked", "nothing was changed"
 
 
 def test_a_refused_go_releases_nothing_and_is_logged_as_refused(world):
@@ -623,6 +683,68 @@ def test_go_with_nothing_to_approve_is_refused_before_anything_is_sent(world):
     with pytest.raises(owners.Refused, match="no draft"):
         owner.go("zins", 1)
     assert len(world.panel.posts()) == before
+
+
+# --- a protected Task, and a dead Planner session ----------------------------------------------
+
+
+def test_a_protected_task_is_approved_by_itself_naming_its_protected_paths(world):
+    owner, session = ordered(world)
+    world.panel.tasks[12].update(type="protected",
+                                 protected=["pyproject.toml", "conftest.py"])
+    refused = owner.go("zins", 1)
+    assert not refused["ok"] and "approved by itself" in refused["detail"]["error"]
+    line = owner.approve_protected("zins", 1, 12, ["conftest.py", "pyproject.toml"])
+    assert world.panel.posts()[-1] == (
+        "/api/tasks/12/approve",
+        {"sha256": "hash-12", "protected_paths": ["conftest.py", "pyproject.toml"]})
+    assert (line["kind"], line["group"], line["task"], line["ok"]) == (
+        "approve-protected", "overhead", 12, True)
+    assert line["detail"] == {"protected_paths": ["conftest.py", "pyproject.toml"]}
+    assert line["via"].startswith("product:")
+    # The plan's go then takes the rest and releases all of it.
+    assert owner.go("zins", 1)["ok"]
+    assert {task["state"] for task in world.panel.tasks.values()} == {"queued"}
+
+
+def test_the_single_approval_is_for_a_protected_task_and_says_its_paths_back(world):
+    owner, session = ordered(world)
+    with pytest.raises(owners.Refused, match="not of type `protected`"):
+        owner.approve_protected("zins", 1, 11, ["pyproject.toml"])
+    world.panel.tasks[12].update(type="protected", protected=["pyproject.toml"])
+    with pytest.raises(owners.Refused, match="names the Protected Paths"):
+        owner.approve_protected("zins", 1, 12, [])
+    wrong = owner.approve_protected("zins", 1, 12, ["setup.cfg"])
+    assert not wrong["ok"] and "protected paths" in wrong["detail"]["error"]
+    assert world.panel.tasks[12]["approved"] is False
+
+
+def test_a_dead_planner_session_gets_a_second_order_and_that_is_overhead(world):
+    owner, session = ordered(world)
+    with pytest.raises(owners.Refused, match="is alive"):
+        owner.reorder("zins", 1)
+    world.panel.sessions[session]["events"].append(
+        {"seq": 2, "kind": "error", "payload": {"content": "malformed reply"}})
+    line = owner.reorder("zins", 1)
+    assert (line["kind"], line["group"]) == ("reorder", "overhead")
+    assert line["session"] != session and line["detail"] == {"after": session}
+    (start, started), (message, sent) = world.panel.posts()[-2:]
+    assert start == "/tph/sessions" and started["project"] == "bd-zins"
+    project = STANDING.project("zins")
+    assert sent == {"content": orders.order_text(
+        project, project.wave(1), "squad", repository="bench/bd-zins")}
+    # The plan goes on in the new session, and the report keeps both.
+    assert owner.say("zins", 1, "Ja.", kind="yes")["session"] == line["session"]
+    assert actions.sessions(world.log(), "zins", 1) == [session, line["session"]]
+    assert world.allowed[-2:] == ["reorder", "yes"], "a second order can spend"
+
+
+def test_an_archived_session_is_dead_too_and_a_wave_never_ordered_has_none(world):
+    owner, session = ordered(world)
+    world.panel.sessions[session]["archived_at"] = "2026-12-17T10:00:00Z"
+    assert owner.reorder("zins", 1)["ok"]
+    with pytest.raises(owners.Refused, match="give the order first"):
+        owner.reorder("abgleich", 1)
 
 
 # --- the merge ---------------------------------------------------------------------------------
@@ -884,9 +1006,10 @@ def test_the_owner_has_no_command_that_changes_a_setting_a_limit_or_a_proposal()
                   "/revise", "/prove", "/note"):
         assert route not in source, f"owner.py names {route}"
     commands = {name for name in vars(owners.Owner) if not name.startswith("_")}
-    assert commands == {"order", "commit", "say", "answer", "go", "merge", "requeue",
-                        "replan", "cancel_plan", "give_up", "cancel", "stop", "seed",
-                        "halt", "events", "plan"}
+    assert commands == {"order", "reorder", "commit", "say", "answer", "go",
+                        "approve_protected", "merge", "requeue", "replan",
+                        "cancel_plan", "give_up", "cancel", "stop", "seed", "halt",
+                        "events", "plan"}
 
 
 def test_every_action_checks_the_stored_policy_first(world):
@@ -1026,6 +1149,16 @@ def test_a_refusal_of_the_panel_is_an_answer_and_a_lost_session_is_renewed(http_
     http_panel.state["logins"] += 1      # the panel restarted: every session is gone
     assert client.call("GET", "/api/home")[0] == 200
     assert http_panel.state["logins"] == 3
+
+
+def test_the_panels_address_is_a_deployment_value_with_no_default_here(monkeypatch):
+    monkeypatch.delenv(panels.URL_ENV, raising=False)
+    with pytest.raises(panels.PanelError, match="BENCH_PANEL_URL is not set"):
+        panels.Panel(password=lambda: "pw")
+    monkeypatch.setenv(panels.URL_ENV, "http://a-panel.example:1234/")
+    assert panels.Panel(password=lambda: "pw").base == "http://a-panel.example:1234"
+    source = (BENCH / "panel.py").read_text(encoding="utf-8")
+    assert "http://" not in source and "https://" not in source
 
 
 def test_a_wrong_password_is_said_without_the_password(http_panel):

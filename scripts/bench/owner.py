@@ -67,6 +67,9 @@ MESSAGE_KINDS = ("yes", "continue", "message", "carry-failure")
 _INITIAL_FILES = {"README.md", "LICENSE", ".gitignore"}
 
 VIA_ORDER = "product: a Planner session and its first message"
+VIA_REORDER = ("product: a new Planner session with the same Order, after the"
+               " first one died")
+VIA_APPROVE = "product: the single approval of a `protected` Task"
 VIA_TASK = "harness: a pre-written Task filed through the Planner's door"
 VIA_MESSAGE = "product: a message to the Planner"
 VIA_ANSWER = "product: the answer to the Planner's open question"
@@ -109,6 +112,9 @@ class Deps:
     clone: Callable[..., Any]
     file_task: Callable[[dict, str], int]
     pull_task: Callable[[str, int], Any]
+    #: The name and the address the owner's own commits are authored with.
+    identity: Callable[[], tuple] = field(
+        default=lambda: ("the owner", "owner@bench.invalid"))
     merge: Callable[..., dict] = merge_step.merge_one
     default_branch: Callable[[dict], str] = field(default=lambda place: "main")
     clock: Callable[[], float] = time.time
@@ -187,11 +193,26 @@ class Owner:
         status, body = self.deps.panel.call("GET", f"/api/tasks/{task}")
         if not _ok(status):
             raise Refused(f"Task {task}: {_error(status, body)}")
-        return {**(body.get("task") or {}), "stop": body.get("stop") or {}}
+        return {**(body.get("task") or {}), "stop": body.get("stop") or {},
+                "spec": body.get("spec") or {}}
 
     def _own_checkout(self, work: Path, place: dict, branch: str):
         return self.deps.clone(work / "repo", place, branch=branch,
                                token=self.deps.token())
+
+    def _commit(self, checkout, message: str) -> str:
+        """Commit the checkout's tree as the account that plays the owner.
+
+        The checkout's own commit is the Scheduler's, with the Scheduler's
+        identity. The seed and a Wave's change are the owner's files, and the
+        history of the project says so.
+        """
+        name, address = self.deps.identity()
+        checkout._git("add", "-A")
+        if checkout._run("diff", "--cached", "--quiet", check=False).returncode == 1:
+            checkout._run("-c", f"user.name={name}", "-c", f"user.email={address}",
+                          "commit", "-m", message)
+        return checkout._git("rev-parse", "HEAD").strip()
 
     def _push(self, checkout, place: dict) -> None:
         checkout._run("push", "origin",
@@ -246,8 +267,9 @@ class Owner:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
             checkout.import_tree(staged)
-            sha = checkout.commit(f"Seed of {project}: the order, the contract"
-                                  f" and the examples, from the owner")
+            sha = self._commit(checkout, f"Seed of {project}: the order, the"
+                                         f" contract and the examples, from the"
+                                         f" owner")
             self._push(checkout, place)
             return self._line("seed", project, None, detail={"commit": sha[:12]},
                               via="harness: the seed pushed to the default branch"
@@ -275,7 +297,7 @@ class Owner:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
             checkout.import_tree(staged)
-            sha = checkout.commit(its_wave.commit_message)
+            sha = self._commit(checkout, its_wave.commit_message)
             self._push(checkout, place)
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -325,6 +347,41 @@ class Owner:
             return self._line("order", project, wave, session=session, ok=False,
                               via=VIA_ORDER, detail={"error": _error(status, body)})
         return self._line("order", project, wave, session=session, via=VIA_ORDER)
+
+    def reorder(self, project: str, wave: int) -> dict:
+        """Give the Wave's Order once more, in a new session, after the Planner
+        session it was given in died: it ended in an error, or was archived.
+
+        The plan goes on in the new session; the Tasks the first one filed
+        stay the plan's. This is starting a tool again — overhead, and the
+        report lists it.
+        """
+        found, its_wave, place = self._plan_of(project, wave)
+        session = self._session(project, wave)
+        if its_wave.kind != "order":
+            raise Refused(f"{project}, wave {wave} is a pre-written Task: it has"
+                          f" no Planner conversation to start again")
+        self._begin("reorder", project, wave)
+        events = self.events(project, wave)
+        status, body = self.deps.panel.call(
+            "GET", f"/api/planning/sessions/{session}/tasks")
+        dead = ((events and events[-1].get("kind") == "error")
+                or (_ok(status) and body.get("archived_at")))
+        if not dead:
+            raise Refused(f"the Planner session of {project}, wave {wave} is alive:"
+                          f" it neither ended in an error nor was archived —"
+                          f" `continue` goes on in it")
+        panel = self.deps.panel
+        status, body = panel.call("POST", "/tph/sessions", {
+            "project": place["slug"], "title": f"{project}: {its_wave.title}"})
+        if not _ok(status) or not body.get("id"):
+            return self._line("reorder", project, wave, ok=False, via=VIA_REORDER,
+                              detail={"after": session,
+                                      "error": _error(status, body)})
+        text = orders.order_text(found, its_wave, "squad",
+                                 repository=f"{place['owner']}/{place['repo']}")
+        return self._send("reorder", project, wave, body["id"], text,
+                          via=VIA_REORDER, detail={"after": session})
 
     def say(self, project: str, wave: int, text: str, *, kind: str) -> dict:
         """A message to the Planner, logged with the kind the owner names:
@@ -403,10 +460,14 @@ class Owner:
         status, body = panel.call("POST", self._route("go", session=session),
                                   {"specs": specs})
         if not _absent(status, body):
+            granted = _ok(status) and body.get("ok", True)
+            detail = ({"approved": [entry["task"] if isinstance(entry, dict) else entry
+                                    for entry in body.get("approved") or []],
+                       "released": body.get("released") or []} if granted
+                      else {"error": _error(status, body),
+                            "problems": body.get("problems") or []})
             return self._line(kind, project, wave, session=session, via=VIA_GO,
-                              ok=_ok(status) and body.get("ok", True),
-                              detail={"released": body.get("released") or []}
-                              if _ok(status) else {"error": _error(status, body)})
+                              ok=granted, detail=detail)
         base = f"/api/planning/sessions/{session}"
         if specs:
             status, body = panel.call("POST", base + "/approve", {"specs": specs})
@@ -421,6 +482,35 @@ class Owner:
             detail["error"] = _error(status, body)
         return self._line(kind, project, wave, session=session, via=VIA_GO_STEP,
                           ok=_ok(status), detail=detail)
+
+    def approve_protected(self, project: str, wave: int, task: int, paths) -> dict:
+        """Approve one `protected` Task by itself, saying its Protected Paths back.
+
+        A plan's approval, and so its go, refuses a plan that holds a draft of
+        type `protected`: such a Task is approved alone, by an approval that
+        names the Protected Paths it may change. This is that approval, through
+        the product's own route; the plan's go then carries the rest and
+        releases all of it.
+        """
+        paths = sorted(path for path in paths if (path or "").strip())
+        self._session(project, wave)
+        self._begin("approve-protected", project, wave)
+        found = self._task(task)
+        if found.get("type") != "protected":
+            raise Refused(f"Task {task} is not of type `protected`: the plan's go"
+                          f" approves it")
+        if not paths:
+            raise Refused(f"the approval of Task {task} names the Protected Paths"
+                          f" it may change, as the Task view lists them:"
+                          f" {', '.join(found['spec'].get('protected_named') or [])}")
+        status, body = self.deps.panel.call(
+            "POST", f"/api/tasks/{task}/approve",
+            {"sha256": found["spec"].get("sha256"), "protected_paths": paths})
+        detail = {"protected_paths": paths}
+        if not _ok(status):
+            detail["error"] = _error(status, body)
+        return self._line("approve-protected", project, wave, task=task,
+                          via=VIA_APPROVE, ok=_ok(status), detail=detail)
 
     # --- the merge ---------------------------------------------------------------------------
 
