@@ -236,7 +236,10 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: → 47,928: its description says "when you re-cut a Task" rather than calling
 #: the new Task a re-cut, as the glossary's Replacement entry has it.
 #: → 48,328: the lines of changes above, made side by side, taken together.
-BOARD_TOOLS_RECORDED = 48328
+#: → 49,628: the three filing tools and `preview_task` take `new_doc_units`,
+#: the new Documentation Units a code Task's docs Worker writes, by path and
+#: the globs each covers.
+BOARD_TOOLS_RECORDED = 49628
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
