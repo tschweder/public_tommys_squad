@@ -783,7 +783,7 @@ def _owner_command(args, run, guard, owner) -> int:
         for event in events:
             payload = event.get("payload") or {}
             print(event.get("seq"), str(event.get("kind")).upper(),
-                  json.dumps(payload, ensure_ascii=False)[:4000])
+                  json.dumps(payload, ensure_ascii=False))
             if event.get("kind") == "tool_call" and payload.get("name") == watch.REPLY:
                 replies[payload.get("id")] = (payload.get("arguments") or {}).get(
                     "message")
@@ -801,8 +801,7 @@ def _owner_command(args, run, guard, owner) -> int:
               else "the Planner's turn is still running, or nothing was sent yet")
         repeated = turn.get("repeated")
         if repeated:
-            print(f"it repeated one refused call {repeated['times']} times"
-                  f" (`{repeated['tool']}`): {repeated['refusal']}")
+            print("it ended at its step limit after " + watch.loop_words(repeated))
         return 0
     if command == "plan":
         _say(owner.plan(args.project, args.wave))

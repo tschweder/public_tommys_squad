@@ -451,10 +451,17 @@ What `watch` says, in more detail:
 
 - **How the Planner's turn ended**: the Planner answered, asked a question,
   ended in an error (the error's words follow), reached its step limit or its
-  time limit, or was stopped. A turn that reached its step limit after the
-  same refused call three times or more — one tool, refused in the same
-  words — is named so, with the refusal word for word: the Owner Policy says
-  what the owner does then. `events` ends with the same two lines.
+  time limit, or was stopped. A turn that reached its step limit with three
+  or more refused calls of one tool, whatever words the refusals had, has
+  looped, and is named so: the tool, how many times and in how many wordings,
+  and its last refusal word for word. Where two tools were refused as often,
+  the one refused last is named and the other beside it. The Owner Policy
+  says what the owner does then (rule 8). `events` ends with the same lines.
+- **What is shortened where.** `watch` gives an error's text on one line of
+  at most 400 characters; the refusal of a looping turn it gives whole.
+  `events` prints every event's payload in full, and the Planner's answer and
+  a looping turn's refusal in full as well: quote a refusal from there or
+  from `watch`, never from a shortened error line.
 - **A turn that has gone quiet.** When the Planner's turn has begun and not
   ended, its session has produced no event for `--quiet-seconds` (600 by
   default: twice the model client's default request timeout, so one slow

@@ -202,47 +202,68 @@ def turn_state(events) -> dict:
 
 
 def repeated_refusal(events) -> dict | None:
-    """The one refused call a turn kept making, or ``None``.
+    """The refused call a turn kept making, or ``None``.
 
     A call is refused when its result begins as the Planner's harness writes
-    a refusal (``error:`` or ``refused:``). One refused call is one tool
-    refused in the same words; its arguments may differ from try to try. It
-    is named when it came back :data:`LOOP_TIMES` times or more and no other
-    refused call came back as often: ``{"tool", "refusal", "times"}``, the
-    refusal word for word, so that the owner can quote it.
+    a refusal (``error:`` or ``refused:``). Refusals are counted by tool,
+    whatever their words: a turn whose refused calls hold :data:`LOOP_TIMES`
+    or more of one tool has looped on it. ``{"tool", "times", "wordings",
+    "refusal", "tied"}``: the tool refused most often — of two or more refused
+    as often, the one refused last, the others under ``tied`` — how many
+    times and in how many wordings, and its last refusal word for word, so
+    that the owner can quote it.
     """
     names: dict = {}
-    counted: dict = {}
-    for event in events:
+    found: dict = {}
+    for order, event in enumerate(events):
         kind, payload = event.get("kind"), event.get("payload") or {}
         if kind == "tool_call":
             names[payload.get("id")] = str(payload.get("name") or "")
         elif kind == "tool_result":
             content = str(payload.get("content") or "")
             if content.startswith(_REFUSED):
-                key = (names.get(payload.get("id"), ""), content)
-                counted[key] = counted.get(key, 0) + 1
-    if not counted:
+                tool = names.get(payload.get("id"), "")
+                entry = found.setdefault(tool, {"times": 0, "wordings": set()})
+                entry["times"] += 1
+                entry["wordings"].add(content)
+                entry["refusal"], entry["last"] = content, order
+    if not found:
         return None
-    ranked = sorted(counted.items(), key=lambda item: -item[1])
-    (tool, refusal), times = ranked[0]
-    if times < LOOP_TIMES or (len(ranked) > 1 and ranked[1][1] == times):
+    most = max(entry["times"] for entry in found.values())
+    if most < LOOP_TIMES:
         return None
-    return {"tool": tool, "refusal": refusal, "times": times}
+    tied = sorted((tool for tool, entry in found.items() if entry["times"] == most),
+                  key=lambda tool: -found[tool]["last"])
+    chosen = found[tied[0]]
+    return {"tool": tied[0], "times": most, "wordings": len(chosen["wordings"]),
+            "refusal": chosen["refusal"], "tied": tied[1:]}
 
 
 def ended_words(turn: dict) -> str:
-    """How the turn ended, as one clause for the owner to read."""
+    """How the turn ended, as one clause for the owner to read.
+
+    An error's text is shortened to one line of at most 400 characters; the
+    refusal a looping turn kept getting is given whole, word for word.
+    """
     how = turn.get("how")
     words = HOW.get(how, "the Planner's turn has ended")
     if how == "error" and turn.get("answer"):
         words += f": {_short(turn['answer'])}"
     repeated = turn.get("repeated")
     if how == "max_steps" and repeated:
-        words += (f" after repeating one refused call {repeated['times']} times"
-                  f" (`{repeated['tool']}`): {_short(repeated['refusal'])} — the"
-                  f" Owner Policy says what the owner does now")
+        words += (f" after {loop_words(repeated)} — the Owner Policy says what"
+                  f" the owner does now")
     return words
+
+
+def loop_words(repeated: dict) -> str:
+    """The refused call a turn kept making, with its last refusal whole."""
+    tools = f"`{repeated['tool']}`" + "".join(
+        f", and `{tool}` as often" for tool in repeated.get("tied") or [])
+    wordings = repeated.get("wordings") or 1
+    quoted = (f" in {wordings} wordings; the last: {repeated['refusal']}"
+              if wordings > 1 else f": {repeated['refusal']}")
+    return f"repeating one refused call {repeated['times']} times ({tools}){quoted}"
 
 
 def _short(text, most: int = 400) -> str:

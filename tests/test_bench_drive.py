@@ -912,22 +912,24 @@ def test_the_watcher_says_how_a_turn_ended(events, how, words):
 
 
 def _refused_calls(times, *, tool="create_task",
-                   refusal="error: the plan names no Acceptance Command"):
+                   refusal="error: the plan names no Acceptance Command", first=0):
     events = []
-    for step in range(times):
+    for step in range(first, first + times):
         events += [("tool_call", {"id": f"call_{step}_0", "name": tool,
                                   "arguments": {"title": f"try {step}"}}),
                    ("tool_result", {"id": f"call_{step}_0", "content": refusal})]
     return events
 
 
+_LIMIT = ("notice", {"content": "40 steps ended this turn"})
+
+
 def test_a_turn_that_repeated_one_refused_call_to_its_step_limit_is_named_so():
-    turn = watch.turn_state(_turn(*_refused_calls(4),
-                                  ("notice", {"content": "40 steps ended this turn"})))
+    turn = watch.turn_state(_turn(*_refused_calls(4), _LIMIT))
     assert turn["how"] == "max_steps"
-    assert turn["repeated"] == {"tool": "create_task", "times": 4,
+    assert turn["repeated"] == {"tool": "create_task", "times": 4, "wordings": 1,
                                 "refusal": "error: the plan names no Acceptance"
-                                           " Command"}
+                                           " Command", "tied": []}
     item, = watch.waiting([], turn)
     assert item["how"] == "max_steps" and item["repeated"]["times"] == 4
     assert "after repeating one refused call 4 times (`create_task`)" in item["say"]
@@ -935,19 +937,65 @@ def test_a_turn_that_repeated_one_refused_call_to_its_step_limit_is_named_so():
     assert "Owner Policy" in item["say"]
 
 
+def test_two_tools_refused_as_often_as_each_other_are_a_loop_named_by_the_last():
+    alternating = []
+    for step in range(20):
+        alternating += _refused_calls(1, first=2 * step, refusal="error: no plan")
+        alternating += _refused_calls(1, tool="update_parked_task", first=2 * step + 1,
+                                      refusal="error: no such Task")
+    turn = watch.turn_state(_turn(*alternating, _LIMIT))
+    assert turn["repeated"] == {"tool": "update_parked_task", "times": 20,
+                                "wordings": 1, "refusal": "error: no such Task",
+                                "tied": ["create_task"]}
+    item, = watch.waiting([], turn)
+    assert "20 times (`update_parked_task`, and `create_task` as often)" in item["say"]
+
+
+def test_one_tool_refused_in_several_wordings_is_a_loop_quoting_the_last():
+    calls = []
+    for wording in range(5):
+        calls += _refused_calls(8, first=8 * wording,
+                                refusal=f"error: wording {wording} of the refusal")
+    turn = watch.turn_state(_turn(*calls, _LIMIT))
+    assert turn["repeated"] == {"tool": "create_task", "times": 40, "wordings": 5,
+                                "refusal": "error: wording 4 of the refusal",
+                                "tied": []}
+    item, = watch.waiting([], turn)
+    assert "in 5 wordings; the last: error: wording 4 of the refusal" in item["say"]
+
+
+def test_watch_gives_a_looping_refusal_uncut():
+    refusal = "error: " + " ".join(f"word{index}" for index in range(120))
+    assert len(refusal) > 400
+    turn = watch.turn_state(_turn(*_refused_calls(3, refusal=refusal), _LIMIT))
+    item, = watch.waiting([], turn)
+    assert refusal in item["say"]
+
+
 @pytest.mark.parametrize("events", [
     # A refused call twice is no loop yet.
-    _refused_calls(2) + [("notice", {"content": "40 steps ended this turn"})],
-    # Refused calls that differ are not one call repeated.
-    _refused_calls(1, refusal="error: a") + _refused_calls(1, refusal="error: b")
-    + _refused_calls(1, refusal="error: c")
-    + [("notice", {"content": "40 steps ended this turn"})],
+    _refused_calls(2) + [_LIMIT],
+    # Two refusals of one tool and a success after them.
+    _refused_calls(2) + [("tool_call", {"id": "call_9_0", "name": "create_task",
+                                        "arguments": {}}),
+                         ("tool_result", {"id": "call_9_0", "content": "Task 7 filed"}),
+                         _LIMIT],
     # A turn that ended otherwise did not run into its step limit.
     _refused_calls(4) + [("assistant", {"content": "I cannot file it."})],
 ])
 def test_a_turn_without_one_refused_call_repeated_to_its_limit_is_not_said_to_loop(
         events):
     assert watch.turn_state(_turn(*events))["repeated"] is None
+
+
+def test_the_events_command_prints_every_payload_whole(tmp_path, capsys):
+    run = a_run(tmp_path)
+    long = "x" * 6000
+    owner = SimpleNamespace(events=lambda project, wave, after=0: _turn(
+        ("assistant", {"content": long})))
+    args = SimpleNamespace(command="events", project="zins", wave=1, after=0)
+    drive._owner_command(args, run, None, owner)
+    assert long in capsys.readouterr().out
 
 
 def test_the_events_command_says_when_a_turn_repeated_one_refused_call(tmp_path, capsys):
@@ -959,8 +1007,8 @@ def test_the_events_command_says_when_a_turn_repeated_one_refused_call(tmp_path,
     assert drive._owner_command(args, run, None, owner) == 0
     out = capsys.readouterr().out
     assert "the Planner's turn has ended (max_steps)" in out
-    assert ("it repeated one refused call 3 times (`create_task`): error: the plan"
-            " names no Acceptance Command") in out
+    assert ("it ended at its step limit after repeating one refused call 3 times"
+            " (`create_task`): error: the plan names no Acceptance Command") in out
 
 
 # --- grading in a sealed Sandbox ------------------------------------------------------------------
