@@ -215,6 +215,51 @@ def test_the_pseudo_test_of_a_file_the_base_run_could_not_collect_has_nothing_to
         "is a file the base commit's run could not collect, and no test")
 
 
+def test_cases_the_gate_could_not_tell_apart_are_refused_in_the_test_gates_own_words():
+    """A parametrized test that is not read case by case is one definition: an
+    edit to one case retires every case, and the untouched ones still pass on
+    the new implementation. "Keep it as it was" is then nothing a test Worker
+    can do while it changes the case beside it, so the refusal says what the
+    test gate says of such a test: the owner has to give it a shape the gate
+    reads case by case. Where the Worker itself made the list unreadable, it
+    is told to keep the list written out."""
+    target = "tests.test_x::test_b"
+    kept, also, edited = f"{target}[1-2]", f"{target}[3-4]", f"{target}[5-6]"
+    plain = {kept: PASS, also: PASS, edited: ASSERT, OLD_A: PASS}
+
+    def record(was):
+        held = _retired(kept, also, edited, OLD_A)
+        held["definitions"] = {target: {"path": "tests/test_x.py", "old": "…", "new": "…",
+                                        "why": {"own": False, "through": [], "added": [],
+                                                "unread": {"reason": "its list is built"
+                                                                     " by a call",
+                                                           "was": was}}}}
+        return held
+
+    def said(was):
+        retired = record(was)
+        return matrix.proof_problems(matrix.proof_entries(retired, plain), plain,
+                                     retired=retired)
+
+    assert said(True) == [
+        f"2 cases of {target} still pass unchanged on the new implementation"
+        f" (`test_b[1-2]`, `test_b[3-4]`) — the gate cannot tell the cases of this test"
+        f" apart (its list is built by a call): this Task cannot retire one case of"
+        f" this test: the owner has to give it a shape the gate reads case by case —"
+        f" one `parametrize`, its entries and ids written out — in a commit of his own,"
+        f" before a Task can change one case of it",
+        # A test of another definition is told as ever.
+        f"{OLD_A} {STILL_PASSES}"]
+    assert matrix._OWNER_HAS_TO in said(True)[0]
+    assert said(False)[0] == (
+        f"2 cases of {target} still pass unchanged on the new implementation"
+        f" (`test_b[1-2]`, `test_b[3-4]`) — keep its parameter list written out as it"
+        f" was: change an entry in its place and add a new one at the end")
+    # Without the record's word the sentences are the plain ones.
+    assert matrix.proof_problems(matrix.proof_entries(record(True), plain), plain) == [
+        f"{kept} {STILL_PASSES}", f"{also} {STILL_PASSES}", f"{OLD_A} {STILL_PASSES}"]
+
+
 def test_a_task_that_retired_nothing_has_nothing_to_prove():
     assert matrix.proof_entries(None, {OLD_A: PASS}) == []
     assert matrix.proof_problems([], {}) == []

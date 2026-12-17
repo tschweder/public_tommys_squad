@@ -375,6 +375,14 @@ retired test is then read from that report:
    One that is in neither run is refused in a sentence that quotes the
    collection error. Files and data the old tests read are not stubbed.
 
+Where a retired test that still passes is a case of a parametrized test the
+gate could not read case by case, it was retired with the cases beside it, and
+"keep it as it was" is nothing its test Worker can do while it changes one of
+them. The refusal then says what the test gate says of that test, in one
+sentence for all its cases: that the owner has to give it a shape that is read
+case by case, in a commit of his own — or, where the test Worker made the list
+unreadable, that the list is to stay written out as it was.
+
 The refusal is a gate of its own and **final for the execution**: the test
 files are frozen, no implementation can mend a test that was retired without
 need, and there is no way back to the test Stage inside one execution. So no

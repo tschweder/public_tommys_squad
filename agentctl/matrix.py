@@ -1734,18 +1734,39 @@ def proven(entry) -> bool:
     return entry["end"] in (ASSERTED, CRASHED, NO_TEST)
 
 
-def proof_problems(entries, plain, stubbed=None) -> list:
+def proof_problems(entries, plain, stubbed=None, *, retired=None) -> list:
     """Why the proof run does not prove what it should; ``[]`` when it does.
 
     One sentence per retired test that did not fail: one that still passes or
     is skipped was retired without need, and the sentence asks for it back as
     it was; one no run collected is refused with what its file's collection
     said — in the stubbed run where one was made, else in the plain one.
+
+    ``retired`` is the record the entries were read for. Where it says that a
+    passing test is a case of a parametrized test the gate could not read case
+    by case (``why.unread``, :func:`test_changes`), "keep it as it was" is
+    nothing a test Worker can do while it changes the case beside it: those
+    cases are one sentence per test, which says what the test gate says of the
+    same test — who can give it a shape that is read case by case.
     """
-    problems = []
+    unread = {name: held["why"]["unread"]
+              for name, held in ((retired or {}).get("definitions") or {}).items()
+              if (held.get("why") or {}).get("unread")}
+    behind: dict = {}
+    for entry in entries:
+        if entry["end"] == "passed" and definition(entry["test"]) in unread:
+            behind.setdefault(definition(entry["test"]), []).append(entry)
+    problems, told = [], set()
     for entry in entries:
         name, end = entry["test"], entry["end"]
         if proven(entry):
+            continue
+        target = definition(name)
+        if target in behind and end == "passed":
+            if target not in told:
+                told.add(target)
+                problems.append(_unread_proof_sentence(target, behind[target],
+                                                       unread[target]))
             continue
         stub = _UNDER_STUB if entry["stubbed"] else ""
         if end == "passed":
@@ -1761,6 +1782,24 @@ def proof_problems(entries, plain, stubbed=None) -> list:
                 f"{_why_uncollected(name, plain if stubbed is None else stubbed)}"
                 f" — {_MUST_RUN}")
     return problems
+
+
+def _unread_proof_sentence(target: str, entries, unread: dict) -> str:
+    """One sentence for the cases of a parametrized test that still pass in
+    the proof run and were retired only because the gate could not tell the
+    test's cases apart: every one by its short name, and the way out the test
+    gate names for the same test."""
+    one = len(entries) == 1
+    names = ", ".join(f"`{entry['test'].split('::', 1)[-1]}`" for entry in entries)
+    stub = _UNDER_STUB if any(entry["stubbed"] for entry in entries) else ""
+    head = (f"{len(entries)} case{'' if one else 's'} of {target} still"
+            f" pass{'es' if one else ''} unchanged on the new implementation{stub}"
+            f" ({names})")
+    if unread.get("was"):
+        return (f"{head} — the gate cannot tell the cases of this test apart"
+                f" ({unread.get('reason')}): {_OWNER_HAS_TO}")
+    return (f"{head} — keep its parameter list written out as it was: change an"
+            f" entry in its place and add a new one at the end")
 
 
 def _why_uncollected(name: str, details) -> str:

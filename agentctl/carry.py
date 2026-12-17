@@ -3190,7 +3190,7 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
             "proof-stubbed", redstub.command(acceptance, paths), redstub.write)
         entries = matrix.proof_entries(retired, plain, stubbed, base=base,
                                        pattern=pattern)
-    problems = matrix.proof_problems(entries, plain, stubbed)
+    problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
     run.proof = {
         "attempt": run.attempt_id, "commit": run.head_sha, "base": facts.base,
         # The base commit's files that were put over the export.

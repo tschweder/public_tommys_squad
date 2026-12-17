@@ -1045,7 +1045,7 @@ def _proof(package, manifest):
         return Point(name, REFUTED, "the base run it names is not the matrix's")
     entries = matrix.proof_entries(retired, plain, stubbed, base=base,
                                    pattern=held.get("assertion") or matrix.ASSERTION)
-    problems = matrix.proof_problems(entries, plain, stubbed)
+    problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
     if entries != held.get("tests") or problems != (held.get("problems") or []):
         return Point(name, REFUTED,
                      "how the retired tests ended in the proof run is not what the"

@@ -430,7 +430,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             again, proof_paths = details(stub_run), paths
             entries = matrix.proof_entries(retired, plain, again, base=base,
                                            pattern=pattern)
-        problems = matrix.proof_problems(entries, plain, again)
+        problems = matrix.proof_problems(entries, plain, again, retired=retired)
         proof = {"attempt": None, "commit": implementation, "base": start,
                  "files": files, "assertion": pattern,
                  "report": reports.get("proof"),
