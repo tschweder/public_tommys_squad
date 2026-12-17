@@ -21,12 +21,13 @@ the implementation attempt with the names, ``advisory`` (the default) records
 them for the pull request, the Evidence Package and ``verify``, and ``off``
 does not run the suite.
 
-What is here is pure, except :func:`reported`, the one read the follow-merge
-makes: whether a Task's execution reported a regression.
+What is here is pure, except :func:`reported` and :func:`reported_count`, one
+read-only query: which regressions a Task's execution reported, and how many.
+The panel's list of pull requests to merge reads the count.
 """
 
 # debug: exempt — pure functions and one read-only query; carry, verify and the
-# follow-merge that call them emit
+# panel, which call them, emit
 
 from __future__ import annotations
 
@@ -150,11 +151,22 @@ def reported(conn, task_id, epoch=None) -> list:
     commit the pull request proposes. An execution that never ran the check
     (``off``, a project before this check, a docs Task) reports none.
     """
-    row = conn.execute(_REPORTED, (task_id, epoch, task_id)).fetchone()
-    conn.commit()
-    if row is None or not row[0]:
-        return []
-    held = row[0]
+    held = _reported(conn, task_id, epoch)
     names = list(held.get("tests") or [])
     missing = int(held.get("count") or 0) - len(names)
     return names + ([f"… {missing} more"] if missing > 0 else [])
+
+
+def reported_count(conn, task_id, epoch=None) -> int:
+    """How many regressions a Task's execution reported — the whole count,
+    also where :func:`reported` names only the first of them."""
+    held = _reported(conn, task_id, epoch)
+    return max(int(held.get("count") or 0), len(held.get("tests") or ()))
+
+
+def _reported(conn, task_id, epoch) -> dict:
+    """The check as the execution's last passed implementation attempt kept
+    it; ``{}`` for none."""
+    row = conn.execute(_REPORTED, (task_id, epoch, task_id)).fetchone()
+    conn.commit()
+    return row[0] if row is not None and row[0] else {}

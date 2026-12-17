@@ -361,7 +361,7 @@ def test_no_tool_result_reaches_a_worker_and_no_file_is_written(conn):
     assert tree_digest() == before
 
     # No Worker tool was added anywhere: every tool the approved list names is one
-    # of the Worker profiles' own four, and no tool is named for skills — a skill
+    # of the Worker profiles' own tools, and no tool is named for skills — a skill
     # is text, never a capability.
     approved = yaml.safe_load(
         (ROOT / "config" / "tool_lists.yaml").read_text(encoding="utf-8"))

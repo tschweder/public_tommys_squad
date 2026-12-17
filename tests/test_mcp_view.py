@@ -268,8 +268,13 @@ CONNECTION_CALLS = {
     "board_messages.since": "read",
     "conflicts.for_paths": "read",
     "conflicts.for_task": "read",
+    # The Filing Hints, read with no model before a filing tool writes.
+    "planner_hints.for_task": "read",
     "status.stalled": "read",
+    # Whether a section waits for the project's starter pull request.
+    "starter.waiting_for": "read",
     "planner_requests.wait": "read",
+    "planner_requests.reads_left": "read",
     "planner_requests.request_read": "request",
     "planner_requests.request_probe": "request",
     "board_messages.append": "write",

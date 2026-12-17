@@ -1,0 +1,15 @@
+{
+  "allowed_tools": [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "run"
+  ],
+  "max_turns": 80,
+  "name": "testwriter",
+  "path": "/srv/profiles/testwriter.yaml",
+  "stage": "test",
+  "system_prompt": "prompts/testwriter.md",
+  "timeout": 1800
+}

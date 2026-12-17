@@ -33,30 +33,44 @@ Once a Task has ended in its one pull request, the suggestion detector is
 asked what the Task repeated; the detector spends no tokens, reads no model
 text to decide anything, and cannot change the Task's outcome.
 
-The documentation of a project that opted in is left honest, at no token
-cost. Before the first position the Scheduler reads the units of the
+The documentation of a project that opted in is kept current inside the Task
+that changes it. Before the first position the Scheduler reads the units of the
 Task's start tree and adds every unit path and the changelog-fragment directory
-to the protected paths of every Worker, so a code Task cannot write one; after
-each Worker a file it added under the docs directory that reads as a unit fails
-the same gate. On the success path, after the report Stage and before the Task's
-one pull request, the Scheduler writes the Task's changelog fragment, recomputes
-the stamp of every unit whose covered paths the Task changed and marks the ones
-that moved stale, commits both as itself, upserts their ``doc_units`` rows, and
-lists them in the pull request body. No model runs in any of it, the failure
-path writes neither, and a project without ``docs`` is byte for byte unchanged.
+to the protected paths of every Worker of the plan, so no Worker of the plan can
+write one; after each Worker a file it added under the docs directory that reads
+as a unit fails the same gate. Once the implementation is green, a Task whose
+change moved the stamp of a unit, or that names a new unit in its body, runs the
+**docs Worker** — one Worker outside the plan on the ``docwriter`` profile,
+before the report Stage — whose path gate admits exactly those unit files; the
+Scheduler stamps what it wrote and writes the front matter itself. Its failure
+never fails the Task. On the success path, after the report Stage and before
+the Task's one pull request, the Scheduler writes the Task's changelog
+fragment, recomputes the stamp of every unit whose covered paths the Task
+changed and marks the ones that moved stale — the ones the docs Worker did not
+bring up to date — commits both as itself, and lists them in the pull request
+body. The failure path writes neither, and a project without ``docs`` is byte
+for byte unchanged.
 
-What each unit **says** is recorded, so the panel can read a project's
-documentation rather than only its stale list. The
-pass already parses every unit of the directory into a ``pdocs.Unit``, so its own
-text — title, body, inline link targets — is written from what is already in
-hand, at no token cost and with no second read of the tree. A row is written for
-**every** unit the pass read, not only the ones it flagged: a flagged unit keeps
-the Task that made it stale, and every other row carries the status, the
-stale-since Task and the stamp the unit's own front matter declares, because the
-pass recomputed nothing for it. It writes no front matter and moves no stamp.
+In a project with an Architecture Model, a Task whose change added a file no
+element of the model covers, or an import the model has no relationship for,
+runs the **Model Worker** first — one Worker outside the plan on the
+``modelwriter`` profile, after the Mutation Worker and before the docs Worker.
+Its path gate admits the model's file and nothing else, and its gate, with no
+model, wants the text to pass the pre-screen and parse, the change to only add
+to the model it started from, and every file the Task added to be covered. Its
+failure never fails the Task: the model stays as it was, and the pull request
+says so at its top; when it passes, the pull request shows the model's diff.
+
+The queue's own record of the units (``doc_units``, which the panel reads a
+project's documentation from) is written by none of this: it follows the
+default branch, and the builder reads it from each new head of that branch
+(``outline_refresh.record_docs``). A pull request closed unmerged, and a failed
+Task, change no row; between a Task's end and its merge the record says what
+the default branch says.
 
 The **docs Task** is the Task someone asks for when a stale unit must be
-rewritten. Its Stages are ``docs`` and ``report``, it has no test
+rewritten for another reason than a Task's own change. Its Stages are ``docs``
+and ``report``, it has no test
 Stage and no Acceptance Command, and each of its ``docwriter`` Workers owns
 exactly one unit file. Its only gate is the path gate — the change must stay
 inside that one unit, so a docs Task can never change code — and
@@ -99,8 +113,10 @@ Reporter after it runs exactly as it would have, and the only thing the
 reviewer contributes is its note. That note is kept apart from the Reporter's
 (``_Run.review_note``, never ``_Run.note``), emitted as ``gates.review`` with
 its byte count, and rendered under *Independent review — untrusted model text*
-below the Findings and above the Reporter's note. Nothing here inserts a
-reviewer: its presence is the plan's.
+below the Findings and above the Reporter's note. A reviewer that failed
+leaves no note, and that section says so — ``Independent review: failed
+(<reason>)``, the Scheduler's line, never the reviewer's words. Nothing here
+inserts a reviewer: its presence is the plan's.
 
 That note is scanned: ``_read_note`` runs ``textscan.scan``
 over it, so the note's invisible characters never reach the pull request, and a
@@ -115,7 +131,19 @@ prompt. The stored text is the scanned one, with the zero-width and bidi control
 characters gone and every visible byte unchanged, its flags are the attempt's
 ``evidence`` and one ``skills.text_flagged`` event, and the Task's outcome,
 state, retry budget and draft status are the ones the gate that refused the
-attempt already settled. A flag is shown to the human; it decides nothing.
+attempt already settled. The diff stat of the refused change, which a compact
+retry's briefing reads beside the report, names paths the Worker chose and is
+scanned the same way; its flags are a second ``skills.text_flagged`` event. A
+flag is shown to the human; it decides nothing.
+
+A failed Task may carry the hint "possible Specification problem"
+(``agentctl/spec_hint.py``). The gate that reads a pattern records what an
+attempt showed, the attempt's ``evidence`` keeps it when that gate refused the
+attempt, and when the Task ends failed the failed attempts of the position whose
+budget ran out are read back from the queue and added up, with no model. The
+hint is stored on the Task, fenced by the claim, written into the Failure
+Report's own section, and told to the Workers of the Task's next execution. It
+changes no verdict, retry, budget, state or class.
 
 A refused endpoint is configuration, never a model failure.
 The client's ``EndpointRefused`` — an unset key variable, a 401, 403 or 404, a
@@ -141,9 +169,11 @@ before the first Stage — the workspace is pre-screened and parsed through
 ``agentctl.architecture``, and one insert-only row is recorded: the commit, the
 DSL's sha256, a status (``valid``, ``invalid``, ``refused``, ``absent`` or
 ``unavailable``), the normalised graph and the errors. A snapshot decides
-nothing: no claim, gate, retry, state or draft status reads it, a failure is one
-``scheduler.snapshot_error`` event rather than an exception, and a project
-without the section is byte for byte unchanged.
+nothing about the Task: no claim, gate, retry, state or draft status reads it, a
+failure is one ``scheduler.snapshot_error`` event rather than an exception, and
+a project without the section is byte for byte unchanged. Only a valid snapshot
+is read once more, after the implementation, to decide whether the Model Worker
+runs (below).
 
 Every Worker gets the model as briefing text and never as a tool.
 Before a position's briefing is rendered, the record just
@@ -184,6 +214,17 @@ Task's one pull request. The lost-lease signal travels as the request's
 actually crosses them, and the pause boundary stays here, where the human's
 control of the project is known.
 
+A test the test Stage retired is held to the **proof run**. After every
+implementation gate that passed, and so again in the round after a cross-check,
+the green commit is exported, the base commit's version of the test files is
+put over it, and the Acceptance Command is run in a fresh Sandbox — the
+Scheduler's own run, with no model. A retired test that fails there, unchanged,
+is contradicted by the change; one that still passes was retired without need,
+and the gate ``proof-run`` refuses the Task with its name. That refusal is
+final for the execution — the test files are frozen, and no implementation can
+mend them — so the position ends at once, and the requeue that follows is the
+human's. The test Workers of the next execution read what the gate said.
+
 Every Task Execution leaves an **Evidence Package** (``agentctl/evidence.py``),
 whatever its end. ``carry()`` opens it before anything else, so every event this
 execution emits is an entry of its chain, and what the package must hold beyond
@@ -220,8 +261,8 @@ from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                findings, gates, interface,
                junit, matrix,
                pdocs, projects, proofs, queue, redstub,
-               repomap, reports, settings, skill_detector, skills, stages,
-               textscan)
+               repomap, reports, settings, skill_detector, skills, spec_hint,
+               stages, starter, textscan)
 from . import regression
 from . import spec as specs
 from .agent.model import EndpointRefused, InfraError, ModelError
@@ -252,6 +293,13 @@ DOCS_KIND = "docs"
 #: the test Stage's paths and this Stage type, so its briefing, its gate and
 #: its push are its own and not the report Stage's.
 CROSSCHECK = "crosscheck"
+
+#: The Mutation Worker's position, as the Scheduler runs it. It is no Worker
+#: of the plan: after the mutation measurement left survivors, the Scheduler
+#: runs one attempt on the profile of the Task's first test writer, with the
+#: test Stage's paths and this Stage type, so its briefing, its gate and its
+#: push are its own. Its attempt row names no Stage and no Worker.
+STRENGTHEN = "strengthen"
 
 
 class LostLease:
@@ -368,6 +416,10 @@ class _Run:
     start: str
     attempt_no: int = 1
     previous: str | None = None
+    # The diff stat of what that previous attempt changed, computed in the
+    # Scheduler's own checkout before its commit was discarded: the compact
+    # briefing's report names it. None when there is no previous report.
+    previous_stat: str | None = None
     counts: dict = field(default_factory=dict)   # kind -> attempts spent so far
     budget: str = ""
     changes: list = field(default_factory=list)
@@ -382,6 +434,10 @@ class _Run:
     # name what the gate saw — the size gate's limit, its count and the ten
     # paths it recorded. Empty for every error that is not a StageFailure.
     gate_facts: dict = field(default_factory=dict)
+    # The Task's tests that ended a refused green run with the very text they
+    # failed with in their red run (matrix.failing_alike): the Failure Report
+    # says each may be wrong. Empty for every other refusal.
+    failing_alike: list = field(default_factory=list)
     # What the model endpoint answered when a request of this attempt ended
     # in an error status — ``status``, ``body`` and the request's ``shape`` —
     # or empty. The endpoint's words and the Scheduler's own counts, never a
@@ -403,9 +459,14 @@ class _Run:
     covers: tuple = ()          # the globs its front matter will carry
     findings: tuple = ()        # the advisory Findings of this attempt
     scanned: bool = False       # whether the Findings scan ran at all
+    retired: dict | None = None  # the existing tests a test attempt retired
+    # What the proof run of an implementation attempt found: how each retired
+    # test ended, unchanged, on this attempt's commit. None where none was made.
+    proof_run: dict | None = None
     review_note: str = ""       # the reviewer's note, never the Reporter's
     review_flags: tuple = ()    # the flags the scan raised on that note
     failure_text: str = ""      # the scanned report the queue stores
+    diff_stat: str = ""         # `git diff --stat` of a refused attempt's change
     # What this Worker left in the exchange directory for the message
     # gate — its note for the Workers after it, and its request for the human's
     # attention — each already cut to its cap and scanned, with the scan's flags.
@@ -413,12 +474,32 @@ class _Run:
     message_flags: tuple = ()
     attention: str = ""
     attention_flags: tuple = ()
+    # The programs this attempt's commands asked the Sandbox for and did not
+    # find, as its shell named them — what the suggestion detector counts.
+    missing_programs: tuple = ()
     # The implementation round that follows a cross-check: the same Stage and
     # Worker as the first, one more time.
     after_crosscheck: bool = False
     # The whole suite against the base commit, as this attempt's evidence
     # keeps it (``regression.attempt_fact``); None where it was not run.
     regression: dict | None = None
+    # What this attempt showed for the hint "possible Specification problem"
+    # at the gate that reads it (``spec_hint``); kept with the attempt only
+    # when that gate refused it. It decides nothing.
+    hint_fact: dict | None = None
+    # The model id this attempt's row records (``attempts.model_id``): the
+    # one its endpoint resolved to when it started, the same value written.
+    model_id: str | None = None
+    # What the Mutation Worker's attempt showed: the score before it, and —
+    # once its gate passed — the tests it appended, the mutants they kill and
+    # the ones left. None for every other attempt.
+    strengthen: dict | None = None
+    # What the docs Worker's gate stamped: the stale units it brought up to
+    # date and the new units it wrote. None for every other attempt.
+    refresh: dict | None = None
+    # What the Model Worker's gate found: the text and the graph of the model
+    # it left, and what that graph adds. None for every other attempt.
+    model: dict | None = None
 
     @property
     def position(self) -> str:
@@ -451,6 +532,12 @@ class _Facts:
     # rendered from, so a Worker reads this execution's own model and never
     # another's.
     snapshot: dict | None = None
+    # What this execution runs without because its project's starter pull
+    # request is not merged: ``{"docs": bool, "architecture": bool}``, as
+    # ``starter.at_claim`` read the starting commit. A section it waits for is
+    # off for the whole execution.
+    starter: dict = field(default_factory=lambda: {"docs": False,
+                                                   "architecture": False})
     # The Code-Graph Snapshot of the same commit, as the claim recorded
     # it — the row's id and never its bytes (they are 4,310,549 bytes for this
     # repository's own export, and only `codegraph_store.document` reads them).
@@ -486,6 +573,20 @@ class _Facts:
     # `protected` Task's implementation Workers may change although they are
     # protected. Empty for every other Task.
     permitted: tuple = ()
+    # Why the independent reviewer failed, in one line — the attempt's own
+    # reason — or empty when it passed or the plan holds none. The pull
+    # request says the review failed, and why, where it would say `(none)`.
+    review_failure: str = ""
+    # What the docs Worker of a code Task was given and what became of it:
+    # the stale units, the new ones, which it refreshed or wrote, which it left
+    # and why, and the files the Task added that no unit covers. None where no
+    # such Worker was considered (a project without documentation, a docs Task).
+    docs_worker: dict | None = None
+    # What the Model Worker of a code Task was given and what became of it: the
+    # files the Task added that no element covers, the imports the model has no
+    # relationship for, whether the model was updated and why not, and the two
+    # graphs. None where no such Worker was considered.
+    model_worker: dict | None = None
 
 
 @dataclass
@@ -609,12 +710,19 @@ def _carry(conn, claim, project, deps, proof) -> str:
     # The project's documentation opt-in, and the paths it makes
     # untouchable for every Worker of this Task.
     docs = _docs_config(conn, project.id)
+    # A project that asked for a starter pull request runs as one without a
+    # section until this Task's starting commit holds that section's files:
+    # no documentation here, and no Architecture Snapshot at the claim below.
+    waiting = _starter_waiting(conn, project, checkout, base, docs, correlation)
+    if waiting["docs"]:
+        docs = {"enabled": False, "directory": docs["directory"]}
     docs_protected = _docs_protected(checkout, base, docs)
 
     facts = _Facts(task=task, project=project, plan=plan, correlation=correlation,
                    connection=conn, database=conn.info.dbname, base=base, docs=docs,
                    protected=tuple(_protected(project)) + docs_protected,
                    docs_protected=docs_protected)
+    facts.starter = waiting
     facts.settings = _resolve_settings(project, deps, correlation)
     facts.human_notes = _human_notes(conn, task_id, correlation)
     facts.permitted = _permitted(conn, task, correlation)
@@ -646,6 +754,9 @@ def _carry(conn, claim, project, deps, proof) -> str:
                 # The hidden suite, between the implementation and the report:
                 # once, outside the plan, and never a reason to refuse.
                 _holdout(conn, claim, project, deps, checkout, facts)
+                # The Workers that follow a green implementation, each in its
+                # turn (``AFTER_IMPLEMENTATION``), before the report Stage's own.
+                _after_implementation(conn, claim, project, deps, checkout, facts)
             for worker in stage["workers"]:
                 if worker["profile"] == stages.CROSSCHECK_PROFILE:
                     continue        # it ran above, before the Stage's others
@@ -723,7 +834,7 @@ def _record_claim(proof: _Proof, facts: _Facts, project) -> None:
 
 
 def _task_type(facts: _Facts) -> str:
-    """What this Task must prove: feature, refactor or protected."""
+    """What this Task must prove: feature, change, refactor or protected."""
     return facts.task.get("task_type") or specs.FEATURE
 
 
@@ -890,6 +1001,14 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # implementation commit they were red against.
         manifest["commits"]["crosscheck"] = cross.get("commit")
         manifest["commits"]["crosschecked"] = cross.get("against")
+    strengthened = facts.matrix.get("strengthen") or {}
+    if strengthened.get("added"):
+        # The commit the Mutation Worker's tests were appended in. The
+        # implementation commit stays the one the green run was made on: the
+        # implementation Stage does not run again.
+        manifest["commits"]["strengthen"] = strengthened.get("commit")
+    _model_manifest(manifest, facts)
+    _docs_manifest(manifest, facts)
     # A position is a Worker whose commit reached the branch; the report Stage
     # commits nothing and has none.
     manifest["positions"] = [
@@ -909,6 +1028,13 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "green": (proof.reports.get(implementation.attempt_id)
                   if implementation else None),
         "matrix": _matrix_fact(facts),
+        # The tests the passed test attempt retired, case by case, each with
+        # the text it had on the base commit; None when it retired none.
+        "retired": facts.matrix.get("retired") if test else None,
+        # The proof run: how each retired test ended, unchanged, on the
+        # implementation — of the last implementation attempt that had one,
+        # passed or refused. None when the Task retired no test.
+        "proof_run": facts.matrix.get("proof_run"),
         # The green run's repetitions, when the project asked for any.
         "repeats": facts.matrix.get("repeats"),
         # Which test proves which acceptance criterion, and the reports the
@@ -917,6 +1043,10 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # What the tests execute and notice of the changed lines.
         "coverage": facts.matrix.get("coverage"),
         "mutation": facts.matrix.get("mutation"),
+        # The Mutation Worker, when it ran: the score before and after, the
+        # tests it appended, the mutants they kill — each with the report of
+        # the run against it — and the mutants left. None when it did not run.
+        "strengthen": facts.matrix.get("strengthen"),
         # The hidden suite's result, when the project asked for one.
         "holdout": facts.matrix.get("holdout"),
         # The project's whole suite on the base commit and on the
@@ -958,6 +1088,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "<image>", "<name>", {}, Limits(**resolved.sandbox()))
     manifest["models"] = derived.get("models", [])
     manifest["instructions"] = derived.get("instructions", [])
+    # Which model wrote the tests and which the implementation: the fact the
+    # Success Report's line states, from the same attempts.
+    manifest["authors"] = _authors(facts.runs)
     return manifest
 
 
@@ -1110,6 +1243,32 @@ def _check_lost_lease(deps, facts, boundary: str) -> None:
 # retry, state or draft status reads it, and every failure is an event rather
 # than an exception into `carry`. A project without the
 # section is byte for byte unchanged.
+
+
+def _starter_waiting(conn, project, checkout, base, docs, correlation) -> dict:
+    """What this Task runs without until its project's starter pull request is merged.
+
+    ``starter.at_claim`` over the Task's own starting commit: a project that
+    never asked for one answers ``False`` for both without reading the tree.
+    A failure to read is one ``scheduler.starter_error`` event and waits for
+    nothing, so the Task runs exactly as it would have before starter pull
+    requests existed; nothing here decides a gate, a retry or a state.
+    """
+    try:
+        return starter.at_claim(
+            conn, project.id, lambda prefix: checkout.paths_under(prefix, base), docs,
+            _architecture_config(conn, project.id), correlation)
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        try:
+            debuglog.emit(COMPONENT, "scheduler.starter_error", **correlation,
+                          error=f"{type(error).__name__}: {error}")
+        except Exception:
+            pass
+        return {"docs": False, "architecture": False}
 
 
 def _architecture_config(conn, project_id) -> dict:
@@ -1310,6 +1469,8 @@ def _snapshot(conn, facts, checkout, tree=None) -> dict | None:
         opt_in = _architecture_config(conn, facts.project.id)
         if not opt_in.get("enabled") or not opt_in.get("path"):
             return None
+        if (getattr(facts, "starter", None) or {}).get("architecture"):
+            return None  # the starter pull request is not merged: no model yet
         if tree is not None:
             return _record_snapshot(
                 conn, project_id=facts.project.id, task_id=facts.task["id"],
@@ -1436,7 +1597,8 @@ def _codegraph_document(facts) -> dict | None:
 
 
 def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
-              first_attempt: int = 0, after_crosscheck: bool = False) -> None:
+              first_attempt: int = 0, after_crosscheck: bool = False,
+              once: bool = False) -> None:
     """Run one Worker position as a loop of attempts.
 
     ``start`` is read once, and every attempt begins with ``reset_to(start)``:
@@ -1459,6 +1621,9 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
     everything that is the Scheduler's and not an attempt's: the budgets, the
     retry, the Failure Report the next attempt reads, the push of a passing
     Stage, and the Task's fate.
+
+    ``once`` makes the position one attempt and no more, whatever its end: the
+    Mutation Worker's round, which no failure of its own repeats.
     """
     task = facts.task
     task_id = task["id"]
@@ -1488,6 +1653,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
     # attempts are numbered on from the ones the position already has.
     attempt_no = first_attempt
     previous = None      # the Failure Report the next model retry reads
+    previous_stat = None  # and the diff stat of the change it refused
 
     while True:
         # The human's control row is read *before every attempt*.
@@ -1511,10 +1677,11 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         # never the deployment's. The loop resolves again before every request,
         # so the attempt itself may still be served by more than one model.
         endpoint = _endpoint_now(deps, profile, _settings_of(facts))
+        model_id = endpoint.model if endpoint is not None else deps.model_id
         attempt_id = queue.start_attempt(
             conn, task_id=task_id, epoch=epoch, stage_id=stage["id"],
             worker_id=worker["id"], attempt_no=attempt_no, base_sha=start,
-            model_id=endpoint.model if endpoint is not None else deps.model_id,
+            model_id=model_id,
             # The instructions this attempt runs under, pinned on the
             # row it writes and named in the briefing it renders.
             profile=profile)
@@ -1526,13 +1693,19 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
 
         run = _Run(stage=stage, worker=worker, profile=profile,
                    attempt_id=attempt_id, start=start, attempt_no=attempt_no,
-                   previous=previous, counts=dict(spent), skills=skill_set,
-                   after_crosscheck=after_crosscheck)
+                   previous=previous, previous_stat=previous_stat,
+                   counts=dict(spent), skills=skill_set,
+                   after_crosscheck=after_crosscheck, model_id=model_id)
         correlation = {**facts.correlation, "attempt": attempt_id}
         failure = ""
         _record_attempt_start(facts, run, endpoint)
 
         try:
+            if stage_type == DOCS_KIND and (getattr(facts, "starter", None)
+                                            or {}).get("docs"):
+                # A Docs Task of a project whose documentation waits for its
+                # starter pull request: refused before any model is asked.
+                _docs_wait(facts, run)
             if stage_type == "implementation" and _unchanged_suite(facts):
                 # A Task that must leave the suite as green as it found it
                 # needs a suite that is green to begin with. Read before any
@@ -1554,6 +1727,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             run.tokens_out = result.tokens_out
             run.usage = result.usage
             run.changes = list(result.changed_paths)
+            run.missing_programs = result.missing_programs
             # The Acceptance Command's exit code and test counts are the gate
             # policy's own — it is the code that ran it — and the seam reports
             # the same facts on the result for a caller that has no policy.
@@ -1564,9 +1738,12 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                 # recorded its own gate and detail for a refusal.
                 failure = "model"
                 if result.stop_reason != attempt.DONE:
-                    run.gate, run.detail = result.verdict, result.stop_reason
+                    run.gate = result.verdict
+                    run.detail = attempt.stop_detail(
+                        result.stop_reason, getattr(result, "stall_kind", ""))
             else:
-                if stage_type in ("test", "implementation", CROSSCHECK):
+                if stage_type in ("test", "implementation", CROSSCHECK, STRENGTHEN,
+                                  MODEL_KIND, DOCS_REFRESH):
                     # The commit about to be pushed, on the queue's record as it
                     # stands now.
                     _frozen_now(checkout, facts, run)
@@ -1623,7 +1800,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                 # It pushes nothing (the report Stage commits nothing anyway),
                 # and the Reporter that follows is the Stage's other Worker.
                 _review_event(run, correlation)
-            elif stage_type in ("test", "implementation", DOCS_KIND, CROSSCHECK):
+            elif stage_type in ("test", "implementation", DOCS_KIND, CROSSCHECK,
+                                STRENGTHEN, MODEL_KIND, DOCS_REFRESH):
                 # A Stage whose commit is part of the Task's product reaches the
                 # branch as soon as its gate passes; the report Stage commits
                 # nothing, and a docs Stage's unit is the whole product.
@@ -1652,9 +1830,10 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             # position ends there, so the Reporter after it runs exactly as it
             # would have and the Task's verdict, state, retry budget and draft
             # status are untouched. A reviewer that failed leaves the empty note
-            # it had — its words are a review of work that never passed, and the
-            # section reads `(none)`.
+            # it had — its words are a review of work that never passed — and
+            # the section says the review failed, and why.
             run.review_note = ""
+            facts.review_failure = _failed_review(run, correlation)
             _record_failure(conn, checkout, run, correlation,
                             outcome="fail" if failure == "model" else "infra_error",
                             facts=facts)
@@ -1664,8 +1843,9 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             _review_event(run, correlation)
             return
         spent[failure] += 1
-        # A refusal no further attempt can change ends the position at once.
-        exhausted = spent[failure] >= budgets[failure] or run.final
+        # A refusal no further attempt can change ends the position at once,
+        # and so does the one attempt of a position that is run once.
+        exhausted = spent[failure] >= budgets[failure] or run.final or once
         if exhausted:
             run.budget = failure
             run.counts = dict(spent)
@@ -1697,6 +1877,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         # `_record_failure` just scanned and stored, so what re-enters a
         # prompt is what the queue holds — never the raw model text.
         previous = run.failure_text if failure == "model" else None
+        previous_stat = run.diff_stat if failure == "model" else None
 
 
 def _endpoint_now(deps, profile, resolved=None):
@@ -2096,6 +2277,12 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
     exchange directory is never in it.
     """
     stage_type = stage["type"]
+    if stage_type == STRENGTHEN:
+        # What this attempt starts from, kept on the run whatever its end: the
+        # measurement's own numbers, and the commit they were measured on.
+        run.strengthen = {"attempt": run.attempt_id, "problem": "", "added": [],
+                          "files": [], "against": run.start,
+                          "before": proofs.score_of(facts.matrix["mutation"])}
     with _tree(checkout, run.start) as tree:
         # The code neighbourhood of this Worker's own paths follows the
         # map, from this execution's own valid snapshot and from nothing else;
@@ -2119,6 +2306,9 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             "task": facts.task, "plan": facts.plan, "stage": stage,
             "worker": worker,
             "failure": run.previous,   # a model retry reads the previous report
+            # What that attempt changed, as git's diff stat: the compact
+            # briefing's report names it beside the gate and the assertion.
+            "failure_stat": run.previous_stat,
             # This execution's own snapshot, when it is valid, as the
             # excerpt the briefing carries after the repository map.
             # Any other status passes None, so the briefing is byte for byte the
@@ -2135,22 +2325,41 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             # What was said to this Worker — the human's notes on the
             # Task and the notes the message gate passed on from the Workers
             # before it — and whether it may leave a note of its own.
-            "messages": _briefing_messages(facts, stage_type),
+            "messages": (_strengthen_messages(facts) if stage_type == STRENGTHEN
+                         else _briefing_messages(facts, stage_type)),
             # How red is proven beyond the plain run, so a test Worker is told
             # what the gate accepts (briefing.ASSERTION_NOTE_STUBBED).
             "red_proof": _red_proof(facts),
+            # Whether a test this Task retires is held to the proof run though
+            # the Task is not of type `change`, and what the proof run said
+            # when it refused the execution before this one: both for a test
+            # Worker, who alone decides which tests are retired.
+            "proof_run": stage_type == "test" and _matrix_mode(facts) == "advisory",
+            "previous_execution": (_refused_before(facts)
+                                   if stage_type == "test" else None),
             # The round after a cross-check is told what it finds: tests in the
             # frozen files that fail on the implementation as it stands.
             "after_crosscheck": run.after_crosscheck,
+            # The Mutation Worker's targets: the survivors of the measurement,
+            # as it recorded them. Every other Worker gets none.
+            "survivors": (facts.matrix["mutation"]["survivors"]
+                          if stage_type == STRENGTHEN else None),
             # The project's own gates for this Stage, stated as the
             # Acceptance Command is, so a Worker can meet one before it refuses.
-            "checks": _settings_of(facts).checks(stage_type)},
+            # The Mutation Worker is held to the test Stage's checks.
+            "checks": _settings_of(facts).checks(
+                "test" if stage_type == STRENGTHEN else stage_type),
+            # The hint "possible Specification problem" an earlier execution
+            # of this Task ended with, or None: what a requeued Task's Workers
+            # are told about the failure before.
+            "earlier": _earlier_hint(facts)},
         skills=tuple(run.skills or ()),
-        # The cross-check appends to the test files it is handed: they are
-        # frozen for everybody else, and not listed as forbidden to it.
+        # The cross-check and the Mutation Worker append to the test files they
+        # are handed: they are frozen for everybody else, and not listed as
+        # forbidden to these two.
         frozen=tuple(sorted(
             path for path in _frozen(facts)
-            if not (stage_type == CROSSCHECK and any(
+            if not (stage_type in (CROSSCHECK, STRENGTHEN) and any(
                 gates.matches(path, pattern) for pattern in worker.get("paths") or ())))),
         # What the owner allowed this Task is not listed as forbidden to it.
         protected=tuple(pattern for pattern in facts.protected
@@ -2189,6 +2398,10 @@ def _attempt_hooks(run: _Run, facts: _Facts, checkout, deps) -> attempt.AttemptH
     brief = None
     if stage_type == DOCS_KIND:
         brief = partial(_docs_renderer, run, facts)
+    if stage_type == DOCS_REFRESH:
+        brief = partial(_refresh_renderer, run, facts)
+    if stage_type == MODEL_KIND:
+        brief = partial(_model_renderer, run, facts)
     return attempt.AttemptHooks(
         checkout=checkout, client=deps.model,
         endpoint_for=_endpoint_for(
@@ -2320,6 +2533,15 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
     if stage_type == CROSSCHECK:
         return _judge_crosscheck(conn, view, facts, run)
 
+    if stage_type == DOCS_REFRESH:
+        return _judge_refresh(conn, checkout, facts, run)
+
+    if stage_type == MODEL_KIND:
+        return _judge_model(conn, checkout, facts, run)
+
+    if stage_type == STRENGTHEN:
+        return _judge_strengthen(conn, view, facts, run)
+
     if stage_type == "test":
         _check(facts, run, "paths",
                lambda: gates.check_paths(changes, run.worker["paths"],
@@ -2407,13 +2629,20 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 _record_report(facts, run, acceptance)
                 summary = acceptance.junit
                 _offline(facts, run, acceptance)
-                _check(facts, run, "green",
-                       lambda: gates.verdict_green(
-                           acceptance, queue.red_tests(conn, task_id, epoch),
-                           red_skipped=queue.red_skipped(conn, task_id, epoch),
-                           max_new_skips=_settings_of(facts).get(
-                               "gates.green.max_new_skips")),
-                       detail=_tests_detail(run.tests))
+                def green():
+                    try:
+                        gates.verdict_green(
+                            acceptance, queue.red_tests(conn, task_id, epoch),
+                            red_skipped=queue.red_skipped(conn, task_id, epoch),
+                            max_new_skips=_settings_of(facts).get(
+                                "gates.green.max_new_skips"))
+                    except gates.StageFailure:
+                        # A hint for the Failure Report; the verdict is the
+                        # gate's.
+                        run.failing_alike = _failing_alike(facts, acceptance)
+                        run.hint_fact = _red_existing_hint_fact(facts, acceptance)
+                        raise
+                _check(facts, run, "green", green, detail=_tests_detail(run.tests))
                 # Green again, as often as the project asks: a test that
                 # ends differently on the same commit proves nothing.
                 _green_again(facts, run, tree, acceptance,
@@ -2427,6 +2656,11 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 _matrix_green(facts, run, checkout, acceptance)
                 gate = {"image": image, "labels": labels, "timeout": timeout,
                         **limits}
+                # The tests the Task retired, run unchanged against this green
+                # commit: each must fail there. After every implementation
+                # gate that passed, so again in the round after a cross-check;
+                # before the measurements, which a refusal here spares.
+                _proof_run(facts, run, checkout, gate)
                 # What a Task of this type must prove beyond green: the suite
                 # as it was, the interface as it was, the protected paths the
                 # approval names. Before the measurements, which write into
@@ -2499,6 +2733,21 @@ def _suite_base(facts: _Facts, checkout, gate: dict) -> dict:
                                                        facts.base)
         facts.matrix["suite_base"] = _details(base)
     return facts.matrix["suite_base"]
+
+
+#: Why a Docs Task does not run while its project's documentation waits.
+DOCS_WAIT = ("this project's documentation waits for its starter pull request:"
+             " the docs directory is not on the commit this Task starts from, so"
+             " documentation is off until the owner merges that pull request."
+             " Requeue this Task once it is merged")
+
+
+def _docs_wait(facts: _Facts, run: _Run) -> None:
+    """Refuse the attempt, and every later one: documentation is not there yet."""
+    def judge():
+        run.final = True
+        raise gates.StageFailure(DOCS_WAIT, {"gate": DOCS_KIND, "detail": DOCS_WAIT})
+    _check(facts, run, DOCS_KIND, judge)
 
 
 def _suite_before(facts: _Facts, run: _Run, checkout, project) -> None:
@@ -2895,29 +3144,52 @@ def _implementation_paths(facts: _Facts) -> list:
             for worker in stage["workers"] for path in worker.get("paths") or ()]
 
 
+def _matrix_mode(facts: _Facts) -> str:
+    """What a problem of the matrix costs in this Task: the project's
+    ``gates.matrix.mode`` — and ``advisory`` where the project says ``off``
+    and the Task is of type `change`. Such a Task may retire a test, and which
+    tests it retired is read from the matrix: its sentences then refuse
+    nothing, and the tests it retired are still known and held to the proof
+    run."""
+    mode = _settings_of(facts).get("gates.matrix.mode")
+    task = getattr(facts, "task", None) or {}
+    if mode == "off" and (task.get("task_type") or specs.FEATURE) == specs.CHANGE:
+        return "advisory"
+    return mode
+
+
 def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict) -> None:
     """Read the red run test by test, stubbing the implementation when needed.
 
-    Called after the red verdict passed. A new test whose failure was not an
-    assertion gets a second chance in the stubbed run (``agentctl/redstub.py``)
-    — made only then, in a Sandbox of its own, on the same tree. What the two
-    runs said is kept for the green matrix only when this attempt passes.
+    Called after the red verdict passed. When a new test was left uncollected
+    or crashed, the stubbed run (``agentctl/redstub.py``) is made — only then,
+    in a Sandbox of its own, on the same tree: it collects a file that could
+    not import, tells a test that passes on an implementation that does
+    nothing, and reads a crash that fails an assertion under the stub as an
+    assertion. What the two runs said is kept for the green matrix only when
+    this attempt passes.
     """
-    mode = _settings_of(facts).get("gates.matrix.mode")
+    mode = _matrix_mode(facts)
     if mode == "off":
         _gate_skipped(facts, run, "matrix", "gates.matrix.mode")
         return
     pattern = _assertion(facts)
     base = _base_details(facts, checkout, gate)
     red, stubbed = _details(acceptance), None
-    # What the Task did to the tests that were there: which it changed, which
-    # it renamed, and which its Specification lets it remove.
+    # What the Task did to the tests that were there: which it changed, case
+    # by case and through what, and which it renamed — and whether it is of
+    # the one type that may retire a test. No list in its body is read.
     compared = _test_changes(checkout, facts.base, run.head_sha)
     told = {"changed": compared["changed"], "renamed": compared["renamed"],
-            "removable": matrix.removable(facts.task.get("body"))}
+            "cases": compared["cases"], "why": compared["why"],
+            "retires": _task_type(facts) == specs.CHANGE,
+            # The Task's type, for the words of a refusal: a `protected` Task
+            # is not sent to a type that may name no Protected Path.
+            "task_type": _task_type(facts)}
     rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
-    unreached = any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)
+    unreached = any(row["kind"] == matrix.NEW and row["red"] == matrix.CRASHED
+                    for row in rows)
     if unreached and paths and _settings_of(facts).get("gates.matrix.stub") == "python":
         redstub.write(tree)
         again = gates.run_acceptance(
@@ -2930,36 +3202,85 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
                 name, again, run.head_sha)
         stubbed = _details(again)
         rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern, **told)
+    run.hint_fact = _retired_hint_fact(facts, rows)
     _advise(facts, run, "matrix", matrix.red_problems(rows), mode,
             detail=f"{len(rows)} tests read")
+    # The tests this attempt retired, each with the text it had on the base
+    # commit: kept with the attempt in the queue and in the package, for
+    # whatever is asked of a retired test after the implementation.
+    run.retired = _retired(checkout, facts.base, run.head_sha, rows)
     facts.matrix.update(red=red, stubbed=stubbed, red_attempt=run.attempt_id,
                         stub_paths=paths if stubbed is not None else None,
-                        red_commit=run.head_sha, told=told)
+                        red_commit=run.head_sha, told=told, retired=run.retired)
 
 
 def _test_changes(checkout, start: str, head: str) -> dict:
     """:func:`matrix.test_changes` of the Python files changed between two
     commits, read from git."""
+    return matrix.test_changes(*_python_texts(checkout, start, head))
+
+
+def _python_texts(checkout, start: str, head: str) -> tuple:
+    """The Python files changed between two commits, as text on each."""
     files = [path for path in _changed_files(checkout, start, head)
              if path.endswith(".py")]
-    return matrix.test_changes({path: _text_at(checkout, start, path) for path in files},
-                               {path: _text_at(checkout, head, path) for path in files})
+    return ({path: _text_at(checkout, start, path) for path in files},
+            {path: _text_at(checkout, head, path) for path in files})
+
+
+def _retired(checkout, base: str, head: str, rows) -> dict | None:
+    """The tests a test attempt retired, as the queue and the package keep
+    them (:func:`matrix.retired_record`); ``None`` when it retired none."""
+    return matrix.retired_record(rows, *_python_texts(checkout, base, head),
+                                 base=base, commit=head)
 
 
 def _red_proof(facts) -> str | None:
     """``"python-stub"`` where the stubbed red run backs the matrix: the matrix
     is on, its stub is `python`, and the Acceptance Command runs pytest."""
     resolved = _settings_of(facts)
-    if (resolved.get("gates.matrix.mode") != "off"
+    if (_matrix_mode(facts) != "off"
             and resolved.get("gates.matrix.stub") == "python"
             and "pytest" in str((facts.plan or {}).get("acceptance") or "")):
         return "python-stub"
     return None
 
 
+def _failing_alike(facts: _Facts, acceptance) -> list:
+    """The Task's tests that end a refused green run as they ended a red run
+    (:func:`matrix.failing_alike`), read from the Scheduler's own reports;
+    ``[]`` where the matrix read no red run. A test with a mistake of its own
+    crashes before the implementation exists, which is red, and crashes the
+    same way after it: the Failure Report names it, and nothing else changes.
+
+    A test the Cross-check appended is left out: its red run was made with the
+    implementation there, so failing as it did is what the round after the
+    Cross-check is for, not a sign that the test is wrong. Its red run is not
+    merged in, and its name is dropped besides.
+
+    It runs inside the green gate's refusal and is a hint: whatever it meets —
+    a report the parser refuses, facts it cannot read — it raises nothing and
+    names nothing, and the verdict and the rest of the report are the gate's."""
+    try:
+        if "red" not in facts.matrix:
+            return []
+        green = _details(acceptance)
+        rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"], green,
+                            stubbed=facts.matrix.get("stubbed"),
+                            pattern=_assertion(facts), **facts.matrix["told"])
+        appended = set((facts.matrix.get("cross") or {}).get("added") or ())
+        return [name for name in matrix.failing_alike(rows, green)
+                if name not in appended]
+    except Exception as error:  # noqa: BLE001 — a hint never reaches a verdict
+        debuglog.emit(COMPONENT, "scheduler.hint_failed",
+                      **getattr(facts, "correlation", {}), hint="failing_alike",
+                      error=f"{type(error).__name__}: {error}")
+        return []
+
+
 def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
     """Read the green run test by test, beside the base and the red runs."""
-    mode = _settings_of(facts).get("gates.matrix.mode")
+    mode = _matrix_mode(facts)
     if mode == "off" or "red" not in facts.matrix:
         if mode == "off":
             _gate_skipped(facts, run, "matrix", "gates.matrix.mode")
@@ -2986,6 +3307,154 @@ def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
     facts.matrix["altered"] = altered
 
 
+# --- the proof run -----------------------------------------------------------------
+#
+# A test the test Stage retired — changed or removed — is held by one more run,
+# with no model: the green commit exported, the base commit's version of the
+# test files put over it, the Acceptance Command in a fresh Sandbox, the JUnit
+# report read (``matrix.proof_entries``). A retired test that fails there,
+# unchanged, is contradicted by the change. One that still passes was retired
+# without need, and the refusal is final for the execution: the test files are
+# frozen, so no implementation can mend it, and the human's requeue is the way
+# back to the test Stage. The gate has no mode of its own: whatever the
+# Scheduler knows to be retired is held to it.
+
+
+def _blob_at(checkout, commit: str, path: str) -> bytes | None:
+    """One file of one commit as bytes, or ``None`` when it is not there."""
+    proc = checkout._run("cat-file", "blob", f"{commit}:{path}", check=False)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _proof_files(facts: _Facts, checkout, retired: dict, gate: dict) -> dict:
+    """``{path: bytes}`` — the base commit's version of every test file the
+    Acceptance Command ran there: the files the base run's report names its
+    tests by, and the files the test Stage changed or removed that the base
+    commit holds — a module the tests import is run with them, and a report in
+    another language names no file."""
+    held = {path for _mode, _sha, path in checkout._tree(facts.base)}
+    files = matrix.proof_files(_base_details(facts, checkout, gate), held,
+                               _changed_files(checkout, facts.base, retired["commit"]))
+    return {path: _blob_at(checkout, facts.base, path) for path in files}
+
+
+def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
+    """Run the tests the Task retired, unchanged, against this green commit.
+
+    Called after the green verdict and the green matrix passed, for a Task
+    whose test Stage retired a test. A test the plain run could not collect —
+    its file no longer imports — is read from the run made once more with the
+    stub hook, as the red run does it, when the project stubs in Python. Both
+    reports are kept; what they said is this attempt's and the package's,
+    passed or refused; a refusal ends the position at once.
+    """
+    retired = facts.matrix.get("retired")
+    if not retired or not retired.get("tests"):
+        return
+    acceptance, pattern = facts.plan["acceptance"], _assertion(facts)
+    contents = _proof_files(facts, checkout, retired, gate)
+    proof = getattr(facts, "proof", None)
+    silent: list = []
+
+    def made(name: str, command: str, prepare=None):
+        with _tree(checkout, run.head_sha) as tree:
+            gates.put_over(tree, contents)
+            if prepare is not None:
+                prepare(tree)
+            again = gates.run_acceptance(tree, command, **gate)
+        fact = None
+        if proof is not None and again.report is not None:
+            stored = f"junit/attempt-{run.attempt_id}-{name}.xml"
+            proof.recorder.file(stored, again.report, attempt=run.attempt_id)
+            fact = _report_fact(stored, again, run.head_sha)
+            proof.reports[f"{name}-{run.attempt_id}"] = fact
+        if again.report is None:
+            # A run that wrote no report proves nothing; what it printed is
+            # the only word of why, and the Failure Report quotes it.
+            silent.append(f"The proof run wrote no JUnit report. Its output ended:"
+                          f"\n{(again.output or '')[-OUTPUT_LIMIT // 2:]}")
+        return _details(again), fact
+
+    base = _base_details(facts, checkout, gate)
+    plain, report = made("proof-run", acceptance)
+    entries = matrix.proof_entries(retired, plain, base=base, pattern=pattern)
+    stubbed = stubbed_report = paths = None
+    if (matrix.proof_uncollected(entries) and _implementation_paths(facts)
+            and _settings_of(facts).get("gates.matrix.stub") == "python"):
+        paths = _implementation_paths(facts)
+        stubbed, stubbed_report = made(
+            "proof-run-stubbed", redstub.command(acceptance, paths), redstub.write)
+        entries = matrix.proof_entries(retired, plain, stubbed, base=base,
+                                       pattern=pattern)
+    problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+    run.proof_run = {
+        "attempt": run.attempt_id, "commit": run.head_sha, "base": facts.base,
+        # The base commit's files that were put over the export.
+        "files": sorted(contents), "assertion": pattern,
+        "report": report, "stubbed": stubbed_report, "stub_paths": paths,
+        # The base run the tests' ends there were read from.
+        "base_report": (proof.reports.get("base") if proof is not None else None),
+        "tests": entries, "problems": problems,
+        # The same sentences as a later execution's Task Briefing may carry
+        # them: none quotes what a run printed.
+        "told": matrix.proof_problems(entries, plain, stubbed, retired=retired,
+                                      quote=False)}
+    facts.matrix["proof_run"] = run.proof_run
+    said = "; ".join(problems[:3]) + (
+        f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+
+    def judge():
+        if problems:
+            # No implementation can mend a frozen test: no further attempt.
+            run.final = True
+            run.output = "\n".join([*silent[:1], *problems])
+            raise gates.StageFailure(said, {"gate": matrix.PROOF_GATE, "detail": said})
+    _check(facts, run, matrix.PROOF_GATE, judge,
+           detail=f"{len(entries)} retired tests, each fails unchanged on the new"
+                  f" implementation")
+
+
+def _refused_before(facts: _Facts):
+    """What the proof run said when it refused the execution before this one:
+    its sentences, each naming a test that was retired without need — or
+    ``None``. They are the sentences kept for a briefing (``told``): where the
+    Failure Report quotes a run's collection error, these say only that the
+    error stands there.
+
+    Read once per execution, from the queue: the last attempt of an earlier
+    execution of this Task that the proof run refused. The human requeued the
+    Task since; the test Workers of this execution are told what the gate
+    found, test by test — also after an execution in between that ended some
+    other way, where it stays as true as it was. The sentences are the Scheduler's
+    own and quote no run, but they name tests a Worker named: they are scanned
+    like any text that enters a briefing. Whatever goes wrong reading them, the Task runs
+    without them.
+    """
+    if "refused_before" not in facts.matrix:
+        found = None
+        conn = facts.connection
+        try:
+            row = conn.execute(
+                "SELECT evidence -> 'proof_run' -> 'told' FROM attempts"
+                " WHERE task_id = %s AND epoch < %s AND outcome = 'fail'"
+                " AND left(reason, %s) = %s ORDER BY id DESC LIMIT 1",
+                (facts.task["id"], facts.correlation["epoch"],
+                 len(matrix.PROOF_GATE) + 2, f"{matrix.PROOF_GATE}: ")).fetchone()
+            conn.commit()
+            if row and isinstance(row[0], list):
+                found = [textscan.scan(str(sentence))[0] for sentence in row[0]] or None
+        except Exception as error:  # noqa: BLE001 — a hint never ends a Task
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001 — nor does a connection that is gone
+                pass
+            debuglog.emit(COMPONENT, "scheduler.hint_failed", **facts.correlation,
+                          hint="refused_before",
+                          error=f"{type(error).__name__}: {error}")
+        facts.matrix["refused_before"] = found
+    return facts.matrix["refused_before"]
+
+
 def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
     """Read the red run for a test per acceptance criterion.
 
@@ -3009,6 +3478,7 @@ def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
     # part of this Task's trace (criteria.trace).
     traced = criteria.trace(known, matrix.collected(_details(acceptance), stubbed),
                             pattern=pattern, existing=facts.matrix.get("base") or ())
+    run.hint_fact = _untested_hint_fact(traced)
     _advise(facts, run, "criteria", criteria.problems(traced), mode,
             detail=f"{len(known)} criteria, each with a test")
     facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}
@@ -3023,6 +3493,111 @@ def _criteria_section(facts: _Facts) -> str:
     proven = sum(1 for entry in traced["criteria"].values() if entry["tests"])
     return (f"\n\nAcceptance criteria — {proven} of {len(traced['criteria'])}"
             f" with a test:\n\n{criteria.table(traced)}\n")
+
+
+# --- the hint "possible Specification problem" -------------------------------------
+#
+# What an attempt shows is read at the gate that reads it, kept with the
+# attempt only when that gate refused it, and added up when the Task ends
+# failed (``agentctl/spec_hint.py``). Every function here is a hint: it raises
+# nothing into a gate and changes no verdict, retry, budget, state or class.
+
+
+def _retired_hint_fact(facts: _Facts, rows) -> dict | None:
+    """Pattern a: the existing tests a `feature`'s test attempt retired."""
+    return spec_hint.retired_fact(rows, _task_type(facts))
+
+
+def _red_existing_hint_fact(facts: _Facts, acceptance) -> dict | None:
+    """Pattern b, read inside the green gate's refusal from the matrix rows of
+    the refused run; None where the matrix read no red run, and on anything it
+    cannot read."""
+    try:
+        if "red" not in facts.matrix:
+            return None
+        rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"],
+                            _details(acceptance), stubbed=facts.matrix.get("stubbed"),
+                            pattern=_assertion(facts), **facts.matrix["told"])
+        return spec_hint.red_existing_fact(rows)
+    except Exception as error:  # noqa: BLE001 — a hint never reaches a verdict
+        debuglog.emit(COMPONENT, "scheduler.hint_failed",
+                      **getattr(facts, "correlation", {}), hint="specification_hint",
+                      error=f"{type(error).__name__}: {error}")
+        return None
+
+
+def _untested_hint_fact(traced) -> dict | None:
+    """Pattern c: the criteria the criteria gate found no test for."""
+    return spec_hint.untested_fact(traced)
+
+
+def _hint_evidence(run: _Run) -> dict:
+    """What a refused attempt's ``evidence`` keeps for the hint: the pattern it
+    showed at the gate that refused it, or nothing."""
+    fact = spec_hint.shown(run.gate, run.hint_fact)
+    return {"specification_hint": fact} if fact else {}
+
+
+def _specification_hint(conn, facts: _Facts, run: _Run) -> dict | None:
+    """The hint the failed attempts of the position that ended the Task add up
+    to, or None.
+
+    The position's attempts are read from the queue: this execution's attempts
+    of the Worker, started from the commit this run started from — a round after
+    a cross-check is a position of its own — that did not pass. What each
+    showed is what its ``evidence`` kept. A caller without a queue has none.
+    """
+    try:
+        if conn is None or run.worker.get("id") is None:
+            return None
+        attempts = [{"id": row["id"], "outcome": row["outcome"],
+                     "fact": (row.get("evidence") or {}).get("specification_hint")}
+                    for row in queue.attempts_for(conn, facts.task["id"],
+                                                  facts.correlation["epoch"],
+                                                  run.worker["id"])
+                    if row.get("base_sha") == run.start
+                    and row.get("outcome") in ("fail", "infra_error")]
+        # The run that ended the Task must be the last attempt of the series:
+        # a Task ended by a run of another kind gets no hint.
+        hint = spec_hint.decide(attempts, ending=run.attempt_id,
+                                position=run.position, stage=run.stage["type"],
+                                epoch=facts.correlation["epoch"],
+                                spec_version=facts.task.get("spec_version"))
+    except Exception as error:  # noqa: BLE001 — a hint never ends a Task
+        debuglog.emit(COMPONENT, "scheduler.hint_failed", **facts.correlation,
+                      hint="specification_hint",
+                      error=f"{type(error).__name__}: {error}")
+        return None
+    debuglog.emit(COMPONENT, "scheduler.specification_hint", **facts.correlation,
+                  position=run.position, added=hint is not None,
+                  pattern=hint["pattern"] if hint else None,
+                  attempts=[attempt["id"] for attempt in attempts],
+                  tests=hint["tests"] if hint else [],
+                  criteria=sorted(hint["criteria"]) if hint else [])
+    return hint
+
+
+def _earlier_hint(facts: _Facts) -> str | None:
+    """The words of the hint the execution right before this one ended failed
+    with, as the claimed row holds it — or None.
+
+    Only that execution's hint, and only while the Specification is the version
+    the hint was computed on: an execution between them (one that went green and
+    was requeued from `needs_rebase`, one the reaper took back) or a revision of
+    the Specification since makes it a statement about something that no longer
+    stands.
+    """
+    task = facts.task or {}
+    hint = task.get("specification_hint")
+    if not isinstance(hint, dict) or not hint.get("text"):
+        return None
+    epoch = facts.correlation.get("epoch")
+    if epoch is None or hint.get("epoch") is None \
+            or int(hint["epoch"]) != int(epoch) - 1:
+        return None
+    if hint.get("spec_version") != task.get("spec_version"):
+        return None
+    return str(hint["text"])
 
 
 def _changed_lines(facts: _Facts, run: _Run, checkout) -> dict:
@@ -3134,6 +3709,9 @@ def _proofs_section(facts: _Facts) -> str:
                              f" {survivor['mutation']}")
             if len(mutation["survivors"]) > 15:
                 lines.append(f"  - … {len(mutation['survivors']) - 15} more")
+        # What the Mutation Worker made of the survivors, below the score it
+        # started from.
+        lines += _strengthen_lines(facts.matrix.get("strengthen"))
     if not lines:
         return ""
     return "\n\nProofs on the changed lines — advisory unless the project sets a" \
@@ -3152,8 +3730,9 @@ def _proofs_section(facts: _Facts) -> str:
 # implementation gets wrong it appends, as tests, to the Task's test files.
 #
 # Its tests are held to what a test Worker's are, read against real code
-# instead of a stub: each fails at an assertion on the implementation as it is,
-# and nothing that was green is disturbed. The files then freeze as they stand
+# instead of a stub: each fails on the implementation as it is — at an assertion
+# or by a crash, as at the test gate — and nothing that was green is
+# disturbed. The files then freeze as they stand
 # — the bytes that were frozen stay a prefix of them — and the implementation
 # Stage's Workers run once more. One round: what a second look would find is
 # the next Task's.
@@ -3260,7 +3839,8 @@ def _judge_crosscheck(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGa
                  matrix.cross_added(before, None, now))
         _advise(facts, run, CROSSCHECK,
                 matrix.cross_problems(before, now, added, pattern=_assertion(facts)),
-                "required", detail=f"{len(added)} tests added, each red at an assertion")
+                "required", detail=f"{len(added)} tests added, each red on the"
+                                   f" implementation as it is")
         known = criteria.of_body(facts.task.get("body"))
         mode = _settings_of(facts).get("gates.criteria.mode")
         if known and mode != "off":
@@ -3288,8 +3868,10 @@ def _judge_crosscheck(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGa
     return attempt.AttemptGate(exit_code=run.exit_code, junit=acceptance.junit)
 
 
-def _appended_only(checkout, start: str, head: str, changes, frozen) -> None:
-    """Every change of a cross-check is an append to a frozen test file.
+def _appended_only(checkout, start: str, head: str, changes, frozen, *,
+                   who: str = "a cross-check") -> None:
+    """Every change of a cross-check — or of ``who`` — is an append to a
+    frozen test file.
 
     The file as it was frozen is a prefix of the file as it now stands, so no
     test that was proven red and green has moved by a byte. For a Python file
@@ -3299,13 +3881,13 @@ def _appended_only(checkout, start: str, head: str, changes, frozen) -> None:
     problems = []
     for status, path in changes:
         if status != "M" or path not in frozen:
-            problems.append(f"{path} is not one of the Task's frozen test files — a"
-                            f" cross-check appends to those and adds no file")
+            problems.append(f"{path} is not one of the Task's frozen test files — "
+                            f"{who} appends to those and adds no file")
             continue
         before = _text_at(checkout, start, path) or ""
         after = _text_at(checkout, head, path) or ""
         if not after.startswith(before):
-            problems.append(f"{path} was changed above its end — a cross-check"
+            problems.append(f"{path} was changed above its end — {who}"
                             f" appends, and what the file held stays as it was")
             continue
         if not after[len(before):].strip():
@@ -3371,7 +3953,8 @@ def _crosscheck_section(facts: _Facts) -> str:
         return head + "- no test added: the cross-check found nothing.\n"
     rests = cross.get("rests_on") or {}
     lines = [f"- {len(added)} tests appended to {', '.join(cross.get('files') or [])};"
-             f" each was red at an assertion and is green now. What each rests on"
+             f" each was red on the implementation before it and is green now. What"
+             f" each rests on"
              f" is the cross-check's own words — read them against the"
              f" specification:"]
     for test in added[:40]:
@@ -3382,6 +3965,1306 @@ def _crosscheck_section(facts: _Facts) -> str:
     if len(added) > 40:
         lines.append(f"  - … {len(added) - 40} more")
     return head + "\n".join(lines) + "\n"
+
+
+# --- the Mutation Worker -------------------------------------------------------------
+#
+# The mutation measurement says which small changes to the changed lines the
+# Task's tests did not notice. Reported only, a fifth of the mutants survived
+# in the median of the measured runs, in suites every gate had accepted. The
+# survivors are therefore a Worker's targets: after the measurement — and so
+# after a cross-check and its round — one attempt on the profile of the Task's
+# first test writer is handed them, each with its file, its line and the
+# statement as it reads and as the mutant has it, and appends tests to the
+# Task's own test files.
+#
+# It is never the Worker that wrote the implementation: it is an attempt of its
+# own, with its own Sandbox and a briefing of its own, and its conversation
+# begins with that briefing. It reads what a cross-check reads — the tree of
+# the green commit, the implementation included — and may change what a
+# cross-check may: the test Stage's paths, by appending to the frozen files.
+#
+# Its gate uses no model. Everything that was green is still there and green,
+# and nothing but the Task's test files changed; every appended test passes on
+# the implementation as it is; and every appended test fails against at least
+# one surviving mutant — the Acceptance Command run against each survivor with
+# the new tests, read test by test as a red run is read. The files then freeze
+# as they stand. The implementation Stage does not run again.
+#
+# It never fails the Task. A Worker that does not finish, an endpoint that
+# refuses, a test the gate refuses: the checkout goes back to the green commit,
+# nothing is appended, and the Task goes on as it was. One attempt, no retry.
+
+
+def _strengthen_position(plan) -> tuple | None:
+    """The Mutation Worker's Stage and Worker, as the Scheduler runs them, or
+    ``None`` for a Task with no test writer.
+
+    Neither is a row of the plan: the Stage stands where the report Stage does
+    — the Worker runs when that Stage begins, before its own Workers — with
+    this Stage type, and the Worker is the profile of the Task's first test
+    writer with every test writer's paths.
+    """
+    tested = next((entry for entry in plan["stages"] if entry["type"] == "test"), None)
+    reported = next((entry for entry in plan["stages"] if entry["type"] == "report"),
+                    None)
+    if tested is None or reported is None or not tested.get("workers"):
+        return None
+    paths = list(dict.fromkeys(path for entry in tested["workers"]
+                               for path in entry.get("paths") or ()))
+    worker = {"id": None, "ordinal": 1, "profile": tested["workers"][0]["profile"],
+              "paths": paths}
+    return {**reported, "id": None, "type": STRENGTHEN, "workers": [worker]}, worker
+
+
+def _strengthen_skip(facts: _Facts) -> str:
+    """Why this Task gets no Mutation Worker, or ``""`` when it gets one.
+
+    It acts only where the built-in mutator measured the lines a Task with
+    tests of its own changed, and left survivors it recorded with their texts.
+    """
+    resolved = _settings_of(facts)
+    measured = facts.matrix.get("mutation")
+    if facts.matrix.get(STRENGTHEN) is not None:
+        return "it ran once already"
+    if not resolved.get("proof.mutation.strengthen"):
+        return "proof.mutation.strengthen is off"
+    if measured is None:
+        return "no mutation measurement was made"
+    if resolved.get("proof.mutation.command"):
+        return ("the project's own mutation command measured, and its mutants"
+                " cannot be run again here")
+    if measured.get("scope") == "files":
+        return "a refactor's measurement is compared with the one before it"
+    if _task_type(facts) == specs.PROTECTED:
+        # Even one with a test Stage: its approval names what it may change,
+        # and no Worker after the implementation is part of what was approved.
+        return ("a protected Task changes what its approval allows, and that names"
+                " no Worker after the implementation")
+    if _strengthen_position(facts.plan) is None:
+        return "the Task has no test Stage, so there is no test writer's profile"
+    if _last_passed(facts, "test") is None or _last_passed(facts, "implementation") is None:
+        return "the Task has no test commit and no implementation commit"
+    survivors = measured.get("survivors") or []
+    if not survivors:
+        return "no mutant survived"
+    if not all(isinstance(found, dict) and found.get("changed") for found in survivors):
+        return "the survivors carry no text to run them again by"
+    return ""
+
+
+def _strengthen(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Hand the surviving mutants to the Mutation Worker, once."""
+    skip = _strengthen_skip(facts)
+    if skip:
+        if facts.matrix.get("mutation") is not None:
+            debuglog.emit(COMPONENT, "strengthen.skipped", **facts.correlation,
+                          reason=skip)
+        return
+    stage, position = _strengthen_position(facts.plan)
+    against = checkout.head()
+    before = proofs.score_of(facts.matrix["mutation"])
+    try:
+        _position(conn, claim, project, deps, checkout, facts, stage, position,
+                  once=True)
+    except _Refused as refused:
+        # Its own failure: nothing is appended, the checkout is the green
+        # commit again, and the Task goes on as it was.
+        checkout.reset_to(against)
+        run = refused.run
+        problem = f"{run.gate}: {run.detail}".strip(": ") or "did not finish"
+        facts.matrix[STRENGTHEN] = {"attempt": run.attempt_id, "problem": problem,
+                                    "added": [], "files": [], "against": against,
+                                    "before": before}
+        debuglog.emit(COMPONENT, "strengthen.unfinished", **facts.correlation,
+                      attempt=run.attempt_id, reason=problem)
+        return
+    run = facts.runs[-1]
+    found = dict(run.strengthen or {})
+    read = found.pop("_matrix", None)
+    facts.matrix[STRENGTHEN] = found
+    if read is not None:
+        # The matrix with the appended tests in it: their red run is the run
+        # against a mutant, their green run the run on this commit.
+        facts.matrix.update(rows=list(read["rows"]), rows_read=read["rows"],
+                            altered=read["altered"])
+    debuglog.emit(COMPONENT, "strengthen.finished", **facts.correlation,
+                  attempt=run.attempt_id, added=len(found.get("added") or ()),
+                  killed=len(found.get("killed") or ()),
+                  left=len(found.get("left") or ()),
+                  before=before.get("score"),
+                  after=(found.get("after") or before).get("score"))
+
+
+def _judge_strengthen(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The Mutation Worker's gate; whatever goes wrong in it refuses the
+    attempt and never the Task."""
+    try:
+        return _strengthen_gate(conn, view, facts, run)
+    except (gates.StageFailure, SandboxError, CheckoutError, _Abandoned,
+            attempt.AttemptCancelled):
+        raise
+    except Exception as error:  # noqa: BLE001 — this Worker never fails the Task
+        said = f"the gate could not judge the attempt: {type(error).__name__}: {error}"
+        debuglog.emit(COMPONENT, "scheduler.gate", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=STRENGTHEN, passed=False, detail=said)
+        raise gates.StageFailure(said, {"gate": STRENGTHEN, "detail": said}) from None
+
+
+def _strengthen_gate(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """Appended tests, green on the implementation, each red against a mutant."""
+    checkout = view.checkout
+    task_id = facts.task["id"]
+    epoch = facts.correlation["epoch"]
+    changes = run.changes
+    labels, image = _labels(facts, "gate"), view.image
+    limits = {} if _limits(facts) is None else {"limits": _limits(facts)}
+    resolved = _settings_of(facts)
+    measured = facts.matrix["mutation"]
+    found = run.strengthen
+
+    if not changes:
+        # Every survivor left is an answer: no commit, and nothing to freeze.
+        _check(facts, run, STRENGTHEN, lambda: None, detail="no test added")
+        return attempt.AttemptGate()
+
+    # Nothing outside the Task's test files changed, and in them nothing that
+    # was frozen: every change is an append to a frozen file.
+    _check(facts, run, "paths",
+           lambda: gates.check_paths(changes, run.worker["paths"],
+                                     protected=facts.docs_protected))
+    _check_units(facts, checkout, run)
+    frozen = _frozen(facts)
+    run.head_sha = checkout.commit(f"Task {task_id}: tests against surviving mutants")
+    changed = [path for _status, path in changes]
+    _check(facts, run, "append",
+           lambda: _appended_only(checkout, run.start, run.head_sha, changes, frozen,
+                                  who="the Mutation Worker"),
+           detail=", ".join(changed))
+    pattern = _assertion(facts)
+    survivors = [dict(survivor) for survivor in measured["survivors"]]
+    implemented = _last_passed(facts, "implementation")
+    with _tree(checkout, run.head_sha) as tree:
+        others = {path: digest for path, digest in frozen.items()
+                  if path not in changed}
+        _check(facts, run, "frozen", lambda: gates.check_frozen(tree, others),
+               detail=_frozen_detail(others))
+        parsed = [path for path in changed if path.endswith(_PARSED_SUFFIXES)]
+        if resolved.get("gates.parse"):
+            _check(facts, run, "parse",
+                   lambda: gates.check_parse(tree, parsed, image=image,
+                                             labels=labels, **limits),
+                   detail=", ".join(parsed))
+        # The implementation as it is, with the appended tests: everything
+        # that was green is still there and green, and every new test passes.
+        acceptance = gates.run_acceptance(
+            tree, facts.plan["acceptance"], image=image, labels=labels,
+            timeout=resolved.get("limits.acceptance_timeout"), **limits)
+        run.exit_code, run.tests, run.output = _summarise(acceptance)
+        _record_report(facts, run, acceptance)
+        _offline(facts, run, acceptance)
+        now = _details(acceptance)
+        before = facts.matrix.get("green") or {}
+        added = matrix.appended(before, now)
+        _advise(facts, run, STRENGTHEN, matrix.appended_problems(before, now, added),
+                "required", detail=f"{len(added)} tests appended, each passing on"
+                                   f" the implementation as it is")
+        _check(facts, run, "green",
+               lambda: gates.verdict_green(
+                   acceptance, queue.red_tests(conn, task_id, epoch),
+                   red_skipped=queue.red_skipped(conn, task_id, epoch),
+                   max_new_skips=resolved.get("gates.green.max_new_skips")),
+               detail=_tests_detail(run.tests))
+        # The green run, made again as often as the implementation's is: an
+        # appended test that does not end the same every time is refused.
+        repeats = _strengthen_repeat(facts, run, tree, acceptance, {
+            "image": image, "labels": labels,
+            "timeout": resolved.get("limits.acceptance_timeout"), **limits})
+        # The project's own checks of its test files, on this commit.
+        _strengthen_checks(facts, run, tree, image, labels, limits)
+        # The same suite against each surviving mutant, after one control run
+        # per file: a test that fails against none of them — or fails on how
+        # the file is written — notices none of them.
+        candidates = proofs.candidates(
+            tree, _changed_lines(facts, implemented, checkout))
+        chosen = [proofs.find_mutant(candidates, survivor) for survivor in survivors]
+        made = proofs.against(
+            tree, facts.plan["acceptance"], chosen, image=image, labels=labels,
+            **limits, timeout=resolved.get("proof.mutation.timeout"),
+            budget=resolved.get("proof.mutation.budget"))
+    runs = [junit.details(entry["report"]) if entry and entry["report"] else None
+            for entry in made["runs"]]
+    controls = {entry["file"]: (junit.details(entry["run"]["report"])
+                                if entry["run"] and entry["run"]["report"] else None)
+                for entry in made["controls"]}
+    allowed = matrix.counted(added, [mutant["file"] if mutant else None
+                                     for mutant in chosen], controls)
+    red = matrix.mutant_red(added, runs, pattern=pattern, counted=allowed)
+    said = made["stopped"]
+    _advise(facts, run, "mutants",
+            [problem + (f" ({said})" if said else "") for problem in
+             matrix.unnoticed_problems(added, red, mutants=len(survivors),
+                                       controls=controls)],
+            "required", detail=f"{len(added)} appended tests, each failing against"
+                               f" a surviving mutant")
+    read = None
+    mode = _matrix_mode(facts)
+    if mode != "off" and "red" in facts.matrix:
+        # The matrix with the appended tests: new, red against a mutant, green
+        # on this commit — and no earlier test changed by what was appended.
+        cross = (facts.matrix.get("cross") or {}).get("details")
+        earlier = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"),
+                                     cross, facts.matrix.get("base"))
+                   if cross else facts.matrix["red"])
+        altered = _test_changes(checkout, facts.matrix["red_commit"],
+                                run.head_sha)["changed"]
+        rows = matrix.build(facts.matrix.get("base"), matrix.with_appended(earlier, red),
+                            now, stubbed=facts.matrix.get("stubbed"), pattern=pattern,
+                            altered=altered, **facts.matrix["told"])
+        _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
+                detail=f"{len(rows)} tests read")
+        read = {"rows": rows, "altered": altered}
+    # The mutants the appended tests now kill, each with the tests that fail
+    # against it and the report of that run, and the mutants left. Each keeps
+    # its number among the measurement's survivors, by which its report is
+    # named.
+    proof = getattr(facts, "proof", None)
+    killed, left = [], []
+    for number, (survivor, details, entry, tests) in enumerate(
+            zip(survivors, runs, made["runs"], allowed), start=1):
+        noticed = matrix.noticing(details, added, pattern=pattern, counted=tests)
+        if not noticed:
+            left.append({**survivor, "number": number})
+            continue
+        fact = {**survivor, "number": number, "tests": noticed, "report": None}
+        if proof is not None:
+            name = f"junit/attempt-{run.attempt_id}-mutant-{number}.xml"
+            proof.recorder.file(name, entry["report"], attempt=run.attempt_id)
+            fact["report"] = _report_fact(
+                name, gates.AcceptanceRun(entry["exit_code"], junit.parse(entry["report"]),
+                                          "", entry["report"]), run.head_sha)
+        killed.append(fact)
+    found.update(
+        added=sorted(added), files=changed, commit=run.head_sha, assertion=pattern,
+        # The record each extended file had: what the implementation commit
+        # holds, where the newer record is the file as it now stands.
+        frozen_before={path: frozen[path] for path in changed},
+        report=(proof.reports.get(run.attempt_id) if proof is not None else None),
+        after=proofs.score_after(measured, len(killed)),
+        killed=killed, left=left, stopped=said, repeats=repeats,
+        # The control runs, one per file the survivors change: the file only
+        # rewritten from its syntax tree, as each mutant of it is written.
+        controls=_strengthen_controls(facts, run, made["controls"]))
+    if read is not None:
+        found["_matrix"] = read
+    # The files as they now stand are the frozen ones. Last, after everything
+    # that can refuse: a record of files that never reach the branch would
+    # fail every gate after it.
+    queue.freeze(conn, task_id, epoch, run.attempt_id,
+                 {path: checkout.file_hash(path) for path in changed})
+    return attempt.AttemptGate(exit_code=run.exit_code, junit=acceptance.junit)
+
+
+def _strengthen_repeat(facts: _Facts, run: _Run, tree, first, gate: dict):
+    """The Mutation Worker's green run, made again ``gates.green.repeat``
+    times in all, each in a fresh Sandbox; a test that does not end the same
+    every time is the gate ``flaky``. The reports are kept and returned."""
+    wanted = _settings_of(facts).get("gates.green.repeat")
+    if wanted <= 1:
+        _gate_skipped(facts, run, "flaky", "gates.green.repeat")
+        return None
+    proof = getattr(facts, "proof", None)
+    runs, kept = [junit.cases(first.report) if first.report else {}], []
+    for number in range(2, wanted + 1):
+        again = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
+        runs.append(junit.cases(again.report) if again.report else {})
+        if proof is not None and again.report is not None:
+            name = f"junit/attempt-{run.attempt_id}-green-{number}.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            kept.append(_report_fact(name, again, run.head_sha))
+    problems = matrix.flaky(runs)
+
+    def judge():
+        if problems:
+            run.output = "\n".join(problems)
+            said = "; ".join(problems[:3])
+            raise gates.StageFailure(said, {"gate": "flaky", "detail": said})
+    _check(facts, run, "flaky", judge, detail=f"{wanted} runs end the same")
+    return {"runs": wanted, "reports": kept}
+
+
+def _strengthen_checks(facts: _Facts, run: _Run, tree, image, labels, limits) -> None:
+    """The project's own checks of the test Stage (``gates.checks`` with
+    ``stage: test``), on the Mutation Worker's commit, in the file's order:
+    its commit holds test files, and those checks are the project's word on
+    them. The first that refuses refuses the attempt, as on a test attempt."""
+    for check in _settings_of(facts).checks("test"):
+        def judge(check=check):
+            try:
+                gates.run_check(tree, check, image=image, labels=labels, **limits)
+            except gates.StageFailure as failure:
+                run.output = failure.facts.get("output", "")
+                raise
+        _check(facts, run, f"check:{check['name']}", judge, detail=check["command"])
+
+
+def _strengthen_controls(facts: _Facts, run: _Run, made) -> list:
+    """The control runs as the package keeps them: ``{file, report}`` each,
+    the report stored beside the runs against the mutants."""
+    proof = getattr(facts, "proof", None)
+    kept = []
+    for number, entry in enumerate(made, start=1):
+        fact = None
+        made_run = entry["run"]
+        if proof is not None and made_run and made_run["report"]:
+            name = f"junit/attempt-{run.attempt_id}-control-{number}.xml"
+            proof.recorder.file(name, made_run["report"], attempt=run.attempt_id)
+            fact = _report_fact(
+                name, gates.AcceptanceRun(made_run["exit_code"],
+                                          junit.parse(made_run["report"]), "",
+                                          made_run["report"]), run.head_sha)
+        kept.append({"file": entry["file"], "report": fact})
+    return kept
+
+
+def _strengthen_fact(found: dict) -> dict:
+    """The Mutation Worker's attempt as its ``evidence`` keeps it: the numbers,
+    and the names, without the reports."""
+    kept = {"before": found.get("before"), "added": list(found.get("added") or ())}
+    if found.get("added"):
+        kept.update(after=found.get("after"), files=list(found.get("files") or ()),
+                    killed=len(found.get("killed") or ()),
+                    left=len(found.get("left") or ()))
+    return kept
+
+
+def _strengthen_messages(facts: _Facts):
+    """What the Mutation Worker's briefing says about messages: every note
+    another Worker gets, except the implementation Workers'. It judges the
+    tests against the implementation, and hears nothing from who wrote it."""
+    told = _briefing_messages(facts, STRENGTHEN)
+    if told is None:
+        return None
+    incoming = [entry for entry in told["incoming"]
+                if not str(entry.get("sender", "")).startswith("implementation ")]
+    if not incoming and not told["outbox"]:
+        return None
+    return {**told, "incoming": incoming}
+
+
+def _strengthen_runs(facts: _Facts):
+    """The runs the matrix read the appended tests from, as the manifest names
+    them; ``None`` where no test was appended."""
+    found = facts.matrix.get(STRENGTHEN) or {}
+    if not found.get("added"):
+        return None
+    return {"report": found.get("report"),
+            "mutants": [entry.get("report") for entry in found.get("killed") or ()],
+            # Which file each of those mutants changes, and the control run of
+            # each file: a test is red against a mutant only where it passed
+            # the control run of its file.
+            "files": [entry.get("file") for entry in found.get("killed") or ()],
+            "controls": found.get("controls") or []}
+
+
+#: How much of the reason a Mutation Worker did not finish the pull request shows.
+STRENGTHEN_PROBLEM_LIMIT = 300
+#: How many mutants the pull request names on each side.
+STRENGTHEN_SHOWN = 15
+
+
+def _strengthen_lines(found) -> list:
+    """What the Mutation Worker made of the survivors, as lines below the
+    mutation score in the pull request; none for a Task it did not run in."""
+    if not found:
+        return []
+    head = "- tests against the surviving mutants, by a Worker that did not write" \
+           " the implementation: "
+    if found.get("problem"):
+        problem = " ".join(textscan.scan(found["problem"])[0].split())
+        if len(problem) > STRENGTHEN_PROBLEM_LIMIT:
+            problem = problem[:STRENGTHEN_PROBLEM_LIMIT - 1] + "…"
+        return [f"{head}none appended — {problem}. The Task's tests are the ones its"
+                f" test Stage froze."]
+    added = found.get("added") or []
+    if not added:
+        return [f"{head}none appended — the Worker left every survivor."]
+    before, after = found["before"], found["after"]
+
+    def score(numbers) -> str:
+        return "no score" if numbers.get("score") is None else f"{numbers['score']:g} %"
+    lines = [f"{head}{len(added)} appended to {', '.join(found.get('files') or [])}."
+             f" The mutation score was {score(before)} before"
+             f" ({before['killed']} of {before['run']} mutants killed) and is"
+             f" {score(after)} after ({after['killed']} of {after['run']})."]
+    for entry in (found.get("killed") or [])[:STRENGTHEN_SHOWN]:
+        tests = entry.get("tests") or []
+        by = f"`{tests[0]}`" + (f" and {len(tests) - 1} more" if len(tests) > 1 else "")
+        lines.append(f"  - now killed: `{entry['file']}:{entry['line']}`"
+                     f" {entry['mutation']} — by {by}")
+    if len(found.get("killed") or []) > STRENGTHEN_SHOWN:
+        lines.append(f"  - … {len(found['killed']) - STRENGTHEN_SHOWN} more now killed")
+    for entry in (found.get("left") or [])[:STRENGTHEN_SHOWN]:
+        lines.append(f"  - left: `{entry['file']}:{entry['line']}` {entry['mutation']}")
+    if len(found.get("left") or []) > STRENGTHEN_SHOWN:
+        lines.append(f"  - … {len(found['left']) - STRENGTHEN_SHOWN} more left")
+    if found.get("stopped"):
+        lines.append(f"  - not every survivor was run against: {found['stopped']}")
+    return lines
+
+
+# --- the Model Worker of a code Task ------------------------------------------------
+#
+# In a project with an Architecture Model, a code Task whose change added a file
+# no element covers, or an import the model has no relationship for — the facts
+# behind the Findings `architecture-unmapped` and `architecture-dependency` —
+# gets one more Worker on the `modelwriter` profile once the implementation is
+# green, after the Mutation Worker and before the docs Worker. It is never the
+# Worker that wrote the implementation: another attempt, with its own Sandbox,
+# a conversation that begins with its own briefing, and none of the
+# implementation Workers' notes. Its path gate admits the model's file and
+# nothing else; for every other Worker the file stays a Protected Path. Its gate
+# uses no model: the text passes the pre-screen and parses, the change only adds
+# — every element, relationship and path glob of the model it started from is
+# in the new one unchanged — and every file the Task added is covered. Changing
+# or removing what exists stays the owner's own commit. Its failure, an
+# exhausted budget or a refusal never fails the Task: the checkout goes back to
+# where it was, the model stays as it was, the Findings are reported as they
+# always were, and the pull request says at its top that the model was not
+# updated and why. A Task whose change the model already describes, and that
+# states no intended architecture, runs no such Worker.
+#
+# A Task may state the architecture it is meant to add — elements by
+# identifier, the element each stands in and its path globs, relationships by
+# their two ends — in its body, which the owner approved. That statement is a
+# third reason to run, and the Worker's briefing carries its identifiers so it
+# uses them. Planned against built is then computed with no model from the
+# statement and the model before and after the Worker, in three lists — planned
+# and built, built but not planned, planned but not built — and stands at the
+# top of the pull request; the lists are kept with the Worker's attempt in the
+# queue and in the Evidence Package, where verify computes them again. They
+# decide nothing.
+
+#: The Model Worker's position, as the Scheduler runs it inside a code Task. It
+#: is no Worker of the plan: it stands where the report Stage does, with this
+#: Stage type, and its attempt row names no Stage and no Worker.
+MODEL_KIND = "architecture"
+#: The profile it runs on.
+MODEL_PROFILE = "modelwriter"
+#: How much of the model's diff the pull request shows: so many lines, and so
+#: many characters of them.
+MODEL_DIFF_LINES = 200
+MODEL_DIFF_CHARS = 12000
+#: How much of the reason the model was not updated the top of the pull
+#: request carries.
+MODEL_REASON_LIMIT = 300
+#: How many added elements, relationships and covered files the pull request
+#: names, each list on its own.
+MODEL_LISTED = 50
+
+
+def _model_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Add what the Task built to the Architecture Model, where it is missing."""
+    snapshot = getattr(facts, "snapshot", None)
+    if not isinstance(snapshot, dict) or snapshot.get("status") != "valid" \
+            or not snapshot.get("path"):
+        return
+    if facts.task.get("kind") == DOCS_KIND or _last_passed(facts, "implementation") is None:
+        return
+    if not any(entry["type"] == "report" for entry in facts.plan["stages"]):
+        return
+    path = snapshot["path"]
+    graph = architecture.Graph.from_json(snapshot.get("graph"))
+    added = sorted(changed for status, changed in checkout.changes(facts.base)
+                   if status == "A" and changed != path)
+    intended = stages.intended_of(facts.task.get("body"))
+    found = {"path": path, "uncovered": architecture.uncovered(graph, added),
+             "dependencies": _model_dependencies(checkout, facts, snapshot),
+             "intended": intended,
+             "added_files": added, "attempt": None, "updated": False, "problem": "",
+             "added": {"elements": [], "relationships": []}, "commit": None,
+             "base": {"sha256": snapshot.get("dsl_sha256"), "graph": graph.to_json()},
+             "head": None, "diff": "",
+             # Until the Worker adds something, nothing of the statement is built.
+             "planned": architecture.planned_against_built(intended, graph, graph)}
+    if not found["uncovered"] and not found["dependencies"] \
+            and not stages.states_intended(intended):
+        return
+    facts.model_worker = found
+    skip = _model_skip(checkout, facts, snapshot)
+    if skip:
+        found["problem"] = skip
+        debuglog.emit(COMPONENT, "model.skipped", **facts.correlation, reason=skip)
+        return
+    stage, position = _model_position(facts.plan, path)
+    against = checkout.head()
+    try:
+        _position(conn, claim, project, deps, checkout, facts, stage, position)
+    except _Refused as refused:
+        # Its own failure: the model stays as the Task found it, and the
+        # Findings say what it does not describe, as they always did.
+        checkout.reset_to(against)
+        run = refused.run
+        found.update(attempt=run.attempt_id,
+                     problem=" ".join(f"{run.gate}: {run.detail}".strip(": ").split())
+                     or "the Model Worker did not finish")
+        debuglog.emit(COMPONENT, "model.unfinished", **facts.correlation,
+                      attempt=run.attempt_id, reason=found["problem"])
+        return
+    run = facts.runs[-1]
+    done = run.model or {}
+    found["attempt"] = run.attempt_id
+    if not done.get("head"):
+        found["problem"] = "the Model Worker left the model unchanged"
+    else:
+        found.update(updated=True, commit=run.head_sha, head=done["head"],
+                     added=done["added"], diff=_model_diff(checkout, run, path),
+                     planned=done["planned"])
+    debuglog.emit(COMPONENT, "model.finished", **facts.correlation,
+                  attempt=run.attempt_id, updated=found["updated"],
+                  elements=len(found["added"]["elements"]),
+                  relationships=len(found["added"]["relationships"]),
+                  **{name: sum(len(items) for items in found["planned"][name].values())
+                     for name in architecture.PLANNED_LISTS})
+
+
+def _model_skip(checkout, facts: _Facts, snapshot) -> str:
+    """Why this Task gets no Model Worker though its change is not in the
+    model, or ``""`` when it gets one."""
+    if _task_type(facts) == specs.PROTECTED:
+        # Its approval names what it may change, and no Worker after the
+        # implementation is part of what was approved.
+        return ("a protected Task changes what its approval allows, and that names"
+                " no Worker after the implementation")
+    text = _checkout_text(checkout, snapshot["path"])
+    if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() \
+            != snapshot.get("dsl_sha256"):
+        return "the model on the Task's branch is not the one its starting commit holds"
+    return ""
+
+
+def _model_dependencies(checkout, facts: _Facts, snapshot) -> list:
+    """The imports the Task's change added that the model has no relationship
+    for, as the ``architecture-dependency`` rule finds them over the whole
+    change against the base commit. A tree the code graph's pre-screen refuses,
+    or an extraction that fails, gives none: it is one event and no reason to
+    run."""
+    try:
+        with _tree(checkout, facts.base) as base_tree:
+            with _tree(checkout, checkout.head()) as tree:
+                if (codegraph.prescreen(base_tree) is not None
+                        or codegraph.prescreen(tree) is not None):
+                    return []
+                found = findings.scan_architecture_dependencies(
+                    checkout.changes(facts.base), snapshot,
+                    codegraph.extract(base_tree), codegraph.extract(tree))
+    except Exception as error:  # noqa: BLE001 — a reason to run, never a failure
+        debuglog.emit(COMPONENT, "scheduler.findings_error", **facts.correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return []
+    return [{"path": item.path, "line": item.line, "text": item.text}
+            for item in found]
+
+
+def _model_position(plan, path: str) -> tuple:
+    """The Model Worker's Stage and Worker, as the Scheduler runs them.
+
+    Neither is a row of the plan: the Stage stands where the report Stage
+    does, with this Stage type, and the Worker owns exactly the model's file.
+    """
+    reported = next(entry for entry in plan["stages"] if entry["type"] == "report")
+    worker = {"id": None, "ordinal": 1, "profile": MODEL_PROFILE, "paths": [path]}
+    return {**reported, "id": None, "type": MODEL_KIND, "workers": [worker]}, worker
+
+
+#: The one briefing the Model Worker receives.
+MODEL_BRIEFING = """# Task {task_id} — {task_title}
+
+## The Architecture Model of this Task's change — Model Worker
+
+This Task's change is green. Add what it built to the project's Architecture
+Model, the Structurizr DSL workspace `{path}`, and change no other file. Read the
+model and the files below first, and describe the code as it is now: the model
+holds only what exists.
+
+- Every file under "Files no element covers" must be covered when you finish:
+  add a new element whose `tomsquad.paths` property holds a glob that matches
+  it, or add a glob to the `tomsquad.paths` of the element it belongs to.
+- For each import under "Imports the model has no relationship for", add the
+  relationship between the two elements where the import belongs there.
+- The Task states the architecture it is meant to add, under "The architecture
+  this Task states". Where the code built one of those elements, give it
+  exactly that identifier as its name, inside the element named as its parent;
+  name a relationship's two ends the same way. Add nothing the code did not
+  build, stated or not.
+- Only add. Every element, relationship and path glob the model holds now must
+  stay exactly as it is — the same name, the same place, the same technology
+  and description. Changing or removing what exists is the owner's own commit.
+- Keep the model one workspace: `!include`, `!script`, `!plugin`, `!docs`,
+  `!adrs` and `extends` are refused.
+
+Your gate uses no model: the file passes the pre-screen and parses, everything
+the model held is still there unchanged, and every file listed below is covered.
+If your change is refused, the model stays as it was and the Task stays green.
+
+## Files no element covers
+
+{uncovered}
+
+## Imports the model has no relationship for
+
+{dependencies}
+
+## The architecture this Task states
+
+{intended}
+
+## What the Task is for
+
+{goal}
+
+## You may change
+
+- {path}
+
+## You may not change
+
+- every other path: the code, the tests, the documentation
+
+## Rules
+
+{rules}{messages}{skills}{previous_attempt}
+"""
+
+
+def _model_briefing(task, found: dict, *, failure=None, skills=(), record=None,
+                    messages=None) -> str:
+    """The briefing the Model Worker receives."""
+    uncovered = "\n".join(f"- `{path}`" for path in found["uncovered"]) or "(none)"
+    dependencies = "\n".join(
+        f"- `{item['path']}` line {item['line']}: {textscan.scan(item['text'])[0]}"
+        for item in found["dependencies"]) or "(none)"
+    stated = found.get("intended") or {}
+    intended = "\n".join(
+        [f"- element `{element['identifier']}`"
+         + (f" in `{element['parent']}`" if element.get("parent") else
+            " at the top level")
+         + (" covering " + ", ".join(f"`{glob}`" for glob in element["paths"])
+            if element.get("paths") else "")
+         for element in stated.get("elements") or ()]
+        + [f"- relationship `{item['from']}` -> `{item['to']}`"
+           for item in stated.get("relationships") or ()]) \
+        or "(none: the Task states no intended architecture)"
+    previous = f"\n## Previous attempt\n\n{failure}\n" if failure else ""
+    return MODEL_BRIEFING.format(
+        task_id=task["id"], task_title=task["title"], path=found["path"],
+        uncovered=uncovered, dependencies=dependencies, intended=intended,
+        goal=task["body"],
+        rules="\n".join(f"- {rule}" for rule in briefing.BINDING_RULES),
+        messages=briefing._messages_section(messages),
+        skills=briefing._decisions_section(record) + briefing._skills_section(skills),
+        previous_attempt=previous)
+
+
+def _model_messages(facts: _Facts):
+    """What the Model Worker hears: every note another Worker would, except the
+    implementation Workers'. It describes the code as it is, and hears nothing
+    from who wrote it."""
+    told = _briefing_messages(facts, MODEL_KIND)
+    if told is None:
+        return None
+    incoming = [entry for entry in told["incoming"]
+                if not str(entry.get("sender", "")).startswith("implementation ")]
+    return {"incoming": incoming, "outbox": False} if incoming else None
+
+
+def _model_renderer(run: _Run, facts: _Facts, request) -> str:
+    """The briefing for the Model Worker, from the request's own inputs."""
+    return _model_briefing(
+        facts.task, facts.model_worker,
+        failure=request.briefing_inputs.get("failure"), skills=request.skills,
+        record=getattr(facts, "decisions", None), messages=_model_messages(facts))
+
+
+def _model_refusal(gate: str, detail: str):
+    """A refusal of the Model Worker's gate, naming the part that refused."""
+    def refuse():
+        raise gates.StageFailure(detail, {"gate": gate, "detail": detail})
+    return refuse
+
+
+def _judge_model(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The Model Worker's gate; whatever goes wrong in it refuses the attempt
+    and never the Task — the model text it reads is a model's. A service that
+    cannot be reached stays what it is: an infrastructure failure."""
+    try:
+        return _model_gate(conn, checkout, facts, run)
+    except (gates.StageFailure, SandboxError, CheckoutError, _Abandoned,
+            attempt.AttemptCancelled, InfraError):
+        raise
+    except Exception as error:  # noqa: BLE001 — this Worker never fails the Task
+        said = f"the gate could not judge the attempt: {type(error).__name__}: {error}"
+        said = said[:REVIEW_FAILURE_LIMIT]
+        debuglog.emit(COMPONENT, "scheduler.gate", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=MODEL_KIND, passed=False, detail=said)
+        raise gates.StageFailure(said, {"gate": MODEL_KIND, "detail": said}) from None
+
+
+def _model_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The Model Worker's gate, with no model.
+
+    The path gate admits the model's file and nothing else, rewritten and
+    never removed; every other Protected Path stays refused. The text the
+    Worker left passes the pre-screen and parses through the sealed service;
+    the normalised graph it gives holds every element, relationship and path
+    glob of the model the Worker started from, unchanged; and every file the
+    Task added is covered. A service that cannot be reached judges nothing: it
+    is an infrastructure failure, never the Worker's.
+    """
+    found = facts.model_worker
+    path = found["path"]
+    task_id = facts.task["id"]
+    run.model = {"head": None, "added": {"elements": [], "relationships": []},
+                 "planned": found["planned"]}
+    others = [pattern for pattern in facts.protected
+              if not gates.matches(path, pattern)]
+    _check(facts, run, "paths",
+           lambda: gates.check_named(run.changes, [path], protected=others))
+    removed = [f"{status} {changed}" for status, changed in run.changes if status != "M"]
+    if removed:
+        _check(facts, run, MODEL_KIND, _model_refusal(
+            MODEL_KIND, f"{', '.join(removed)}: the Model Worker rewrites the model"
+                        f" and never removes it"))
+    base = architecture.Graph.from_json(found["base"]["graph"])
+    if not run.changes:
+        still = architecture.uncovered(base, found["added_files"])
+        if still:
+            _check(facts, run, "model-covers", _model_refusal(
+                "model-covers", "the model was left unchanged, and no element covers "
+                                + ", ".join(still)))
+        _check(facts, run, MODEL_KIND, lambda: None, detail="the model was left unchanged")
+        return attempt.AttemptGate()
+    text = _checkout_text(checkout, path)
+    if text is None:
+        _check(facts, run, "model-prescreen", _model_refusal(
+            "model-prescreen", f"{path} is not UTF-8 text"))
+
+    def prescreen():
+        try:
+            architecture.prescreen(text)
+        except architecture.ArchitectureRefused as error:
+            raise gates.StageFailure(str(error), {"gate": "model-prescreen",
+                                                  "detail": str(error)}) from None
+    _check(facts, run, "model-prescreen", prescreen)
+    parsed = {}
+
+    def parse():
+        try:
+            parsed["graph"] = architecture.parse(text, architecture.Client())
+        except architecture.ArchitectureInvalid as error:
+            said = f"the model does not parse: {error}"
+            raise gates.StageFailure(said, {"gate": "model-parse", "detail": said}) \
+                from None
+    try:
+        _check(facts, run, "model-parse", parse)
+    except architecture.ArchitectureUnavailable as error:
+        raise InfraError(f"the architecture service could not judge the model:"
+                         f" {error}") from None
+    head = parsed["graph"]
+    lost = architecture.missing(base, head)
+    if lost:
+        _check(facts, run, "model-additive", _model_refusal(
+            "model-additive", "the change does not only add: " + "; ".join(lost)))
+    _check(facts, run, "model-additive", lambda: None,
+           detail="every element, relationship and path glob is still there")
+    still = architecture.uncovered(head, found["added_files"])
+    if still:
+        _check(facts, run, "model-covers", _model_refusal(
+            "model-covers", "no element covers " + ", ".join(still)))
+    _check(facts, run, "model-covers", lambda: None,
+           detail=f"{len(found['added_files'])} added files, each covered")
+    run.head_sha = checkout.commit(f"Task {task_id}: architecture model")
+    run.model = {"head": {"sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                          "graph": head.to_json()},
+                 "added": architecture.added(base, head),
+                 "planned": architecture.planned_against_built(
+                     found.get("intended"), base, head)}
+    return attempt.AttemptGate()
+
+
+def _model_diff(checkout, run: _Run, path: str) -> str:
+    """The model's diff, as git computes it between the commit the Model Worker
+    started from and the one its change reached the branch in."""
+    proc = checkout._run("diff", "--no-color", "--no-ext-diff", run.start,
+                         run.head_sha, "--", path, check=False)
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _model_manifest(manifest: dict, facts: _Facts) -> None:
+    """What the Evidence Package holds of the Model Worker, when it was
+    considered: the commit the model's change reached the branch in, as the role
+    ``model`` — after the implementation commit — and, under ``model``, what it
+    was given, what it did or why not, and the two normalised graphs with the
+    sha256 of the texts they were parsed from, which ``verify`` compares."""
+    found = getattr(facts, "model_worker", None)
+    if not found:
+        return
+    if found.get("commit"):
+        manifest["commits"]["model"] = found["commit"]
+    manifest["model"] = {key: found[key] for key in
+                         ("path", "uncovered", "dependencies", "added_files",
+                          "attempt", "updated", "problem", "added", "base", "head",
+                          "planned")}
+
+
+def _model_top(facts: _Facts) -> list:
+    """What the top of a green Task's pull request says of the model: that it
+    was not updated, and why."""
+    found = getattr(facts, "model_worker", None)
+    if not found or found.get("updated"):
+        return []
+    reason = " ".join(textscan.scan(found.get("problem") or "")[0].split()) \
+        or "the Model Worker did not finish"
+    if len(reason) > MODEL_REASON_LIMIT:
+        reason = reason[:MODEL_REASON_LIMIT - 1] + "…"
+    # The reason can quote what the parser said of a model's text: it is data,
+    # one code span it cannot end.
+    return [f"**Architecture Model not updated:** `{found['path']}` stays as it was:"
+            f" {_scanned_line(reason)}. The Findings below name what it does not"
+            f" describe."]
+
+
+#: The three lists of planned against built, as the pull request names them.
+PLANNED_WORDS = {"planned_and_built": "planned and built",
+                 "built_not_planned": "built but not planned",
+                 "planned_not_built": "planned but not built"}
+
+
+def _planned_top(facts: _Facts) -> list:
+    """Planned against built, at the top of a green Task's pull request: what
+    the Task stated it would add to the model beside what the Model Worker
+    added, in three lists. Nothing when the Worker was not considered, or when
+    the Task stated nothing and nothing was added."""
+    found = getattr(facts, "model_worker", None)
+    planned = (found or {}).get("planned")
+    if not planned or not any(items for name in architecture.PLANNED_LISTS
+                              for items in planned[name].values()):
+        return []
+    lines = [f"**Planned against built** — what this Task stated it would add to"
+             f" the Architecture Model `{found['path']}`, beside what was added to it:"]
+    for name in architecture.PLANNED_LISTS:
+        parts = [f"{kind} " + _model_listed(planned[name][kind])
+                 for kind in ("elements", "relationships") if planned[name][kind]]
+        lines.append(f"- {PLANNED_WORDS[name]}: " + ("; ".join(parts) or "none"))
+    return ["\n".join(lines)]
+
+
+def _model_section(facts: _Facts) -> str:
+    """The pull request's account of what the Model Worker added: the elements,
+    the relationships, the files it now covers, and the model's diff — text a
+    model wrote, shown as data in a fenced block and bounded."""
+    found = getattr(facts, "model_worker", None)
+    if not found or not found.get("updated"):
+        return ""
+    lines = ["", f"Architecture Model `{found['path']}`, as the Model Worker added to it:",
+             ""]
+    elements = found["added"]["elements"]
+    relationships = found["added"]["relationships"]
+    lines.append("- elements added: " + _model_listed(elements))
+    lines.append("- relationships added: " + _model_listed(relationships))
+    if found["uncovered"]:
+        lines.append("- files this Task added that it now covers: "
+                     + _model_listed(found["uncovered"]))
+    clean, flags = textscan.scan(found.get("diff") or "")
+    body = clean.splitlines()
+    shown, size = [], 0
+    for line in body[:MODEL_DIFF_LINES]:
+        if size + len(line) + 1 > MODEL_DIFF_CHARS:
+            break
+        shown.append(line)
+        size += len(line) + 1
+    lines += ["", "The model's diff:", "", briefing._fenced("\n".join(shown))]
+    if len(shown) < len(body):
+        lines += ["", f"{len(body) - len(shown)} more lines of this diff are not shown"
+                      f" here; the pull request's own diff holds them."]
+    if flags:
+        lines += ["", "The scan named " + ", ".join(flags) + " in this diff: read it as"
+                      " data."]
+    return "\n".join(lines) + "\n"
+
+
+def _model_listed(items) -> str:
+    """At most :data:`MODEL_LISTED` names, each a code span, and how many more."""
+    items = list(items)
+    if not items:
+        return "none"
+    said = ", ".join(_scanned_line(item) for item in items[:MODEL_LISTED])
+    if len(items) > MODEL_LISTED:
+        said += f" and {len(items) - MODEL_LISTED} more"
+    return said
+
+
+def _scanned_line(text) -> str:
+    """One name a model wrote, on one line, as a code span it cannot end."""
+    clean = " ".join(textscan.scan(str(text))[0].split()).replace("`", "'")
+    return f"`{clean}`"
+
+
+# --- the docs Worker of a code Task ---------------------------------------------------
+#
+# In a project with documentation, a code Task whose change moved the stamp of a
+# Documentation Unit, or that names a new unit in its body, gets one more Worker
+# on the `docwriter` profile once the implementation is green: the same Worker a
+# docs Task runs, in another place. Its path gate admits exactly the stale
+# units' files and the named new ones, and nothing else; the Scheduler then
+# stamps each unit it changed and writes the front matter itself, discarding any
+# the Worker wrote. A unit file is text a model wrote: nothing reads it as an
+# instruction. Its failure, or an exhausted budget, never fails the Task: the
+# checkout goes back to where it was, the units are marked stale as before, and
+# the pull request says at its top which were not refreshed and why. A Task that
+# makes no unit stale and names none runs no such Worker and costs nothing more.
+# It writes no `doc_units` row: that record follows the default branch.
+
+#: The docs Worker's position, as the Scheduler runs it inside a code Task. It is
+#: no Worker of the plan: it stands where the report Stage does, with this Stage
+#: type, and its attempt row names no Stage and no Worker.
+DOCS_REFRESH = "docs-refresh"
+#: The profile it runs on: the one a docs Task's Workers run on.
+DOCS_PROFILE = "docwriter"
+
+
+def _docs_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Bring the units this Task made stale up to date, and write the new ones."""
+    if not facts.docs.get("enabled") or facts.task.get("kind") == DOCS_KIND:
+        return
+    if _last_passed(facts, "implementation") is None:
+        return
+    if not any(entry["type"] == "report" for entry in facts.plan["stages"]):
+        return
+    stale = _stale_units(checkout, facts)
+    named, left = _named_units(checkout, facts)
+    found = {"stale": sorted(stale), "new": sorted(named), "refreshed": [],
+             "written": [], "left": dict(left), "covers": {**stale, **named},
+             "attempt": None, "uncovered": []}
+    facts.docs_worker = found
+    if stale or named:
+        stage, position = _docs_position(facts.plan, [*found["stale"], *found["new"]])
+        against = checkout.head()
+        try:
+            _position(conn, claim, project, deps, checkout, facts, stage, position)
+        except _Refused as refused:
+            # Its own failure: the units stay as the implementation left them,
+            # and the pass after the report Stage marks them stale.
+            checkout.reset_to(against)
+            run = refused.run
+            problem = " ".join(f"{run.gate}: {run.detail}".strip(": ").split()) \
+                or "did not finish"
+            found["attempt"] = run.attempt_id
+            for path in [*found["stale"], *found["new"]]:
+                found["left"].setdefault(path, f"the docs Worker failed ({problem})")
+            debuglog.emit(COMPONENT, "docs.worker_unfinished", **facts.correlation,
+                          attempt=run.attempt_id, reason=problem)
+        else:
+            run = facts.runs[-1]
+            done = run.refresh or {}
+            found.update(attempt=run.attempt_id,
+                         refreshed=sorted(done.get("refreshed") or ()),
+                         written=sorted(done.get("written") or ()))
+            for path in found["stale"]:
+                if path not in found["refreshed"]:
+                    found["left"].setdefault(path, "the docs Worker left it unchanged")
+            for path in found["new"]:
+                if path not in found["written"]:
+                    found["left"].setdefault(path, "the docs Worker did not write it")
+            debuglog.emit(COMPONENT, "docs.worker_finished", **facts.correlation,
+                          attempt=run.attempt_id, refreshed=found["refreshed"],
+                          written=found["written"], left=sorted(found["left"]))
+    found["uncovered"] = _uncovered(checkout, facts)
+
+
+def _stale_units(checkout, facts: _Facts) -> dict:
+    """The units this Task's change made stale, each with the globs it covers.
+
+    A unit whose covered paths the Task changed against its base commit and
+    whose stamp, recomputed on the commit in hand, differs from the one its
+    front matter carries — the rule the pass after the report Stage applies.
+    The globs are the unit's own, read from the Scheduler's export and never
+    from anything a Worker wrote.
+    """
+    changed = checkout.changes(facts.base)
+    stale = {}
+    with _tree(checkout, checkout.head()) as tree:
+        for path, unit in sorted(pdocs.units(tree, facts.docs["directory"]).items()):
+            if _covers_any(unit.covers, changed) \
+                    and pdocs.stamp(tree, unit.covers) != unit.stamp:
+                stale[path] = tuple(unit.covers)
+    return stale
+
+
+#: Where the pull request names a refusal of the Task's new units as a whole.
+NAMED_UNITS = "the new units the Task's body names"
+
+
+def _named_units(checkout, facts: _Facts) -> tuple:
+    """The new units the Task's body names, and the ones it cannot write.
+
+    Read from the body the owner approved. A path that is not a unit path of
+    this project's docs directory, or a file the commit in hand already holds, is
+    not written: a docs Worker creates a unit, never overwrites one.
+    """
+    try:
+        named = stages.validate_new_units(stages.new_units_of(facts.task.get("body")),
+                                          docs_dir=facts.docs["directory"])
+    except stages.StagesError as error:
+        return {}, {NAMED_UNITS: "; ".join(error.problems)}
+    units, left = {}, {}
+    with _tree(checkout, checkout.head()) as tree:
+        for unit in named:
+            if (Path(tree) / unit["path"]).exists():
+                left[unit["path"]] = "it exists already on the Task's branch"
+            else:
+                units[unit["path"]] = tuple(unit["covers"])
+    return units, left
+
+
+def _docs_position(plan, paths) -> tuple:
+    """The docs Worker's Stage and Worker, as the Scheduler runs them.
+
+    Neither is a row of the plan: the Stage stands where the report Stage
+    does, with this Stage type, and the Worker owns exactly the unit files.
+    """
+    reported = next(entry for entry in plan["stages"] if entry["type"] == "report")
+    worker = {"id": None, "ordinal": 1, "profile": DOCS_PROFILE, "paths": list(paths)}
+    return {**reported, "id": None, "type": DOCS_REFRESH, "workers": [worker]}, worker
+
+
+def _uncovered(checkout, facts: _Facts) -> list:
+    """Every file the Task added that no unit covers, on the commit in hand.
+
+    Files under the docs directory are documentation themselves and are not
+    listed. Advisory: the pull request names them, and nothing refuses.
+    """
+    prefix = facts.docs["directory"].rstrip("/") + "/"
+    added = [path for status, path in checkout.changes(facts.base)
+             if status == "A" and not path.startswith(prefix)]
+    if not added:
+        return []
+    with _tree(checkout, checkout.head()) as tree:
+        covers = [cover for unit in pdocs.units(tree, facts.docs["directory"]).values()
+                  for cover in unit.covers]
+    return sorted(path for path in added
+                  if not any(gates.matches(path, cover) for cover in covers))
+
+
+#: The one briefing the docs Worker of a code Task receives.
+DOCS_REFRESH_BRIEFING = """# Task {task_id} — {task_title}
+
+## The documentation of this Task's change — docs Worker
+
+This Task's change is green. Bring each documentation unit listed under "Units
+to bring up to date" in line with the files it covers as they are now, and write
+each new unit listed under "New units to write" so that it describes the files
+it covers. Write only the units' bodies: the Scheduler writes their front
+matter — `covers`, `stamp`, `status` — itself, and discards any front matter
+you write. A unit you leave unchanged stays marked stale. You have no
+Acceptance Command; your only gate is that you changed the units below and
+nothing else.
+
+## Units to bring up to date
+
+{stale}
+
+## New units to write
+
+{new}
+
+## What the Task is for
+
+{goal}
+
+## You may change
+
+{may_change}
+
+## You may not change
+
+- every other path: the code, the tests, every other unit and the changelog
+  fragments
+
+## Rules
+
+{rules}{skills}{previous_attempt}
+"""
+
+
+def _refresh_briefing(task, found: dict, *, failure=None, skills=(),
+                      record=None) -> str:
+    """The briefing the docs Worker of a code Task receives."""
+    def listed(paths) -> str:
+        return "\n".join(
+            f"- {path} — covers " + ", ".join(f"`{cover}`"
+                                              for cover in found["covers"][path])
+            for path in paths) or "(none)"
+    previous = f"\n## Previous attempt\n\n{failure}\n" if failure else ""
+    return DOCS_REFRESH_BRIEFING.format(
+        task_id=task["id"], task_title=task["title"],
+        stale=listed(found["stale"]), new=listed(found["new"]), goal=task["body"],
+        may_change="\n".join(f"- {path}" for path in [*found["stale"], *found["new"]]),
+        rules="\n".join(f"- {rule}" for rule in briefing.BINDING_RULES),
+        skills=briefing._decisions_section(record) + briefing._skills_section(skills),
+        previous_attempt=previous)
+
+
+def _refresh_renderer(run: _Run, facts: _Facts, request) -> str:
+    """The briefing for the docs Worker, from the request's own inputs."""
+    return _refresh_briefing(
+        facts.task, facts.docs_worker,
+        failure=request.briefing_inputs.get("failure"), skills=request.skills,
+        record=getattr(facts, "decisions", None))
+
+
+def _judge_refresh(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The docs Worker's gate; whatever goes wrong in it refuses the attempt
+    and never the Task — the unit text it reads is a model's."""
+    try:
+        return _refresh_gate(conn, checkout, facts, run)
+    except (gates.StageFailure, SandboxError, CheckoutError, _Abandoned,
+            attempt.AttemptCancelled):
+        raise
+    except Exception as error:  # noqa: BLE001 — this Worker never fails the Task
+        said = f"the gate could not judge the attempt: {type(error).__name__}: {error}"
+        said = said[:REVIEW_FAILURE_LIMIT]
+        debuglog.emit(COMPONENT, "scheduler.gate", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=DOCS_KIND, passed=False, detail=said)
+        raise gates.StageFailure(said, {"gate": DOCS_KIND, "detail": said}) from None
+
+
+def _refresh_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The docs Worker's gate, and the front matter only the Scheduler writes.
+
+    The path gate admits exactly the unit files the Worker was given; a unit is
+    rewritten or written, never removed. Every unit it changed is committed as
+    it left it, then stamped on that commit — the globs the unit had, or the
+    ones the Task named for a new unit — and its front matter is written by the
+    Scheduler, ``status: fresh``, whatever the Worker wrote there.
+    """
+    found = facts.docs_worker
+    task_id = facts.task["id"]
+    # By exact path, and never a runner-configuration path the project protects.
+    _check(facts, run, "paths",
+           lambda: gates.check_named(run.changes, found["covers"],
+                                     protected=_protected(facts.project)))
+    removed = [f"{status} {path}" for status, path in run.changes
+               if status not in ("A", "M")]
+    if removed:
+        def refuse():
+            raise gates.StageFailure(
+                f"{removed[0]}: a unit is rewritten, never removed",
+                {"gate": DOCS_KIND, "detail": f"{', '.join(removed)}: the docs"
+                                              f" Worker rewrites or writes a unit,"
+                                              f" and removes none"})
+        _check(facts, run, DOCS_KIND, refuse)
+    run.refresh = {"refreshed": [], "written": []}
+    if not run.changes:
+        return attempt.AttemptGate()
+    texts = {path: _checkout_text(checkout, path) or "" for _status, path in run.changes}
+    run.head_sha = checkout.commit(f"Task {task_id}: documentation")
+    with _tree(checkout, run.head_sha) as tree:
+        stamps = {path: pdocs.stamp(tree, found["covers"][path]) for path in texts}
+    for path, text in texts.items():
+        _write_text(checkout, path, pdocs.mark_fresh(text, found["covers"][path],
+                                                     stamps[path]))
+    run.head_sha = checkout.commit(f"Task {task_id}: documentation front matter")
+    run.refresh = {"refreshed": [path for path in texts if path in found["stale"]],
+                   "written": [path for path in texts if path in found["new"]]}
+    debuglog.emit(COMPONENT, "docs.stamped", **{**facts.correlation,
+                                                "attempt": run.attempt_id},
+                  paths=sorted(texts), stamps=stamps)
+    return attempt.AttemptGate()
+
+
+def _docs_manifest(manifest: dict, facts: _Facts) -> None:
+    """What the Evidence Package holds of the docs Worker, when it was considered.
+
+    The commit its stamped units reached the branch in, as the role ``docs`` —
+    after the implementation commit, which stays the one the green run was made
+    on — and what it was given and did, under ``docs``.
+    """
+    found = getattr(facts, "docs_worker", None)
+    if not found:
+        return
+    done = next((run for run in reversed(facts.runs)
+                 if run.stage["type"] == DOCS_REFRESH and run.changes), None)
+    if done is not None:
+        manifest["commits"]["docs"] = done.head_sha
+    manifest["docs"] = {key: found[key] for key in
+                        ("stale", "new", "refreshed", "written", "left", "uncovered",
+                         "attempt")}
+    manifest["docs"]["covers"] = {path: list(covers)
+                                  for path, covers in found["covers"].items()}
+
+
+def _docs_top(facts: _Facts) -> list:
+    """What the top of a green Task's pull request says of its documentation.
+
+    The units the docs Worker did not bring up to date, each with why, and the
+    files the Task added that no unit covers — advisory, it refuses nothing.
+    """
+    found = getattr(facts, "docs_worker", None)
+    if not found:
+        return []
+    lines = []
+    if found["left"]:
+        reasons = "; ".join(f"{path if path == NAMED_UNITS else f'`{path}`'}"
+                            f" — {textscan.scan(reason)[0]}"
+                            for path, reason in sorted(found["left"].items()))
+        lines.append(f"**Documentation not refreshed:** these units were not brought"
+                     f" up to date by this Task and are marked stale where they"
+                     f" exist: {reasons}.")
+    if found["uncovered"]:
+        lines.append("**Files no documentation unit covers:** this Task added "
+                     + ", ".join(f"`{path}`" for path in found["uncovered"])
+                     + ", and no unit covers them. This list is advisory.")
+    return lines
+
+
+def _docs_worker_section(facts: _Facts) -> str:
+    """The pull request's list of the units the docs Worker refreshed or wrote."""
+    found = getattr(facts, "docs_worker", None)
+    if not found or not (found["stale"] or found["new"]):
+        return ""
+    lines = ["", "Documentation units the docs Worker brought up to date:"]
+    lines += [f"- {path}" for path in found["refreshed"]] or ["none"]
+    if found["new"]:
+        lines += ["", "New documentation units the docs Worker wrote:"]
+        lines += [f"- {path}" for path in found["written"]] or ["none"]
+    return "\n".join(lines) + "\n"
+
+
+# --- the Workers that follow the implementation ---------------------------------------
+#
+# Once the implementation is green — after the cross-check and its extra round,
+# where the Task has one, and after the measurements every implementation gate
+# makes — these run, each once and in this order, before the report Stage's own
+# Workers (the reviewer, then the Reporter). The order is written down here and
+# nowhere else: a Worker that follows the implementation is added to this tuple.
+# The Holdout Suite runs just before them: it is no Worker of this order — it
+# commits nothing and changes no implementation, so it reads the same commit
+# whether it runs before or after them.
+
+#: Each is called with ``(conn, claim, project, deps, checkout, facts)``, decides
+#: by itself whether it has anything to do, and leaves the checkout on a commit
+#: every gate accepted: the Mutation Worker, the Model Worker, the docs Worker.
+AFTER_IMPLEMENTATION = (_strengthen, _model_worker, _docs_worker)
+
+
+def _after_implementation(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Run the Workers that follow a green implementation, in their order."""
+    for follow in AFTER_IMPLEMENTATION:
+        follow(conn, claim, project, deps, checkout, facts)
 
 
 # --- the holdout suite -----------------------------------------------------------
@@ -3579,7 +5462,9 @@ def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
                          head_sha=head, model_usage=getattr(spent, "usage", None) or {},
                          # What tells this attempt from one that failed before it
                          # had a Stage: it has none because it is outside the plan.
-                         skills=[], evidence={"holdout": True}, **tokens, **tests)
+                         skills=[], evidence={"holdout": True}, **tokens, **tests,
+                         **({"missing_programs": list(spent.missing_programs)}
+                            if getattr(spent, "missing_programs", None) else {}))
     failing = sorted(name for name, end in (result.get("cases") or {}).items()
                      if end in ("failure", "error"))
     debuglog.emit(COMPONENT, "scheduler.advisory", **correlation, position="holdout",
@@ -3656,7 +5541,11 @@ def _matrix_fact(facts: _Facts):
     reports = proof.reports if proof is not None else {}
     return {"rows": rows, "summary": matrix.summary(facts.matrix.get("rows_read") or rows),
             "assertion": _assertion(facts),
-            "mode": _settings_of(facts).get("gates.matrix.mode"),
+            # The red rule the rows were read by: a crash of a collected test
+            # is red. A package without the key was sealed when only an
+            # assertion was, and `verify` reads it by that rule.
+            "crash_is_red": True,
+            "mode": _matrix_mode(facts),
             "stub_paths": facts.matrix.get("stub_paths"),
             "base": reports.get("base"),
             "stubbed": reports.get(f"stubbed-{facts.matrix.get('red_attempt')}"),
@@ -3664,13 +5553,27 @@ def _matrix_fact(facts: _Facts):
             # run of the tests the cross-check added.
             "cross": reports.get((facts.matrix.get("cross") or {}).get("attempt"))
                      if (facts.matrix.get("cross") or {}).get("added") else None,
+            # The runs the rows of the tests appended against surviving mutants
+            # were read from: the run on the commit they were appended in —
+            # their green run, and every other test's from then on — and the
+            # runs against the mutants they kill, in the survivors' order, the
+            # first of which a test fails in being its red run.
+            "strengthen": _strengthen_runs(facts),
+            # The rule the rows were read by: case by case, with no list of
+            # the Specification, and a test retired only by a Task of type
+            # `change` — which `retires` says this one is. A package without
+            # `per_case` was sealed while the matrix was read per function
+            # and by the list, and `verify` reads it by that rule.
+            "per_case": True,
+            "retires": bool((facts.matrix.get("told") or {}).get("retires")),
             # What the Task did to the tests that were there, read from git
             # (verify reads it again): the definitions it changed in the test
-            # Stage and after it, and the tests its Specification lets it
-            # remove. The base run stood in empty for the files it names.
+            # Stage, the cases of them it left as they were, and the
+            # definitions changed after it. The base run stood in empty for
+            # the files it names.
             "changed": (facts.matrix.get("told") or {}).get("changed") or [],
+            "cases": (facts.matrix.get("told") or {}).get("cases") or {},
             "altered": facts.matrix.get("altered") or [],
-            "removable": (facts.matrix.get("told") or {}).get("removable") or [],
             "absent_on_base": facts.matrix.get("absent_on_base") or []}
 
 
@@ -3699,37 +5602,28 @@ def _matrix_section(facts: _Facts) -> str:
     """The matrix as the pull request shows it; '' when none was built."""
     rows = facts.matrix.get("rows_read") or facts.matrix.get("rows")
     if not rows:
-        return ""
+        return _old_tests_section(facts)
     counted = matrix.summary(rows)
     line = (f"{counted['new']} new tests, {counted['changed']} changed,"
             f" {counted['red_by_assertion']} red at an"
             f" assertion ({counted['red_by_stub']} of them with the implementation"
-            f" stubbed); {counted['existing']} existing tests,"
+            f" stubbed) and {counted['red_by_crash']} red by a crash;"
+            f" {counted['existing']} existing tests,"
             f" {counted['removed']} of them removed;"
             f" {counted['green']} of {len(rows)} green")
     return (f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
-            + _old_tests_section(rows))
+            + _old_tests_section(facts))
 
 
-def _old_tests_section(rows) -> str:
-    """The tests that were there and are not as they were: the ones the Task
-    removed — each named by its Specification — and the ones it changed, each
-    red at an assertion before the implementation. Apart from the table, where
-    a reader would have to find them."""
-    old = matrix.old_tests(rows)
-    parts = []
-    for key, heading in (("removed", "Existing tests removed — the Specification"
-                                     " names each under \"Tests it may remove\""),
-                         ("changed", "Existing tests changed — each red at an"
-                                     " assertion, then green")):
-        names = old[key]
-        if not names:
-            continue
-        shown = [f"- `{name}`" for name in names[:40]]
-        if len(names) > 40:
-            shown.append(f"- … {len(names) - 40} more")
-        parts.append(f"\n{heading} ({len(names)}):\n\n" + "\n".join(shown) + "\n")
-    return "".join(parts)
+def _old_tests_section(facts: _Facts, proof_run=None) -> str:
+    """The tests that were there and are not as they were — the tests the
+    Task retired — apart from the table, where a reader would have to find
+    them: the commit the test Stage left them in, each with how it ended on
+    the base commit and in the proof run, and the text it had and has
+    (``matrix.old_tests_section``). ``proof_run`` is the proof run of a refused
+    attempt, where the section stands in a draft pull request."""
+    return matrix.old_tests_section(facts.matrix.get("retired"),
+                                    proof_run or facts.matrix.get("proof_run"))
 
 
 # --- the message gate -----------------------------------------------------------
@@ -4098,9 +5992,11 @@ def _review_note(facts: _Facts) -> str:
 
     It is read from the reviewer's own position, never from the Reporter's,
     whose note is the Success Report's own section. ``facts.runs`` holds the
-    positions that passed, so a reviewer that failed contributes nothing and the
-    report renders `(none)`; a reviewer that passed but whose Task failed later
-    still contributes its note, because what it said is still true.
+    positions that passed, so a reviewer that failed contributes no note: the
+    section then reads ``Independent review: failed (<reason>)``, the
+    Scheduler's own line, so a failed review never reads like a plan that held
+    none. A reviewer that passed but whose Task failed later still contributes
+    its note, because what it said is still true.
 
     A note the scan flagged carries one ``Reviewer note flags:`` line
     after it — the flags' names, in the scan's own order — so the human reading
@@ -4114,7 +6010,77 @@ def _review_note(facts: _Facts) -> str:
                 return run.review_note
             return (f"{run.review_note}\n\nReviewer note flags:"
                     f" {', '.join(run.review_flags)}")
+    # A caller that built its own facts may hold no such field.
+    failure = getattr(facts, "review_failure", "")
+    if failure:
+        return f"Independent review: failed ({failure})"
     return ""
+
+
+def _left_a_note(run: _Run) -> bool:
+    """Whether a reviewer that passed left a note: white space is none."""
+    return bool(run.review_note.strip())
+
+
+def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
+                 green: bool = False) -> str:
+    """The lines a Task's pull request body opens with, above the report.
+
+    What the owner reads before anything else, assembled from the Scheduler's
+    own facts and never from a model's words. Today that is one line, when the
+    pull request carries something written for the person who merges it — an
+    advisory Finding, an Independent Review with a note, a regression of the
+    whole suite — which decides nothing by itself and is easy to merge past.
+    ``findings`` are the Findings the body lists, ``regressions`` how many
+    regressions it names. A green Task (``green``) adds that its Architecture
+    Model was not updated, and why, where the Model Worker was considered and
+    did not update it, and what its documentation left undone: the units the
+    docs Worker did not bring up to date, and the files it added that no unit
+    covers. A later first line of the body joins
+    the list here,
+    so the body has one top. ``""`` when there is nothing to say, and the body
+    opens as it always did.
+    """
+    lines = []
+    reviewed = any(_is_reviewer(run) and _left_a_note(run) for run in facts.runs)
+    carried = reports.read_first(findings=len(findings), review=reviewed,
+                                 regressions=regressions)
+    if carried:
+        lines.append(f"**Read this first:** before you merge, read what this pull"
+                     f" request carries in its sections below: {carried}."
+                     f" No gate's verdict depends on any of it.")
+    if green:
+        # A green Task's Architecture Model, when the Model Worker did not
+        # update it; then its documentation: the units the docs Worker did not
+        # bring up to date, and the files no unit covers.
+        lines.extend(_model_top(facts))
+        lines.extend(_planned_top(facts))
+        lines.extend(_docs_top(facts))
+    return "".join(f"{line}\n\n" for line in lines)
+
+
+#: How much of a failed reviewer's reason the pull request carries.
+REVIEW_FAILURE_LIMIT = 300
+
+
+def _failed_review(run: _Run, correlation) -> str:
+    """Why the reviewer failed, as one line: the gate and its detail, as the
+    attempt's own ``reason`` holds them, with every run of white space one
+    space, and cut at :data:`REVIEW_FAILURE_LIMIT` characters.
+
+    The words are the Scheduler's — the gate's verdict on the attempt — but the
+    detail can name what the reviewer did, such as a path it chose, so the line
+    is scanned like every other text a model can shape before it is kept: its
+    invisible characters are removed, and what the scan flags is one
+    ``skills.text_flagged`` event with the attempt it belongs to. A flag changes
+    nothing else.
+    """
+    reason, flags = textscan.scan(" ".join(f"{run.gate}: {run.detail}".split()))
+    if flags:
+        debuglog.emit("skills", "skills.text_flagged", **correlation, flags=flags)
+    if len(reason) > REVIEW_FAILURE_LIMIT:
+        reason = reason[:REVIEW_FAILURE_LIMIT - 1] + "…"
+    return reason
 
 
 def _check(facts, run: _Run, name: str, check, *, detail: str = "") -> None:
@@ -4212,20 +6178,20 @@ def _unit_failure(status: str, path: str) -> None:
 
 
 def _write_docs(conn, checkout, facts: _Facts) -> list | None:
-    """The Task's fragment, its stale flags and the units' text.
+    """The Task's fragment and its stale flags.
 
     Runs on the success path, after the report Stage and before the Task's one
     pull request: the fragment is rendered from the Scheduler's own
     facts, and every unit whose covered paths this Task changed against its base
     commit has its stamp recomputed on the committed tree and is marked stale
-    when the stamp moved. Both are committed as the Scheduler, and the
-    ``doc_units`` rows of **every unit this pass read** are written with the text
-    that unit says — the flagged ones with the Task that made them stale,
-    the rest with the status and the stamp their own front matter declares — so
-    the panel can read a project's whole documentation rather than only the units
-    some Task happened to touch. The paths it flagged come back for the pull
-    request body. No model is involved, nothing here can write a body, and a
-    project that has not opted in returns None and writes nothing.
+    when the stamp moved — a unit the docs Worker brought up to date carries
+    the stamp of this very tree, so it is not. Both are committed as the
+    Scheduler, on the Task's branch. No ``doc_units`` row is written: the queue's
+    record of the units follows the default branch and is read from its new
+    head once a merge has moved it (``outline_refresh.record_docs``), so a pull
+    request closed unmerged changes no row. The paths it flagged come back for
+    the pull request body. No model is involved, nothing here can write a body,
+    and a project that has not opted in returns None and writes nothing.
     """
     docs = facts.docs
     if not docs.get("enabled"):
@@ -4240,13 +6206,8 @@ def _write_docs(conn, checkout, facts: _Facts) -> list | None:
 
     read = checkout.head()
     stale: list = []
-    records: dict = {}
     with _tree(checkout, read) as tree:
         for path, unit in sorted(pdocs.units(tree, directory).items()):
-            # Recorded before the flagging below, so what a row holds is
-            # the text of the tree this pass read — a unit this Task did not
-            # touch is recorded too, and its row keeps its own status.
-            records[path] = pdocs.recorded(unit, path, read)
             if not _covers_any(unit.covers, changed):
                 continue
             fresh = pdocs.stamp(tree, unit.covers)
@@ -4265,7 +6226,6 @@ def _write_docs(conn, checkout, facts: _Facts) -> list | None:
     _write_text(checkout, fragment, pdocs.changelog_fragment(
         _fragment_facts(facts, changed)))
     checkout.commit("docs: changelog fragment and stale units")
-    _upsert_units(conn, facts.project.id, task_id, stale, records)
 
     debuglog.emit(COMPONENT, "docs.fragment", **facts.correlation, path=fragment)
     debuglog.emit(COMPONENT, "docs.flagged", **facts.correlation,
@@ -4301,48 +6261,6 @@ def _stale_section(units) -> str:
     lines = ["", "Stale documentation units:"]
     lines += [f"- {path}" for path in units] or ["none"]
     return "\n".join(lines) + "\n"
-
-
-def _upsert_units(conn, project_id, task_id, stale, records) -> None:
-    """Record every unit this pass read, and the flags it wrote.
-
-    ``records`` holds one :func:`pdocs.recorded` row per unit the pass parsed —
-    **every** unit, not only the ones it flagged — and each row is written with
-    the text that unit says, which is what the panel reads the documentation
-    from. A flagged unit's row carries the Task that made it stale and
-    the stamp it started with, because a stale unit still says which revision of
-    its covered files it describes; every other row carries the status, the
-    stale-since Task and the stamp the unit's own front matter declares, because
-    the pass recomputed nothing for it and claims no verdict. The builder role
-    holds SELECT, INSERT and UPDATE on ``doc_units``; a pass that read no unit
-    writes nothing.
-    """
-    flagged = dict(stale)
-    for path in sorted(records):
-        record = records[path]
-        if path in flagged:
-            status, stale_since, stamp_value = "stale", task_id, flagged[path]
-        else:
-            status = record["status"]
-            stale_since = record["stale_since"]
-            stamp_value = record["stamp"]
-        conn.execute(
-            "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
-            " stamp, title, body, links, truncated, read_commit, read_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())"
-            " ON CONFLICT (project_id, path) DO UPDATE SET"
-            " status = EXCLUDED.status,"
-            " stale_since_task = EXCLUDED.stale_since_task,"
-            " stamp = EXCLUDED.stamp, title = EXCLUDED.title,"
-            " body = EXCLUDED.body, links = EXCLUDED.links,"
-            " truncated = EXCLUDED.truncated,"
-            " read_commit = EXCLUDED.read_commit, read_at = now(),"
-            " updated_at = now()",
-            (project_id, path, status, stale_since, stamp_value,
-             record["title"], record["body"], Jsonb(record["links"]),
-             record["truncated"], record["read_commit"]))
-    if records:
-        conn.commit()
 
 
 def _checkout_text(checkout, path: str) -> str | None:
@@ -4514,8 +6432,9 @@ def _judge_docs(conn, checkout, facts: _Facts, run: _Run) -> None:
     There is no Acceptance Command and no red or green verdict. After
     the gate the Scheduler writes the unit's front matter itself — the globs the
     Task declared or the unit already had, a stamp recomputed on the committed
-    tree, ``status: fresh`` — discarding any front matter the Worker wrote, and
-    records the row the panel lists.
+    tree, ``status: fresh`` — discarding any front matter the Worker wrote. The
+    row the panel lists is written once the merge has moved the default
+    branch, as every unit's is.
     """
     task_id = facts.task["id"]
     unit = run.unit
@@ -4537,43 +6456,12 @@ def _judge_docs(conn, checkout, facts: _Facts, run: _Run) -> None:
         fresh = pdocs.stamp(tree, run.covers)
     _write_text(checkout, unit, pdocs.mark_fresh(text, run.covers, fresh))
     run.head_sha = checkout.commit(f"Task {task_id}: docs {unit} front matter")
-    # What is recorded is the committed unit — the body the Worker left
-    # and the front matter the Scheduler just wrote — read back from the tree it
-    # was committed in, never from the Worker's own output.
-    final = _checkout_text(checkout, unit) or ""
-    loaded = pdocs.load_unit(final) or pdocs.Unit(
-        covers=run.covers, stamp=fresh, status=pdocs.FRESH, body=final)
-    _upsert_fresh(conn, facts.project.id, unit, fresh,
-                  pdocs.recorded(loaded, unit, run.head_sha))
+    # No `doc_units` row is written here: the record follows the default
+    # branch, and this unit reaches it only through the owner's merge.
 
     debuglog.emit(COMPONENT, "docs.stamped", **{**facts.correlation,
                                                 "attempt": run.attempt_id},
                   path=unit, covers=list(run.covers), stamp=fresh)
-
-
-def _upsert_fresh(conn, project_id, path: str, stamp_value: str,
-                  record: dict) -> None:
-    """Record the fresh unit the Scheduler just stamped.
-
-    A unit a docs Task rewrote is fresh by construction: its stamp was computed
-    from the tree it was written against, so it carries no ``stale_since``. The
-    row also carries the unit's own text, which is what the panel reads
-    the documentation from.
-    """
-    conn.execute(
-        "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
-        " stamp, title, body, links, truncated, read_commit, read_at)"
-        " VALUES (%s, %s, 'fresh', NULL, %s, %s, %s, %s, %s, %s, now())"
-        " ON CONFLICT (project_id, path) DO UPDATE SET"
-        " status = EXCLUDED.status, stale_since_task = NULL,"
-        " stamp = EXCLUDED.stamp, title = EXCLUDED.title,"
-        " body = EXCLUDED.body, links = EXCLUDED.links,"
-        " truncated = EXCLUDED.truncated,"
-        " read_commit = EXCLUDED.read_commit, read_at = now(),"
-        " updated_at = now()",
-        (project_id, path, stamp_value, record["title"], record["body"],
-         Jsonb(record["links"]), record["truncated"], record["read_commit"]))
-    conn.commit()
 
 
 # --- the frozen record ---------------------------------------------------------
@@ -4642,9 +6530,15 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     # before its one pull request. None for a project without docs,
     # in which case the body is the report it always was.
     stale = _write_docs(conn, checkout, facts)
-    body = reports.success_report(_success_facts(facts))
+    report = _success_facts(facts)
+    held = facts.matrix.get("regression") or {}
+    body = _top_of_body(facts, findings=report["findings"],
+                        regressions=len(held.get("regressions") or ()), green=True)
+    body += reports.success_report(report)
+    body += _model_section(facts)
     if stale is not None:
         body += _stale_section(stale)
+        body += _docs_worker_section(facts)
     body += _decisions_pull_section(facts)
     body += _criteria_section(facts)
     body += _matrix_section(facts)
@@ -4687,7 +6581,16 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     claimant = task["claimed_by"]
     run = refusal.run
     reason = f"{run.gate}: {run.detail}"
-    body = reports.failure_report(_failure_facts(facts, run))
+    # Read before anything is written, from the position's own attempt rows.
+    hint = _specification_hint(conn, facts, run)
+    failure = {**_failure_facts(facts, run),
+               "specification_hint": hint["text"] if hint else ""}
+    body = _top_of_body(facts, findings=failure["findings"])
+    body += reports.failure_report(failure)
+    if run.gate == matrix.PROOF_GATE:
+        # The tests the Task retired, each with how it ended in the proof run
+        # that refused it: every test retired without need, by name.
+        body += _old_tests_section(facts, run.proof_run)
     body += _decisions_pull_section(facts)
 
     debuglog.emit(COMPONENT, "scheduler.refused", **facts.correlation,
@@ -4717,6 +6620,9 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
                              title=f"WIP: Task {task_id} — {task['title']}", body=body)
     if not queue.set_pr(conn, task_id, claimant, epoch, number, url, head):
         raise _Abandoned("set_pr")
+    # The hint, or None, which clears the one an earlier execution left.
+    if not queue.set_specification_hint(conn, task_id, claimant, epoch, hint):
+        raise _Abandoned("set_specification_hint")
     if not queue.transition(conn, task_id, FAILED, claimant=claimant, epoch=epoch,
                             reason=reason):
         raise _Abandoned("transition building->failed")
@@ -4748,13 +6654,23 @@ def _tests_facts(run: _Run) -> dict:
             "tests_errors": run.tests[2], "tests_skipped": run.tests[3]}
 
 
+def _missing_facts(run: _Run) -> dict:
+    """The programs the attempt did not find, when it missed any.
+
+    An attempt that missed none keeps the empty list the column's default
+    gives it.
+    """
+    return ({"missing_programs": list(run.missing_programs)}
+            if run.missing_programs else {})
+
+
 def _finish(conn, run: _Run, *, head: str) -> None:
     """Close a passing attempt with the facts the Scheduler holds."""
     queue.finish_attempt(conn, run.attempt_id, outcome="pass", head_sha=head,
                          exit_code=run.exit_code, tokens_in=run.tokens_in,
                          tokens_out=run.tokens_out, turns=run.turns,
                          skills=_skills_fact(run), **_evidence_facts(run),
-                         model_usage=run.usage,
+                         model_usage=run.usage, **_missing_facts(run),
                          **_tests_facts(run))
 
 
@@ -4765,15 +6681,49 @@ def _evidence_facts(run: _Run) -> dict:
     queue holds what the Scheduler found and the panel can show it. An attempt
     no rule was run against — a test Worker, a Reporter, a docs Worker — keeps
     the ``NULL`` it always had rather than an empty object that would read like
-    a clean scan.
+    a clean scan. The independent reviewer's attempt records whether it left a
+    note.
     """
+    if _is_reviewer(run):
+        # Whether the reviewer left a note, and the flags the scan raised on
+        # it — never the note itself, which is model text for the pull request
+        # alone. The panel's list of pull requests to merge reads it.
+        return {"evidence": {"review": {"note": _left_a_note(run),
+                                        "flags": list(run.review_flags)}}}
+    if run.strengthen is not None:
+        # The Mutation Worker's attempt: the score it started from and, where
+        # it appended tests, the score they leave, the tests and how many
+        # mutants they kill and leave. What the cost of this Worker is read by.
+        return {"evidence": {STRENGTHEN: _strengthen_fact(run.strengthen)}}
+    if run.model is not None:
+        # The Model Worker's attempt: whether it changed the model, and planned
+        # against built as its gate left it — what the lesson detector and the
+        # benchmark's report read.
+        return {"evidence": {"model": {"updated": bool(run.model.get("head")),
+                                       "planned": run.model.get("planned")}}}
     if not run.scanned:
-        return {}
+        # A test attempt that retired existing tests keeps which, with the
+        # text each had on the base commit: the queue's record of what this
+        # Task did to the tests that were there. An implementation attempt
+        # whose Findings scan did not run still keeps its proof run.
+        kept = {**({"retired": run.retired} if run.retired else {}),
+                **({"proof_run": _proof_fact(run)} if run.proof_run is not None else {})}
+        return {"evidence": kept} if kept else {}
     kept = {"findings": _findings_fact(run)}
     if run.regression is not None:
-        # What the follow-merge reads (``regression.reported``).
+        # What ``regression.reported`` reads.
         kept["regression"] = run.regression
+    if run.proof_run is not None:
+        kept["proof_run"] = _proof_fact(run)
     return {"evidence": kept}
+
+
+def _proof_fact(run: _Run) -> dict:
+    """The proof run as an attempt's ``evidence`` keeps it: how each retired
+    test ended, and the sentences of a refusal — what the next execution's
+    test Workers are told, and what a count of these refusals reads."""
+    return {"tests": run.proof_run["tests"], "problems": run.proof_run["problems"],
+            "told": run.proof_run["told"]}
 
 
 def _findings_fact(run: _Run) -> list:
@@ -4803,6 +6753,13 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
     """
     report, flags = _scan_report(run, correlation)
     diff = _diff(checkout, run.start)
+    # The change's shape, read before the reset below discards its commit: a
+    # compact retry's briefing names it in place of the whole report. Its paths
+    # are the Worker's choice, so it is scanned like the report it stands for.
+    run.diff_stat, stat_flags = textscan.scan(_diff_stat(checkout, run.start))
+    if stat_flags:
+        debuglog.emit("skills", "skills.text_flagged", **correlation,
+                      flags=stat_flags)
     kept = {"changes": [f"{status} {path}" for status, path in run.changes],
             "diff": diff[:FACTS_LIMIT]}
     if run.endpoint:
@@ -4811,6 +6768,18 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
         # An attempt the scan found nothing in keeps the evidence it always had:
         # an empty list would read like a scan that was never run.
         kept["flags"] = flags
+    if run.proof_run is not None:
+        kept["proof_run"] = _proof_fact(run)
+    kept.update(_hint_evidence(run))
+    if run.strengthen is not None:
+        # A Mutation Worker's attempt that appended nothing is still told
+        # apart from every other attempt, with the score it started from.
+        kept[STRENGTHEN] = {"before": run.strengthen.get("before")}
+    found = getattr(facts, "model_worker", None) if facts is not None else None
+    if found and (run.stage or {}).get("type") == MODEL_KIND:
+        # A refused Model Worker added nothing: what the Task stated is planned
+        # and not built, and its attempt says so like a passing one would.
+        kept["model"] = {"updated": False, "planned": found.get("planned")}
     if facts is not None:
         # The refused change never reaches the branch, so the package is the
         # only place it survives whole — the row above keeps its first bytes.
@@ -4826,7 +6795,7 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
                          tokens_in=run.tokens_in, tokens_out=run.tokens_out,
                          turns=run.turns, failure_report=report,
                          evidence=kept, skills=_skills_fact(run),
-                         model_usage=run.usage,
+                         model_usage=run.usage, **_missing_facts(run),
                          **_tests_facts(run))
     checkout.reset_to(run.start)
 
@@ -4870,6 +6839,10 @@ def _budget_status(run: _Run) -> str:
     """
     if not run.budget:
         return str(run.attempt_no)
+    if run.gate == matrix.PROOF_GATE and run.final:
+        return (f"{run.attempt_no} — no further attempt was made: the test files"
+                f" are frozen, and no implementation can mend a test that was"
+                f" retired without need")
     counts = run.counts or {}
     if run.budget == "tokens":
         return (f"{run.attempt_no} — the project's token ceiling was reached"
@@ -4888,6 +6861,7 @@ def _failure_text(run: _Run) -> str:
     and this function renders the text that scan is applied to.
     """
     lines = [f"gate: {run.gate}", f"detail: {run.detail}",
+             *reports.same_failure_lines(run.failing_alike),
              *_endpoint_lines(run),
              f"stage: {run.stage['type']}", f"worker: {run.worker['ordinal']}",
              f"attempt: {_budget_status(run)}", f"note: {run.note or '(none)'}",
@@ -4936,18 +6910,52 @@ def _reporter_note(facts: _Facts) -> str:
     return ""
 
 
+def _authors(runs) -> dict | None:
+    """Which model wrote the tests and which the implementation, or None.
+
+    Read from the attempts that passed, each by the model id its row records:
+    the test Stage's Workers and the cross-check when it appended tests on one
+    side, the implementation Stage's Workers — the round after the cross-check
+    included — on the other. A refused attempt left nothing on the branch, so
+    an endpoint switched between attempts names the model of the one that
+    passed. A Task with no test Stage, or none that reached its
+    implementation, has no such fact. The Success Report carries ``line``; the
+    Evidence Package's manifest holds the whole.
+    """
+    def entry(run):
+        return {"attempt": run.attempt_id, "position": run.position,
+                "model": run.model_id}
+
+    tests = [entry(run) for run in runs if run.stage["type"] == "test"
+             or (run.stage["type"] == CROSSCHECK and run.changes)]
+    built = [entry(run) for run in runs if run.stage["type"] == "implementation"]
+    if not tests or not built:
+        return None
+    test_models = [item["model"] for item in tests]
+    built_models = [item["model"] for item in built]
+    return {"tests": tests, "implementation": built,
+            "same": reports.same_model(test_models, built_models),
+            "line": reports.authors_line(test_models, built_models)}
+
+
 def _success_facts(facts: _Facts) -> dict:
     epoch = facts.correlation["epoch"]
     return {"task_id": facts.task["id"], "task_title": facts.task["title"],
             "acceptance": facts.plan["acceptance"],
-            "workers": [_worker_row(run, _attempt_counts(
+            # Which model wrote the tests and which the implementation
+            "authors": _authors(facts.runs),
+            # A Worker outside the plan — the Mutation Worker — has no
+            # position to count attempts of: it is run once.
+            "workers": [_worker_row(run, 1 if run.worker.get("id") is None
+                                    else _attempt_counts(
                 facts.connection, facts.task["id"], epoch,
                 run.worker["id"])["total"]) for run in facts.runs],
             # the frozen files with their hashes, from the queue
             "frozen": _frozen(facts), "note": _reporter_note(facts),
             # Every Finding of this execution, advisory only
             "findings": _findings_of(facts.runs),
-            # The reviewer's own note, or "" for its `(none)`
+            # The reviewer's own note, the line that says it failed, or ""
+            # for its `(none)`
             "review": _review_note(facts)}
 
 
@@ -4972,12 +6980,16 @@ def _failure_facts(facts: _Facts, run: _Run) -> dict:
             "acceptance": facts.plan["acceptance"], "output": run.output,
             "changes": run.changes if paths is None else paths,
             "limit": size.get("limit"), "changed": size.get("changed"),
+            # The Task's tests that fail the same way with and without the
+            # implementation, from the Scheduler's own reports.
+            "failing_alike": run.failing_alike,
             # the frozen files with their hashes, from the queue
             "frozen": _frozen(facts), "note": run.note,
             # The Findings of the attempts that reached the branch, and of
             # this refused one — which is none — advisory only
             "findings": _findings_of([*facts.runs, run]),
-            # The reviewer's own note, or "" for its `(none)`
+            # The reviewer's own note, the line that says it failed, or ""
+            # for its `(none)`
             "review": _review_note(facts)}
 
 

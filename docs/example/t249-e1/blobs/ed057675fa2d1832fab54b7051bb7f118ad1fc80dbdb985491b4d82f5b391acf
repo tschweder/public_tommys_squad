@@ -1,0 +1,1 @@
+{"command": "cd /workspace && TOMSQUAD_JUNIT=/tmp/j.xml python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=/tmp/j.xml tests/test_csvexport_de.py 2>&1 | tail -5; echo ---; python3 -m pytest -q -p no:cacheprovider tests/ 2>&1 | tail -5"}

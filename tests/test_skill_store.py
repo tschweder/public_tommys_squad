@@ -311,6 +311,60 @@ def test_a_rejected_signature_and_name_are_refused_until_reopened(conn):
                    suggestion=reopened) > proposal
 
 
+def test_a_missing_program_is_a_kind_of_suggestion_and_an_unknown_kind_is_not(conn):
+    make_project(conn, "alpha")
+
+    suggestion = raise_suggestion(conn, "tomsquad_builder", "alpha",
+                                  "alpha:missing_program:run:rg",
+                                  kind="missing_program")
+    assert conn.execute("SELECT kind, state FROM skill_suggestions WHERE id = %s",
+                        (suggestion,)).fetchone() == ("missing_program", "open")
+
+    refused_as(conn, "tomsquad_builder",
+               "SELECT tomsquad_raise_suggestion('alpha', 'wish', 'alpha:wish:rg',"
+               " 'worker', 'project', '{}'::jsonb, 'builder')")
+
+
+def test_dismissing_a_missing_program_suppresses_its_signature_until_reopened(conn):
+    make_project(conn, "alpha")
+    signature = "alpha:missing_program:run:rg"
+    suggestion = raise_suggestion(conn, "tomsquad_builder", "alpha", signature,
+                                  kind="missing_program")
+
+    call_as(conn, "tomsquad_panel",
+            "SELECT tomsquad_dismiss_suggestion(%s, 'we use grep', 'tommy')", (suggestion,))
+
+    assert conn.execute("SELECT state, reason, decided_by FROM skill_suggestions"
+                        " WHERE id = %s", (suggestion,)).fetchone() == (
+        "dismissed", "we use grep", "tommy")
+    assert conn.execute("SELECT reason, \"by\" FROM skill_suppressions WHERE key = %s",
+                        (signature,)).fetchone() == ("we use grep", "tommy")
+    refused_as(conn, "tomsquad_builder",
+               "SELECT tomsquad_raise_suggestion('alpha', 'missing_program', %s,"
+               " 'worker', 'project', '{}'::jsonb, 'builder')", (signature,))
+
+    call_as(conn, "tomsquad_panel", "SELECT tomsquad_reopen(%s, 'tommy')", (signature,))
+    again = raise_suggestion(conn, "tomsquad_builder", "alpha", signature,
+                             kind="missing_program")
+    assert again != suggestion
+
+
+def test_dismissing_a_suggestion_of_another_kind_suppresses_nothing(conn):
+    # A repeated failure the owner dismissed may be raised again later: the
+    # panel says so, and only a missing program's dismissal suppresses.
+    make_project(conn, "alpha")
+    for kind in ("gate_repeat", "retry_lesson", "human"):
+        signature = f"alpha:{kind}:red:boom"
+        suggestion = raise_suggestion(conn, "tomsquad_builder", "alpha", signature,
+                                      kind=kind)
+        call_as(conn, "tomsquad_panel",
+                "SELECT tomsquad_dismiss_suggestion(%s, 'not now', 'tommy')",
+                (suggestion,))
+        assert raise_suggestion(conn, "tomsquad_builder", "alpha", signature,
+                                kind=kind) != suggestion
+    assert conn.execute("SELECT count(*) FROM skill_suppressions").fetchone()[0] == 0
+
+
 def test_twenty_open_suggestions_and_twenty_pending_proposals_are_the_caps(conn):
     """The caps: twenty of each, per project, counted over the queue's state."""
     make_project(conn, "alpha")

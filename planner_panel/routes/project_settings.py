@@ -64,8 +64,8 @@ APPLIES = ("Saved. It applies to the next Task this project claims; a Task that 
            " already running keeps the settings it was claimed under.")
 APPLIES_UNSYNCED = (
     APPLIES + " The queue's copy of the project was not refreshed ({problem}) — run"
-    " `bootstrap` (or the next `up`) for the concurrency limit and the file cap"
-    " to follow.")
+    " `bootstrap` (or the next `up`) for the concurrency limit, the file cap,"
+    " documentation and the Architecture Model to follow.")
 
 
 def _directory() -> Path:

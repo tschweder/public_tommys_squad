@@ -1,0 +1,145 @@
+import csv
+import io
+from datetime import date
+
+import pytest
+
+from ledger import csvexport
+from ledger.accounts import default_chart
+from ledger.journal import Journal
+from ledger.money import format_de
+from sample import sample_journal
+
+
+def _small_journal(*postings):
+    journal = Journal(default_chart())
+    for day, text, cents in postings:
+        journal.post(day, text, [("1200", cents), ("2000", -cents)])
+    return journal
+
+
+def _rows(text):
+    return list(csv.reader(io.StringIO(text, newline=""), delimiter=";"))
+
+
+def _default_rows(journal):
+    return list(csv.reader(io.StringIO(csvexport.export_journal(journal), newline="")))
+
+
+def test_k1_default_export_is_unchanged_with_dialect_none():
+    journal = sample_journal()
+    text = csvexport.export_journal(journal, dialect=None)
+    assert text == csvexport.export_journal(journal)
+    lines = text.split("\n")
+    assert lines[0] == "number,day,text,account,cents"
+    assert lines[1] == "1,2026-03-02,Einlage,1200,500000"
+    assert lines[2] == "1,2026-03-02,Einlage,2000,-500000"
+    assert lines[-1] == ""
+    assert "\r" not in text
+    assert ";" not in text
+
+
+def test_k1_default_export_exact_text_with_dialect_none():
+    journal = _small_journal((date(2026, 1, 2), "Eins", 1234))
+    assert csvexport.export_journal(journal, dialect=None) == (
+        "number,day,text,account,cents\n"
+        "1,2026-01-02,Eins,1200,1234\n"
+        "1,2026-01-02,Eins,2000,-1234\n"
+    )
+
+
+def test_k2_de_header_and_separator():
+    text = csvexport.export_journal(sample_journal(), dialect="de")
+    assert text.split("\n")[0] == "number;day;text;account;amount"
+    for line in text.split("\n")[1:-1]:
+        assert line.count(";") == 4
+        assert "," not in line.split(";")[0]
+
+
+def test_k3_de_amounts_use_format_de():
+    journal = _small_journal((date(2026, 3, 2), "Einlage", 500000))
+    rows = _rows(csvexport.export_journal(journal, dialect="de"))
+    assert rows[1][4] == "5.000,00"
+    assert rows[2][4] == "-5.000,00"
+
+
+def test_k3_de_small_negative_amount():
+    journal = _small_journal((date(2026, 3, 2), "Kleinbetrag", -5))
+    rows = _rows(csvexport.export_journal(journal, dialect="de"))
+    assert rows[1][4] == "-0,05"
+    assert rows[2][4] == "0,05"
+
+
+def test_k3_de_amount_column_equals_format_de_of_every_line():
+    journal = sample_journal()
+    expected = [format_de(line.cents)
+                for entry in journal.entries() for line in entry.lines]
+    rows = _rows(csvexport.export_journal(journal, dialect="de"))
+    assert [row[4] for row in rows[1:]] == expected
+    assert expected[0] == "5.000,00"
+
+
+def test_k4_de_other_columns_match_default_export():
+    journal = sample_journal()
+    default = _default_rows(journal)
+    german = _rows(csvexport.export_journal(journal, dialect="de"))
+    assert len(german) == len(default) == 11
+    for d_row, g_row in zip(default[1:], german[1:]):
+        assert g_row[:4] == d_row[:4]
+    assert german[1][:4] == ["1", "2026-03-02", "Einlage", "1200"]
+
+
+def test_k5_de_text_with_semicolon_is_quoted():
+    journal = _small_journal((date(2026, 4, 1), "Miete; April", 90000),
+                             (date(2026, 4, 2), 'Sagt "a;b"; fertig', 100))
+    text = csvexport.export_journal(journal, dialect="de")
+    rows = _rows(text)
+    assert len(rows) == 1 + 4
+    assert all(len(row) == 5 for row in rows)
+    assert rows[1][2] == "Miete; April"
+    assert rows[2][2] == "Miete; April"
+    assert rows[3][2] == 'Sagt "a;b"; fertig'
+    assert rows[1][4] == "900,00"
+    assert '"Miete; April"' in text
+
+
+def test_k6_de_one_row_per_line_and_newline_endings():
+    journal = sample_journal()
+    text = csvexport.export_journal(journal, dialect="de")
+    assert text.endswith("\n")
+    assert "\r" not in text
+    assert len(text.split("\n")) == 1 + 10 + 1
+    assert len(text.splitlines()) == 1 + 10
+
+
+def test_k7_de_writes_to_stream_and_returns_text():
+    out = io.StringIO()
+    text = csvexport.export_journal(sample_journal(), out, dialect="de")
+    assert text.startswith("number;day;text;account;amount\n")
+    assert out.getvalue() == text
+    assert text == csvexport.export_journal(sample_journal(), dialect="de")
+
+
+@pytest.mark.parametrize("bad", ["en", "DE", "", "de ", "german"])
+def test_k8_other_dialects_raise_value_error(bad):
+    with pytest.raises(ValueError):
+        csvexport.export_journal(sample_journal(), dialect=bad)
+
+
+def test_k8_bad_dialect_writes_nothing_to_the_stream():
+    out = io.StringIO()
+    with pytest.raises(ValueError):
+        csvexport.export_journal(sample_journal(), out, dialect="en")
+    assert out.getvalue() == ""
+
+
+def test_k9_existing_default_export_behaviour_survives_the_new_parameter():
+    # what tests/test_csvexport.py pins, now also through the new signature
+    out = io.StringIO()
+    text = csvexport.export_journal(sample_journal(), out, dialect=None)
+    lines = text.splitlines()
+    assert lines[0] == "number,day,text,account,cents"
+    assert lines[1] == "1,2026-03-02,Einlage,1200,500000"
+    assert lines[2] == "1,2026-03-02,Einlage,2000,-500000"
+    assert len(lines) == 1 + 10
+    assert out.getvalue() == text

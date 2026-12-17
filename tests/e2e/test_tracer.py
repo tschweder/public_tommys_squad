@@ -283,10 +283,13 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
         # facts, with the Reporter's one line of free text
         assert NOTE.strip() in pull["body"]
 
-        # The code Task of an opted-in project leaves the documentation
-        # honest in its own pull request. The fragment is the
-        # Scheduler's, the unit it made stale names the Task, its body is byte
-        # for byte the unit's, and the pull request lists it.
+        # The code Task of an opted-in project keeps the documentation honest
+        # in its own pull request. The fragment is the Scheduler's. The unit
+        # the Task made stale is handed to the docs Worker, and the scripted
+        # model answers that briefing — it carries none of the three phrases
+        # `_responder` reads — with "nothing to do": the Worker leaves the unit
+        # unchanged, so it stays stale and names the Task, its stamp and body
+        # are the seed's, and the pull request says so at its top and lists it.
         fragment = _content(admin, admin_user, repo,
                             f"docs/changes/{task_id}.md", branch).decode()
         assert f"Task {task_id} — add a function" in fragment
@@ -306,15 +309,34 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
             .encode()).hexdigest()
         assert unit_text.endswith(UNIT_BODY)
 
-        assert "Stale documentation units:" in pull["body"]
-        assert f"- {UNIT_PATH}" in pull["body"]
+        assert f"- {UNIT_PATH}" in pull["body"].split("Stale documentation units:")[1]
+        top = pull["body"].split("## ")[0]
+        assert f"`{UNIT_PATH}` — the docs Worker left it unchanged" in top
 
-        # the queue's own record of the flag, and the default branch untouched:
-        # the unit there is still the one the repository was seeded with
+        # The docs Worker ran once: one passing attempt on its profile, outside
+        # the plan.
+        from agentctl import briefing as briefings, carry as carrying
+        from agentctl.profiles import select_by_name
+        prompt = briefings.instructions(
+            select_by_name(carrying.DOCS_PROFILE))["prompt_sha256"]
         assert conn.execute(
-            "SELECT status, stale_since_task FROM doc_units"
-            " WHERE project_id = %s AND path = %s",
-            (project_id, UNIT_PATH)).fetchone() == ("stale", task_id)
+            "SELECT outcome, stage_id, worker_id FROM attempts"
+            " WHERE task_id = %s AND prompt_sha256 = %s",
+            (task_id, prompt)).fetchall() == [("pass", None, None)]
+
+        # The queue's own record follows the default branch, which this Task
+        # has not reached: the record is what the default branch holds. The
+        # loop's own refresh reads it from the default branch's head in a
+        # thread of its own, so it holds either no row yet or the seed unit's
+        # row read at that head — never anything of the Task's branch.
+        head = admin.get(f"/repos/{admin_user}/{repo}/branches/{DEFAULT_BRANCH}"
+                         )["commit"]["id"]
+        rows = conn.execute(
+            "SELECT path, status, stale_since_task, stamp, read_commit FROM doc_units"
+            " WHERE project_id = %s", (project_id,)).fetchall()
+        assert rows in ([], [(UNIT_PATH, "fresh", None, seed_stamp, head)]), rows
+        # and the default branch is untouched: the unit there is still the one
+        # the repository was seeded with
         assert admin.file_at(admin_user, repo, UNIT_PATH,
                              DEFAULT_BRANCH).decode() == _unit_text(seed_stamp)
         assert admin.file_at(admin_user, repo, f"docs/changes/{task_id}.md",

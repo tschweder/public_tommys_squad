@@ -45,8 +45,13 @@ TASK_KEYS = {"id", "project", "title", "body", "state", "kind", "priority",
              "created_by", "created_at", "released_at", "updated_at", "branch",
              "pr_number", "pr_url", "failure_reason", "blockers", "blocking",
              "skills", "conflicts",
-             # What the Task must prove: feature, refactor or protected.
-             "type"}
+             # What the Task must prove: feature, change, refactor or protected.
+             "type",
+             # The Task it replaces, and the Tasks that replace it.
+             "replaces", "replaced_by",
+             # The hint "possible Specification problem", with what it rests
+             # on, when the Task's last failure carried one; else None.
+             "specification_hint"}
 
 # One execution: its epoch, its bounds, its attempts and its transitions.
 EXECUTION_KEYS = {"epoch", "started_at", "finished_at", "attempts", "transitions"}
@@ -223,9 +228,12 @@ def test_the_task_view_answers_every_key_the_contract_lists(panel, conn):
     status, data = _task_view(panel.server_address[1], cookie, task_id)
 
     assert status == 200
+    # `replan` says whether the owner is offered re-plan for the Task.
     assert set(data) == {"task", "plan", "executions", "evidence", "proofs",
-                         "spec", "stop"}
+                         "spec", "stop", "replan", "starter"}
     assert data["proofs"] == []
+    # A project that never asked for a starter pull request is told nothing.
+    assert data["starter"] is None
     # The human's stop: the execution a request would be bound to (none for a
     # Task that is not claimed or building), and every request filed.
     assert set(data["stop"]) == {"epoch", "requests"}
@@ -251,6 +259,40 @@ def test_the_task_view_answers_every_key_the_contract_lists(panel, conn):
     assert task["blocking"] == []
     assert isinstance(data["executions"], list)
     assert set(data["plan"]) == {"acceptance", "stages"}
+
+
+def test_the_task_view_names_the_hint_with_what_it_rests_on(panel, conn):
+    """A failed Task whose last execution carried the hint "possible
+    Specification problem" answers it whole — its words and its facts — and
+    a Task with none answers None."""
+    from psycopg.types.json import Jsonb
+    hint = {"name": "possible Specification problem",
+            "pattern": "criterion-without-test", "tests": [],
+            "criteria": {"K2": "the net is rounded"}, "attempts": [5, 6],
+            "position": "1.1", "stage": "test", "epoch": 1,
+            "text": "Possibly a problem of the Specification, not of the Worker: …"
+                    " It may also be a mistake the Worker repeated."}
+    project_id = make_project(conn)
+    hinted = make_task(conn, project_id, state="failed", failure_reason="criteria: x",
+                       claim_epoch=1, specification_hint=Jsonb(hint))
+    plain = make_task(conn, project_id, state="failed", failure_reason="red: x")
+    # Failed again in a later execution, which carried no hint (the lease
+    # reaper's end, for one): the hint of execution 1 is not this failure's.
+    later = make_task(conn, project_id, state="failed", claim_epoch=2,
+                      failure_reason="reclaimed 4 times: lease expired",
+                      specification_hint=Jsonb(hint))
+    # Requeued after the hinted failure: no failure ended it yet.
+    queued = make_task(conn, project_id, state="queued", claim_epoch=1,
+                       specification_hint=Jsonb(hint))
+    cookie = _login(panel.server_address[1])
+
+    status, data = _task_view(panel.server_address[1], cookie, hinted)
+    assert status == 200
+    assert data["task"]["specification_hint"] == hint
+    for other in (plain, later, queued):
+        status, data = _task_view(panel.server_address[1], cookie, other)
+        assert status == 200
+        assert data["task"]["specification_hint"] is None, other
 
 
 def test_a_task_with_no_execution_answers_an_empty_list(panel, conn):

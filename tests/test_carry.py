@@ -427,6 +427,54 @@ def test_three_passing_stages_record_three_attempts(conn, forge_root, tmp_path, 
     assert all(a["base_sha"] for a in attempts)
 
 
+def test_a_run_that_ends_in_127_records_the_program_s_name(conn, forge_root, tmp_path,
+                                                            image):
+    """The test Worker asks its Sandbox for a program the image does not have.
+
+    The attempt row records the program's name as the Sandbox's shell gave it —
+    a fact of the Sandbox, read from the shell's message and never from the
+    command the model sent — and the attempts that asked for nothing record
+    nothing.
+    """
+    files = _green()
+
+    def respond(request):
+        messages = request.get("messages") or []
+        if any(message.get("role") == "tool" for message in messages):
+            return {"content": "done"}
+        stage = _stage_of(messages)
+        calls = [{"name": "write_file", "arguments": {"path": path, "content": content}}
+                 for path, content in files.get(stage) or []]
+        if stage == "test":
+            # The command also mentions `ripgrep`, in a shell comment; only the
+            # shell's own message decides what is recorded.
+            calls.insert(0, {"name": "run", "arguments": {
+                "command": "tomsquad-no-such-program --version # and ripgrep"}})
+        return {"tool_calls": calls}
+
+    fake = FakeModel(respond)
+    url = fake.start()
+    try:
+        project_id = _project(conn)
+        task_id = _task(conn)
+        project = _project_row(conn, project_id)
+        deps = _deps(forge_root, tmp_path, url)
+        claim = _claim(conn, project_id)
+
+        assert carry.carry(conn, claim, project, deps) == "reviewing"
+    finally:
+        fake.stop()
+
+    rows = conn.execute(
+        "SELECT s.type, a.outcome, a.missing_programs FROM attempts a"
+        " JOIN task_stages s ON s.id = a.stage_id"
+        " WHERE a.task_id = %s AND a.epoch = %s ORDER BY a.id",
+        (task_id, claim.epoch)).fetchall()
+    assert rows == [("test", "pass", ["tomsquad-no-such-program"]),
+                    ("implementation", "pass", []),
+                    ("report", "pass", [])]
+
+
 def test_the_implementation_changes_are_computed_against_its_own_start(
         conn, forge_root, tmp_path, image, model_server):
     """The implementation's diff is against the test Stage's commit, not the
@@ -598,6 +646,33 @@ def test_a_stall_is_recorded_with_the_stalled_gate(conn, forge_root, tmp_path,
     assert [a["outcome"] for a in attempts] == ["fail", "fail"]
     assert attempts[0]["reason"].startswith("stalled: stalled")
     assert attempts[0]["failure_report"]
+
+
+def test_a_stall_s_kind_is_in_the_reason_and_the_failure_report(
+        conn, forge_root, tmp_path, image, model_server, monkeypatch):
+    """The kind stands beside the stop reason, which stays ``stalled``: in the
+    attempt's reason and in its Failure Report, under the same gate."""
+    project_id = _project(conn)
+    task_id = _task(conn)
+    project = _project_row(conn, project_id)
+    _, url = model_server(_green())
+    deps = _deps(forge_root, tmp_path, url)
+    claim = _claim(conn, project_id)
+
+    real = attempt.run_worker
+
+    def rereads(**kwargs):
+        result = real(**kwargs)
+        return result.__class__(turns=result.turns, tokens_in=result.tokens_in,
+                                tokens_out=result.tokens_out, finished=False,
+                                stop_reason="stalled", stall_kind="re-read")
+
+    monkeypatch.setattr(attempt, "run_worker", rereads)
+    assert carry.carry(conn, claim, project, deps) == "failed"
+    attempts = _attempts(conn, task_id, claim.epoch)
+    assert [a["outcome"] for a in attempts] == ["fail", "fail"]
+    assert attempts[0]["reason"] == "stalled: stalled (re-read)"
+    assert "gate: stalled\ndetail: stalled (re-read)\n" in attempts[0]["failure_report"]
 
 
 # --- a refused endpoint is configuration ----------

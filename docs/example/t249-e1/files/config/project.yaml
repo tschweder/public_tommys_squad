@@ -1,0 +1,31 @@
+slug: f1-ledger-fix
+owner: bench
+repo: f1-ledger-fix
+default_branch: main
+concurrency_limit: 2
+worker_image: null
+protected_paths:
+- docs/BRIEF.md
+- docs/AENDERUNG-2.md
+docs:
+  enabled: false
+  directory: docs
+architecture:
+  enabled: false
+  path: docs/architecture/workspace.dsl
+decisions:
+  enabled: false
+  path: DECISIONS.md
+acceptance:
+  runner: pytest
+  test_dir: tests
+  command: python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=$TOMSQUAD_JUNIT {selector}
+repo_origin: bootstrap
+allow_remote_source: true
+settings:
+  gates:
+    regression:
+      mode: advisory
+  proof:
+    holdout:
+      mode: 'off'

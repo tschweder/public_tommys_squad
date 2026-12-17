@@ -8,8 +8,10 @@ into — is one surface. This checker holds that surface to four facts:
   2. every backticked tool name a prompt names resolves to a Worker tool
      (``agentctl.agent.tools.TOOLS``), a board tool
      (``agentctl.planner_tools.definitions()``) or one of the Planner's two
-     research tools (``agentctl/tph/research.py``), reported with the
-     file, the line and the name;
+     research tools (``agentctl/tph/research.py``) — and, in the Planner's
+     prompt alone, one of the tools its harness answers itself
+     (``agentctl/tph/tools.py``: ``reply``, ``ask_user_question``,
+     ``read_attachment``) — reported with the file, the line and the name;
   3. every environment variable, resource path and enum value a prompt or the
      template names is one ``agentctl/config.py``, ``templates/`` or the routes
      and tool schemas define;
@@ -61,29 +63,48 @@ SURFACES: dict[str, dict] = {
         "files": ("prompts/implementer.md",),
         "template": TEMPLATE,
         # prompt 1222 + template 444 + headroom 512 = 1734
+        # → 1,684: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
         "ceiling": 1734,
-        "recorded": 1666,
+        "recorded": 1684,
     },
     "testwriter": {
         "files": ("prompts/testwriter.md",),
         "template": TEMPLATE,
         # prompt 1447 + template 444 + headroom 512 = 1959
+        # → 1,903: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
         "ceiling": 1959,
-        "recorded": 1891,
+        "recorded": 1903,
     },
     "testwriter-security": {
         "files": ("prompts/testwriter-security.md",),
         "template": TEMPLATE,
         # prompt 2151 + template 444 + headroom 512 = 2663
+        # → 2,625: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
         "ceiling": 2663,
-        "recorded": 2595,
+        "recorded": 2625,
     },
     "docwriter": {
         "files": ("prompts/docwriter.md",),
         "template": TEMPLATE,
         # prompt 2283 + template 444 + headroom 512 = 2795
-        "ceiling": 2795,
-        "recorded": 2727,
+        # → 2,752: the prompt says to change a passage of an existing file with `edit_file`
+        # and to create a new file with `write_file`.
+        # → 3,190: the prompt says the Worker also runs inside a code Task, where it
+        # brings the units the change made stale up to date and writes the new ones
+        # the Task names; ceiling 3,190 + headroom 512 = 3,702.
+        "ceiling": 3702,
+        "recorded": 3190,
+    },
+    "modelwriter": {
+        "files": ("prompts/modelwriter.md",),
+        "template": TEMPLATE,
+        # The Model Worker's prompt, new: prompt 2,183 + template 414 = 2,597;
+        # ceiling 2,597 + headroom 512 = 3,109.
+        "ceiling": 3109,
+        "recorded": 2597,
     },
     "reviewer": {
         "files": ("prompts/reviewer.md",),
@@ -120,14 +141,39 @@ SURFACES: dict[str, dict] = {
         # the brief of that comparison said how the result would be checked,
         # none of the ten Specifications carried it, and the Workers built for
         # the examples they were shown. When to ask for a cross-check raised
-        # it last (→ 13,244): the Planner is the one who knows which Task reads
-        # input the project does not produce itself.
+        # it again (→ 13,244): the Planner is the one who knows which Task reads
+        # input the project does not produce itself. The line on the tests
+        # that were there lowered it (→ 13,085): it no longer teaches a list of
+        # tests a Task may remove, which nothing reads, and says only what no
+        # tool tells the Planner when it files — which test file goes in
+        # `test_paths`, and that only a Task of `type: "change"` may change or
+        # remove an existing test. What to do when a gate refuses a Task again
+        # and again raised it once more (→ 13,214): on 2026-12-16 the Planner
+        # answered such a gate by proposing it advisory.
+        # The `replaces` sentence raised it again: a re-cut that does not name
+        # the Task it replaces leaves the owner to cancel that Task and move its
+        # dependents by hand, which five of the owner's 25 failure actions on
+        # 2026-12-16 were; said in the glossary's terms — the Planner re-cuts,
+        # the new Task is the Replacement (→ 13,252). The owner's re-plan of a
+        # failed Task raised it to 13,305: after it the Planner may file the
+        # re-cut with no yes asked first, and still asks when it cannot tell
+        # what the owner wants; seven sentences were said in fewer words, with
+        # no rule dropped, to keep the prompt under its size limit.
+        # The prompt rewritten by case lowered it to 7,735: it states only what
+        # a tool cannot check — the role, the flow, one table of types and
+        # fields, one example per type, the limits — and the Research,
+        # Specialists and Settings sections moved into the descriptions of the
+        # tools of their groups, which a session holds once the owner switches
+        # the group on; what a refusal, an answer or a hint says is not said
+        # again. It says in one sentence that those groups exist and that the
+        # Planner asks for them when a Task needs them, and every example
+        # holds the fields its type requires.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13244 + HEADROOM,
-        "recorded": 13244,
+        "ceiling": 7735 + HEADROOM,
+        "recorded": 7735,
     },
 }
 
@@ -206,6 +252,34 @@ def planner_research_tool_names(source: Path | None = None) -> frozenset[str]:
                 and isinstance(node.value.value, str)):
             continue
         names.add(node.value.value)
+    return frozenset(names)
+
+
+#: The constants ``agentctl/tph/tools.py`` names its own tools by: the tools
+#: TPH answers itself and offers on every Planner turn, whatever groups the
+#: profile names.
+HARNESS_TOOL_CONSTANTS = ("REPLY", "ASK_USER_QUESTION", "READ_ATTACHMENT")
+
+
+def planner_harness_tool_names(source: Path | None = None) -> frozenset[str]:
+    """The tools the Planner's harness answers itself, read from their owner.
+
+    ``reply`` ends a turn with the Planner's message, ``ask_user_question``
+    ends it with a question and ``read_attachment`` reads a pasted message
+    back. None is a board tool or a Worker tool, and only the Planner is
+    offered them, so only the Planner's prompt may name them
+    (:func:`surface_problems`). Read from source, like the research tools.
+    """
+    source = source or ROOT / "agentctl" / "tph" / "tools.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in HARNESS_TOOL_CONSTANTS
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            names.add(node.value.value)
     return frozenset(names)
 
 
@@ -502,6 +576,9 @@ def surface_problems(text: str, rel: str, *, worker_tools=None, board=None,
     ) | config["paths"]
     enums = board_enum_values() | config["enums"] if enums is None else enums
     research = planner_research_tool_names()
+    if rel == PLANNER_PROMPT:
+        # The tools TPH answers itself are the Planner's alone.
+        research = research | planner_harness_tool_names()
     problems = []
     arguments = (board_argument_names() | config["enums"] | DOCS_FRONT_MATTER
                  if arguments is None else arguments)

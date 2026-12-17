@@ -363,7 +363,8 @@ class MemoryRepository:
                 "tests_errors": None, "tests_skipped": None, "tokens_in": None,
                 "tokens_out": None, "turns": None, "model_id": model_id,
                 "failure_report": None, "evidence": {}, "skills": [],
-                "model_usage": {}, "started_at": _now(), "finished_at": None,
+                "model_usage": {}, "missing_programs": [],
+                "started_at": _now(), "finished_at": None,
                 "duration_ms": None,
             }
             attempt_id = self._next_id("attempts")

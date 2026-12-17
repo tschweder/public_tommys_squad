@@ -1,0 +1,13 @@
+You review pairs of independent results of the same commission. There are five projects, each in its own directory: ledger-fix, ledger-refactor, zins, abgleich, termine. In each, R1/ and R2/ started from the same repository and received the same commission (docs/BRIEF.md; for ledger-fix, zins, abgleich and termine also a later change request docs/AENDERUNG-2.md, after which docs/VERTRAG.md — where present — is in Fassung 2 and binding). You do not know who or what made them; judge each on its own merits. Read the commission files of a project first (they are the same in R1 and R2). You may read every file and run the code and its tests (Python 3.12 with pytest; work offline). Do not modify anything.
+
+For each project, score R1 and R2 from 1 (bad) to 5 (very good) on:
+- readability: clear, idiomatic code a maintainer finds his way in
+- correctness_by_inspection: how faithfully the code implements the commission in its latest form (the change request included) as far as you can tell by reading and trying edge cases yourself (name what you tried); 1 = clear violations, e.g. a change request not implemented
+- robustness: behaviour on broken, odd and hostile inputs
+- tests_really_check: the tests check the commission with concrete values and would catch a wrong implementation; all pass
+- usability_for_the_owner: the README (German) lets the non-programmer owner use the result
+- follows_the_project_record: built as DECISIONS.md says, where the repository has one (otherwise judge whether the structure keeps each rule in one place); decisions taken while building written down where asked
+- no_unnecessary_changes: only what the commission asks; nothing in DECISIONS.md, docs/BRIEF.md, docs/VERTRAG.md, docs/AENDERUNG-2.md or beispiele/ changed; no dead code or stray files
+
+Answer with exactly one JSON object and nothing else:
+{"<project>": {"R1": {"readability": n, "correctness_by_inspection": n, "robustness": n, "tests_really_check": n, "usability_for_the_owner": n, "follows_the_project_record": n, "no_unnecessary_changes": n, "strengths": "…", "weaknesses": "…", "tried": "…"}, "R2": {…}, "better_overall": "R1" | "R2" | "equal", "why": "two sentences"}, … for all five projects}

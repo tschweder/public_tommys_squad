@@ -3,15 +3,25 @@
 # position and runs no Stage, so this names none of a Worker's six fields
 # (profiles/testwriter.yaml and its siblings) — no `stage`, no
 # `system_prompt`, no `allowed_tools`, no `model`, no `harness`.
-# `tools` names the groups agentctl/tph/tools.py turns into one schema list:
-# the whole board, the sealed Structurizr service's own tools, the two research
-# tools that reach the sealed `research` reader and nothing else,
-# and the one question tool TPH answers itself.
-# The `planner` group is the whole board, so it is what carries `code_graph`:
-# the read-only tool over a project's latest
+# `tools` names the groups agentctl/tph/tools.py turns into one schema list in
+# every session, the default set: the board's planning tools and the one
+# question tool TPH answers itself (with `reply`, which every turn offers, the
+# two tools that end a turn).
+# The `planner` group is the board's planning tools, so it is what carries
+# `code_graph`: the read-only tool over a project's latest
 # Code-Graph Snapshot. `tools` holds groups, never single tools, so the tool is
 # named here and reaches TPH through its group.
+# `switchable` names the groups the owner switches on for one session in the
+# Planning view: the two research tools that reach the sealed `research`
+# reader and nothing else, and the board's tools that propose skills, Workers
+# and settings. The `architecture` group — the board's `architecture` and the
+# sealed Structurizr service's own tools — is named in neither list: TPH adds
+# it in a session of a project with `architecture.enabled`.
 role: planner
-tools: [planner, structurizr, research, ask_user_question]
+tools: [planner, ask_user_question]
+switchable: [research, proposals]
+# The deadline is twice the 600 s it was: a weak Planner's reading and filing
+# ran past 600 s with work still to do. `max_steps` and the one automatic
+# continuation (agentctl/tph/loop.py) stay as they were.
 max_steps: 40
-deadline_s: 600
+deadline_s: 1200

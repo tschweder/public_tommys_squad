@@ -129,7 +129,7 @@ def test_a_custom_profile_that_narrows_a_stage_does_not_break_the_list(tmp_path)
     (directory / "testwriter.yaml").write_text(
         "# audience: runtime Worker profile — data the agent loop reads.\n"
         "name: testwriter\nstage: test\n"
-        "allowed_tools: [read_file, write_file, list_dir, run]\n",
+        "allowed_tools: [read_file, write_file, edit_file, list_dir, run]\n",
         encoding="utf-8")
     (directory / "c246-probe-specialist.yaml").write_text(
         "name: c246-probe-specialist\nscope: project:lunch-order-app\n"
@@ -154,3 +154,31 @@ def test_every_tool_in_an_entry_is_a_worker_tool():
                 for stage, names in _entries().items()
                 for tool in names or [] if tool not in tools]
     assert not problems, "\n".join(problems)
+
+
+#: The tools that change a file of the workspace.
+WRITING_TOOLS = {"write_file", "edit_file"}
+
+
+def test_every_stage_type_that_writes_a_file_can_edit_a_passage_of_one():
+    """A Stage type that has ``write_file`` has ``edit_file`` beside it: a
+    Worker that could only write a file whole rewrote a test file to add one
+    test, and read long files through `run` to do it."""
+    for stage, tools in _entries().items():
+        if "write_file" in (tools or []):
+            assert "edit_file" in tools, stage
+    assert {"test", "implementation", "docs", "holdout"} <= {
+        stage for stage, tools in _entries().items() if "edit_file" in (tools or [])}
+
+
+def test_the_report_stage_has_no_writing_tool():
+    assert not WRITING_TOOLS & set(_entries()["report"])
+
+
+def test_every_shipped_profile_that_writes_a_file_can_edit_one():
+    """The shipped profiles only: a custom profile a human approved before the
+    tool existed keeps the tools it has."""
+    for stage, found in _shipped_profiles_by_stage().items():
+        for profile in found:
+            if "write_file" in profile["allowed"]:
+                assert "edit_file" in profile["allowed"], profile["file"]

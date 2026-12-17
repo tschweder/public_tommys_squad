@@ -346,11 +346,10 @@ services:
   # protection. In the `tools` profile, so `up` never starts it: it runs when
   # the human runs it, with the human's token passed per run — never stored in
   # the stack. No secrets volume, no Docker socket, no ports.
-  # `cli merge <slug> --plan <session> [--follow] [--read <task>,…]` is the same
-  # route over a plan: its pull requests as they become ready, each behind the
-  # same guard. The tool reaches the forge at its internal address
-  # (`config.forgejo_address`); FORGEJO_ROOT_URL is only the address it prints
-  # for a browser — a loopback one would be this container itself.
+  # It merges the one pull request the human names and has no form that merges
+  # more. The tool reaches the forge at its internal address
+  # (`config.forgejo_address`), never at FORGEJO_ROOT_URL, the address a browser
+  # opens — a loopback one would be this container itself.
   cli:
     logging: *default-logging
     image: tomsquad-app:latest
@@ -361,6 +360,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
       PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
       FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      # `replan` asks TPH to start the owner's re-plan turn, as the panel's
+      # route does: over the `tomsquad` network, with the one credential TPH
+      # and the panel share.
+      TPH_PANEL_TOKEN: ${TPH_PANEL_TOKEN:?set TPH_PANEL_TOKEN in .env}
     volumes:
       - ./config:/srv/config:ro
       # This deployment's own project files, mounted
@@ -433,8 +436,9 @@ services:
   # The Planner's runtime: its own command on the application
   # image, the Planner's database role, no published port
   # and no Docker socket, ever. No login of its own:
-  # the panel's proxy is the only caller, and it adds
-  # TPH_PANEL_TOKEN only once the browser's own panel session already passed.
+  # the panel's proxy adds TPH_PANEL_TOKEN only once the browser's own panel
+  # session already passed, and the owner's re-plan (the panel's route and the
+  # `cli` service) sends the same token.
   # It shares tomsquad-arch with the builder, so its Structurizr tools reach
   # the sealed service.
   tph:

@@ -22,6 +22,24 @@ point at a time and each with its reason:
    Scheduler's own (``agentctl/gates.py``), given facts this command gathered
    itself; what the package *says* a gate saw is compared, never believed.
 
+Tests a Mutation Worker appended are held the same way. From the package's own
+reports: every appended test passes on the implementation and fails in a run
+against a surviving mutant, and the numbers are the ones those runs give. From
+git: its commit only appended to the Task's test files. Made again in a
+Sandbox: the run with the appended tests, and the run against every mutant the
+package says they kill — the mutant is generated again from the commit. The
+mutation measurement itself is not made again, here or for any other package:
+its numbers, and the mutants the package says were left, are the record's.
+
+What a Model Worker added to the Architecture Model is held too. From git: its
+commit changed the model's file and nothing else, and comes after the
+implementation commit; the files the Task added before it are read again. From
+the package: the normalised graph of the model before and after it — the parse
+needs the sealed parser, which this command does not run — each bound by its
+sha256 to the text git holds. Made again on those: the second graph holds every
+element, relationship and path glob of the first unchanged, and covers every
+file the Task added.
+
 A point that could not be checked — no repository, no image, ``--no-rerun`` —
 is **not checked**, and a package with one is not confirmed: the command exits
 0 only when every point was checked and held, 1 when one was refuted, and 2
@@ -39,6 +57,7 @@ of the owner's ``docker save``); without it the two runs are *not checked*.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -46,7 +65,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import criteria, evidence, gates, interface, junit, matrix, redstub, regression
+from . import (architecture, criteria, evidence, gates, interface, junit, matrix,
+               pdocs, proofs, redstub, regression, stages)
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -329,8 +349,11 @@ def commit_points(package, manifest, repository, *, repo=None) -> list:
 # --- 3. the gates say the same again ---------------------------------------------
 
 
-def static_points(manifest, repository) -> list:
-    """The gates that need the commits and no Sandbox: paths, protected, frozen."""
+def static_points(manifest, repository, package=None) -> list:
+    """The gates that need the commits and no Sandbox: paths, protected, frozen.
+
+    ``package`` is the package's directory, for the one point that reads a
+    stored report beside git: the proof run's test files."""
     points = []
     config = (manifest.get("gates") or {}).get("config") or {}
     # What a protected path may be changed by is the approval's word, read
@@ -338,7 +361,8 @@ def static_points(manifest, repository) -> list:
     approved = ((manifest.get("spec") or {}).get("approved") or {}).get(
         "protected_paths") or ()
     for position in manifest.get("positions") or []:
-        if position["stage"] not in ("test", "implementation", "crosscheck"):
+        if position["stage"] not in ("test", "implementation", "crosscheck",
+                                     "strengthen"):
             continue
         name = f"paths {position['stage']} {position['position']}"
         changes = [tuple(pair) for pair in
@@ -356,20 +380,32 @@ def static_points(manifest, repository) -> list:
                             "every changed path is the Worker's own, none protected"))
 
     for position in manifest.get("positions") or []:
-        if position["stage"] == "crosscheck" and position.get("changes"):
+        if position["stage"] in ("crosscheck", "strengthen") and position.get("changes"):
             points.append(_appended(position, repository))
+    points += _model_points(manifest, repository, package)
+    points += _docs_points(manifest, repository, package)
 
     held = (manifest.get("tests") or {}).get("matrix") or {}
     if "changed" in held:
         points.append(_test_changes(repository, held, manifest))
+    if held.get("per_case") or (manifest.get("tests") or {}).get("retired"):
+        points.append(_retired(repository, held, manifest, package))
+    if (manifest.get("tests") or {}).get("proof_run") and package is not None:
+        points.append(_proof_files(package, repository, manifest))
 
     frozen = config.get("frozen") or {}
     commits = manifest.get("commits") or {}
+    # A file a Mutation Worker extended after the implementation has two
+    # records: the implementation commit holds the earlier one, the head the
+    # one the package's configuration names.
+    earlier = (((manifest.get("tests") or {}).get("strengthen") or {})
+               .get("frozen_before") or {}) if commits.get("strengthen") else {}
     for role in ("implementation", "head"):
         sha = commits.get(role)
         if not sha or not frozen:
             continue
-        moved = [path for path, digest in sorted(frozen.items())
+        held_there = {**frozen, **earlier} if role == "implementation" else frozen
+        moved = [path for path, digest in sorted(held_there.items())
                  if repository.checkout.file_hash(path, sha) != digest]
         points.append(_point(f"frozen at {role}", not moved,
                              f"{len(frozen)} frozen files hold their hashes"
@@ -382,6 +418,247 @@ def static_points(manifest, repository) -> list:
     if tests.get("interface"):
         points.append(_interface(repository, tests["interface"], manifest))
     return points
+
+
+#: The Model Worker's Stage type, as the Scheduler records its position.
+MODEL_KIND = "architecture"
+
+
+def _model_points(manifest, repository, package=None) -> list:
+    """The Model Worker changed the model's file and nothing else, and only
+    added to it.
+
+    Made again from git: its position's diff holds the model's file and nothing
+    else, rewritten and never removed, and that file is the one the gates
+    recorded as protected for every other Worker; the files the Task added
+    before it, read from git, are each covered by the model it left; the commit
+    it reached the branch in descends from the implementation commit, and the
+    head from it. Read from the package: the two normalised graphs — the parse
+    of the model before and after, which needs the sealed parser this command
+    does not run — each bound to the text git holds by its sha256. Compared
+    again: every element, relationship and path glob of the first is in the
+    second unchanged. Planned against built is computed again from the
+    statement in the Specification the package stores and the same two graphs
+    — the model before, and after where the Worker updated it.
+    """
+    held = manifest.get("model")
+    positions = [position for position in manifest.get("positions") or []
+                 if position["stage"] == MODEL_KIND]
+    if not held:
+        return [Point("model", REFUTED, "a Model Worker's position, and no record of"
+                                        " what it was given")] if positions else []
+    path = held.get("path") or ""
+    protected = ((manifest.get("gates") or {}).get("config") or {}).get("protected") or ()
+    points = []
+    for position in positions:
+        name = f"paths {position['stage']} {position['position']}"
+        changes = [tuple(pair) for pair in
+                   repository.changes(position["start"], position["head"])]
+        try:
+            gates.check_named(changes, [path])
+        except gates.StageFailure as failure:
+            points.append(Point(name, REFUTED, str(failure)))
+            continue
+        removed = [f"{status} {changed}" for status, changed in changes
+                   if status != "M"]
+        own = path in protected and list(position.get("paths") or ()) == [path]
+        points.append(_point(name, own and not removed,
+                             f"{len(changes)} changed paths, the model's file"
+                             if own and not removed else
+                             "removed: " + ", ".join(removed) if removed else
+                             f"{path} is not the model the gates protect"))
+    commits = manifest.get("commits") or {}
+    if "planned" in held:
+        points.append(_planned(held, manifest, package))
+    if not held.get("updated"):
+        changed = [position for position in positions
+                   if repository.changes(position["start"], position["head"])]
+        points.append(_point("model", not changed and not commits.get("model"),
+                             f"the model was not updated: {held.get('problem') or '—'}"
+                             if not changed and not commits.get("model") else
+                             "the package says the model was not updated, and a"
+                             " commit of the Model Worker changed it"))
+        return points
+    points.append(_model_added(held, positions, commits, repository))
+    implementation, model, head = (commits.get("implementation"), commits.get("model"),
+                                   commits.get("head"))
+    ordered = bool(implementation and model) and repository.has(model) \
+        and repository.descends(model, implementation) \
+        and (not head or repository.descends(head, model))
+    points.append(_point("model commit", ordered,
+                         f"{str(model)[:12]} follows the implementation commit"
+                         if ordered else
+                         f"{str(model)[:12]} does not stand between the implementation"
+                         f" commit and the head"))
+    return points
+
+
+#: The three lists of planned against built, as a refusal names them.
+PLANNED_WORDS = {"planned_and_built": "planned and built",
+                 "built_not_planned": "built but not planned",
+                 "planned_not_built": "planned but not built"}
+
+
+def _planned(held, manifest, package=None) -> Point:
+    """Planned against built, made again with no model: the statement of the
+    Specification the package stores — none without one — against the model
+    before and after the Model Worker, the two graphs the ``model`` point binds
+    to git's texts by their sha256 (the model before alone where it was not
+    updated)."""
+    body = None
+    if package is not None:
+        try:
+            body = _spec(package, manifest).get("body")
+        except (OSError, ValueError):
+            return Point("planned against built", REFUTED,
+                         "the Specification the package stores cannot be read, so"
+                         " what the Task planned cannot be read either")
+    base = architecture.Graph.from_json((held.get("base") or {}).get("graph"))
+    head = (architecture.Graph.from_json((held.get("head") or {}).get("graph"))
+            if held.get("updated") else base)
+    again = architecture.planned_against_built(stages.intended_of(body), base, head)
+    stored = held.get("planned") or {}
+    differ = [PLANNED_WORDS[name] for name in architecture.PLANNED_LISTS
+              if stored.get(name) != again[name]]
+    if differ:
+        return Point("planned against built", REFUTED,
+                     "the lists the package holds are not the ones the"
+                     " Specification's statement and the two graphs give: "
+                     + ", ".join(differ) + " differ")
+    counts = ", ".join(f"{PLANNED_WORDS[name]} "
+                       f"{sum(len(items) for items in again[name].values())}"
+                       for name in architecture.PLANNED_LISTS)
+    return Point("planned against built", CONFIRMED,
+                 f"made again from the Specification and the two graphs: {counts}")
+
+
+def _text_sha256(data: bytes):
+    """The sha256 the Scheduler records of a model's text: of the file read as
+    UTF-8 text, line endings as Python reads them; ``None`` when it is not
+    UTF-8."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _model_added(held, positions, commits, repository) -> Point:
+    """The ``model`` point of an updated model: its texts, its graphs, what it
+    covers."""
+    path = held["path"]
+    position = next((position for position in positions
+                     if position["head"] == commits.get("model")), None)
+    if position is None:
+        return Point("model", REFUTED, "no Model Worker position reached the commit"
+                                       " the package names")
+    for side, commit in (("base", position["start"]), ("head", position["head"])):
+        shown = repository._git("show", f"{commit}:{path}", check=False)
+        digest = _text_sha256(shown.stdout) if shown.returncode == 0 else None
+        if digest != ((held.get(side) or {}).get("sha256")):
+            return Point("model", REFUTED, f"the {side} graph's sha256 is not the one of"
+                                           f" {path} at {str(commit)[:12]}")
+    base = architecture.Graph.from_json((held.get("base") or {}).get("graph"))
+    head = architecture.Graph.from_json((held.get("head") or {}).get("graph"))
+    lost = architecture.missing(base, head)
+    if lost:
+        return Point("model", REFUTED, "the change does not only add: " + "; ".join(lost))
+    added = sorted(changed for status, changed in
+                   repository.changes(commits.get("base"), position["start"])
+                   if status == "A" and changed != path) if commits.get("base") else []
+    still = architecture.uncovered(head, added)
+    if still:
+        return Point("model", REFUTED, "no element covers " + ", ".join(still))
+    return Point("model", CONFIRMED, f"only added; {len(added)} added files, each"
+                                     f" covered — on the two graphs the package holds,"
+                                     f" bound to git's texts by their sha256")
+
+
+#: The docs Worker's Stage type, as the Scheduler records its position.
+DOCS_REFRESH = "docs-refresh"
+
+
+def _docs_points(manifest, repository, package=None) -> list:
+    """The docs Worker changed its unit files and nothing else, after the
+    implementation.
+
+    What it was admitted is read again, not taken from the execution's word:
+    each unit it was given is either one the approved Specification names as
+    new, absent where the Worker started, or a unit of the commit it started
+    from whose covered files the Task changed and whose stamp no longer matches
+    them there. Its position's diff, read from git, holds only those files,
+    each rewritten or written and none removed. The commit its units reached
+    the branch in descends from the implementation commit, which stays the one
+    the green run was made on, and the head descends from it.
+    """
+    points = []
+    commits = manifest.get("commits") or {}
+    for position in manifest.get("positions") or []:
+        if position["stage"] != DOCS_REFRESH:
+            continue
+        name = f"paths {position['stage']} {position['position']}"
+        given = list(position.get("paths") or ())
+        unearned = _unearned(manifest, repository, package, position, given)
+        if unearned:
+            points.append(Point(name, REFUTED, "given, though neither stale nor named"
+                                               " new: " + ", ".join(unearned)))
+            continue
+        changes = [tuple(pair) for pair in
+                   repository.changes(position["start"], position["head"])]
+        removed = [f"{status} {path}" for status, path in changes
+                   if status not in ("A", "M")]
+        try:
+            gates.check_named(changes, given)
+        except gates.StageFailure as failure:
+            points.append(Point(name, REFUTED, str(failure)))
+            continue
+        points.append(_point(name, not removed,
+                             f"{len(changes)} changed paths, each a unit it was given"
+                             if not removed else "removed: " + ", ".join(removed)))
+    if commits.get("docs"):
+        implementation, docs, head = (commits.get("implementation"), commits["docs"],
+                                      commits.get("head"))
+        ordered = bool(implementation) and repository.has(docs) \
+            and repository.descends(docs, implementation) \
+            and (not head or repository.descends(head, docs))
+        points.append(_point("docs commit", ordered,
+                             f"{docs[:12]} follows the implementation commit"
+                             if ordered else
+                             f"{docs[:12]} does not stand between the implementation"
+                             f" commit and the head"))
+    return points
+
+
+def _unearned(manifest, repository, package, position, given) -> list:
+    """The paths the docs Worker was given that nothing entitled it to."""
+    named = set()
+    if package is not None:
+        try:
+            body = _spec(package, manifest).get("body")
+        except (OSError, ValueError):
+            body = None
+        named = {unit["path"] for unit in stages.new_units_of(body)}
+    base = (manifest.get("commits") or {}).get("base")
+    changed = repository.changes(base, position["start"]) if base else []
+    unearned = []
+    with tempfile.TemporaryDirectory(prefix="tsq-verify-docs-") as tree:
+        repository.checkout.export_tree(tree, position["start"])
+        for path in given:
+            target = Path(tree) / path
+            if path in named and not target.exists():
+                continue
+            try:
+                unit = pdocs.load_unit(target.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                unit = None
+            if unit is not None and any(
+                    gates.matches(changed_path, cover)
+                    for _status, changed_path in changed for cover in unit.covers) \
+                    and pdocs.stamp(tree, unit.covers) != unit.stamp:
+                continue
+            unearned.append(path)
+    return unearned
 
 
 def _decisions(manifest, repository) -> Point:
@@ -453,13 +730,15 @@ def _test_changes(repository, held, manifest) -> Point:
     if not all(sha and repository.has(sha) for sha in (base, test, implementation)):
         return Point("test changes", NOT_CHECKED, "the commits it compared are not here")
 
-    def compared(start, head):
-        files = sorted(path for _status, path in repository.changes(start, head)
-                       if path.endswith(".py"))
-        return matrix.test_changes(
-            {path: _text_at(repository, start, path) for path in files},
-            {path: _text_at(repository, head, path) for path in files})["changed"]
-    changed, altered = compared(base, test), compared(test, implementation)
+    first = matrix.test_changes(*_python_texts(repository, base, test))
+    changed = first["changed"]
+    # Tests appended against surviving mutants come after the implementation
+    # commit: what changed after the red run is then read up to their commit.
+    last = commits.get("strengthen") if held.get("strengthen") else None
+    if last and not repository.has(last):
+        return Point("test changes", NOT_CHECKED, "the commits it compared are not here")
+    altered = matrix.test_changes(
+        *_python_texts(repository, test, last or implementation))["changed"]
     if changed != list(held.get("changed") or []) \
             or altered != list(held.get("altered") or []):
         return Point("test changes", REFUTED,
@@ -467,9 +746,143 @@ def _test_changes(repository, held, manifest) -> Point:
                      f" {len(altered)} after their red run; the package says"
                      f" {len(held.get('changed') or [])} and"
                      f" {len(held.get('altered') or [])}")
+    # A package read case by case also says which cases of a changed
+    # parametrized test were left as they were: read again, like the rest.
+    if held.get("per_case") and first["cases"] != (held.get("cases") or {}):
+        return Point("test changes", REFUTED,
+                     "read again from git, the cases of changed parametrized tests"
+                     " are not the ones the package names")
     return Point("test changes", CONFIRMED,
                  f"{len(changed)} existing tests changed in the test Stage,"
                  f" {len(altered)} after it — as the package says")
+
+
+def _python_texts(repository, start, head) -> tuple:
+    """The Python files changed between two commits, as text on each."""
+    files = sorted(path for _status, path in repository.changes(start, head)
+                   if path.endswith(".py"))
+    return ({path: _text_at(repository, start, path) for path in files},
+            {path: _text_at(repository, head, path) for path in files})
+
+
+def _renews_unread(manifest, package) -> bool:
+    """Whether this is the merge queue's package of a Task that was built
+    while the matrix read nothing: it renews another package, its stored
+    Specification is not of type `change`, and it lists no retired test and
+    holds no proof run — and the package it renews says the same. That one is
+    read where the merge queue puts it, beside this one, and only when it is
+    whole under the root this package names; one that cannot be read so
+    proves nothing. The package it renews said nothing of retired tests, and
+    this one says the same, whatever the matrix it now holds calls retired:
+    the Task is held at a replay to no proof it was not held to when it was
+    built."""
+    tests = manifest.get("tests") or {}
+    renews = manifest.get("previous") or {}
+    if not renews or tests.get("retired") or tests.get("proof_run") or package is None:
+        return False
+    name = renews.get("package")
+    if not isinstance(name, str) or not name or Path(name).name != name \
+            or name in (".", ".."):
+        return False
+    try:
+        if _spec(package, manifest).get("type") == "change":
+            return False
+        earlier = Path(package).parent / name
+        whole = {point.name: point.verdict
+                 for point in chain_points(earlier, root=renews.get("root"))}
+        if any(whole.get(point) != CONFIRMED
+               for point in ("chain", "blobs", "files", "manifest", "anchor")):
+            return False
+        before = evidence.read_manifest(earlier)
+        said = before.get("tests") or {}
+        return (not ((said.get("retired") or {}).get("tests") or said.get("proof_run"))
+                and _spec(earlier, before).get("type") != "change")
+    except (OSError, ValueError, AttributeError, evidence.EvidenceError):
+        return False
+
+
+def _retired(repository, held, manifest, package=None) -> Point:
+    """The tests the Task retired, with the text each had on the base commit:
+    the cases the matrix's rows name, and the texts read again from git."""
+    name = "retired tests"
+    stated = (manifest.get("tests") or {}).get("retired")
+    rows = held.get("rows") if held.get("per_case") else None
+    if rows is not None:
+        # The rows are the stored reports' (the point "matrix"); what they
+        # call retired is what the package must list, no more and no less —
+        # but for the merge queue's package of a Task built while nothing was
+        # read, which lists none as the package it renews listed none.
+        listed = [{"test": entry.get("test"), "how": entry.get("how")}
+                  for entry in (stated or {}).get("tests") or ()]
+        named = matrix.retired(rows)
+        if named != listed and _renews_unread(manifest, package):
+            return Point(name, CONFIRMED,
+                         f"{len(named)} test{'' if len(named) == 1 else 's'} the matrix"
+                         f" calls retired {'is' if len(named) == 1 else 'are'} not"
+                         f" listed: the package this one renews recorded none, and a"
+                         f" Task that is not of type `change` is held at a replay to"
+                         f" no proof it was not held to when it was built")
+        if named != listed:
+            return Point(name, REFUTED,
+                         "the retired tests the package lists are not the ones its"
+                         " matrix names")
+    if not stated:
+        return Point(name, CONFIRMED, "the Task retired no existing test")
+    commits = manifest.get("commits") or {}
+    base, test = commits.get("base"), commits.get("test")
+    if (stated.get("base"), stated.get("commit")) != (base, test):
+        return Point(name, REFUTED,
+                     "the retired tests were not read between the Task's base commit"
+                     " and its test commit")
+    if not all(sha and repository.has(sha) for sha in (base, test)):
+        return Point(name, NOT_CHECKED, "the commits it compared are not here")
+    tests = stated.get("tests") or []
+    if any(entry.get("definition") != matrix.definition(entry.get("test") or "")
+           for entry in tests):
+        return Point(name, REFUTED, "a retired test is listed under a definition"
+                                    " that is not its own")
+    before, after = _python_texts(repository, base, test)
+    why = matrix.test_changes(before, after)["why"]
+    texts = matrix.definition_texts(before, after,
+                                    {entry["definition"] for entry in tests})
+    found = {key: {**text, **({"why": why[key]} if key in why else {})}
+             for key, text in sorted(texts.items())}
+    if found != (stated.get("definitions") or {}):
+        return Point(name, REFUTED,
+                     "read again from git, the text of the retired tests is not the"
+                     " one the package holds")
+    return Point(name, CONFIRMED,
+                 f"{len(tests)} existing test{'' if len(tests) == 1 else 's'} retired,"
+                 f" each with the text it had on the base commit — as git has it")
+
+
+def _proof_files(package, repository, manifest) -> Point:
+    """The base commit's files the proof run put over the green commit, read
+    again from git: the files the stored base report names its tests by, and
+    the files the test Stage changed that the base commit holds."""
+    name = f"{matrix.PROOF_GATE} files"
+    tests = manifest.get("tests") or {}
+    held, retired = tests["proof_run"], tests.get("retired") or {}
+    base, test = held.get("base"), retired.get("commit")
+    if not all(sha and repository.has(sha) for sha in (base, test)):
+        return Point(name, NOT_CHECKED, "the commits it compared are not here")
+    if base != (manifest.get("commits") or {}).get("base"):
+        return Point(name, REFUTED, "the proof run's test files are not the Task's"
+                                    " base commit's")
+    try:
+        ran = _stored(package, held.get("base_report"))
+    except (OSError, ValueError) as error:
+        return Point(name, REFUTED, f"the stored base report cannot be read: {error}")
+    paths = {path for _mode, _sha, path in repository.checkout._tree(base)}
+    found = matrix.proof_files(ran, paths, [path for _status, path
+                                             in repository.changes(base, test)])
+    if found != list(held.get("files") or []):
+        return Point(name, REFUTED,
+                     f"read again from git, the base commit's test files are"
+                     f" {found}, and the package says {held.get('files')}")
+    return Point(name, CONFIRMED,
+                 f"{len(found)} test file{'' if len(found) == 1 else 's'} of the base"
+                 f" commit {base[:12]} put over the implementation — as git has them")
 
 
 def _interface(repository, held, manifest) -> Point:
@@ -526,19 +939,23 @@ def _rerun(repository, sha, config, image):
 
 
 def _same_again(package, repository, name, recorded, sha, config, image,
-                paths, absent=False) -> Point:
+                paths, absent=False, over=None) -> Point:
     """A run the matrix was built from, made again: every test ends the same.
 
     ``paths`` makes it the stubbed run — the same command under the import
     hook, for the same implementation paths. ``absent`` makes it the base run
     of a package sealed since the base run stands in, empty, for a test file
-    the Acceptance Command names and the base commit does not hold.
+    the Acceptance Command names and the base commit does not hold. ``over``
+    makes it the proof run: these files of the base commit, ``{path: bytes}``,
+    are put over the export before the command runs.
     """
     limits = Limits(**config["limits"]) if config.get("limits") else None
     command = config["acceptance"]
     try:
         with tempfile.TemporaryDirectory(prefix="tsq-verify-") as tree:
             repository.checkout.export_tree(tree, sha)
+            if over:
+                gates.put_over(tree, over)
             if paths:
                 redstub.write(tree)
                 command = redstub.command(command, paths)
@@ -562,9 +979,10 @@ def _same_again(package, repository, name, recorded, sha, config, image,
 
 
 def _appended(position, repository) -> Point:
-    """A cross-check only appended: every file it changed existed before it,
-    and holds at the cross-check commit everything it held before, first."""
-    name = f"append crosscheck {position['position']}"
+    """A cross-check, or a Mutation Worker, only appended: every file it
+    changed existed before it, and holds at its commit everything it held
+    before, first."""
+    name = f"append {position['stage']} {position['position']}"
     moved = []
     for status, path in (tuple(pair) for pair in
                          repository.changes(position["start"], position["head"])):
@@ -631,6 +1049,8 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
         if recorded and sha:
             points.append(_same_again(package, repository, name, recorded, sha,
                                       how, image, paths, absent))
+    points += _proof_again(package, manifest, repository, config, image)
+    points += _strengthen_again(package, manifest, repository, config, image)
     red_tests = red_skipped = 0
     for name, sha in wanted:
         recorded = tests[name]
@@ -667,6 +1087,217 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
                                 f"run again on {sha[:12]} in {image[:19]}:"
                                 f" {len(again)} tests end as recorded"))
     return points
+
+
+def _proof_again(package, manifest, repository, config, image) -> list:
+    """The proof run, and its stubbed run where one was made, made again: the
+    implementation commit exported, the files of the base commit the package
+    names read from git and put over it, the Acceptance Command run, and every
+    test ending as the stored report says. Only for the run on the
+    implementation commit: a refused attempt's commit never reached the
+    branch."""
+    tests = manifest.get("tests") or {}
+    held = tests.get("proof_run") or {}
+    commit, base = held.get("commit"), held.get("base")
+    if not commit or commit != (manifest.get("commits") or {}).get("implementation") \
+            or not repository.has(commit) or not (base and repository.has(base)):
+        return []
+    over = {path: _blob(repository, base, path) for path in held.get("files") or ()}
+    return [_same_again(package, repository, name, recorded, commit, config, image,
+                        paths, over=over)
+            for name, recorded, paths in (
+                ("proof", held.get("report"), None),
+                ("stubbed proof", held.get("stubbed"), held.get("stub_paths")))
+            # The plain run is made again whether or not the package stores
+            # its report: a run that wrote none is compared with no test.
+            if recorded or name == "proof"]
+
+
+def _implementation_lines(manifest, repository) -> dict:
+    """The lines the implementation Stage changed, per file, read from git as
+    the Scheduler reads them: from the commit its first Worker started on to
+    the implementation commit, in the files its Workers' paths name."""
+    positions = [position for position in manifest.get("positions") or []
+                 if position["stage"] == "implementation"]
+    head = (manifest.get("commits") or {}).get("implementation")
+    if not positions or not head:
+        return {}
+    diff = repository.checkout._run("diff", "-U0", "--no-renames",
+                                    positions[0]["start"], head, check=False).stdout
+    allowed = [path for position in positions for path in position.get("paths") or ()]
+    return {path: lines for path, lines in proofs.changed_lines(diff).items()
+            if any(gates.matches(path, pattern) for pattern in allowed)}
+
+
+def _strengthen_again(package, manifest, repository, config, image) -> list:
+    """The runs the appended tests are proven by, made again: the Acceptance
+    Command on the commit they were appended in, and against every mutant the
+    package says they kill — generated again from that commit, put over its
+    export, and every test ending as the stored report says."""
+    found = (manifest.get("tests") or {}).get("strengthen") or {}
+    sha = (manifest.get("commits") or {}).get("strengthen")
+    if not found.get("added"):
+        return []
+    if not sha or not repository.has(sha):
+        return [Point("strengthen run", NOT_CHECKED,
+                      "the commit the tests were appended in is not here")]
+    points = [_same_again(package, repository, "strengthen", found.get("report"), sha,
+                          config, image, None)]
+    files = {entry.get("file") for entry in found.get("killed") or ()}
+    try:
+        with tempfile.TemporaryDirectory(prefix="tsq-verify-") as tree:
+            repository.checkout.export_tree(tree, sha)
+            candidates = proofs.candidates(tree, _implementation_lines(manifest, repository))
+            # Each file the killed mutants change, only rewritten from its
+            # syntax tree, as the control run had it.
+            rewritten = {name: proofs.rewritten(
+                (Path(tree) / name).read_text(encoding="utf-8"))
+                for name in sorted(files) if name and (Path(tree) / name).is_file()}
+    except Exception as error:  # noqa: BLE001 — a point, never a crash
+        return points + [Point("mutant runs", NOT_CHECKED,
+                               f"{type(error).__name__}: {error}")]
+    for number, entry in enumerate(found.get("controls") or (), start=1):
+        name = entry.get("file")
+        if name not in files or not entry.get("report"):
+            continue
+        if rewritten.get(name) is None:
+            points.append(Point(f"control {number} run", REFUTED,
+                                f"{name} cannot be rewritten from its syntax tree at"
+                                f" {sha[:12]}"))
+            continue
+        points.append(_same_again(
+            package, repository, f"control {number}", entry.get("report"), sha, config,
+            image, None, over={name: rewritten[name].encode("utf-8")}))
+    for entry in found.get("killed") or ():
+        name = f"mutant {entry.get('number')}"
+        mutant = proofs.find_mutant(candidates, entry)
+        if mutant is None:
+            points.append(Point(f"{name} run", REFUTED,
+                                f"{entry.get('file')}:{entry.get('line')}"
+                                f" {entry.get('mutation')} is no mutant of the lines the"
+                                f" implementation changed"))
+            continue
+        points.append(_same_again(
+            package, repository, name, entry.get("report"), sha, config, image, None,
+            over={mutant["file"]: mutant["source"].encode("utf-8")}))
+    return points
+
+
+def _strengthened(package, manifest) -> Point:
+    """The tests a Mutation Worker appended, read again from the stored
+    reports by the rules its gate read them by: each passes on the
+    implementation with everything that was green still green, each fails in
+    a stored run against a surviving mutant, and the numbers — the mutants now
+    killed, the ones left, the score after — are the ones those runs give."""
+    tests = manifest.get("tests") or {}
+    found = tests["strengthen"]
+    killed = sorted(found.get("killed") or (), key=lambda entry: entry.get("number") or 0)
+    left = list(found.get("left") or ())
+    try:
+        before = _stored(package, tests.get("green"))
+        now = _stored(package, found.get("report"))
+        for entry in killed:
+            if not (entry.get("report") or {}).get("file"):
+                return Point("strengthen", REFUTED,
+                             f"the package holds no run against"
+                             f" {entry.get('file')}:{entry.get('line')}"
+                             f" {entry.get('mutation')}, which it says is killed")
+        runs = [_stored(package, entry["report"]) for entry in killed]
+        controls = {entry.get("file"): (_stored(package, entry["report"])
+                                        if entry.get("report") else None)
+                    for entry in found.get("controls") or ()}
+    except (OSError, ValueError, KeyError) as error:
+        return Point("strengthen", REFUTED, f"a stored report cannot be read: {error}")
+    pattern = found.get("assertion") or matrix.ASSERTION
+    added = matrix.appended(before, now)
+    if sorted(added) != list(found.get("added") or ()):
+        return Point("strengthen", REFUTED,
+                     "the appended tests are not the ones the stored runs show")
+    problems = matrix.appended_problems(before, now, added)
+    if problems:
+        return Point("strengthen", REFUTED, f"recorded as appended, but: {problems[0]}")
+    # A test counts against a mutant only where it passed the control run of
+    # the mutant's file.
+    allowed = matrix.counted(added, [entry.get("file") for entry in killed], controls)
+    red = matrix.mutant_red(added, runs, pattern=pattern, counted=allowed)
+    unnoticed = sorted(name for name in added if name not in red)
+    if unnoticed:
+        return Point("strengthen", REFUTED,
+                     f"{unnoticed[0]} fails against no surviving mutant: the package"
+                     f" holds no run in which it does, after passing the control run"
+                     f" of the mutant's file")
+    said = [list(entry.get("tests") or ()) for entry in killed]
+    read = [matrix.noticing(run, added, pattern=pattern, counted=tests)
+            for run, tests in zip(runs, allowed)]
+    measured = tests.get("mutation")
+    numbers = (said == read and all(read)
+               and found.get("after") == proofs.score_after(found.get("before") or {},
+                                                            len(killed)))
+    if numbers and measured:
+        # The measurement the Worker started from is in this package: the
+        # score before is its score, and the mutants are its survivors.
+        named = [[entry.get(key) for key in proofs.SURVIVOR_KEYS]
+                 for entry in sorted(killed + left,
+                                     key=lambda entry: entry.get("number") or 0)]
+        numbers = (found.get("before") == proofs.score_of(measured)
+                   and named == [[survivor.get(key) for key in proofs.SURVIVOR_KEYS]
+                                 for survivor in measured.get("survivors") or ()])
+    if not numbers:
+        return Point("strengthen", REFUTED,
+                     "the numbers are not the ones the stored runs give")
+    if not measured and not manifest.get("previous"):
+        # Only a package the merge queue renewed may name survivors without
+        # the measurement that found them: its measurement is in the package
+        # it renews.
+        return Point("strengthen", REFUTED,
+                     "the package holds no mutation measurement for the survivors and"
+                     " the score before to come from")
+    if not measured:
+        renewed = _renewed_survivors(package, manifest, found, killed + left)
+        if renewed is not None:
+            return renewed
+    return Point("strengthen", CONFIRMED,
+                 f"{len(added)} appended tests, each passes on the implementation and"
+                 f" fails against a surviving mutant; {len(killed)} mutants now"
+                 f" killed, {len(left)} left"
+                 + ("" if measured else "; the score before and the survivors are the"
+                                       " ones of the package this one renews"))
+
+
+def _renewed_survivors(package, manifest, found, survivors):
+    """For a package the merge queue renewed: the score before and the
+    survivors are the ones of the package it renews — the one beside it, by
+    the name and the root its ``previous`` gives. ``None`` when they are; else
+    the point that says why not."""
+    previous = manifest.get("previous") or {}
+    directory = Path(package).parent / str(previous.get("package") or "")
+    if not previous.get("package") or not directory.is_dir():
+        return Point("strengthen", NOT_CHECKED,
+                     "the package this one renews is not beside it, so the score"
+                     " before and the survivors cannot be held to it")
+    whole = chain_points(directory, root=previous.get("root"))
+    broken = [point.name for point in whole if point.verdict == REFUTED
+              and point.name in ("chain", "blobs", "files", "manifest", "anchor")]
+    if broken:
+        return Point("strengthen", REFUTED,
+                     f"the package this one renews is not the one its root names"
+                     f" ({', '.join(broken)})")
+    try:
+        earlier = ((evidence.read_manifest(directory).get("tests") or {})
+                   .get("strengthen") or {})
+    except evidence.EvidenceError as error:
+        return Point("strengthen", NOT_CHECKED, f"the package it renews: {error}")
+
+    def named(entries):
+        return [[entry.get(key) for key in ("file", "mutation", "original", "changed")]
+                for entry in sorted(entries, key=lambda entry: entry.get("number") or 0)]
+    if (found.get("before") != earlier.get("before")
+            or named(survivors) != named([*(earlier.get("killed") or ()),
+                                          *(earlier.get("left") or ())])):
+        return Point("strengthen", REFUTED,
+                     "the score before and the survivors are not the ones of the"
+                     " package this one renews")
+    return None
 
 
 def record_points(package, manifest) -> list:
@@ -724,6 +1355,11 @@ def record_points(package, manifest) -> list:
     held = (manifest.get("tests") or {}).get("matrix")
     if held:
         points.append(_matrix(package, manifest, held))
+    proven = _proof(package, manifest)
+    if proven is not None:
+        points.append(proven)
+    if ((manifest.get("tests") or {}).get("strengthen") or {}).get("added"):
+        points.append(_strengthened(package, manifest))
     suite = (manifest.get("tests") or {}).get("suite")
     if suite:
         points.append(_suite(package, manifest, suite))
@@ -794,13 +1430,13 @@ def _criteria_reports(package, manifest, traced):
             {"file": "junit/base.xml"} if (stored / "junit/base.xml").is_file() else None)
 
 
-def _spec_body(package, manifest) -> str:
-    """The body of the Specification the package stores, or ``""``."""
+def _spec(package, manifest) -> dict:
+    """The Specification the package stores, or ``{}``."""
     spec = manifest.get("spec") or {}
     if not spec.get("file"):
-        return ""
+        return {}
     return json.loads((Path(package) / evidence.FILES / spec["file"])
-                      .read_text(encoding="utf-8")).get("body") or ""
+                      .read_text(encoding="utf-8"))
 
 
 def _stored(package, run):
@@ -823,17 +1459,73 @@ def _matrix(package, manifest, held) -> Point:
                                     base)
         # The tests that were there, as the Scheduler read them: the
         # definitions changed (checked against git by the point "test
-        # changes"), and the removals the stored Specification permits.
-        removable = matrix.removable(_spec_body(package, manifest))
+        # changes") and, by the rule the package names, either the cases
+        # left as they were and whether the Task may retire a test, or the
+        # removals the stored Specification permits.
+        #
+        # A package that says `per_case` is read case by case, with no list:
+        # an existing test changed or gone is refused unless the stored
+        # Specification is of type `change`. One that does not say was sealed
+        # while the matrix was read per function, when a Specification's
+        # list let a test go and any Task could change one that was red
+        # first; it is read by that rule, which no Specification of type
+        # `change` was ever judged by. Its rows differ wherever the rule
+        # does — a test changed or gone is `retired` in the one and
+        # `changed` or `existing` in the other — so a marker dropped or
+        # added is refuted by the row comparison below wherever it would
+        # change the verdict; the seal keeps it everywhere else.
+        spec = _spec(package, manifest)
+        per_case = bool(held.get("per_case"))
+        retires = spec.get("type") == "change"
+        if per_case and "removable" in held:
+            return Point("matrix", REFUTED,
+                         "a matrix read case by case holds no list of tests it may"
+                         " remove")
+        if per_case and bool(held.get("retires")) != retires:
+            return Point("matrix", REFUTED,
+                         "whether the Task may retire an existing test is not what"
+                         " the stored Specification's type says")
+        if not per_case and retires:
+            return Point("matrix", REFUTED,
+                         "the stored Specification is of type `change`, and the"
+                         " matrix is not read case by case")
+        removable = matrix.removable(spec.get("body") or "")
         if "removable" in held and removable != held["removable"]:
             return Point("matrix", REFUTED,
                          "the tests it may remove are not the ones the stored"
                          " Specification names")
+        # The red rule the package was sealed under: one that does not say
+        # was sealed while only an assertion was red, and its rows say
+        # `error` for a crash. It is read by that rule; one that says is read
+        # by the rule it names. A marker dropped from a package with a
+        # `crashed` cell is refuted by the row comparison below; a package
+        # with no `crashed` cell rebuilds the same rows under both rules, and
+        # what keeps its marker is the seal: the marker is in the manifest,
+        # the chain's last entry holds the manifest's hash, and the root is
+        # the one the pull request names.
+        green = _stored(package, tests.get("green"))
+        appended = held.get("strengthen")
+        if appended:
+            # Tests appended against surviving mutants: each has its red run
+            # against the first mutant it fails on, and the run on the commit
+            # they were appended in is the green run of every test.
+            now = _stored(package, appended.get("report"))
+            added = matrix.appended(green, now)
+            controls = {entry.get("file"): (_stored(package, entry["report"])
+                                            if entry.get("report") else None)
+                        for entry in appended.get("controls") or ()}
+            red = matrix.with_appended(red, matrix.mutant_red(
+                added, [_stored(package, run) for run in appended.get("mutants") or ()],
+                pattern=held.get("assertion") or matrix.ASSERTION,
+                counted=matrix.counted(added, appended.get("files") or (), controls)))
+            green = now
         rows = matrix.build(
-            base, red, _stored(package, tests.get("green")), stubbed=stubbed,
+            base, red, green, stubbed=stubbed,
             pattern=held.get("assertion") or matrix.ASSERTION,
             changed=held.get("changed") or (), altered=held.get("altered") or (),
-            removable=removable if "removable" in held else ())
+            removable=removable if "removable" in held else (),
+            crash_is_red=bool(held.get("crash_is_red")),
+            per_case=per_case, cases=held.get("cases"), retires=retires)
     except (OSError, ValueError, KeyError) as error:
         return Point("matrix", REFUTED, f"a stored report cannot be read: {error}")
     if list(rows) != held.get("rows"):
@@ -846,6 +1538,79 @@ def _matrix(package, manifest, held) -> Point:
     return Point("matrix", CONFIRMED,
                  f"{len(rows)} tests, each as the stored reports say"
                  + (f"; {len(problems)} problems, advisory" if problems else ""))
+
+
+def _proof(package, manifest):
+    """The proof run's verdict, rebuilt from the stored plain and stubbed
+    reports; ``None`` for a package whose Task retired no test and holds no
+    proof run.
+
+    How each retired test ended is read again from the reports the package
+    stores — the proof run's, the stubbed proof run's where one was made, and
+    the base run's for how the test ended before the Task — and must be what
+    the package says. A package recorded as green whose retired test did not
+    fail there is refuted, and so is one that retired tests and holds no proof
+    run at all, or one made on another commit than the implementation's.
+    """
+    name = matrix.PROOF_GATE
+    tests = manifest.get("tests") or {}
+    held, retired = tests.get("proof_run"), tests.get("retired")
+    named = (retired or {}).get("tests") or []
+    green = manifest.get("outcome") == "green"
+    try:
+        changes = _spec(package, manifest).get("type") == "change"
+    except (OSError, ValueError):
+        changes = False
+    if green and changes and (manifest.get("commits") or {}).get("test") \
+            and not (tests.get("matrix") or {}).get("per_case"):
+        # Which tests a Task of type `change` retired is read from its
+        # matrix, whatever the project's setting: a package without one says
+        # nothing of them, and so nothing of their proof.
+        return Point(name, REFUTED,
+                     "the stored Specification is of type `change`, and the package"
+                     " holds no matrix that says which tests the Task retired")
+    if not held:
+        if named and green:
+            return Point(name, REFUTED,
+                         f"the Task retired {len(named)} existing"
+                         f" test{'' if len(named) == 1 else 's'}, and the package"
+                         f" holds no proof run of them")
+        return None
+    try:
+        plain = _stored(package, held.get("report"))
+        stubbed = _stored(package, held["stubbed"]) if held.get("stubbed") else None
+        base = _stored(package, held.get("base_report"))
+        matrix_base = (tests.get("matrix") or {}).get("base")
+        if tests.get("matrix") and held.get("base_report") != matrix_base:
+            return Point(name, REFUTED, "the base run it names is not the matrix's")
+        entries = matrix.proof_entries(retired, plain, stubbed, base=base,
+                                       pattern=held.get("assertion") or matrix.ASSERTION)
+        problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+        told = matrix.proof_problems(entries, plain, stubbed, retired=retired,
+                                     quote=False)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return Point(name, REFUTED,
+                     f"the proof run cannot be read: {type(error).__name__}: {error}")
+    if entries != held.get("tests") or problems != (held.get("problems") or []) \
+            or told != (held.get("told") or []):
+        return Point(name, REFUTED,
+                     "how the retired tests ended in the proof run is not what the"
+                     " stored reports give")
+    if green and problems:
+        return Point(name, REFUTED, f"recorded as green, but: {problems[0]}")
+    if green and held.get("commit") != (manifest.get("commits") or {}).get(
+            "implementation"):
+        return Point(name, REFUTED,
+                     "the proof run was not made on the implementation commit")
+    ends = [entry["end"] for entry in entries]
+    return Point(name, CONFIRMED,
+                 f"{len(entries)} retired test{'' if len(entries) == 1 else 's'} run"
+                 f" unchanged on the implementation: {ends.count(matrix.ASSERTED)}"
+                 f" failed an assertion, {ends.count(matrix.CRASHED)} crashed"
+                 f" ({sum(1 for entry in entries if entry['stubbed'])} read from the"
+                 f" stubbed run)"
+                 + (f"; {len(problems)} not proven, as the refusal says"
+                    if problems else ""))
 
 
 def _suite(package, manifest, held) -> Point:
@@ -929,7 +1694,7 @@ def verify(package, *, repo=None, root=None, public_key=None, rerun=True) -> lis
         commits = commit_points(package, manifest, repository, repo=repo)
         points += commits
         if commits and commits[0].verdict == CONFIRMED:
-            points += static_points(manifest, repository)
+            points += static_points(manifest, repository, package)
             points += rerun_points(package, manifest, repository, rerun=rerun)
         elif manifest.get("commits", {}).get("test"):
             points.append(Point("gates", NOT_CHECKED,

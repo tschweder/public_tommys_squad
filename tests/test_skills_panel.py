@@ -1072,3 +1072,72 @@ def test_the_view_draws_counted_evidence_as_counts_and_listed_evidence_as_ids():
     # Still labelled, and still text: nothing here parses a string as HTML.
     assert "text: 'Evidence:'" in block
     assert "innerHTML" not in view
+
+
+def test_a_missing_program_suggestion_says_what_the_owner_does_himself():
+    """A program Workers kept calling and did not find is a suggestion of its
+    own kind. There is no Skill to draft for it and accepting it installs
+    nothing: the card says the owner adds the program to the project's overlay
+    image himself, offers no request for the Planner, and its dismissal says
+    that the program is not suggested again until the owner reopens it."""
+    view = (ROOT / "planner_panel" / "public" / "view-skills.js").read_text(
+        encoding="utf-8")
+    kinds = view[view.index("const KIND = {"):]
+    kinds = kinds[:kinds.index("};")]
+    assert "missing_program: { label: 'Missing program'" in kinds
+
+    card = view[view.index("suggestionCard(s) {"):]
+    card = card[:card.index("\n    },\n")]
+    assert "s.kind === 'missing_program'" in card
+    assert "overlay image" in card
+    assert "This suggestion installs nothing" in card
+    assert "Accepting" not in card       # the card offers no accept action
+    # A project on the base image has no overlay yet: the card says what to do.
+    assert "worker_image is null" in card
+    assert "FROM tomsquad-worker-base:1" in card
+    # The Planner's request is offered for the kinds a Skill can come from only.
+    assert "!missing && s.state === 'open'" in card or \
+        "s.state === 'open' && !missing" in card
+
+    dismiss = view[view.index("async dismiss(s) {"):]
+    dismiss = dismiss[:dismiss.index("\n    },\n")]
+    assert "until you reopen" in dismiss
+
+    # The dismissal sends the owner to the Suppressed tab, which says why the
+    # program's signature is there.
+    suppressed = view[view.index("renderSuppressed() {"):]
+    suppressed = suppressed[:suppressed.index("\n    },\n")]
+    assert "Dismissing a missing-program suggestion keeps its signature here" in suppressed
+    manual = (ROOT / "manual" / "index.html").read_text(encoding="utf-8")
+    assert "the missing programs whose suggestion you dismissed" in manual
+
+    evidence = view[view.index("function evidenceView(ev) {"):]
+    evidence = evidence[:evidence.index("\n  }\n")]
+    for key in ("'program'", "'task_ids'", "'flags'"):
+        assert key in evidence, key
+    assert "ev.program" in evidence and "ev.task_ids" in evidence
+
+
+def test_the_suggestions_route_answers_a_missing_program_with_its_evidence(panel, conn):
+    make_project(conn, "skills")
+    task = conn.execute(
+        "INSERT INTO tasks (project_id, title, acceptance, created_by)"
+        " SELECT id, 't', 'true', 'tommy' FROM projects WHERE slug = 'skills'"
+        " RETURNING id").fetchone()[0]
+    conn.commit()
+    evidence = {"program": "rg", "attempts": 3, "tasks": 2, "task_ids": [task]}
+    suggestion = conn.execute(
+        "SELECT tomsquad_raise_suggestion('skills', 'missing_program', %s, 'worker',"
+        " 'project', %s::jsonb, 'builder')",
+        (skill_detector.program_signature("skills", "rg"), json.dumps(evidence))
+    ).fetchone()[0]
+    conn.commit()
+    cookie = _login(_port(panel))
+
+    status, data = _get(_port(panel), "/api/skills/suggestions?project=skills", cookie)
+
+    assert status == 200, data
+    row = next(s for s in data["suggestions"] if s["id"] == suggestion)
+    assert row["kind"] == "missing_program"
+    assert row["signature"] == "skills:missing_program:run:rg"
+    assert row["evidence"] == evidence

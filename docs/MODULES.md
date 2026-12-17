@@ -27,9 +27,9 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.agent.history` | `agentctl/agent/history.py` | the provider-neutral conversation |
 | `agentctl.agent.loop` | `agentctl/agent/loop.py` | run_worker, the loop that drives a Worker |
 | `agentctl.agent.model` | `agentctl/agent/model.py` | the model client |
-| `agentctl.agent.tools` | `agentctl/agent/tools.py` | the four Worker tools |
+| `agentctl.agent.tools` | `agentctl/agent/tools.py` | the five Worker tools |
 | `agentctl.agent_messages` | `agentctl/agent_messages.py` | a Task's traffic as typed records: append deduped on its source, read forward |
-| `agentctl.architecture` | `agentctl/architecture.py` | the Architecture Model's client, pre-screen and graph |
+| `agentctl.architecture` | `agentctl/architecture.py` | the Architecture Model's client, pre-screen and graph, and the comparison of two models the Model Worker's gate reads, and planned against built |
 | `agentctl.attempt` | `agentctl/attempt.py` | the one Attempt seam |
 | `agentctl.board_http` | `agentctl/board_http.py` | the board server over HTTP |
 | `agentctl.board_mcp` | `agentctl/board_mcp.py` | the board MCP server: one door over the tool functions |
@@ -66,17 +66,18 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.interface` | `agentctl/interface.py` | the public interface of a changed file, before and after — what a refactor may not move |
 | `agentctl.junit` | `agentctl/junit.py` | reading a JUnit report |
 | `agentctl.images` | `agentctl/images.py` | the content address of every image this deployment builds: the sha256 of a Dockerfile, its context and its extra inputs |
-| `agentctl.lesson_detector` | `agentctl/lesson_detector.py` | lessons from the pass's own facts |
+| `agentctl.lesson_detector` | `agentctl/lesson_detector.py` | lessons from the pass's own facts, planned against built among them |
 | `agentctl.lessons` | `agentctl/lessons.py` | the lesson store |
 | `agentctl.lifecycle` | `agentctl/lifecycle.py` | the lifecycle loops |
 | `agentctl.mcp_servers` | `agentctl/mcp_servers.py` | the MCP servers the Planner has |
 | `agentctl.matrix` | `agentctl/matrix.py` | the red/green matrix of one Task, test by test |
 | `agentctl.measures` | `agentctl/measures.py` | read-only counts for the panel's `/api/measures` route and `scripts/measures.py`: how often each Finding rule fired and over how many attempts, and the skill measures (proposals pending, versions injected, hash mismatches, cap warnings), each with its denominator |
-| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard; the follow-merge over a plan |
-| `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns |
+| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard: one pull request, named by its number |
+| `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns, and the failed Tasks by group: model, infrastructure, no failed attempt, and the hint "possible Specification problem" beside them |
 | `agentctl.outline` | `agentctl/outline.py` | the Project Outline |
-| `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current |
+| `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current, and the record of the Documentation Units with it |
 | `agentctl.pdocs` | `agentctl/pdocs.py` | documentation units and stamps |
+| `agentctl.planner_hints` | `agentctl/planner_hints.py` | the Filing Hints the Planner's filing tools answer with, computed with no model |
 | `agentctl.planner_requests` | `agentctl/planner_requests.py` | the Planner asks, the builder answers |
 | `agentctl.planner_tools` | `agentctl/planner_tools.py` | the board's tool functions, in one module, including the `skills` the Planner names and the one refusal for a name outside the approved library, the filing of a validated, scanned document as a proposal, and `code_graph`, the Planner's read-only tool over a project's latest Code-Graph Snapshot |
 | `agentctl.probe` | `agentctl/probe.py` | one request through a profile's endpoint |
@@ -86,6 +87,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.proofs` | `agentctl/proofs.py` | two advisory proofs on the lines a Task changed |
 | `agentctl.public_source` | `agentctl/public_source.py` | the pass's Task, its held-back grader, upstream mode's honest grading, and the run's own record |
 | `agentctl.queue` | `agentctl/queue.py` | the queue store; a claim pins a Task's skill versions |
+| `agentctl.replan` | `agentctl/replan.py` | the owner's re-plan of a failed Task: what may be re-planned, the facts and the message the system writes for the Planner's turn, and the owner's request to TPH that records the decision |
 | `agentctl.replay` | `agentctl/replay.py` | the replay corpus and the candidate registry, which loads a pinned skill version as the live path does |
 | `agentctl.reprove` | `agentctl/reprove.py` | the merge queue: a proof, renewed on today's default branch |
 | `agentctl.repomap` | `agentctl/repomap.py` | the repository map the briefing carries |
@@ -100,14 +102,16 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.sandbox` | `agentctl/sandbox.py` | the Worker sandbox |
 | `agentctl.setting_proposals` | `agentctl/setting_proposals.py` | a Settings Proposal: an agent asks for one setting of one project to change, the human decides, and an approval is the file write |
 | `agentctl.settings` | `agentctl/settings.py` | the settings catalog and one project's resolved values: the catalog's default, the deployment's value, the project's own — and no key for a sacred gate or the seal |
-| `agentctl.skill_detector` | `agentctl/skill_detector.py` | the suggestion detector |
+| `agentctl.skill_detector` | `agentctl/skill_detector.py` | the suggestion detector, including a program Workers keep calling and the Sandbox does not have |
 | `agentctl.skill_health` | `agentctl/skill_health.py` | is a skill earning its place? |
 | `agentctl.verify` | `agentctl/verify.py` | check an Evidence Package without trusting who wrote it |
 | `agentctl.worker_proposals` | `agentctl/worker_proposals.py` | a worker bundle's own fields, validated by `profiles.validate_fields` and `skills.validate` — a row, inert until approved |
 | `agentctl.worker_registry` | `agentctl/worker_registry.py` | the Agent Profile registry, projected from the files and the approved bundles: status, provenance and the retirement seam |
 | `agentctl.spec` | `agentctl/spec.py` | a Task's specification, its hash and its approved versions |
+| `agentctl.spec_hint` | `agentctl/spec_hint.py` | the hint "possible Specification problem": what one refused attempt shows, what a position's failed attempts add up to, its words, and the read of the one a Task carries |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
 | `agentctl.stages` | `agentctl/stages.py` | the Task plan: the shape the Planner's board tools validate; `validate_plan(..., skills=...)` refuses a malformed pinned name with every other problem |
+| `agentctl.starter` | `agentctl/starter.py` | the starter pull request of a new project: the request a create files, the builder's branch and pull request, and whether a commit holds its files |
 | `agentctl.status` | `agentctl/status.py` | the pull channel, and `stalled`: the Tasks waiting on a cancelled or failed blocker |
 | `agentctl.store` | `agentctl/store/__init__.py` | the repository port: the queue's methods as a protocol |
 | `agentctl.store.port` | `agentctl/store/port.py` | `Repository`, `Port` and `PostgresRepository`, which wraps `queue` and replaces none of it |
@@ -146,7 +150,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.events` | `planner_panel/routes/events.py` | the live event stream |
 | `planner_panel.routes.evidence` | `planner_panel/routes/evidence.py` | a Task's Evidence Packages, read |
 | `planner_panel.routes.health` | `planner_panel/routes/health.py` | the first-party health board's read |
-| `planner_panel.routes.home` | `planner_panel/routes/home.py` | the home page's one read: what needs the human, what runs, what it costs and the system's state, across every project |
+| `planner_panel.routes.home` | `planner_panel/routes/home.py` | the home page's one read: what needs the human, what runs, what it costs and the system's state, across every project; the pull requests to merge in the order of their Blocking Relations, each marked with what its reader reads first |
 | `planner_panel.routes.lessons` | `planner_panel/routes/lessons.py` | the Lessons tab's route |
 | `planner_panel.routes.mcp` | `planner_panel/routes/mcp.py` | the MCP view's route |
 | `planner_panel.routes.metrics` | `planner_panel/routes/metrics.py` | the Metrics tab's routes |
@@ -157,7 +161,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.replay` | `planner_panel/routes/replay.py` | the replay runs and the promotion gate |
 | `planner_panel.routes.skills` | `planner_panel/routes/skills.py` | skill review in the panel; a stored proposal is re-scanned on read and answered with its flag list |
 | `planner_panel.routes.task_messages` | `planner_panel/routes/task_messages.py` | a Task's Agent Messages as the message gate recorded them, and the human's note for the next execution |
-| `planner_panel.routes.tasks` | `planner_panel/routes/tasks.py` | the Task view (with the approved skills the Planner named, what an unnamed Task takes, and an attempt's Failure-Report flags) and the human's Task actions |
+| `planner_panel.routes.tasks` | `planner_panel/routes/tasks.py` | the Task view (with the approved skills the Planner named, what an unnamed Task takes, an attempt's Failure-Report flags, and what the Task replaces) and the human's Task actions, the go for a plan and the end of one |
 | `planner_panel.routes.worker_proposals` | `planner_panel/routes/worker_proposals.py` | the Worker proposals view: one bundle, every part and its outcome, the diff, the human's two decisions, and deprecation beside retirement with the name's history and the one control the state allows |
 | `planner_panel.server` | `planner_panel/server.py` | the panel's HTTP server |
 | `planner_panel.skills_volume` | `planner_panel/skills_volume.py` | the approved Planner skills' one writer |
@@ -177,9 +181,12 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/unlink` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/approve` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/stop` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/replan` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/approve` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/release` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/go` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/cancel` | `planner_panel/routes/tasks.py` |
 | GET | `/api/builder` | `planner_panel/routes/builder.py` |
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |
 | GET | `/api/release` | `planner_panel/routes/release.py` |

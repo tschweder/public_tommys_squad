@@ -8,6 +8,17 @@ and a failed attempt that the next attempt of the same Worker recovered from —
 and raises a Skill Suggestion when a signature occurs in at least three attempts
 across at least two Tasks within thirty days.
 
+A third shape asks for no Skill: a program Workers keep calling and the Sandbox
+does not have. Every attempt records the programs its commands asked for and
+did not find, as the Sandbox's shell named them at exit code 127 — a fact of
+the Sandbox, never a model's wish. When one program was missing in at least
+three attempts across at least two Tasks of one project within thirty days, the
+same thresholds, a suggestion of the kind ``missing_program`` names the
+program, the counts and the Tasks. Accepting it installs nothing: the owner
+adds the program to the project's overlay image himself. Dismissing it
+suppresses its signature (``0069_missing_programs.sql``), and it is never
+promoted to the global scope, because there is no global image to add it to.
+
 Promotion: a suggestion is scoped to one
 project, so a lesson that crosses the threshold in two or more projects is
 offered once as a global suggestion. Promotion is still only a suggestion — it
@@ -38,7 +49,8 @@ import re
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import debuglog
+from . import debuglog, textscan
+from .sandbox import PROGRAM_NAME
 
 COMPONENT = "skills"
 
@@ -64,6 +76,15 @@ EXCERPT_CHARS = 2000
 EXCERPT_MAX = 5
 UNTRUSTED = "untrusted model text"
 
+# The kind a program the Sandbox did not have is raised as, and the tool its
+# signature names where the other kinds name a gate: a program is asked for
+# through ``run``.
+MISSING_PROGRAM = "missing_program"
+MISSING_TOOL = "run"
+# The Tasks a missing-program suggestion names by id; their count is always
+# whole, and the list stops here so the evidence does not grow with history.
+TASK_IDS_MAX = 20
+
 # Every run of digits, and every hex string of seven or more characters, is a
 # "#" — so a commit sha or a test count never splits one pattern into several.
 # The hex alternative comes first, so a seven-character hex string is one "#"
@@ -83,6 +104,16 @@ def signature(project_slug, kind, gate, detail) -> str:
     return f"{project_slug}:{kind}:{gate}:{_normalise(detail)}"
 
 
+def program_signature(project_slug, program) -> str:
+    """A missing program's identity: ``"<slug>:missing_program:run:<program>"``.
+
+    The program's name is kept exactly as the shell gave it, case and digits
+    included — ``python3`` and ``python2`` are different programs — and it is
+    already a name :data:`agentctl.sandbox.PROGRAM_NAME` admits.
+    """
+    return f"{project_slug}:{MISSING_PROGRAM}:{MISSING_TOOL}:{program}"
+
+
 def detect(conn, task_id) -> list:
     """Raise this Task's crossing patterns and return the suggestion ids.
 
@@ -94,6 +125,11 @@ def detect(conn, task_id) -> list:
     both kinds cross for one gate and detail, only the ``retry_lesson`` is
     raised. A refusal is emitted as ``skills.refused`` and the detector carries
     on with the next signature.
+
+    The Task's own missing programs are candidates as well, each counted over
+    every attempt of the project in the window whatever its outcome — a
+    program the Sandbox lacked is missing whether the gate then passed or not —
+    and raised as ``missing_program`` when it crosses.
     """
     task = conn.execute(
         "SELECT t.project_id, t.claim_epoch, p.slug FROM tasks t"
@@ -106,18 +142,24 @@ def detect(conn, task_id) -> list:
     rows = _project_attempts(conn, project_id)
     gate_keys, retry_keys, gate_counts, retry_counts = _patterns(rows, task_id)
 
-    raised: list = []
-    signatures: list = []
+    candidates: list = []
     for key in sorted(gate_keys | retry_keys):
         kind = _kind(key, gate_keys, retry_keys, gate_counts, retry_counts)
         if kind is None:
             continue
         counts = (gate_counts if kind == "gate_repeat" else retry_counts)[key]
-        raised_signature = signature(slug, kind, key[0], key[1])
+        candidates.append((kind, signature(slug, kind, key[0], key[1]), {
+            "attempts": counts["attempts"], "tasks": len(counts["tasks"]),
+            "gate": key[0], "detail": key[1],
+            "excerpts": _excerpts(counts["rows"])}))
+    for program, counts in _missing(rows, task_id):
+        candidates.append((MISSING_PROGRAM, program_signature(slug, program),
+                           _program_evidence(program, counts)))
+
+    raised: list = []
+    signatures: list = []
+    for kind, raised_signature, evidence in candidates:
         signatures.append(raised_signature)
-        evidence = {"attempts": counts["attempts"], "tasks": len(counts["tasks"]),
-                    "gate": key[0], "detail": key[1],
-                    "excerpts": _excerpts(counts["rows"])}
         try:
             raised.append(_raise(conn, slug, kind, raised_signature, evidence))
         except psycopg.Error as error:
@@ -153,13 +195,15 @@ def promote(conn) -> list:
 
     Promotion raises nothing but that suggestion: it writes no project
     suggestion, so a suppression a project holds is never revived, and it
-    drafts, proposes and approves nothing.
+    drafts, proposes and approves nothing. A missing program is never
+    promoted: it belongs in one project's overlay image, and there is no
+    global image to add it to.
     """
     rows = conn.execute(
         "SELECT s.id, s.kind, s.audience, s.signature, s.occurrences, p.slug"
         " FROM skill_suggestions s JOIN projects p ON p.id = s.project_id"
-        " WHERE s.state = 'open' AND s.scope = 'project'"
-        " ORDER BY s.id").fetchall()
+        " WHERE s.state = 'open' AND s.scope = 'project' AND s.kind <> %s"
+        " ORDER BY s.id", (MISSING_PROGRAM,)).fetchall()
 
     groups: dict = {}
     for _id, kind, audience, row_signature, occurrences, slug in rows:
@@ -204,13 +248,14 @@ def _project_attempts(conn, project_id) -> list:
     """
     rows = conn.execute(
         "SELECT a.id, a.task_id, a.epoch, a.worker_id, a.attempt_no, a.outcome,"
-        " a.reason, a.failure_report FROM attempts a JOIN tasks t ON t.id = a.task_id"
+        " a.reason, a.failure_report, a.missing_programs"
+        " FROM attempts a JOIN tasks t ON t.id = a.task_id"
         " WHERE t.project_id = %s"
         "   AND COALESCE(a.finished_at, a.started_at) >= now() - %s::interval"
         " ORDER BY a.task_id, a.epoch, a.worker_id, a.attempt_no",
         (project_id, WINDOW)).fetchall()
     names = ("id", "task_id", "epoch", "worker_id", "attempt_no", "outcome",
-             "reason", "failure_report")
+             "reason", "failure_report", "missing_programs")
     return [dict(zip(names, row)) for row in rows]
 
 
@@ -251,6 +296,34 @@ def _patterns(rows, task_id) -> tuple:
     return gate_keys, retry_keys, gate_counts, retry_counts
 
 
+def _missing(rows, task_id) -> list:
+    """The Task's missing programs that cross, with their project counts.
+
+    Every attempt counts, whatever its outcome. A value is counted only when it
+    is a program name (:data:`agentctl.sandbox.PROGRAM_NAME`): the column is the
+    Scheduler's own, but what it holds came out of a Sandbox.
+    """
+    counts: dict = {}
+    candidates: set = set()
+    for row in rows:
+        for program in _programs(row.get("missing_programs")):
+            _count(counts, program, row)
+            if row["task_id"] == task_id:
+                candidates.add(program)
+    return [(program, counts[program]) for program in sorted(candidates)
+            if _crosses(counts[program])]
+
+
+def _programs(values) -> list:
+    """The distinct program names of one attempt's record, in its order."""
+    kept: list = []
+    for value in values or ():
+        if (isinstance(value, str) and PROGRAM_NAME.fullmatch(value)
+                and value not in kept):
+            kept.append(value)
+    return kept
+
+
 def _kind(key, gate_keys, retry_keys, gate_counts, retry_counts):
     """Which kind this key crosses as, or None.
 
@@ -289,6 +362,22 @@ def _raise(conn, slug, kind, raised_signature, evidence, *, audience="worker",
          Jsonb(evidence))).fetchone()[0]
     conn.commit()
     return suggestion
+
+
+def _program_evidence(program: str, counts: dict) -> dict:
+    """What a missing-program suggestion names: the program, the counts, the Tasks.
+
+    The name came out of a Sandbox and reaches the Planner, which reads the
+    suggestions, so it is scanned first; a flag is evidence for the human and
+    never a verdict, exactly as for every other text the scan reads.
+    """
+    clean, flags = textscan.scan(program)
+    evidence = {"program": clean, "attempts": counts["attempts"],
+                "tasks": len(counts["tasks"]),
+                "task_ids": sorted(counts["tasks"])[:TASK_IDS_MAX]}
+    if flags:
+        evidence["flags"] = flags
+    return evidence
 
 
 def _core(row_signature: str, slug: str) -> str:
@@ -332,18 +421,29 @@ def _normalise(detail: str) -> str:
     return " ".join(text.lower().split())[:NORM_CHARS]
 
 
+#: The gate a stall is recorded under. Its detail is the stop reason with the
+#: stall's kind after it in brackets — ``stalled (re-read)`` — and the kind is
+#: not part of the pattern: every kind of stall is the one signature a stall
+#: always had, counted against one threshold.
+STALLED = "stalled"
+
+
 def _reason(reason):
     """``"<gate>: <detail>"`` as ``(gate, detail)``, or None when it has none.
 
     The split is on the first ``": "`` only: a gate's own detail may contain
-    colons of its own (the builder writes the reason).
+    colons of its own (the builder writes the reason). A stall's detail is its
+    stop reason, without the kind in brackets after it.
     """
     if not reason:
         return None
     gate, separator, detail = reason.partition(": ")
     if not separator:
         return None
-    return gate.strip(), detail.strip()
+    gate, detail = gate.strip(), detail.strip()
+    if gate == STALLED:
+        detail = detail.split(" (", 1)[0]
+    return gate, detail
 
 
 def _message(error) -> str:

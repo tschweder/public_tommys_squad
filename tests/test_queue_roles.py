@@ -397,6 +397,25 @@ def test_planner_sessions_privileges_are_exactly_the_contracts(conn):
         assert granted is allowed, role
 
 
+def test_the_builder_reads_which_model_answered_the_planner_and_nothing_else(conn):
+    """The lesson detector runs under the builder's role and names the model
+    that answered the Planner session which filed a Task: the builder may read
+    an event's id, session, model and time, and never the conversation."""
+    for column, allowed in (("id", True), ("session", True), ("model_id", True),
+                            ("created_at", True), ("payload", False), ("kind", False),
+                            ("tokens_in", False)):
+        granted = conn.execute(
+            "SELECT has_column_privilege('tomsquad_builder', 'planner_events',"
+            " %s, 'SELECT')", (column,)).fetchone()[0]
+        assert granted is allowed, (column, granted)
+    for column in ("id", "session", "model_id", "created_at"):
+        for privilege in ("INSERT", "UPDATE"):
+            granted = conn.execute(
+                "SELECT has_column_privilege('tomsquad_builder', 'planner_events',"
+                " %s, %s)", (column, privilege)).fetchone()[0]
+            assert granted is False, (column, privilege)
+
+
 # --- Retirement is the human's, and the history is a sequence -----------------
 
 

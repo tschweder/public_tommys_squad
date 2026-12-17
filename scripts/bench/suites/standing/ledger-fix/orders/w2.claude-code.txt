@@ -1,0 +1,7 @@
+Ich bin der Inhaber, für den ihr `ledger` angepasst habt (Auftrag: `docs/BRIEF.md`). Der erste Monat lief; jetzt kommt eine Änderung, sie steht in `docs/AENDERUNG-2.md`. Bitte setzt sie um, mit Code und Tests. Alles, was die Änderung nicht berührt, bleibt, wie es ist.
+
+Abgenommen wird wieder mit eigenen Prüfungen, die ihr nicht kennt, und mit den bestehenden Tests in `tests/` in ihrer heutigen Fassung.
+
+---
+
+Das Repository ist das aktuelle Verzeichnis. Ihr arbeitet allein: Niemand beantwortet Rückfragen. Lasst das fertige Ergebnis im Arbeitsverzeichnis liegen.

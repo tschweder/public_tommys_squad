@@ -89,14 +89,20 @@ class StagesError(RuntimeError):
 PLAN_STAGE_TYPES = ("test", "implementation", "report")
 
 #: The Task types, and the Stages each one's plan holds. A `feature` is proven
-#: by tests written first; a `refactor` changes no test file, so it has no test
-#: Stage; a `protected` Task changes a Protected Path, with tests of its own or
-#: without. What each must prove beyond its plan is ``docs/PROOFS.md``.
-TASK_TYPES = ("feature", "refactor", "protected")
+#: by tests written first, and leaves every existing test as it is; a `change`
+#: replaces a rule: it has the Stages of a feature and is the one type that may
+#: change or remove an existing test; a `refactor` changes no test file, so it
+#: has no test Stage; a `protected` Task changes a Protected Path, with tests
+#: of its own or without. What each must prove beyond its plan is
+#: ``docs/PROOFS.md``.
+TASK_TYPES = ("feature", "change", "refactor", "protected")
 DEFAULT_TASK_TYPE = "feature"
+#: The types whose plan is the three Stages, tests first.
+TESTED_TASK_TYPES = ("feature", "change")
 UNTESTED_STAGE_TYPES = ("implementation", "report")
 PLAN_SHAPES = {
     "feature": (PLAN_STAGE_TYPES,),
+    "change": (PLAN_STAGE_TYPES,),
     "refactor": (UNTESTED_STAGE_TYPES,),
     "protected": (PLAN_STAGE_TYPES, UNTESTED_STAGE_TYPES),
 }
@@ -104,6 +110,10 @@ PLAN_SHAPES = {
 #: What each type must prove, in the words a preview and a briefing carry.
 TYPE_PROVES = {
     "feature": "new tests that fail before the change and pass after it",
+    "change": "what a feature proves — new tests that fail before the change"
+              " and pass after it — and it may change or remove an existing"
+              " test that asks for the rule it replaces: a changed test must"
+              " fail before the change and pass after it",
     "refactor": "no test file changes, the whole suite is green before and"
                 " after, the public interface of the changed files stays the"
                 " same, and the mutation score does not fall",
@@ -459,7 +469,7 @@ def _plan_entries(stages, task_type=DEFAULT_TASK_TYPE) -> tuple:
     if shapes is None:
         raise StagesError(
             f"the Task's type must be one of {', '.join(TASK_TYPES)}, got {task_type!r}")
-    if task_type == DEFAULT_TASK_TYPE:
+    if task_type in TESTED_TASK_TYPES:
         if not isinstance(stages, list):
             raise StagesError("the Task plan's `stages` must be a list of three Stages")
         if len(stages) != len(PLAN_STAGE_TYPES):
@@ -942,7 +952,7 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
         test_paths = []
     size = _intent_size(intent, problems)
     review = _intent_review(intent, problems, defaults)
-    tested = task_type == "feature" or bool(test_paths)
+    tested = task_type in TESTED_TASK_TYPES or bool(test_paths)
     crosscheck = _intent_crosscheck(intent, problems, defaults)
     if crosscheck and not tested:
         if intent.get("crosscheck"):
@@ -955,7 +965,7 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
         crosscheck = False
     overrides = _intent_profiles(intent, problems)
     acceptance = _intent_acceptance(intent, convention, problems)
-    if task_type == "feature" and acceptance:
+    if task_type in TESTED_TASK_TYPES and acceptance:
         _intent_changes_run_tests(impl_paths, acceptance, problems,
                                   also=test_paths)
 
@@ -1000,6 +1010,38 @@ def render_body(goal, acceptance_criteria, *, previous=None) -> str:
     lines = ["## Goal", "", text, "", "## Acceptance criteria", ""]
     lines.extend(f"- {key}: {criterion}" for key, criterion in numbered)
     return "\n".join(lines) + "\n"
+
+
+#: The section a Task of type ``change`` carries in its goal: the rule as it
+#: is, the rule as it shall be, and where the owner said so, in the owner's
+#: words where possible. Filing a ``change`` Task without it is refused
+#: (``agentctl.planner_tools``), and its test Worker's briefing points at it.
+RULE_HEADING = "## Rule it replaces"
+
+
+#: The three things the section says, each on a line of its own: the rule as
+#: it is, the rule as it shall be, and where the owner said so.
+RULE_LINES = 3
+
+
+def states_rule(text) -> bool:
+    """Whether ``text`` — a goal, or a body rendered from one — carries the
+    section :data:`RULE_HEADING` with at least :data:`RULE_LINES` lines written
+    under it before the next heading. The lines are not read for their words:
+    the Planner writes in the owner's language."""
+    inside = False
+    written = 0
+    for line in (text or "").splitlines():
+        if line.strip() == RULE_HEADING:
+            inside, written = True, 0
+            continue
+        if inside and line.startswith("## "):
+            if written >= RULE_LINES:
+                return True
+            inside = False
+        if inside and line.strip():
+            written += 1
+    return inside and written >= RULE_LINES
 
 
 def _intent_paths(intent: dict, name: str, problems: list[str]) -> list[str]:
@@ -1447,3 +1489,409 @@ def _validate_docs_covers(value, number: int, path: str):
                 f" '..' component")
         covers.append(text)
     return covers
+
+
+# --- new Documentation Units a code Task names ------------------------------------
+#
+# A code Task that adds a module makes no unit stale, because no unit covers the
+# new files. The Planner names the new unit in the Task instead: its path under
+# the project's docs directory and the globs it covers. The list is rendered
+# into the Task's body under its own heading, so it is part of the
+# Specification the owner approves and its hash; the Scheduler reads it back
+# from the body it runs, and the docs Worker of that code Task writes each unit
+# it names and no other.
+
+#: The heading the new units stand under in a code Task's body.
+NEW_UNITS_HEADING = "## New documentation units"
+
+# One rendered line: the path and each glob as a code span.
+_NEW_UNIT_LINE = re.compile(r"^- `(?P<path>[^`]+)` covers (?P<covers>`[^`]+`(?:, `[^`]+`)*)\s*$")
+_CODE_SPAN = re.compile(r"`([^`]+)`")
+# A path or a glob is written in a code span on one line: a backtick or a line
+# break would end it.
+_UNSPANNABLE = re.compile(r"[`\r\n]")
+# A unit is named by its path, never by a pattern.
+_PATTERN = re.compile(r"[*?\[\]]")
+
+
+def validate_new_units(units, *, docs_dir) -> list[dict]:
+    """Validate the new units one code Task names; return them normalised.
+
+    ``units`` is the Planner's JSON: absent, or a list of ``{"path", "covers"}``
+    mappings. Every ``path`` is a Markdown file under ``docs_dir`` and not under
+    ``docs_dir/changes/``, as a docs Task's are, and is named once; ``covers``
+    is required, a non-empty list of relative globs, because nothing else could
+    say what a unit that does not exist yet documents. Every problem is
+    collected and raised once as :class:`StagesError`. Whether a path exists
+    already is the caller's question: nothing here reads a repository.
+    """
+    if units is None:
+        return []
+    if not isinstance(units, list):
+        raise StagesError("must be a list of {\"path\", \"covers\"} mappings")
+    directory = (docs_dir or "").strip().strip("/") or DEFAULT_DOCS_DIR
+    prefix = directory + "/"
+    changes = f"{prefix}{DOCS_CHANGES_DIR}/"
+    problems: list[str] = []
+    seen: set[str] = set()
+    normalised: list[dict] = []
+    for number, entry in enumerate(units, 1):
+        if not isinstance(entry, dict):
+            problems.append(f"unit {number}: expected a mapping, got"
+                            f" {type(entry).__name__}")
+            continue
+        try:
+            path = _validate_docs_path(entry.get("path"), number, directory, prefix,
+                                       changes)
+            if _UNSPANNABLE.search(path):
+                raise StagesError(f"unit {number}: path {path!r} may not hold a"
+                                  f" backtick or a line break")
+            if _PATTERN.search(path):
+                raise StagesError(f"unit {number}: path {path!r} is a pattern — a new"
+                                  f" unit is named by its one path, without * ? [ ]")
+            if path in seen:
+                raise StagesError(f"unit {number}: path {path!r} is named twice")
+            if entry.get("covers") is None:
+                raise StagesError(f"unit {number} ({path}): `covers` is required —"
+                                  f" the globs of the source paths the new unit"
+                                  f" documents")
+            covers = _validate_docs_covers(entry.get("covers"), number, path)
+            for cover in covers:
+                if _UNSPANNABLE.search(cover):
+                    raise StagesError(f"unit {number} ({path}): cover {cover!r} may"
+                                      f" not hold a backtick or a line break")
+        except StagesError as error:
+            problems.extend(error.problems)
+            continue
+        seen.add(path)
+        normalised.append({"path": path, "covers": covers})
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return normalised
+
+
+def with_new_units(body, units) -> str:
+    """``body`` with its new-units section replaced by one listing ``units``.
+
+    Any section the body already holds is taken out first, so the section is
+    written once and last; an empty ``units`` leaves the body without one. The
+    rest of the body is unchanged byte for byte.
+    """
+    kept = _without_new_units(body or "")
+    if not units:
+        return kept
+    lines = [NEW_UNITS_HEADING, ""]
+    lines += [f"- `{unit['path']}` covers "
+              + ", ".join(f"`{cover}`" for cover in unit["covers"])
+              for unit in units]
+    return kept.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n"
+
+
+def new_units_of(body) -> list[dict]:
+    """The new units a Task's body names, as :func:`with_new_units` wrote them.
+
+    Only the lines of the section's own form are read; anything else under the
+    heading is not a unit. A body with no section names none.
+    """
+    found: list[dict] = []
+    inside = False
+    for line in (body or "").splitlines():
+        if line.strip() == NEW_UNITS_HEADING:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            continue
+        match = _NEW_UNIT_LINE.match(line)
+        if match is None:
+            continue
+        path = match.group("path")
+        if any(unit["path"] == path for unit in found):
+            continue
+        found.append({"path": path,
+                      "covers": _CODE_SPAN.findall(match.group("covers"))})
+    return found
+
+
+def _without_new_units(body: str) -> str:
+    """``body`` with its new-units section, heading to the next heading, removed."""
+    lines = body.splitlines(keepends=True)
+    if not any(line.strip() == NEW_UNITS_HEADING for line in lines):
+        return body
+    kept: list[str] = []
+    inside = False
+    for line in lines:
+        if line.strip() == NEW_UNITS_HEADING:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            kept.append(line)
+    text = "".join(kept)
+    return text.rstrip("\n") + "\n" if text.strip() else text
+
+
+# --- the intended architecture a code Task states -----------------------------------
+#
+# The Architecture Model on the default branch holds only what was merged; a plan
+# is never written into it. What a Task is meant to add to it lives in the Task:
+# the Planner may state the elements (an identifier, the element it stands in,
+# the path globs it maps) and the relationships (their two ends) the Task
+# intends. The statement is rendered into the Task's body under its own heading,
+# so every Worker reads it and the owner approves it with the Specification and
+# its hash; the Scheduler reads it back from the body it runs, and compares it
+# with what the Model Worker added — planned against built. A section the goal
+# holds is taken out before the server writes its own, so a goal cannot forge
+# one. Whether an element it names exists is the caller's question: nothing here
+# reads the queue.
+
+#: The heading the statement stands under in a code Task's body.
+INTENDED_HEADING = "## Intended architecture"
+
+#: The keys a statement holds.
+INTENDED_KEYS = ("elements", "relationships")
+
+#: The longest identifier a statement may name, in characters.
+IDENTIFIER_LIMIT = 200
+
+_INTENDED_ELEMENT = re.compile(
+    r"^- element `(?P<identifier>[^`]+)`"
+    r" (?:in `(?P<parent>[^`]+)`|at the top level)"
+    r" covers (?P<paths>no path|`[^`]+`(?:, `[^`]+`)*)\s*$")
+# Every character a line of the body may break at: an identifier or a glob
+# holding one would end the section's line, and the section, early.
+_INTENDED_UNSPANNABLE = re.compile("[`\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+_INTENDED_RELATIONSHIP = re.compile(
+    r"^- relationship `(?P<source>[^`]+)` -> `(?P<destination>[^`]+)`\s*$")
+
+
+def _intended_name(value, where: str, field: str, *, required: bool = True):
+    """One identifier of a statement: a short string a code span can hold."""
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        if not required:
+            raise StagesError(f"{where}: `{field}` must be a non-empty string, or"
+                              f" absent for an element at the top level")
+        raise StagesError(f"{where}: `{field}` is required and must be a non-empty"
+                          f" string")
+    name = value.strip()
+    if _INTENDED_UNSPANNABLE.search(name):
+        raise StagesError(f"{where}: {field} {name!r} may not hold a backtick or a"
+                          f" line break")
+    if len(name) > IDENTIFIER_LIMIT:
+        raise StagesError(f"{where}: {field} {name[:40]!r}… is longer than"
+                          f" {IDENTIFIER_LIMIT} characters")
+    return name
+
+
+def _intended_paths(value, where: str) -> list[str]:
+    """One element's path globs: a list, empty for an element that maps no code."""
+    if not isinstance(value, (list, tuple)):
+        raise StagesError(f"{where}: `paths` is required — a list of the relative"
+                          f" path globs the element maps, [] for one that maps no"
+                          f" code")
+    paths: list[str] = []
+    problems: list[str] = []
+    for glob in value:
+        if not isinstance(glob, str) or not glob.strip():
+            problems.append(f"{where}: every path glob must be a non-empty string")
+            continue
+        text = glob.strip()
+        if text.startswith(("/", "\\")):
+            problems.append(f"{where}: path glob {text!r} must be relative")
+        elif ".." in PurePosixPath(text).parts:
+            problems.append(f"{where}: path glob {text!r} may not contain a '..'"
+                            f" component")
+        elif _INTENDED_UNSPANNABLE.search(text):
+            problems.append(f"{where}: path glob {text!r} may not hold a backtick or"
+                            f" a line break")
+        else:
+            paths.append(text)
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return paths
+
+
+def validate_intended(statement) -> dict:
+    """Validate the intended architecture one code Task states; return it
+    normalised as ``{"elements": [...], "relationships": [...]}``.
+
+    ``statement`` is the Planner's JSON: absent, or a mapping with
+    ``elements`` — each ``{"identifier", "parent", "paths"}``, ``parent``
+    absent for an element at the top level and ``paths`` a list of relative
+    globs, empty for one that maps no code — and ``relationships`` — each
+    ``{"from", "to"}``. An identifier is named once, a relationship once. Every
+    problem is collected and raised once as :class:`StagesError`.
+    """
+    empty = {"elements": [], "relationships": []}
+    if statement is None:
+        return empty
+    if not isinstance(statement, dict):
+        raise StagesError("must be a mapping {\"elements\": [...],"
+                          " \"relationships\": [...]}")
+    problems: list[str] = []
+    for key in statement:
+        if key not in INTENDED_KEYS:
+            problems.append(f"unknown key {key!r}: a statement holds `elements` and"
+                            f" `relationships`")
+    elements: list[dict] = []
+    relationships: list[dict] = []
+    raw_elements = statement.get("elements")
+    raw_relationships = statement.get("relationships")
+    if raw_elements is not None and not isinstance(raw_elements, list):
+        problems.append("`elements` must be a list of {\"identifier\", \"parent\","
+                        " \"paths\"} mappings")
+        raw_elements = None
+    if raw_relationships is not None and not isinstance(raw_relationships, list):
+        problems.append("`relationships` must be a list of {\"from\", \"to\"}"
+                        " mappings")
+        raw_relationships = None
+    seen: set[str] = set()
+    for number, entry in enumerate(raw_elements or (), 1):
+        where = f"element {number}"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: expected a mapping, got {type(entry).__name__}")
+            continue
+        found: list[str] = []
+        try:
+            identifier = _intended_name(entry.get("identifier"), where, "identifier")
+        except StagesError as error:
+            problems.extend(error.problems)
+            identifier = None
+        if identifier is not None:
+            if identifier in seen:
+                found.append(f"{where}: identifier {identifier!r} is named twice")
+            seen.add(identifier)
+            where = f"{where} ({identifier})"
+        try:
+            parent = _intended_name(entry.get("parent"), where, "parent",
+                                    required=False)
+            if parent is not None and parent == identifier:
+                raise StagesError(f"{where}: an element cannot stand in itself")
+        except StagesError as error:
+            found.extend(error.problems)
+            parent = None
+        try:
+            paths = _intended_paths(entry.get("paths"), where)
+        except StagesError as error:
+            found.extend(error.problems)
+            paths = []
+        if identifier is None or found:
+            problems.extend(found)
+            continue
+        elements.append({"identifier": identifier, "parent": parent, "paths": paths})
+    pairs: set[tuple] = set()
+    for number, entry in enumerate(raw_relationships or (), 1):
+        where = f"relationship {number}"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: expected a mapping, got {type(entry).__name__}")
+            continue
+        ends = []
+        for field in ("from", "to"):
+            try:
+                ends.append(_intended_name(entry.get(field), where, field))
+            except StagesError as error:
+                problems.extend(error.problems)
+        if len(ends) != 2:
+            continue
+        if tuple(ends) in pairs:
+            problems.append(f"{where}: {ends[0]} -> {ends[1]} is named twice")
+            continue
+        pairs.add(tuple(ends))
+        relationships.append({"from": ends[0], "to": ends[1]})
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return {"elements": elements, "relationships": relationships}
+
+
+def states_intended(statement) -> bool:
+    """Whether a normalised statement names anything at all."""
+    return bool(statement and (statement.get("elements")
+                               or statement.get("relationships")))
+
+
+def intended_identifiers(statement) -> list[str]:
+    """The identifiers a statement's elements carry, in its order."""
+    return [element["identifier"] for element in (statement or {}).get("elements") or ()]
+
+
+def with_intended(body, statement) -> str:
+    """``body`` with its intended-architecture section replaced by one stating
+    ``statement``.
+
+    Any section the body already holds — the goal's own included — is taken out
+    first, so the section is written once and last; an empty statement leaves
+    the body without one. The rest of the body is unchanged byte for byte.
+    """
+    kept = _without_section(body or "", INTENDED_HEADING)
+    if not states_intended(statement):
+        return kept
+    lines = [INTENDED_HEADING, ""]
+    for element in statement.get("elements") or ():
+        where = (f"in `{element['parent']}`" if element.get("parent")
+                 else "at the top level")
+        covers = (", ".join(f"`{glob}`" for glob in element["paths"])
+                  if element.get("paths") else "no path")
+        lines.append(f"- element `{element['identifier']}` {where} covers {covers}")
+    for relationship in statement.get("relationships") or ():
+        lines.append(f"- relationship `{relationship['from']}` ->"
+                     f" `{relationship['to']}`")
+    return kept.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n"
+
+
+def intended_of(body) -> dict:
+    """The statement a Task's body holds, as :func:`with_intended` wrote it.
+
+    Only the lines of the section's own form are read; anything else under the
+    heading is not part of it. A body with no section states nothing.
+    """
+    elements: list[dict] = []
+    relationships: list[dict] = []
+    inside = False
+    for line in (body or "").splitlines():
+        if line.strip() == INTENDED_HEADING:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            continue
+        match = _INTENDED_ELEMENT.match(line)
+        if match is not None:
+            identifier = match.group("identifier")
+            if any(element["identifier"] == identifier for element in elements):
+                continue
+            paths = ([] if match.group("paths") == "no path"
+                     else _CODE_SPAN.findall(match.group("paths")))
+            elements.append({"identifier": identifier, "parent": match.group("parent"),
+                             "paths": paths})
+            continue
+        match = _INTENDED_RELATIONSHIP.match(line)
+        if match is not None:
+            pair = {"from": match.group("source"), "to": match.group("destination")}
+            if pair not in relationships:
+                relationships.append(pair)
+    return {"elements": elements, "relationships": relationships}
+
+
+def _without_section(body: str, heading: str) -> str:
+    """``body`` with every section under ``heading``, to the next heading,
+    removed."""
+    lines = body.splitlines(keepends=True)
+    if not any(line.strip() == heading for line in lines):
+        return body
+    kept: list[str] = []
+    inside = False
+    for line in lines:
+        if line.strip() == heading:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            kept.append(line)
+    text = "".join(kept)
+    return text.rstrip("\n") + "\n" if text.strip() else text

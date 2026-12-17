@@ -414,6 +414,41 @@ def test_a_model_failure_is_retried_into_a_pass(conn, forge_root, tmp_path, imag
     assert _remote_file(remote, _branch(task_id), IMPL_PATH) == IMPL_GOOD
 
 
+def test_a_compact_retry_reads_the_gate_the_first_assertion_and_the_diff_stat(
+        conn, forge_root, tmp_path, image, model_server, briefings, monkeypatch):
+    """In the compact briefing the previous attempt's report is the gate's lines,
+    the first failing assertion the Scheduler's own run printed, and the diff
+    stat of what the refused attempt changed — computed in the Scheduler's own
+    checkout before the attempt's commit was discarded."""
+    monkeypatch.setattr(attempt, "briefing_form", lambda endpoint_for: True)
+    project_id = _project(conn)
+    task_id = _task(conn)
+    project = _project_row(conn, project_id)
+    _, url = model_server({
+        "test": [(TEST_ONE, TEST_SOURCE)],
+        "implementation": {"first": [(IMPL_PATH, IMPL_BAD)],
+                           "retry": [(IMPL_PATH, IMPL_GOOD)]},
+        "report": [(".tomsquad/note.md", NOTE)],
+    })
+    deps = _deps(forge_root, tmp_path, url, FakeForgejo())
+    claim = _claim(conn, project_id)
+
+    assert carry.carry(conn, claim, project, deps) == "reviewing"
+
+    first = _attempts(conn, task_id, claim.epoch)[1]
+    assert first["reason"].startswith("green: ")
+    impl = [b for b in briefings if _stage_of(b["briefing"]) == "implementation"]
+    retry = impl[1]["briefing"]
+    section = retry[retry.index("## Previous attempt"):]
+    assert "gate: green" in section
+    assert "assert -1 == 3" in section          # add(1, 2) with a - b
+    assert f" {IMPL_PATH} |" in section            # git's own diff stat line
+    assert "file changed" in section
+    # The rest of the stored report stays out of the compact briefing.
+    assert first["failure_report"] not in section
+    assert "stage: implementation" not in section
+
+
 def test_the_briefing_carries_the_queue_acceptance_verbatim_every_attempt(
         conn, forge_root, tmp_path, image, model_server, briefings, monkeypatch):
     """The Acceptance Command is the queue's, and every attempt is judged with

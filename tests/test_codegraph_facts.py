@@ -84,15 +84,33 @@ THE CORRECTION OF 2026-11-18 (the human's instruction: "fix it and make it work"
     module itself on the tracked tree of that day: **912 files, 423 source
     files, 8,543 elements (423 file + 8,120 declarations), 1,499 imports,
     5,149 calls, 6,648 relationships, 2,909,319 bytes, 2.6 s** in the gate's
-    container. The ``MEASURED_*`` constants below are that measurement, and the
-    paragraphs above are kept as the history of how the number was first got.
-    The other two corpora were not re-measured.
+    container. The ``MEASURED_*`` constants below were that measurement until
+    the re-measurement of 2026-12-17, and the paragraphs above are kept as the
+    history of how the number was first got. The other two corpora were not
+    re-measured.
 
     The floor moved with it. The paragraph at the end of this docstring always
     said "deleting a fifth of it" is what goes red, while the assertions said
     ``MEASURED_FILES - 5`` — five files, not a fifth — so removing six stale
     tracked files would have failed the gate. The assertions now say what the
     text says: a fifth.
+
+THE RE-MEASUREMENT OF 2026-12-17
+    All six ``MEASURED_*`` counts were measured again in one act, by the module
+    itself in the gate's container, on the tracked tree of that day: **959
+    files, 631 source files, 11,433 elements (631 file + 10,802 declarations),
+    1,929 imports, 7,855 calls, 9,784 relationships, 4,140,021 bytes, 3.8 s**.
+    The tree had grown by half in source files since 2026-11-18, from 423 to
+    631, and the bands derived from the old record were about to expire: calls
+    stood at 76 % of their ceiling of 10,298, and relationships would have
+    followed. The six constants below are again one measurement of one tree,
+    as they were on 2026-11-18, whose numbers above are kept as the history.
+    No relation, factor or tolerance changed: the floor is four fifths of the
+    record, the ceiling twice the record, the cap's headroom at least 2.0, and
+    calls at most five times imports, where the tree now has 4.1 calls per
+    import. The other two corpora were not re-measured. This re-measurement was
+    made during an unattended implementation run and is for the maintainer to
+    confirm.
 
 THE PIN, AND THE PROVISIONAL DELTA
     ``MAX_FILES`` was pinned at 2000 first, copied from the nearest existing
@@ -104,11 +122,20 @@ THE PIN, AND THE PROVISIONAL DELTA
     the 2.2× headroom the prompt's own example asks for. The measured count
     is the tree's, not the prompt's; the delta is the measurement.
 
-    ``MAX_FILES`` is the tree's pre-screen cap: 897 files leaves 2.2× headroom,
-    so a project that grows past the 897-file tree still fits. ``MAX_PATH_BYTES``
+    On 2026-12-17 the tree's own ``git ls-files`` counted **959** files, **631**
+    of them source files as ``_source_files`` counts them. The tree was about
+    to pass 1,000 files, half the cap, where the cap would no longer keep its
+    stated headroom. ``MAX_FILES`` is doubled to 4000 before it did, so that it
+    keeps at least twice this repository's tree, and ``MEASURED_FILES`` and
+    ``MEASURED_SOURCE_FILES`` move to 959 and 631, the record of that day, with
+    the other four counts in the re-measurement above. No relation below
+    changed, and nothing changed in what the cases count.
+
+    ``MAX_FILES`` is the tree's pre-screen cap: 959 files leaves 4.2× headroom,
+    so a project that grows past the 959-file tree still fits. ``MAX_PATH_BYTES``
     is 4096, the POSIX ``PATH_MAX``; the pre-screen refuses a path at this cap.
-    The longest tracked path in this tree is **102 bytes**, so the cap leaves
-    40× headroom; ``PATH_SANITY`` is 512, this test's own bound on the tree — a
+    The longest tracked path in this tree is **103 bytes**, so the cap leaves
+    about 40× headroom; ``PATH_SANITY`` is 512, this test's own bound on the tree — a
     tracked path longer than 512 bytes is a defect in the tree, not a
     measurement change. ``EXCERPT_LIMIT`` is 6144,
     the same 6 KiB ``agentctl.architecture.EXCERPT_LIMIT`` gives the human's
@@ -140,10 +167,11 @@ from agentctl import architecture, repomap
 
 REPO = Path(__file__).resolve().parent.parent
 
-#: The tree's file cap. 897 tracked files at HEAD, 2.2× headroom.
-MAX_FILES = 2000
+#: The tree's file cap. 959 tracked files on 2026-12-17, 4.2× headroom; it was
+#: 2000 until the tree was about to pass half of it.
+MAX_FILES = 4000
 
-#: A path's byte cap. The longest tracked path here is 102 bytes; 4096 is the
+#: A path's byte cap. The longest tracked path here is 103 bytes; 4096 is the
 #: POSIX ``PATH_MAX``, so the pre-screen refuses a path the OS would refuse.
 MAX_PATH_BYTES = 4096
 
@@ -172,15 +200,16 @@ PATTERN_SUFFIXES = repomap.PATTERN_SUFFIXES
 SOURCE_SUFFIXES = PYTHON_SUFFIXES + PATTERN_SUFFIXES
 PATTERN_KEYWORDS = tuple(keyword for keyword, _pattern in repomap.PATTERNS)
 
-#: The measured facts, pinned so a later change goes stale loudly. The tree
-#: is the repository's own tracked tree on 2026-11-18, measured by
-#: ``agentctl.codegraph.extract`` itself (the correction in the docstring).
-MEASURED_FILES = 912
-MEASURED_SOURCE_FILES = 423
-MEASURED_ELEMENTS = 8543
-MEASURED_RELATIONSHIPS = 6648
-MEASURED_IMPORTS = 1499
-MEASURED_CALLS = 5149
+#: The measured facts, pinned so a later change goes stale loudly. All six are
+#: the repository's own tracked tree on 2026-12-17, one measurement, taken by
+#: ``git ls-files`` and ``agentctl.codegraph.extract`` itself (the
+#: re-measurement in the docstring).
+MEASURED_FILES = 959
+MEASURED_SOURCE_FILES = 631
+MEASURED_ELEMENTS = 11433
+MEASURED_RELATIONSHIPS = 9784
+MEASURED_IMPORTS = 1929
+MEASURED_CALLS = 7855
 
 #: The one-sided band's floor: the record may shrink by a fifth before a case
 #: goes red, so a clean-up is not a measurement change and an inflation still is.
@@ -203,8 +232,8 @@ def _source_files() -> list[str]:
 def test_the_max_files_cap_is_the_tree_plus_headroom():
     """The cap's headroom, and the tripwire that expires when the tree doubles.
 
-    ``MAX_FILES`` is a pre-screen cap, not a count: 412 source files at HEAD
-    leaves 4.8× headroom (and 897 tracked files leaves 2.2×), so a tree that
+    ``MAX_FILES`` is a pre-screen cap, not a count: 631 source files on
+    2026-12-17 leave 6.3× headroom (and 959 tracked files leave 4.2×), so a tree that
     grows past this one still fits. The relations are the ones that expire when
     the tree grows; the ``MEASURED_*`` counts are the record.
     """
@@ -224,7 +253,7 @@ def test_no_tracked_path_exceeds_the_path_cap():
     ``MAX_PATH_BYTES`` is 4096, the POSIX ``PATH_MAX`` — the pre-screen's cap.
     ``PATH_SANITY`` is 512, this test's own bound on the tree: a tracked path
     longer than that is a defect in the tree, not a measurement change. The
-    longest path is 102 bytes, 40× headroom.
+    longest path is 103 bytes, about 40× headroom.
     """
     paths = _tracked_files()
     longest = max(len(path.encode("utf-8")) for path in paths)

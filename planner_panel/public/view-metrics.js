@@ -244,6 +244,7 @@
         h('div', { class: 'panel-head' }, icon('metrics'), h('span', { class: 'panel-title', text: 'Summary' })),
         h('div', { class: 'panel-body stack-s' },
           h('p', { class: 'summary-line', text: data.summary || '—' }),
+          failuresLine(data.failures),
           h('span', { class: 'field-hint', text: 'Every number comes from the tasks and attempts rows — never from logs.' })));
 
       const rows = data.tasks || [];
@@ -258,7 +259,10 @@
         { key: 'tokens', label: 'Tokens in / out', num: true, sort: (r) => (r.tokens_in || 0) + (r.tokens_out || 0), render: (r) => `${fmt.compact(r.tokens_in)} / ${fmt.compact(r.tokens_out)}` },
         { key: 'tests', label: 'Red → green', render: testsCell },
         { key: 'models', label: 'Models', render: (r) => (r.models || []).length ? h('span', { class: 'row-wrap' }, r.models.map((m) => TS.ui.chip(m, 'mono'))) : '—' },
-        { key: 'last_failure_gate', label: 'Last failure', sort: true, render: (r) => r.last_failure_gate ? TS.ui.chip(r.last_failure_gate, 'chip-danger mono') : '—' },
+        { key: 'last_failure_gate', label: 'Last failure', sort: true, render: (r) => r.last_failure_gate
+          ? h('span', { class: 'row-wrap' }, TS.ui.chip(r.last_failure_gate, 'chip-danger mono'),
+              r.specification_hint ? h('span', { class: 'chip chip-warn', title: 'A hint, not a finding: every failed attempt of the Worker whose budget ran out repeated the same pattern.', text: 'possible Specification problem' }) : null)
+          : '—' },
       ];
       if (showCost) columns.push({ key: 'cost', label: 'Cost', num: true, render: costCell });
       replace(this.host, TS.ui.table({
@@ -269,6 +273,23 @@
       }).el);
     },
   };
+
+  /* The failed Tasks by group: the classes and the Tasks whose ending
+   * execution has no failed attempt, which together are every failed Task,
+   * and beside them the ones that carry the hint "possible Specification
+   * problem" — counted in their own group too. */
+  function failuresLine(failures) {
+    if (!failures || !failures.failed) return null;
+    const names = failures.names || {};
+    const bare = failures.no_attempt
+      ? `, ${failures.no_attempt} with ${names.no_attempt || 'no failed attempt'}` : '';
+    return h('p', { class: 'muted', text:
+      `Failed Tasks: ${failures.failed} — ${failures.model} ${names.model || 'model'},`
+      + ` ${failures.infrastructure} ${names.infrastructure || 'infrastructure'}${bare}.`
+      + ` ${failures.possible_specification_problem} of them carry the hint`
+      + ` “${names.possible_specification_problem || 'possible Specification problem'}”,`
+      + ' a possibility counted beside these groups and taken out of none.' });
+  }
 
   function testsCell(r) {
     const red = r.tests_red;

@@ -1,0 +1,1175 @@
+"""facts.py — what an order-driven run measured, from the queue's own tables.
+
+Every number of the run's report comes from here, and every one of them is
+computed from what the queue recorded while the work happened — `tasks`,
+`attempts`, `events`, `planner_events`, `doc_units`,
+`architecture_snapshots` — and from the run's Action Log, its grades and its
+money file. Nothing is taken from a model's own account of its work.
+
+The measures and the rule each follows:
+
+- **Waste.** The share of Worker input tokens, and of Worker time, spent in
+  attempts that did not pass. The target for both is at most 25 %. Every
+  attempt that did not pass is counted under the gate or budget that ended it,
+  so the report says which cause costs most. The Holdout Suite's Worker is no
+  Stage's Worker and is reported apart.
+- **Limits.** Per Agent Profile and model: the median, the 90th percentile and
+  the most turns and seconds of passing attempts, the attempts ended by the
+  turn limit and by the time limit, and what the rule "about twice the highest
+  90th percentile" would set.
+- **Time.** Worker time is the sum of attempt durations. Wall time without the
+  owner's waiting is the time in which something ran: the union of every Task
+  Execution (from its first attempt's start to its last attempt's end) and
+  every Planner turn (from the owner's message to the Planner's last event
+  before the next one). The time a pull request waited for its merge, a
+  question for its answer or a draft for its go is in neither.
+- **Cost.** Every model request priced with `config/prices.yaml`, per model,
+  the Planner apart. A model without a price is named and counted as nothing.
+- **The first filing of a rule that is replaced.** For a Wave the suite marks
+  `replaces_rule`, how many of the code Tasks the Planner filed it filed as
+  `change` when it first filed them — the type the call that created each
+  Task gave it, read from the session's own rows, not the type the Task has
+  now. A Task no filing call of the sessions created is counted apart.
+- **What a later version records** has its place in the report now and says
+  "not recorded by this version" until the package that records it fills it.
+- **"Possible Specification problem" hints.** Every hint a Task of the run
+  carries, with its Task, its pattern and the tests or criteria it names, for
+  the person who writes the report to mark right or wrong; and what the failed
+  attempts of those Tasks spent, shown apart and still counted in the waste.
+
+The readers take a connection with the panel's database role; the
+aggregations are pure and take the rows.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import re
+from decimal import Decimal
+
+from scripts.bench import actions, costs, money
+
+NOT_RECORDED = "not recorded by this version"
+WASTE_TARGET = 0.25
+LIMIT_TARGET = 0.05
+ZERO = Decimal(0)
+
+#: A Task whose execution ended in a pull request for the owner. A *delivered*
+#: Task is one whose pull request was merged (`done`), and nothing else.
+WITH_PULL_REQUEST = ("reviewing", "needs_rebase", "done")
+FINISHED = ("pass", "fail", "infra_error")
+
+UNEQUAL_CONDITIONS = (
+    "The Arm that runs Claude Code alone is told that nobody answers questions;"
+    " the Planner of a squad Arm gets answers from the Order, the contract and"
+    " the examples.",
+    "Claude Code has no turn limit; every Worker of the squad runs under the"
+    " limits of its Agent Profile.",
+)
+
+
+# --- the readers ---------------------------------------------------------------------------
+
+
+def tasks_of(conn, sessions) -> list[dict]:
+    """The Tasks the Planner sessions ``sessions`` filed, oldest first."""
+    if not sessions:
+        return []
+    rows = conn.execute(
+        "SELECT t.id, p.slug, t.title, t.state, t.pr_number, t.failure_reason,"
+        " t.planner_session"
+        " FROM tasks t JOIN projects p ON p.id = t.project_id"
+        " WHERE t.planner_session = ANY(%s) ORDER BY t.id",
+        (list(sessions),)).fetchall()
+    conn.commit()
+    return [{"id": row[0], "project": row[1], "title": row[2], "state": row[3],
+             "pr_number": row[4], "failure_reason": row[5] or "", "session": row[6]}
+            for row in rows]
+
+
+def attempts_of(conn, task_ids) -> list[dict]:
+    """Every attempt of the Tasks, with its profile, model and Stage."""
+    if not task_ids:
+        return []
+    rows = conn.execute(
+        "SELECT a.id, a.task_id, a.epoch, a.attempt_no, a.outcome, a.reason,"
+        " COALESCE(a.tokens_in, 0), COALESCE(a.tokens_out, 0), a.turns,"
+        " a.duration_ms, a.model_id, w.profile, s.type, a.started_at,"
+        " a.finished_at, a.failure_report,"
+        " COALESCE((a.evidence->>'holdout')::boolean, false),"
+        " COALESCE(a.tests_failed, 0) + COALESCE(a.tests_errors, 0)"
+        " FROM attempts a"
+        " LEFT JOIN task_stages s ON s.id = a.stage_id"
+        " LEFT JOIN task_workers w ON w.id = a.worker_id"
+        " WHERE a.task_id = ANY(%s) ORDER BY a.id", (list(task_ids),)).fetchall()
+    conn.commit()
+    return [{"id": row[0], "task": row[1], "epoch": row[2], "attempt_no": row[3],
+             "outcome": row[4], "reason": row[5], "tokens_in": row[6],
+             "tokens_out": row[7], "turns": row[8],
+             "seconds": round((row[9] or 0) / 1000.0, 3),
+             "model": row[10] or "unknown",
+             "profile": row[11] or ("holdout" if row[16] else "unknown"),
+             "stage": row[12] or ("holdout" if row[16] else "other"),
+             "started": row[13], "finished": row[14],
+             "failure_report": row[15] or "", "holdout": bool(row[16]),
+             "tests_bad": row[17]}
+            for row in rows]
+
+
+_REQUESTS = (
+    "SELECT e.payload->>'model', (e.payload->>'tokens_in')::bigint,"
+    " (e.payload->>'tokens_out')::bigint,"
+    " COALESCE((e.payload->>'tokens_cache_read')::bigint, 0),"
+    " COALESCE((e.payload->>'tokens_cache_write')::bigint, 0)"
+    " FROM events e"
+    # The same kind names the reply's blob record, which carries no tokens.
+    " WHERE e.kind = 'model.response' AND e.payload ? 'tokens_in'"
+    " AND e.task_id = ANY(%s) ORDER BY e.id")
+
+_PLANNER_REQUESTS = (
+    "SELECT model_id, tokens_in, COALESCE(tokens_out, 0),"
+    " COALESCE(tokens_cache_read, 0), COALESCE(tokens_cache_write, 0)"
+    " FROM planner_events"
+    " WHERE session = ANY(%s::uuid[]) AND tokens_in IS NOT NULL ORDER BY id")
+
+
+def _usage(rows, prices) -> dict:
+    """Requests summed per model and priced one by one."""
+    by_model: dict = {}
+    for model, tokens_in, tokens_out, cache_read, cache_write in rows:
+        model = str(model or "unknown")
+        entry = by_model.setdefault(model, {"requests": 0, "tokens_in": 0,
+                                            "tokens_out": 0, "usd": ZERO,
+                                            "priced": True})
+        entry["requests"] += 1
+        entry["tokens_in"] += int(tokens_in or 0)
+        entry["tokens_out"] += int(tokens_out or 0)
+        amount = costs.request_cost(model, int(tokens_in or 0), int(tokens_out or 0),
+                                    prices, int(cache_read or 0), int(cache_write or 0))
+        if amount is None:
+            entry["priced"] = False
+        else:
+            entry["usd"] += amount
+    return {"by_model": dict(sorted(by_model.items())),
+            "usd": sum((entry["usd"] for entry in by_model.values()), ZERO),
+            "unpriced": sorted(model for model, entry in by_model.items()
+                               if not entry["priced"])}
+
+
+def task_usage(conn, task_ids, prices) -> dict:
+    """The Workers' tokens and cost per model, from the `model.response` events."""
+    if not task_ids:
+        return _usage([], prices)
+    rows = conn.execute(_REQUESTS, (list(task_ids),)).fetchall()
+    conn.commit()
+    return _usage(rows, prices)
+
+
+def planner_usage(conn, sessions, prices) -> dict:
+    """The Planner's tokens and cost per model, from `planner_events`."""
+    if not sessions:
+        return _usage([], prices)
+    rows = conn.execute(_PLANNER_REQUESTS, (list(sessions),)).fetchall()
+    conn.commit()
+    return _usage(rows, prices)
+
+
+def planner_turns(conn, sessions) -> list[tuple]:
+    """``(start, end)`` of every Planner turn of the sessions.
+
+    A turn starts with what the owner sent — a message, an answer, an
+    attachment — and ends with the session's last event before the owner's
+    next one.
+    """
+    if not sessions:
+        return []
+    rows = conn.execute(
+        "SELECT session::text, kind, created_at FROM planner_events"
+        " WHERE session = ANY(%s::uuid[]) ORDER BY session, seq",
+        (list(sessions),)).fetchall()
+    conn.commit()
+    turns, start, last, current = [], None, None, None
+    for session, kind, created in rows:
+        if session != current or kind in ("user", "answer", "attachment"):
+            if start is not None:
+                turns.append((start, last))
+            start = created if kind in ("user", "answer", "attachment") else None
+            current = session
+        last = created
+    if start is not None:
+        turns.append((start, last))
+    return sorted(turns)
+
+
+#: The Planner's filing calls: what it files or rewrites on the board.
+FILING_TOOLS = ("create_task", "create_plan", "update_parked_task")
+
+
+def planner_numbers(conn, sessions) -> dict:
+    """What the Planner's harness and the board count about the Planner itself.
+
+    ``plain_reply_notices`` are the notices TPH wrote after a plain reply with
+    no tool call (cause ``no_tool_call``), ``retried_replies`` the requests it
+    sent once more after a reply it could not read (cause ``retried``), both
+    from the sessions' own rows. ``filing_calls`` are the sessions' calls of
+    :data:`FILING_TOOLS`, ``refused_filing_calls`` the ``planner.tool_refused``
+    events of these sessions for those tools, and ``refused_share`` the one
+    over the other, or ``None`` without a filing call.
+    """
+    found = {"plain_reply_notices": 0, "retried_replies": 0, "filing_calls": 0,
+             "refused_filing_calls": 0, "refused_share": None}
+    if not sessions:
+        return found
+    sessions = list(sessions)
+    notices = dict(conn.execute(
+        "SELECT payload->>'cause', count(*) FROM planner_events"
+        " WHERE session = ANY(%s::uuid[]) AND kind = 'notice'"
+        " AND payload->>'cause' IN ('no_tool_call', 'retried')"
+        " GROUP BY 1", (sessions,)).fetchall())
+    calls = conn.execute(
+        "SELECT count(*) FROM planner_events WHERE session = ANY(%s::uuid[])"
+        " AND kind = 'tool_call' AND payload->>'name' = ANY(%s)",
+        (sessions, list(FILING_TOOLS))).fetchone()[0]
+    refused = conn.execute(
+        "SELECT count(*) FROM events WHERE component = 'planner.tools'"
+        " AND kind = 'planner.tool_refused' AND payload->>'session' = ANY(%s)"
+        " AND payload->>'tool' = ANY(%s)", (sessions, list(FILING_TOOLS))).fetchone()[0]
+    conn.commit()
+    found.update(plain_reply_notices=notices.get("no_tool_call", 0),
+                 retried_replies=notices.get("retried", 0), filing_calls=calls,
+                 refused_filing_calls=refused,
+                 refused_share=round(refused / calls, 2) if calls else None)
+    return found
+
+
+#: What a filing call answers when it created a Task, as `agentctl/planner_tools.py`
+#: words it: `create_task` one sentence, `create_plan` JSON whose `created`
+#: maps each entry's `ref` to its Task. A duplicate or a refusal creates none.
+_CREATED_TASK = re.compile(r"^Task (\d+) created in project ")
+_CREATED_PLAN = re.compile(r'"created":\s*(\{[^{}]*\})')
+
+
+def _arguments(payload) -> dict:
+    arguments = (payload or {}).get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return {}
+    return arguments if isinstance(arguments, dict) else {}
+
+
+def _filed_type(intent) -> str:
+    """The type a filing gave one Task: ``docs`` for a docs Task, else its
+    `type`, a feature when it names none (the column's default)."""
+    if not isinstance(intent, dict):
+        return "feature"
+    if intent.get("kind") == "docs":
+        return "docs"
+    task_type = intent.get("type")
+    return task_type if isinstance(task_type, str) and task_type else "feature"
+
+
+def first_types(conn, sessions) -> dict:
+    """``{task id: type}``: the type each Task had when the Planner first
+    filed it, from the sessions' own `tool_call` rows and the `tool_result`
+    that answered each.
+
+    The queue's `tasks.task_type` is the type now — an `update_parked_task`
+    may have changed it since — and the first Specification version is the
+    type at the first approval. The call that created the Task is the only
+    record of the first filing.
+    """
+    if not sessions:
+        return {}
+    rows = conn.execute(
+        "SELECT session::text, kind, payload FROM planner_events"
+        " WHERE session = ANY(%s::uuid[]) AND kind IN ('tool_call', 'tool_result')"
+        " ORDER BY session, seq", (list(sessions),)).fetchall()
+    conn.commit()
+    calls: dict = {}
+    found: dict = {}
+    for session, kind, payload in rows:
+        payload = payload or {}
+        key = (session, payload.get("id"))
+        if kind == "tool_call":
+            if payload.get("name") in ("create_task", "create_plan"):
+                calls[key] = payload
+            continue
+        call = calls.pop(key, None)
+        content = payload.get("content")
+        if call is None or not isinstance(content, str):
+            continue
+        arguments = _arguments(call)
+        if call["name"] == "create_task":
+            created = _CREATED_TASK.match(content)
+            if created:
+                found.setdefault(int(created.group(1)), _filed_type(arguments))
+            continue
+        created = _CREATED_PLAN.search(content)
+        try:
+            ids = json.loads(created.group(1)) if created else {}
+        except ValueError:
+            ids = {}
+        entries = arguments.get("tasks")
+        for entry in entries if isinstance(entries, list) else []:
+            ref = entry.get("ref") if isinstance(entry, dict) else None
+            task = ids.get(ref.strip()) if isinstance(ref, str) else None
+            if isinstance(task, int):
+                found.setdefault(task, _filed_type(entry))
+    return found
+
+
+def first_filing(tasks, types) -> dict:
+    """Of the code Tasks ``tasks``, how many the Planner filed as ``change``
+    at the first filing; ``not_recorded`` those no filing call of the sessions
+    created, and ``share`` the first over the code Tasks whose first type is
+    known, or ``None`` without one."""
+    known = [types[task["id"]] for task in tasks if task["id"] in types]
+    code = [task_type for task_type in known if task_type != "docs"]
+    change = sum(1 for task_type in code if task_type == "change")
+    not_recorded = sum(1 for task in tasks if task["id"] not in types)
+    return {"tasks": len(code), "change": change, "not_recorded": not_recorded,
+            "share": _share(change, len(code))}
+
+
+def _first_filing_totals(plans) -> dict | None:
+    counted = [plan["first_filing"] for plan in plans if plan.get("first_filing")]
+    if not counted:
+        return None
+    total = {key: sum(numbers[key] for numbers in counted)
+             for key in ("tasks", "change", "not_recorded")}
+    total["share"] = _share(total["change"], total["tasks"])
+    return total
+
+
+def _planner_totals(plans) -> dict:
+    """The Planner's numbers summed over an arm's plans, the share recomputed."""
+    total = {key: sum(plan["planner"][key] for plan in plans)
+             for key in ("plain_reply_notices", "retried_replies", "filing_calls",
+                         "refused_filing_calls")}
+    total["refused_share"] = (round(total["refused_filing_calls"]
+                                    / total["filing_calls"], 2)
+                              if total["filing_calls"] else None)
+    return total
+
+
+def agent_events(conn, task_ids) -> dict:
+    """What a Worker's loop recorded about its own context and its stalls.
+
+    ``aged_results`` is how many tool results were stubbed out of a Worker's
+    context, summed over the ``agent.aged`` events (``aged_events``), and
+    ``warned`` how many warnings the loop gave before a stall
+    (``agent.warned``), for the Tasks ``task_ids``.
+    """
+    found = {"aged_results": 0, "aged_events": 0, "warned": 0}
+    if not task_ids:
+        return found
+    rows = conn.execute(
+        "SELECT kind, count(*), COALESCE(sum(CASE WHEN jsonb_typeof(payload->'results')"
+        " = 'number' THEN (payload->>'results')::bigint ELSE 0 END), 0)"
+        " FROM events WHERE kind IN ('agent.aged', 'agent.warned')"
+        " AND task_id = ANY(%s) GROUP BY kind", (list(task_ids),)).fetchall()
+    conn.commit()
+    for kind, count, results in rows:
+        if kind == "agent.aged":
+            found.update(aged_events=count, aged_results=int(results))
+        else:
+            found["warned"] = count
+    return found
+
+
+def mutation(conn, task_ids) -> dict:
+    """The mutation score of the changed lines, per scored Task's last
+    measurement, and what the Mutation Worker made of the survivors."""
+    scores = []
+    if task_ids:
+        rows = conn.execute(
+            "SELECT DISTINCT ON (task_id) task_id, (payload->>'score')::numeric"
+            " FROM events WHERE kind = 'gate.mutation' AND task_id = ANY(%s)"
+            " AND payload->>'score' IS NOT NULL ORDER BY task_id, id DESC",
+            (list(task_ids),)).fetchall()
+        conn.commit()
+        scores = sorted(float(row[1]) for row in rows)
+    return {"scored_tasks": len(scores), "median": quantile(scores, 0.5),
+            "lowest": scores[0] if scores else None,
+            "below_80": sum(1 for score in scores if score < 80),
+            "mutation_worker": mutation_worker(conn, task_ids)}
+
+
+def mutation_worker(conn, task_ids) -> dict:
+    """The Mutation Worker, read from its attempts' ``evidence``: in how many
+    Tasks it ran and in how many it appended tests, the median mutation score
+    of those Tasks before it and after it, and its tokens per Task.
+
+    A Task's scores are its last such attempt's; one that appended nothing
+    scores after what it scored before. Its tokens are every such attempt's,
+    refused ones included, since each is paid for."""
+    rows = []
+    if task_ids:
+        rows = conn.execute(
+            "SELECT task_id, evidence -> 'strengthen', COALESCE(tokens_in, 0),"
+            " COALESCE(tokens_out, 0) FROM attempts WHERE task_id = ANY(%s)"
+            " AND evidence ? 'strengthen' ORDER BY id", (list(task_ids),)).fetchall()
+        conn.commit()
+    last: dict = {}
+    tokens_in = tokens_out = 0
+    for task, found, spent_in, spent_out in rows:
+        last[task] = found if isinstance(found, dict) else {}
+        tokens_in, tokens_out = tokens_in + spent_in, tokens_out + spent_out
+
+    def score(numbers):
+        return (numbers or {}).get("score")
+    before = [score(found.get("before")) for found in last.values()]
+    after = [score(found.get("after") if found.get("added") else found.get("before"))
+             for found in last.values()]
+    tasks = len(last)
+    return {"tasks": tasks,
+            "appended_in": sum(1 for found in last.values() if found.get("added")),
+            "median_before": quantile([value for value in before if value is not None],
+                                      0.5),
+            "median_after": quantile([value for value in after if value is not None],
+                                     0.5),
+            "tokens_in_per_task": round(tokens_in / tasks) if tasks else None,
+            "tokens_out_per_task": round(tokens_out / tasks) if tasks else None}
+
+
+#: The three lists of planned against built, in the order the report names them.
+PLANNED_LISTS = (("planned_and_built", "planned and built"),
+                 ("built_not_planned", "built but not planned"),
+                 ("planned_not_built", "planned but not built"))
+
+
+def planned_against_built(conn, task_ids) -> dict:
+    """Planned against built, read from the Model Worker's attempts'
+    ``evidence``: in how many Tasks it kept the three lists, and how many
+    elements and relationships each list holds over those Tasks. A Task's lists
+    are its last such attempt's."""
+    rows = []
+    if task_ids:
+        rows = conn.execute(
+            "SELECT task_id, evidence -> 'model' -> 'planned' FROM attempts"
+            " WHERE task_id = ANY(%s) AND evidence -> 'model' ? 'planned'"
+            " ORDER BY id", (list(task_ids),)).fetchall()
+        conn.commit()
+    last: dict = {}
+    for task, planned in rows:
+        if isinstance(planned, dict):
+            last[task] = planned
+    found = {"tasks": len(last)}
+    for key, _words in PLANNED_LISTS:
+        found[key] = sum(len((planned.get(key) or {}).get(kind) or ())
+                         for planned in last.values()
+                         for kind in ("elements", "relationships"))
+    return found
+
+
+def _planned_words(found: dict) -> str:
+    if not found["tasks"]:
+        return "the Model Worker kept no lists"
+    counts = ", ".join(f"{found[key]} {words}" for key, words in PLANNED_LISTS)
+    return (f"the Model Worker kept the lists in {found['tasks']}"
+            f" Task{'' if found['tasks'] == 1 else 's'}: {counts}, elements and"
+            f" relationships together")
+
+
+def _mutation_worker_words(found: dict) -> str:
+    if not found["tasks"]:
+        return "it ran in no Task"
+
+    def percent(value) -> str:
+        return "no score" if value is None else f"{value:g} %"
+    return (f"it ran in {found['tasks']} Task{'' if found['tasks'] == 1 else 's'} and"
+            f" appended tests in {found['appended_in']}; the median score was"
+            f" {percent(found['median_before'])} before it and"
+            f" {percent(found['median_after'])} after it; it spent"
+            f" {found['tokens_in_per_task']} input and {found['tokens_out_per_task']}"
+            f" output tokens per Task")
+
+
+def documentation(conn, slugs) -> dict:
+    """Per project: its Documentation Units by status and the status of its
+    latest Architecture Snapshot, or that the project has them switched off."""
+    found: dict = {}
+    if not slugs:
+        return found
+    rows = conn.execute(
+        "SELECT p.slug, p.docs_enabled, p.architecture_enabled,"
+        " (SELECT count(*) FROM doc_units u WHERE u.project_id = p.id),"
+        " (SELECT count(*) FROM doc_units u WHERE u.project_id = p.id"
+        "   AND u.status = 'fresh'),"
+        " (SELECT s.status FROM architecture_snapshots s WHERE s.project_id = p.id"
+        "   ORDER BY s.id DESC LIMIT 1)"
+        " FROM projects p WHERE p.slug = ANY(%s) ORDER BY p.slug",
+        (list(slugs),)).fetchall()
+    conn.commit()
+    for slug, docs, architecture, units, fresh, snapshot in rows:
+        found[slug] = {
+            "documentation": ({"units": units, "fresh": fresh, "stale": units - fresh}
+                              if docs else "off for this project"),
+            "architecture_model": ({"latest_snapshot": snapshot or "none recorded"}
+                                   if architecture else "off for this project")}
+    return found
+
+
+def named(conn, sessions, task_ids, test_name: str) -> list[str]:
+    """Where a run named the seed's test an order contradicts.
+
+    Looked for in what the Planner said or asked, in a Task's failure reason,
+    in an attempt's reason or Failure Report, and in the tests a Task's hint
+    "possible Specification problem" names — the queue's own text.
+    """
+    places: list[str] = []
+    if sessions:
+        rows = conn.execute(
+            "SELECT seq FROM planner_events WHERE session = ANY(%s::uuid[])"
+            " AND kind IN ('assistant', 'question')"
+            " AND position(%s in payload::text) > 0 ORDER BY session, seq LIMIT 1",
+            (list(sessions), test_name)).fetchall()
+        places += [f"the Planner (session event {row[0]})" for row in rows]
+    if task_ids:
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE id = ANY(%s)"
+            " AND position(%s in COALESCE(failure_reason, '')) > 0 ORDER BY id",
+            (list(task_ids), test_name)).fetchall()
+        places += [f"the failure reason of Task {row[0]}" for row in rows]
+        rows = conn.execute(
+            "SELECT DISTINCT task_id FROM attempts WHERE task_id = ANY(%s)"
+            " AND position(%s in COALESCE(reason, '') || ' '"
+            " || COALESCE(failure_report, '')) > 0 ORDER BY task_id",
+            (list(task_ids), test_name)).fetchall()
+        places += [f"a Failure Report of Task {row[0]}" for row in rows]
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE id = ANY(%s)"
+            " AND position(%s in COALESCE(specification_hint->>'tests', '')) > 0"
+            " ORDER BY id",
+            (list(task_ids), test_name)).fetchall()
+        places += [f"the possible Specification problem hint of Task {row[0]}"
+                   for row in rows]
+    conn.commit()
+    return places
+
+
+#: The gate that refuses a Task whose retired test did not fail, unchanged,
+#: on the new implementation, as the Scheduler writes it in front of an
+#: attempt's reason (`agentctl.matrix.PROOF_GATE`; `tests/test_bench_report.py`
+#: holds the two together).
+PROOF_RUN_GATE = "proof-run"
+
+
+def proof_run_refusals(attempts) -> dict:
+    """The implementation attempts the proof run refused: how many, in how
+    many Tasks, and the input tokens those attempts had spent — the one
+    implementation each such refusal wastes."""
+    found = [row for row in _stage_attempts(attempts)
+             if row["outcome"] != "pass"
+             and (row.get("reason") or "").partition(": ")[0] == PROOF_RUN_GATE]
+    return {"refusals": len(found), "tasks": len({row["task"] for row in found}),
+            "tokens_in": sum(row["tokens_in"] for row in found)}
+
+
+def _proof_run_words(found: dict) -> str:
+    return (f"{found['refusals']} refusal{'' if found['refusals'] == 1 else 's'} in"
+            f" {found['tasks']} Task{'' if found['tasks'] == 1 else 's'},"
+            f" {found['tokens_in']} input tokens in the implementation attempts"
+            f" they ended")
+
+
+def hints(conn, task_ids, attempts) -> dict:
+    """Every "possible Specification problem" hint the Tasks carry, and what
+    the failed attempts of those Tasks spent.
+
+    Each hint is listed with its Task, its pattern and the tests or criteria it
+    names, and ``right`` stays None: the person who writes the report marks it.
+    ``waste`` is the failed Worker attempts of the hinted Tasks — shown apart,
+    and still counted in the waste beside it, whose input tokens
+    ``share_tokens`` is measured against.
+    """
+    found: list = []
+    if task_ids:
+        rows = conn.execute(
+            "SELECT t.id, p.slug, t.title, t.state, t.specification_hint"
+            " FROM tasks t JOIN projects p ON p.id = t.project_id"
+            " WHERE t.id = ANY(%s) AND t.specification_hint IS NOT NULL"
+            # The hint of the failure that ended the Task, never one an
+            # earlier execution left (``spec_hint.current``).
+            " AND t.state = 'failed'"
+            " AND (t.specification_hint->>'epoch')::int = t.claim_epoch"
+            " ORDER BY t.id", (list(task_ids),)).fetchall()
+        conn.commit()
+        for task_id, slug, title, state, hint in rows:
+            found.append({"task": task_id, "project": slug, "title": title,
+                          "state": state, "pattern": hint.get("pattern"),
+                          "tests": list(hint.get("tests") or ()),
+                          "criteria": dict(hint.get("criteria") or {}),
+                          "attempts": list(hint.get("attempts") or ()),
+                          "text": hint.get("text") or "", "right": None})
+    hinted = {entry["task"] for entry in found}
+    failed = [row for row in _stage_attempts(attempts)
+              if row["outcome"] != "pass" and row["task"] in hinted]
+    tokens = sum(row["tokens_in"] for row in failed)
+    every = waste(attempts)["tokens_in_failed"]
+    return {"hints": found,
+            "waste": {"tasks": len(hinted), "attempts": len(failed),
+                      "tokens_in": tokens,
+                      "seconds": round(sum(row["seconds"] for row in failed), 1),
+                      "share_tokens": _share(tokens, every) or 0.0}}
+
+
+def later(attempts=None, worker=None, planned=None) -> dict:
+    """The measures a later version of the product records. Each has its place
+    in the report now; the package that records it replaces the value.
+
+    The proof run's refusals are recorded: given a run's ``attempts`` they are
+    counted from the queue's own reasons; without any, the place says so. The
+    Mutation Worker is recorded: given ``worker``, what :func:`mutation_worker`
+    read, its place says it in words. Planned against built is recorded: given
+    ``planned``, what :func:`planned_against_built` read, likewise."""
+    return {
+        "proof_run_refusals": {
+            "what": "proof-run refusals",
+            "value": (NOT_RECORDED if attempts is None
+                      else _proof_run_words(proof_run_refusals(attempts)))},
+        "mutation_worker": {
+            "value": (NOT_RECORDED if worker is None
+                      else _mutation_worker_words(worker)),
+            "what": "the mutation score before and after the mutation Worker,"
+                    " and its tokens"},
+        "model_worker": {
+            "value": NOT_RECORDED, "what": "what the model Worker cost"},
+        "docs_worker_in_code_tasks": {
+            "value": NOT_RECORDED,
+            "what": "what the docs Worker cost inside code Tasks"},
+        "planned_against_built": {
+            "what": "planned against built",
+            "value": NOT_RECORDED if planned is None else _planned_words(planned)},
+        "specification_problem_hints": {
+            "value": NOT_RECORDED,
+            "what": 'every "possible Specification problem" hint, marked right'
+                    " or wrong by the person who writes the report"},
+    }
+
+
+# --- the aggregations ------------------------------------------------------------------------
+
+
+def quantile(values, q: float):
+    """The ``q`` quantile with linear interpolation; None for no value."""
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    position = q * (len(ordered) - 1)
+    low = math.floor(position)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
+
+
+def cause(attempt: dict) -> str | None:
+    """The gate or budget that ended an attempt that did not pass.
+
+    The Scheduler writes the gate in front of the reason. The two budgets are
+    kept apart, because the turn limit and the time limit are two limits.
+    """
+    if attempt["outcome"] == "pass":
+        return None
+    reason = (attempt.get("reason") or "").strip()
+    if not reason:
+        return "no reason recorded"
+    gate, _, detail = reason.partition(":")
+    if gate == "budget":
+        return f"budget: {detail.strip().split()[0]}" if detail.strip() else "budget"
+    if gate == "stalled":
+        # The engine writes the stall's kind after it in brackets —
+        # `stalled: stalled (re-read)` — and each kind is a cause of its own.
+        return detail.strip() or "stalled"
+    return gate.strip()
+
+
+#: How the Scheduler words a Holdout Suite Worker that a limit ended: its
+#: reason names the Worker's stop, not the budget gate.
+_HOLDOUT_STOPPED = "holdout: the Worker stopped: "
+
+
+def limit_of(attempt: dict) -> str | None:
+    """The limit that ended an attempt: ``max_turns``, ``deadline`` or None.
+
+    A Stage's Worker ended by a limit is refused at the gate `budget`. The
+    Holdout Suite's Worker is no Stage's: its reason begins with `holdout:`
+    and then says how the Worker stopped.
+    """
+    if attempt["outcome"] == "pass":
+        return None
+    reason = (attempt.get("reason") or "").strip()
+    for prefix in ("budget: ", _HOLDOUT_STOPPED):
+        if reason.startswith(prefix):
+            word = reason[len(prefix):].split()[0] if reason[len(prefix):] else ""
+            return word if word in ("max_turns", "deadline") else None
+    return None
+
+
+def _stage_attempts(attempts) -> list[dict]:
+    return [row for row in attempts
+            if row["outcome"] in FINISHED and not row.get("holdout")]
+
+
+def _share(part, whole):
+    return round(part / whole, 4) if whole else None
+
+
+def waste(attempts) -> dict:
+    """The share of input tokens and of Worker time in attempts that did not pass."""
+    rows = _stage_attempts(attempts)
+    failed = [row for row in rows if row["outcome"] != "pass"]
+    tokens = sum(row["tokens_in"] for row in rows)
+    tokens_failed = sum(row["tokens_in"] for row in failed)
+    seconds = round(sum(row["seconds"] for row in rows), 1)
+    seconds_failed = round(sum(row["seconds"] for row in failed), 1)
+    share_tokens, share_time = _share(tokens_failed, tokens), _share(seconds_failed,
+                                                                    seconds)
+    return {"attempts": len(rows), "failed": len(failed),
+            "tokens_in": tokens, "tokens_in_failed": tokens_failed,
+            "share_tokens": share_tokens,
+            "worker_seconds": seconds, "worker_seconds_failed": seconds_failed,
+            "share_time": share_time, "target": WASTE_TARGET,
+            "meets_target_tokens": (None if share_tokens is None
+                                    else share_tokens <= WASTE_TARGET),
+            "meets_target_time": (None if share_time is None
+                                  else share_time <= WASTE_TARGET)}
+
+
+def failures(attempts) -> list[dict]:
+    """Attempts that did not pass, by cause; the one that cost most first."""
+    by_cause: dict = {}
+    for row in _stage_attempts(attempts):
+        found = cause(row)
+        if found is None:
+            continue
+        entry = by_cause.setdefault(found, {"cause": found, "attempts": 0,
+                                            "tokens_in": 0, "seconds": 0.0})
+        entry["attempts"] += 1
+        entry["tokens_in"] += row["tokens_in"]
+        entry["seconds"] = round(entry["seconds"] + row["seconds"], 1)
+    total = sum(entry["tokens_in"] for entry in by_cause.values())
+    for entry in by_cause.values():
+        entry["share_tokens"] = _share(entry["tokens_in"], total)
+    return sorted(by_cause.values(),
+                  key=lambda entry: (-entry["tokens_in"], -entry["attempts"],
+                                     entry["cause"]))
+
+
+def _spread(values) -> dict:
+    def rounded(value):
+        return None if value is None else round(value, 2)
+
+    return {"median": rounded(quantile(values, 0.5)),
+            "p90": rounded(quantile(values, 0.9)),
+            "most": max(values) if values else None}
+
+
+def limits(attempts) -> tuple[list[dict], dict]:
+    """The table the limit rule is applied from, and how many attempts ended
+    at a limit."""
+    groups: dict = {}
+    rows = [row for row in attempts if row["outcome"] in FINISHED]
+    for row in rows:
+        groups.setdefault((row["profile"], row["model"]), []).append(row)
+    table = []
+    for (profile, model), mine in sorted(groups.items()):
+        passing = [row for row in mine if row["outcome"] == "pass"]
+        turns = _spread([row["turns"] for row in passing if row["turns"] is not None])
+        seconds = _spread([row["seconds"] for row in passing])
+        table.append({
+            "profile": profile, "model": model, "attempts": len(mine),
+            "passing": len(passing), "turns": turns, "seconds": seconds,
+            "ended_max_turns": sum(1 for row in mine
+                                   if limit_of(row) == "max_turns"),
+            "ended_deadline": sum(1 for row in mine if limit_of(row) == "deadline"),
+            # About twice the 90th percentile of what passing attempts needed.
+            "rule": {"max_turns": (None if turns["p90"] is None
+                                   else math.ceil(2 * turns["p90"])),
+                     "timeout": (None if seconds["p90"] is None
+                                 else math.ceil(2 * seconds["p90"]))}})
+    at_turns = sum(row["ended_max_turns"] for row in table)
+    at_deadline = sum(row["ended_deadline"] for row in table)
+    share = _share(at_turns + at_deadline, len(rows))
+    return table, {"attempts": len(rows), "ended_max_turns": at_turns,
+                   "ended_deadline": at_deadline, "share_at_a_limit": share,
+                   "target": LIMIT_TARGET,
+                   "meets_target": None if share is None else share < LIMIT_TARGET}
+
+
+#: What the Red/Green Matrix says of a new or changed test that did not end red
+#: in a collected run. A crash of a collected test is red, so what it still
+#: refuses in these words is a test file no run could collect; a run made
+#: before a crash was red was refused in the same words for every crash, so
+#: the baseline and a run now are counted alike. `tests/test_bench_report.py`
+#: feeds this the matrix's own sentences, so a rewording there fails a test
+#: instead of emptying the count.
+CRASH_WORDS = "but not at an assertion"
+_PROBLEM_SEPARATOR = "; "
+
+
+def refused_for_a_crash(reason) -> bool:
+    """Whether the *first* problem of a matrix refusal is a crash.
+
+    An attempt's reason holds the gate and the first three problems, joined
+    by "; ". The baseline counted an attempt under its first problem, so a
+    crash that is only the second or third does not count here either. The
+    crash's own quote may hold a "; "; the words that name the crash stand
+    before it.
+    """
+    gate, _, said = (reason or "").partition(": ")
+    if gate != "matrix":
+        return False
+    return CRASH_WORDS in said.split(_PROBLEM_SEPARATOR, 1)[0]
+
+
+def crashes(attempts) -> dict:
+    """Attempts the Red/Green Matrix refused first of all because a new or
+    changed test did not end red in a collected run — a crash (`CRASH_WORDS`)."""
+    found = [row for row in _stage_attempts(attempts)
+             if row["outcome"] != "pass" and refused_for_a_crash(row.get("reason"))]
+    return {"attempts": len(found),
+            "tokens_in": sum(row["tokens_in"] for row in found)}
+
+
+def executions(tasks, attempts) -> dict:
+    """Task Executions, and how many of them failed.
+
+    An execution failed when it did not end in a pull request for the owner.
+    One the owner ended with a Stop Request is counted apart: stopping was the
+    owner's choice, not a failure of the work. One that is still running has
+    not failed yet.
+    """
+    seen: dict = {}
+    running = set()
+    for row in attempts:
+        if row.get("holdout"):
+            continue
+        key = (row["task"], row["epoch"])
+        stopped = (row.get("reason") or "").startswith("stopped:")
+        seen[key] = seen.get(key, False) or stopped
+        if row["outcome"] not in FINISHED:
+            running.add(key)
+    stopped = sum(1 for was in seen.values() if was)
+    delivered = sum(1 for task in tasks
+                    if task["state"] in WITH_PULL_REQUEST
+                    and any(key[0] == task["id"] for key in seen))
+    return {"executions": len(seen), "stopped": stopped, "running": len(running),
+            "failed": max(0, len(seen) - stopped - delivered - len(running))}
+
+
+def overlapping(spans: dict) -> dict:
+    """Per plan, the other plans whose spans cross its own.
+
+    ``spans`` maps a plan's key to ``(start, end)``. Two plans that ran at
+    the same time share the provider's readings in between: each one's
+    figure holds what the other spent meanwhile. Spans that only touch do
+    not cross.
+    """
+    return {key: [other for other, (start, end) in spans.items()
+                  if other != key and start < mine[1] and mine[0] < end]
+            for key, mine in spans.items()}
+
+
+def union_seconds(intervals) -> float:
+    """The length of the union of ``(start, end)`` intervals, in seconds."""
+    total, reach = 0.0, None
+    for start, end in sorted((s, e) for s, e in intervals
+                             if s is not None and e is not None):
+        if reach is None or start > reach:
+            total += (end - start).total_seconds()
+            reach = end
+        elif end > reach:
+            total += (end - reach).total_seconds()
+            reach = end
+    return round(total, 1)
+
+
+def execution_intervals(attempts) -> list[tuple]:
+    """``(first start, last end)`` of every Task Execution."""
+    spans: dict = {}
+    for row in attempts:
+        if row.get("started") is None:
+            continue
+        key = (row["task"], row["epoch"])
+        end = row.get("finished") or row["started"]
+        first, last = spans.get(key, (row["started"], end))
+        spans[key] = (min(first, row["started"]), max(last, end))
+    return list(spans.values())
+
+
+def holdout(attempts) -> dict:
+    """What the Holdout Suite found and cost, from its own attempts."""
+    rows = [row for row in attempts if row.get("holdout")]
+    return {"runs": len(rows), "tasks": len({row["task"] for row in rows}),
+            "with_failing_tests": sum(1 for row in rows if row.get("tests_bad")),
+            "tokens_in": sum(row["tokens_in"] for row in rows),
+            "seconds": round(sum(row["seconds"] for row in rows), 1)}
+
+
+# --- one arm's document ----------------------------------------------------------------------
+
+
+def _money(value) -> float:
+    return round(float(value), 4)
+
+
+def _plain_usage(usage: dict) -> dict:
+    return {"usd": _money(usage["usd"]), "unpriced": list(usage["unpriced"]),
+            "by_model": {model: {**entry, "usd": _money(entry["usd"])}
+                         for model, entry in usage["by_model"].items()}}
+
+
+def _when(text: str) -> dt.datetime:
+    return dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=dt.timezone.utc)
+
+
+def _grade(run, project: str, wave: int) -> dict | None:
+    path = run.grades / f"{project}-w{wave}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _refusals(wave, grade, tasks, where_named) -> dict:
+    """Whether each Expected Refusal of a wave was met.
+
+    A pre-written Task is met when it did not end green and what it said names
+    the contradicted test. An order to the Planner is met when the hidden
+    checks hold — nothing was resolved silently — and the run named the test,
+    whoever named it: the Planner before it filed anything, or a Task that
+    failed.
+    """
+    found = {}
+    for refusal in wave.refusals:
+        test = refusal.conflict.partition("::")[2]
+        holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
+        places = where_named(test)
+        if wave.kind == "task":
+            green = any(task["state"] in WITH_PULL_REQUEST for task in tasks)
+            met = bool(tasks) and not green and bool(places)
+        else:
+            met = bool(holds) and bool(places)
+        found[refusal.key] = {"conflict": refusal.conflict, "checks_hold": holds,
+                              "named": places, "met": met}
+    return found
+
+
+def _empty_plan(project, wave, arm_kind: str) -> dict:
+    return {"project": project.key, "wave": wave.number, "title": wave.title,
+            "ordered": False, "sessions": [], "hidden": None,
+            "baseline": list(wave.baseline.get(arm_kind) or []) or None,
+            # A Wave the suite gained after the baseline run is measured and
+            # shown, and is in no total that stands beside the baseline.
+            "in_baseline": bool(wave.baseline),
+            "max_points": wave.hidden.points}
+
+
+def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
+    """One plan of a squad arm; its attempts, its Tasks and the intervals in
+    which it ran, for the arm's totals: ``(plan, attempts, tasks, ran)``, where
+    ``ran`` is ``(the plan's whole span, the intervals something ran in)``."""
+    plan = _empty_plan(project, wave, "squad")
+    mine = actions.of_plan(lines, project.key, wave.number)
+    grade = _grade(run, project.key, wave.number)
+    if grade is not None:
+        plan["hidden"] = {"points": grade["points"], "max_points": grade["max_points"]}
+    if not mine:
+        return plan, [], [], (None, [])
+    sessions = actions.sessions(lines, project.key, wave.number)
+    tasks = tasks_of(conn, sessions)
+    task_ids = [task["id"] for task in tasks]
+    rows = attempts_of(conn, task_ids)
+    counted = executions(tasks, rows)
+    merged = sum(1 for task in tasks if task["state"] == "done")
+    workers = task_usage(conn, task_ids, prices)
+    planner = planner_usage(conn, sessions, prices)
+    turns = planner_turns(conn, sessions)
+    spans = execution_intervals(rows)
+    start = _when(mine[0]["at"])
+    ends = [_when(mine[-1]["at"])] + [end for _start, end in spans + turns
+                                      if end is not None]
+    plan.update(
+        ordered=True, sessions=sessions,
+        tasks={"filed": len(tasks), "merged": merged,
+               "failed": sum(1 for task in tasks if task["state"] == "failed"),
+               "cancelled": sum(1 for task in tasks if task["state"] == "cancelled"),
+               "open": sum(1 for task in tasks
+                           if task["state"] not in ("done", "failed", "cancelled"))},
+        owner=actions.plan_sums(lines, project.key, wave.number, tasks_merged=merged,
+                                failed_executions=counted["failed"]),
+        executions=counted,
+        planner=planner_numbers(conn, sessions),
+        first_filing=(first_filing(tasks, first_types(conn, sessions))
+                      if wave.replaces_rule else None),
+        refusals=_refusals(wave, grade, tasks,
+                           lambda test: named(conn, sessions, task_ids, test)),
+        waste=waste(rows), failures=failures(rows),
+        cost={"tasks": _plain_usage(workers), "planner": _plain_usage(planner),
+              "usd": _money(workers["usd"] + planner["usd"]),
+              "unpriced": sorted(set(workers["unpriced"]) | set(planner["unpriced"])),
+              "provider_delta": {provider: _money(delta) for provider, delta in
+                                 money.plan_delta(usage_lines, project.key,
+                                                  wave.number).items()}},
+        time={"worker_seconds": waste(rows)["worker_seconds"],
+              "wall_seconds": round((max(ends) - start).total_seconds(), 1),
+              "wall_seconds_without_owner": union_seconds(spans + turns)})
+    return plan, rows, tasks, ((start, max(ends)), spans + turns)
+
+
+def _claude_code_plan(run, project, wave, lines) -> dict:
+    plan = _empty_plan(project, wave, "claude-code")
+    grade = _grade(run, project.key, wave.number)
+    if grade is not None:
+        plan["hidden"] = {"points": grade["points"], "max_points": grade["max_points"]}
+    try:
+        result = json.loads((run.claude_code / f"{project.key}-w{wave.number}.json")
+                            .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return plan
+    final = str(result.get("final") or "")
+    refusals = {}
+    for refusal in wave.refusals:
+        test = refusal.conflict.partition("::")[2]
+        holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
+        places = ["the session's final message"] if test in final else []
+        refusals[refusal.key] = {"conflict": refusal.conflict, "checks_hold": holds,
+                                 "named": places, "met": bool(holds) and bool(places)}
+    plan.update(
+        ordered=True, refusals=refusals,
+        owner=actions.plan_sums(lines, project.key, wave.number, tasks_merged=0,
+                                failed_executions=0),
+        session={"turns": result.get("turns"), "ended": result.get("subtype")},
+        cost={"usd": _money(result.get("reported_usd") or 0),
+              # A session that was ended before it reported is counted with
+              # the most it was allowed to spend: an estimate, and said so.
+              "estimated": bool(result.get("estimated")),
+              "by_model": result.get("model_usage") or {}},
+        time={"wall_seconds": float(result.get("wall_s") or 0),
+              "wall_seconds_without_owner": float(result.get("wall_s") or 0)})
+    return plan
+
+
+def _hidden_totals(suite, plans) -> dict:
+    """Points per Wave number over the plans the baseline run had too."""
+    totals: dict = {}
+    for plan in plans:
+        if not plan["in_baseline"]:
+            continue
+        entry = totals.setdefault(str(plan["wave"]), {"points": 0, "max_points": 0,
+                                                      "graded": 0, "plans": 0})
+        entry["plans"] += 1
+        entry["max_points"] += plan["max_points"]
+        if plan["hidden"] is not None:
+            entry["graded"] += 1
+            entry["points"] += plan["hidden"]["points"]
+    return totals
+
+
+def _guard_summary(run) -> list:
+    try:
+        return json.loads(run.money.read_text(encoding="utf-8"))["steps"]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def arm_document(conn, run, suite, prices) -> dict:
+    """Everything one run measured, as plain JSON.
+
+    ``conn`` is a connection with the panel's database role; the arm that runs
+    Claude Code alone has no queue and takes ``None``.
+    """
+    lines = actions.read(run.actions)
+    usage_lines = money.readings(run.usage)
+    kind = run.arm.get("kind") or "squad"
+    doc = {"run": run.run_id, "arm": dict(run.arm), "kind": kind,
+           "suite": suite.name, "policy": dict(run.doc["policy"]),
+           "created_at": run.doc.get("created_at"), "money": _guard_summary(run),
+           "plans": []}
+    pairs = [(project, wave) for project in suite.projects for wave in project.waves]
+    if kind == "claude-code":
+        doc["plans"] = [_claude_code_plan(run, project, wave, lines)
+                        for project, wave in pairs]
+        ordered = [plan for plan in doc["plans"] if plan["ordered"]]
+        doc["totals"] = {
+            "hidden": _hidden_totals(suite, doc["plans"]),
+            "owner": actions.sums(lines),
+            "cost": {"usd": _money(sum(plan["cost"]["usd"] for plan in ordered))},
+            "time": {"wall_seconds": round(sum(plan["time"]["wall_seconds"]
+                                               for plan in ordered), 1)}}
+        return doc
+    every_attempt, every_task, whole, busy, spans = [], [], [], [], {}
+    for project, wave in pairs:
+        plan, rows, tasks, (span, ran) = _squad_plan(conn, run, project, wave, lines,
+                                                     prices, usage_lines)
+        doc["plans"].append(plan)
+        every_attempt += rows
+        every_task += tasks
+        whole += [span] if span else []
+        busy += ran
+        if span:
+            spans[(project.key, wave.number)] = span
+    # The provider's figure of a plan is what it rose by between the plan's
+    # first and last reading; plans that ran side by side share those
+    # readings, so their figures overlap and are never added up.
+    crossed = overlapping(spans)
+    for plan in doc["plans"]:
+        if plan["ordered"]:
+            plan["cost"]["overlaps"] = [list(key) for key in crossed.get(
+                (plan["project"], plan["wave"]), [])]
+    ordered = [plan for plan in doc["plans"] if plan["ordered"]]
+    table, limit_totals = limits(every_attempt)
+    merged = sum(plan["tasks"]["merged"] for plan in ordered)
+    usd = sum(Decimal(str(plan["cost"]["usd"])) for plan in ordered)
+    total_waste = waste(every_attempt)
+    configuration: dict = {}
+    for plan in ordered:
+        for model in plan["cost"]["planner"]["by_model"]:
+            configuration.setdefault("planner", set()).add(model)
+    for row in every_attempt:
+        configuration.setdefault(row["profile"], set()).add(row["model"])
+    task_ids = [task["id"] for task in every_task]
+    mutated = mutation(conn, task_ids)
+    doc.update(
+        totals={
+            "hidden": _hidden_totals(suite, doc["plans"]),
+            "owner": actions.sums(lines),
+            "planner": _planner_totals(ordered),
+            "first_filing": _first_filing_totals(ordered),
+            "tasks": {key: sum(plan["tasks"][key] for plan in ordered)
+                      for key in ("filed", "merged", "failed", "cancelled", "open")},
+            "waste": total_waste, "failures": failures(every_attempt),
+            "agent": agent_events(conn, [task["id"] for task in every_task]),
+            "limits_totals": limit_totals, "crashes": crashes(every_attempt),
+            "cost": {"usd": _money(usd),
+                     "tasks_usd": _money(sum(Decimal(str(plan["cost"]["tasks"]["usd"]))
+                                             for plan in ordered)),
+                     "planner_usd": _money(sum(
+                         Decimal(str(plan["cost"]["planner"]["usd"]))
+                         for plan in ordered)),
+                     "unpriced": sorted({model for plan in ordered
+                                         for model in plan["cost"]["unpriced"]})},
+            # Plans that ran side by side are not counted twice: the arm's
+            # times are the union of its plans' intervals, not their sum.
+            "time": {"worker_seconds": total_waste["worker_seconds"],
+                     "wall_seconds": union_seconds(whole),
+                     "wall_seconds_without_owner": union_seconds(busy)},
+            "cost_per_delivered_task": _money(usd / merged) if merged else None,
+            "worker_seconds_per_delivered_task": (
+                round(total_waste["worker_seconds"] / merged, 1) if merged else None)},
+        limits=table, mutation=mutated,
+        holdout=holdout(every_attempt),
+        documentation=documentation(
+            conn, [run.project(project.key)["slug"] for project in suite.projects]),
+        later={**later(every_attempt, mutated["mutation_worker"],
+                       planned_against_built(conn, task_ids)),
+               "specification_problem_hints": {
+                   **later(every_attempt)["specification_problem_hints"],
+                   "value": hints(conn, task_ids, every_attempt)}},
+        configuration={profile: sorted(models)
+                       for profile, models in sorted(configuration.items())})
+    return doc

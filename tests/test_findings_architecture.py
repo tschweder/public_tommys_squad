@@ -37,9 +37,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentctl import (  # noqa: E402
-    architecture, builder, carry, config, findings, projects, queue, reports,
+    architecture, briefing, builder, carry, config, findings, projects, queue,
+    reports,
 )
 from agentctl.agent.model import ModelClient  # noqa: E402
+from agentctl.profiles import select_by_name  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
 from _support import (  # noqa: E402,F401
     _git, events, image, requires_docker, start_server,
@@ -680,6 +682,9 @@ def test_architecture_findings_change_no_verdict_retry_state_or_draft(
         probe.bind(("127.0.0.1", 0))
         closed_port = probe.getsockname()[1]
 
+    modelwriter = briefing.instructions(
+        select_by_name(carry.MODEL_PROFILE))["prompt_sha256"]
+
     def one(*, enabled, path, files, remove, workspace_url):
         _commit_to_main(forge_root, files, remove=remove)
         conn.execute(
@@ -695,15 +700,22 @@ def test_architecture_findings_change_no_verdict_retry_state_or_draft(
         outcome = carry.carry(conn, claim, project,
                               _deps(forge_root, tmp_path, model_url, forge))
 
+        # The Model Worker, which a file no element covers starts, is counted
+        # apart: whatever it does leaves the Task's own record as it was. Its
+        # attempts are known by the prompt they pin.
+        outside = {row[0] for row in conn.execute(
+            "SELECT id FROM attempts WHERE task_id = %s AND epoch = %s"
+            " AND prompt_sha256 = %s", (task_id, claim.epoch, modelwriter)).fetchall()}
         gates = [(fields.get("position"), fields.get("gate"), fields.get("passed"))
                  for _, kind, fields in events[first_event:]
-                 if kind == "scheduler.gate"]
+                 if kind == "scheduler.gate" and fields.get("attempt") not in outside]
         transitions = [(fields.get("from"), fields.get("to"))
                        for _, kind, fields in events[first_event:]
                        if kind == "task.transition" and fields.get("task") == task_id]
         attempts = conn.execute(
-            "SELECT count(*) FROM attempts WHERE task_id = %s AND epoch = %s",
-            (task_id, claim.epoch)).fetchone()[0]
+            "SELECT count(*) FROM attempts WHERE task_id = %s AND epoch = %s"
+            " AND prompt_sha256 IS DISTINCT FROM %s",
+            (task_id, claim.epoch, modelwriter)).fetchone()[0]
         pull = forge.created[0]
         evidence = _attempt_row(conn, task_id, claim.epoch, "implementation")["evidence"]
         return {"outcome": outcome, "transitions": transitions, "gates": gates,
@@ -737,3 +749,7 @@ def test_architecture_findings_change_no_verdict_retry_state_or_draft(
     assert f"- {findings.RULE_ARCH_UNMAPPED}: {IMPL_PATH}:" in unmapped["body"]
     assert f"- {findings.RULE_ARCH_INVALID}: {WORKSPACE}:" in invalid["body"]
     assert f"- {findings.RULE_ARCH_UNMAPPED}: {IMPL_PATH}:" not in baseline["body"]
+    # The unmapped file started the Model Worker, which added nothing here: the
+    # pull request says so at its top, and the Task is as green as the baseline.
+    assert "**Architecture Model not updated:**" in unmapped["body"]
+    assert "**Architecture Model not updated:**" not in invalid["body"]

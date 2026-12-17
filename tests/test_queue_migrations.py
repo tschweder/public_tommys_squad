@@ -104,6 +104,11 @@ EXPECTED_TABLES = {
     # repository, is given what every Worker reads in its briefing.
     "decision_records",
     "decision_proposals",
+    # Starter pull requests: one row per project created with documentation
+    # and an Architecture Model, inserted by the owner's create and answered by
+    # the builder — the pull request it opened, the state the forge gives it,
+    # and whether the last default-branch head read holds its files.
+    "starter_pulls",
     # Stop requests: one row per request of the human to end a running Task
     # Execution, granted or refused — the audit — bound to the claim epoch;
     # the builder marks the one it honoured and changes nothing else.

@@ -69,6 +69,18 @@ def test_worker_tools_and_board_tools_both_resolve():
     assert not surface.resolve_tool_name("definitely_not_a_tool")
 
 
+def test_the_harness_tools_resolve_in_the_planners_prompt_alone():
+    """``reply`` and ``ask_user_question`` are TPH's own tools: the Planner's
+    prompt may name them, and a Worker's prompt naming one is caught."""
+    assert surface.planner_harness_tool_names() == {
+        "reply", "ask_user_question", "read_attachment"}
+    text = "End every turn with `reply` or `ask_user_question`.\n"
+    assert not surface.surface_problems(text, surface.PLANNER_PROMPT)
+    found = surface.surface_problems(text, "prompts/implementer.md")
+    assert any("'reply'" in problem for problem in found), found
+    assert any("'ask_user_question'" in problem for problem in found), found
+
+
 # ---------------------------------------------------------------------------
 # A deliberately broken token is caught
 
@@ -197,7 +209,50 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: `maxItems`), and `read_file` that every piece names the whole file's size.
 #: → 43,630: the new `propose_decision` tool, whose description lists every
 #: refusal so the Planner does not file an entry the builder turns away.
-BOARD_TOOLS_RECORDED = 43630
+#: → 43,654: `propose_worker` names `edit_file` among the five Sandbox tools a
+#: proposed profile may carry, the vocabulary every profile is validated against.
+#: → 44,054: the filing tools take the fourth `type`, `change` — a feature that
+#: replaces a rule and may change or remove existing tests — and say that a
+#: feature leaves existing tests as they are.
+#: → 44,080: `unlink_blocking` says a queued Task is refused and what to do
+#: instead, `propose_setting` that a `gates.` or `proof.` key is the owner's
+#: (but `gates.checks` may add), and `board_status` names its
+#: `not_proposable` list — a Planner not told proposes what the tool refuses.
+#: → 44,504: the two changes above together, the fourth type beside the guard rails.
+#: → 45,212: the four filing tools mark `goal` required beside the fields they
+#: already did and begin each required field's description with the sentence
+#: its absence is refused in, `read_file` says the session's reads are the
+#: project's setting and every answer names those left, and `link_blocking`
+#: says the Planner may unlink only while the blocked Task is parked. Half of
+#: a weak Planner's filing calls were refused for a field the schema did not
+#: mark required, one problem at a time. → 47,156: the filing tools begin the
+#: description of every field the validation requires in some case — `goal`,
+#: `impl_paths`, `acceptance` for a code Task, `test_paths` for a feature,
+#: `body` and `units` for a docs Task — with the sentence its refusal uses and
+#: the case it holds in, and `required` keeps only what every call needs.
+#: → 47,580: the harness repairs above beside the fourth type and the guard rails.
+#: → 47,924: the three filing tools and `preview_task` take `replaces`, the id
+#: of the Task a re-cut replaces, which the owner's release then ends — the
+#: argument a refusal for a queued Task's unlink points the Planner at.
+#: → 47,928: its description says "when you re-cut a Task" rather than calling
+#: the new Task a re-cut, as the glossary's Replacement entry has it.
+#: → 48,328: Replacement and cancel-plan beside the harness repairs, the guard rails
+#: and the fourth type.
+#: → 49,628: the three filing tools and `preview_task` take `new_doc_units`,
+#: the new Documentation Units a code Task's docs Worker writes, by path and
+#: the globs each covers.
+#: → 52,624: the three filing tools and `preview_task` take
+#: `intended_architecture`, the elements and relationships a code Task is meant
+#: to add to the project's Architecture Model, which the owner approves with it.
+#: → 40,059: each argument of `create_task` is described once — `preview_task`
+#: and a plan's entries take the same arguments undescribed but for
+#: `impl_paths` and the required ones, and `update_parked_task` describes only
+#: its own rules — and the descriptions no longer repeat what a refusal or an
+#: answer says; the research, specialist and settings rules moved from the
+#: Planner's prompt into the descriptions of the tools of their groups.
+#: → 39,713: `update_parked_task` no longer lists the profiles or the rules a
+#: rebuilt plan is validated by, which `create_task` and the refusals say.
+BOARD_TOOLS_RECORDED = 39713
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

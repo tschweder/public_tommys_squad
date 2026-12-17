@@ -1,0 +1,1 @@
+{"content": "I'll start by reading the Scheduler's facts.\n\n", "tool_calls": [{"id": "call_af37199484954ab49000de218aba9560", "name": "read_file", "arguments": {"path": ".tomsquad/facts.md"}}, {"id": "call_4510b220bddb46cbacc2df75de0023bd", "name": "list_dir", "arguments": {"path": ".tomsquad"}}], "reasoning": ""}

@@ -621,9 +621,10 @@ def test_the_counts_on_this_tree_bind_the_pinned_record(tmp_path):
     The corpus is the measurement's own: ``git ls-files`` — the tracked tree, ``.git/``
     excluded — copied to a temporary directory, because the working tree also
     holds what is untracked and what is ignored. The record is the module's own
-    re-measurement of 2026-11-18, after calls came to be resolved through
-    imports (``tests/test_codegraph_facts.py`` tells the history): 423 source
-    files, 8,543 elements, 1,499 imports, 5,149 calls, 6,648 relationships.
+    re-measurement of 2026-12-17 (``tests/test_codegraph_facts.py`` tells the
+    history, from the first measurement through the one of 2026-11-18, after
+    calls came to be resolved through imports): 631 source files, 11,433
+    elements, 1,929 imports, 7,855 calls, 9,784 relationships.
 
     The band is the facts file's own: the tree may shrink by a fifth before a
     floor goes red, and may double before a ceiling does. The one figure with no
@@ -644,7 +645,7 @@ def test_the_counts_on_this_tree_bind_the_pinned_record(tmp_path):
     assert floor(MEASURED_RELATIONSHIPS) <= relationships <= 2 * MEASURED_RELATIONSHIPS
     assert floor(MEASURED_CALLS) <= calls <= 2 * MEASURED_CALLS
     assert floor(MEASURED_IMPORTS) <= imports <= 2 * MEASURED_IMPORTS
-    assert calls <= 5 * imports  # measured 3.4; resolved by name alone it was 8.0
+    assert calls <= 5 * imports  # measured 4.1 (3.4 on 2026-11-18); resolved by name alone it was 8.0
     assert relationships == imports + calls
     assert elements == len(files) + declarations
     assert len(files) >= floor(MEASURED_SOURCE_FILES)

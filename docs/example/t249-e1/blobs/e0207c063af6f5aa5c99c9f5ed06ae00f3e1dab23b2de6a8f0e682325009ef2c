@@ -1,0 +1,6 @@
+exit 0
+'number,day,text,account,cents\n1,2026-03-02,Einlage,1200,500000\n1,2026-03-02,Einl'
+number;day;text;account;amount
+1;2026-03-02;Einlage;1200;5.000,00
+1;2026-03-02;Einlage;2000;-5.000,00
+2;2026-03-05;Waren

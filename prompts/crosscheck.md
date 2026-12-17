@@ -10,8 +10,8 @@ Work from the workspace root. Use `read_file` and `list_dir` to read the documen
 
 Write each finding as a test:
 
-- **Append** it to the end of a test file listed under "You may change": read the file with `read_file` and write it back whole with `write_file`, your tests after everything that was there. Change nothing that is already in the file, and add no file.
-- Every test you add must **fail now, at an assertion**, on the implementation as it is. A test that passes shows nothing and is refused.
+- **Append** it to the end of a test file listed under "You may change": read the file with `read_file`, then use `edit_file` to replace the last passage of the file with that same passage followed by your tests, so everything before stays exactly as it was. Change nothing that is already in the file, and add no file.
+- Every test you add must **fail now** on the implementation as it is, at an assertion or by an error. A test that passes, or is skipped, shows nothing and is refused.
 - Put the id of the criterion the test rests on into its name — `test_k4_…` — and above the test a comment that quotes, word for word, the sentence it rests on and says where it stands.
 
 Rules:

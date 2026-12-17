@@ -68,6 +68,7 @@
   };
   /* What each Task type must prove, as the card's chip says it on hover. */
   const TYPE_TITLE = {
+    change: 'A change: it replaces a rule, so it may change or remove existing tests',
     refactor: 'A refactor: no test file changes, the whole suite stays green, the public interface stays the same',
     protected: 'It changes a protected path, which the owner allows for this Task alone',
   };
@@ -79,6 +80,10 @@
     // approved and released again as its next version.
     revise: { label: 'Revise', icon: 'edit' },
     requeue: { label: 'Requeue', icon: 'requeue' },
+    // Hand the failure to the Planner, in one turn of the session that filed
+    // the Task. Not a transition of the table: it moves no Task, so it is not in
+    // ACTIONS — the drawer offers it beside Requeue when the Task view says so.
+    replan: { label: 'Re-plan', icon: 'bulb' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
     stop: { label: 'Stop', icon: 'stop', kind: 'danger' },
     // Ask the merge queue: is this pull request proven on the default branch
@@ -322,6 +327,12 @@
     const offered = (ACTIONS[state] || []).filter((action) =>
       action === 'approve' ? !task.spec_approved
         : action === 'release' ? !!task.spec_approved : true);
+    // Re-plan, beside Requeue, where the Task view offers it: a failed Task a
+    // Planner session filed. A card carries no such answer and draws none.
+    if (task.replan && task.replan.offered) {
+      const at = offered.indexOf('requeue');
+      offered.splice(at < 0 ? offered.length : at + 1, 0, 'replan');
+    }
     return offered.map((action) => {
       const look = ACTION_LOOK[action];
       const btn = TS.ui.button(look.label, {
@@ -398,10 +409,12 @@
       .some((w) => w.profile === 'reviewer');
     return [
       { name: 'title', label: 'Title', required: true, value: data.task.title },
-      // What the Task must prove. A refactor has no test paths and changes no
+      // What the Task must prove. A change is a feature that may change or
+      // remove existing tests; a refactor has no test paths and changes no
       // test file; a protected Task names a protected path.
       { name: 'type', label: 'Type', value: data.task.type || 'feature',
-        options: [{ value: 'feature', label: 'feature — tests first' },
+        options: [{ value: 'feature', label: 'feature — tests first, existing tests stay' },
+          { value: 'change', label: 'change — replaces a rule, may change or remove existing tests' },
           { value: 'refactor', label: 'refactor — behaviour stays, no test changes' },
           { value: 'protected', label: 'protected — changes a protected path' }] },
       { name: 'goal', label: 'Goal', type: 'textarea', value: goalOf(body) },
@@ -622,12 +635,32 @@
       const body = h('div', { class: 'drawer-body' });
       const spec = data.spec || {};
       task.spec_approved = !!spec.approved;
+      task.replan = data.replan || null;
 
       if (task.state === 'failed' && task.failure_reason) {
         body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
       }
+      // The hint the Task's last failure carried: the Scheduler's own words,
+      // a possibility and never a finding, with the execution it came from.
+      const hint = task.specification_hint;
+      if (hint && hint.text) {
+        body.appendChild(TS.ui.notice('warning',
+          `Possible Specification problem — a hint from execution ${hint.epoch}, not a finding`,
+          hint.text));
+      }
       const stopNote = stopNotice(task, data.stop || {});
       if (stopNote) body.appendChild(stopNote);
+      // The project's starter pull request, while its files are not on the
+      // default branch: this Task runs without the model and the documentation.
+      const starter = data.starter;
+      if (starter) {
+        const note = TS.ui.notice(starter.state === 'closed' ? 'warning' : 'info', starter.title, starter.text);
+        note.id = 'task-starter';
+        if (starter.pr_url) {
+          note.appendChild(h('div', { class: 'row-wrap' }, TS.ui.prLink(starter.pr_number, starter.pr_url)));
+        }
+        body.appendChild(note);
+      }
 
       const blockers = task.blockers || [];
       const blocking = task.blocking || [];
@@ -636,6 +669,19 @@
       if (dead.length) {
         body.appendChild(TS.ui.notice('danger', 'Waits on a Task that will not be done',
           `${dead.map((b) => `#${b.id} is ${STATE_LABEL[b.state] || b.state}`).join(', ')}: this Task is never workable as it stands. Unlink the relation below if it can run without it, or cancel it.`));
+      }
+      // A Replacement: what its release ends, and the Tasks that replace this
+      // one. The Planner names it; the owner's release carries it out.
+      const replaces = task.replaces;
+      const replacedBy = task.replaced_by || [];
+      if (replaces || replacedBy.length) {
+        const line = (label, t) => h('div', { class: 'row-wrap' },
+          h('span', { class: 'muted', text: label }), TS.ui.taskLink(t.id),
+          h('span', { text: t.title }), TS.ui.stateBadge(t.state, true));
+        body.appendChild(section('Replacement', h('div', { class: 'stack-s' },
+          replaces ? line('Replaces', replaces) : null,
+          replaces && task.state === 'parked' ? h('p', { class: 'muted', text: `Its release ends #${replaces.id} — cancelled, or stopped while it runs — and the Tasks waiting on #${replaces.id} wait on this one instead. A Task with a pull request refuses the release.` }) : null,
+          ...replacedBy.map((t) => line('Replaced by', t)))));
       }
       if (blockers.length || blocking.length) {
         // Every relation can be unlinked here: "Blocked by" unlinks this Task
@@ -858,7 +904,7 @@
         : (spec.version ? `version ${spec.version}` : 'never approved'));
     return h('div', { class: 'stack-s' },
       h('div', { class: 'row-wrap' },
-        TS.ui.chip(task.type || 'feature'), stand,
+        TS.ui.chip(task.type || 'feature', '', { title: TYPE_TITLE[task.type] || '' }), stand,
         h('span', { class: 'mono muted', title: spec.sha256, text: `sha256 ${spec.sha256.slice(0, 12)}…` })),
       open.length ? TS.ui.notice('warning', 'Open questions of the Planner',
         h('ul', {}, open.map((q) => h('li', { text: q })))) : null,

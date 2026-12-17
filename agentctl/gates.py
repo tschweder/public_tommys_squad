@@ -36,6 +36,7 @@ import fnmatch
 import hashlib
 import re
 import shlex
+import shutil
 import time
 import uuid
 from dataclasses import dataclass
@@ -157,6 +158,26 @@ def check_paths(changes, allowed, *, protected=(), permitted=()) -> None:
                 f"{status} {path}: a protected runner-configuration path")
 
 
+def check_named(changes, names, *, protected=()) -> None:
+    """Every changed path is one of ``names``, by exact path, and none protected.
+
+    The path gate of a Worker given files by name — the docs Worker's units —
+    where a name is a path and never a pattern: a ``*`` in it matches nothing
+    but itself.
+    """
+    names = set(names)
+    protected = tuple(protected)
+    for status, path in changes:
+        if path not in names:
+            raise _failure(
+                "paths", path,
+                f"{status} {path}: outside the paths this Worker may change")
+        if any(matches(path, pattern) for pattern in protected):
+            raise _failure(
+                "protected", path,
+                f"{status} {path}: a protected runner-configuration path")
+
+
 def check_frozen(tree, frozen) -> None:
     """Every frozen file exists under `tree` with its recorded hash.
 
@@ -239,6 +260,34 @@ def stand_in_absent(tree, command) -> list:
         target.write_text("", encoding="utf-8")
         made.append(path)
     return made
+
+
+def put_over(tree, contents) -> list:
+    """Write each of ``contents`` — ``{path: bytes}`` — into ``tree``, over
+    whatever stands there; return the paths written.
+
+    How the proof run is prepared: the export of the green commit, with the
+    base commit's version of the test files put over it, so the tests that
+    were there run unchanged against the new implementation. ``tree`` is the
+    Scheduler's own export and the paths are a commit's own; one that leads
+    out of the tree, or has no content, is left out.
+    """
+    root = Path(tree)
+    written = []
+    for path, data in sorted(dict(contents).items()):
+        if data is None or path.startswith("/") or ".." in Path(path).parts:
+            continue
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_dir():
+            # What the base commit holds as a file, the green commit holds as
+            # a directory: the base commit's file is what the retired tests ran.
+            shutil.rmtree(target)
+        target.write_bytes(data)
+        written.append(path)
+    return written
 
 
 def run_acceptance(tree, command, *, image, labels,

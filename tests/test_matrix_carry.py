@@ -2,12 +2,13 @@
 
 ``carry()`` as in ``tests/test_carry.py`` — a scripted model, an in-memory forge,
 everything else real — and what is asserted is what the Scheduler read test by
-test: which tests the Task added, whether each was red *at an assertion*, and
-what a test costs that was not.
+test: which tests the Task added, whether each was red — at an assertion or by
+a crash — and what a test costs that was not.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -85,17 +86,20 @@ def test_a_test_that_cannot_import_is_proven_red_by_the_stubbed_run(
     assert outcome == "reviewing"
     held = evidence.read_manifest(package)["tests"]["matrix"]
     assert held["rows"] == [{"test": "tests.test_add::test_add", "kind": "new",
-                             "base": None, "red": "error", "stubbed": "assertion",
+                             "base": None, "red": "crashed", "stubbed": "assertion",
                              "green": "passed"}]
     assert held["summary"] == {"new": 1, "changed": 0, "existing": 0, "removed": 0,
-                               "red_by_assertion": 1, "red_by_stub": 1, "green": 1,
-                               "problems": 0}
+                               "red_by_assertion": 1, "red_by_stub": 1,
+                               "red_by_crash": 0, "green": 1, "problems": 0}
+    assert held["crash_is_red"] is True
     assert held["stub_paths"] == [IMPL_PATH]
     assert held["stubbed"]["file"].endswith("-stubbed.xml")
     # The pull request shows it.
     body = forge.created[0]["body"]
-    assert "Red/green matrix — 1 new tests, 0 changed, 1 red at an assertion" in body
-    assert "| `tests.test_add::test_add` | new | — | error → assertion (stubbed) | passed |" in body
+    assert ("Red/green matrix — 1 new tests, 0 changed, 1 red at an assertion (1 of"
+            " them with the implementation stubbed) and 0 red by a crash") in body
+    assert ("| `tests.test_add::test_add` | new | — | crashed → assertion (stubbed) |"
+            " passed |") in body
 
 
 IDIOMATIC = ("import pytest\n"
@@ -192,6 +196,177 @@ def test_verify_rebuilds_the_matrix_and_runs_the_base_again(
     assert "1 tests" in points["matrix"].detail
     assert points["stubbed run"].verdict == verify.CONFIRMED
     assert verify.overall(points.values()) == verify.CONFIRMED
+
+
+def _as_sealed_before_the_red_rule(held) -> None:
+    """A matrix as a package sealed while only an assertion was red holds it:
+    no word of its rule, and `error` where a crash is."""
+    del held["crash_is_red"]
+    for row in held["rows"]:
+        for run in ("red", "stubbed"):
+            if row[run] == "crashed":
+                row[run] = "error"
+
+
+def test_verify_reads_a_package_sealed_under_the_rule_before_by_that_rule(
+        conn, forge_root, tmp_path, image, model_server):
+    """A recorded verdict stays verifiable: the package of a Task judged when
+    only an assertion was red is rebuilt and read by that rule."""
+    from test_evidence_carry import _reseal
+
+    _, package, _, _ = _run(conn, forge_root, tmp_path, model_server, _files(PROVEN))
+    manifest = evidence.read_manifest(package)
+    _as_sealed_before_the_red_rule(manifest["tests"]["matrix"])
+    assert manifest["tests"]["matrix"]["rows"][0]["red"] == "error"
+    _reseal(package, manifest)
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+
+    points = {point.name: point for point in verify.verify(
+        package, repo=remote, rerun=False)}
+
+    assert points["matrix"].verdict == verify.CONFIRMED, points["matrix"].detail
+
+
+def test_a_package_cannot_claim_the_rule_it_was_not_read_by(
+        conn, forge_root, tmp_path, image, model_server):
+    """Rows of the red rule without its word, and the word without its rows,
+    are not the matrix the stored reports give — where a cell is `crashed`,
+    which is where the two rules write different rows. A package with no
+    `crashed` cell rebuilds the same under both; its marker is kept by the
+    seal (the manifest's hash in the chain, the root the pull request names),
+    which this test does not reach: it reseals what it forges."""
+    from test_evidence_carry import _reseal
+
+    _, package, _, _ = _run(conn, forge_root, tmp_path, model_server, _files(PROVEN))
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+    manifest = evidence.read_manifest(package)
+    for forge in ("drop the word", "keep the word"):
+        forged = json.loads(json.dumps(manifest))
+        held = forged["tests"]["matrix"]
+        if forge == "drop the word":
+            del held["crash_is_red"]
+        else:
+            _as_sealed_before_the_red_rule(held)
+            held["crash_is_red"] = True
+        _reseal(package, forged)
+
+        points = {point.name: point for point in verify.verify(
+            package, repo=remote, rerun=False)}
+
+        assert points["matrix"].verdict == verify.REFUTED, forge
+
+
+# A test with a mistake of its own: it calls a function nobody defines. It is
+# collected and crashes before the implementation exists — which is red — and
+# crashes with the same words once the implementation is there.
+BROKEN = PROVEN + ("\n\ndef test_add_twice():\n"
+                   "    import add\n"
+                   "    assert add_twice(1, 2) == 6\n")
+SAME_WAY = ("this test fails the same way with and without the implementation;"
+            " the test itself may be wrong")
+
+
+def test_a_test_that_fails_the_same_way_with_and_without_the_implementation_is_named(
+        conn, forge_root, tmp_path, image, model_server):
+    """A broken test passes the test gate now and is found at the green gate:
+    the Failure Report says so in one sentence, and the verdict is the gate's."""
+    outcome, _, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                       _files(BROKEN))
+
+    assert outcome == "failed"
+    assert [(row["stage"], row["outcome"]) for row in attempts][0] == ("test", "pass")
+    refused = [row for row in attempts if row["stage"] == "implementation"]
+    assert refused and all(row["outcome"] == "fail" for row in refused)
+    assert all(row["reason"].startswith("green: ") for row in refused)
+    assert f"tests.test_add::test_add_twice: {SAME_WAY}" in refused[0]["failure_report"]
+    assert "tests.test_add::test_add:" not in refused[0]["failure_report"]
+    assert f"tests.test_add::test_add_twice: {SAME_WAY}" in forge.created[0]["body"]
+
+
+def _report(**ends) -> bytes:
+    """A JUnit report of ``tests.test_x``: a message per failing test, or
+    ``None`` for one that passed."""
+    cases = "".join(
+        f'<testcase classname="tests.test_x" name="{name}">'
+        + ("" if said is None else f'<failure message="{said}">trace</failure>')
+        + "</testcase>" for name, said in ends.items())
+    return f"<testsuite>{cases}</testsuite>".encode()
+
+
+def test_a_test_the_cross_check_appended_is_never_said_to_fail_alike():
+    """Its red run was made with the implementation there, on the cross-check
+    commit: failing as it did there is what the round after it is for, not a
+    sign the test is wrong. A test of the test Stage that fails alike is still
+    named."""
+    from types import SimpleNamespace
+
+    from agentctl import gates, junit
+
+    red = junit.details(_report(k1="NameError: name 'x' is not defined"))
+    cross = junit.details(_report(k1="NameError: name 'x' is not defined",
+                                  k4_sign="assert '-3' == '3'"))
+    facts = SimpleNamespace(matrix={
+        "red": red, "stubbed": None, "base": {},
+        "told": {"changed": [], "renamed": {}},
+        "cross": {"added": ["tests.test_x::k4_sign"], "details": cross}})
+    green = _report(k1="NameError: name 'x' is not defined",
+                    k4_sign="assert '-3' == '3'")
+    run = gates.AcceptanceRun(1, junit.parse(green), "", green)
+
+    assert carry._failing_alike(facts, run) == ["tests.test_x::k1"]
+
+
+def test_a_hint_that_fails_says_nothing_and_raises_nothing(monkeypatch):
+    """Whatever the hint meets, it is a hint: it answers no test."""
+    from types import SimpleNamespace
+
+    from agentctl import gates, junit
+
+    green = _report(k1="NameError: name 'x' is not defined")
+    run = gates.AcceptanceRun(1, junit.parse(green), "", green)
+    # Facts the hint cannot read: no record of what the Task did to its tests.
+    torn = SimpleNamespace(matrix={"red": junit.details(green)})
+    assert carry._failing_alike(torn, run) == []
+
+    def broken(rows, green):
+        raise RuntimeError("the hint broke")
+    monkeypatch.setattr(carry.matrix, "failing_alike", broken)
+    facts = SimpleNamespace(matrix={
+        "red": junit.details(green), "stubbed": None, "base": {},
+        "told": {"changed": [], "renamed": {}}})
+    assert carry._failing_alike(facts, run) == []
+
+
+def test_a_hint_that_fails_leaves_the_verdict_and_the_failure_report_as_they_are(
+        conn, forge_root, tmp_path, image, model_server, monkeypatch):
+    def broken(rows, green):
+        raise RuntimeError("the hint broke")
+    monkeypatch.setattr(carry.matrix, "failing_alike", broken)
+
+    outcome, _, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                       _files(BROKEN))
+
+    assert outcome == "failed"
+    refused = [row for row in attempts if row["stage"] == "implementation"]
+    assert refused and all(row["reason"].startswith("green: ") for row in refused)
+    assert refused[0]["failure_report"].startswith("gate: green\ndetail: ")
+    assert SAME_WAY not in refused[0]["failure_report"]
+    assert SAME_WAY not in forge.created[0]["body"]
+
+
+def test_a_green_gate_that_fails_otherwise_says_nothing_of_the_kind(
+        conn, forge_root, tmp_path, image, model_server):
+    """The implementation is wrong, not the test: it fails another way."""
+    wrong = IMPL_SOURCE.replace("return a + b", "return a - b")
+    assert wrong != IMPL_SOURCE
+    outcome, _, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                       _files(PROVEN, wrong))
+
+    assert outcome == "failed"
+    refused = [row for row in attempts if row["stage"] == "implementation"]
+    assert refused and refused[0]["reason"].startswith("green: ")
+    assert SAME_WAY not in refused[0]["failure_report"]
+    assert SAME_WAY not in forge.created[0]["body"]
 
 
 def test_a_forged_matrix_row_is_refuted(conn, forge_root, tmp_path, image,

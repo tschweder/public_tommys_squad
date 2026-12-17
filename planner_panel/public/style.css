@@ -1689,6 +1689,14 @@ a.id:hover { color: var(--accent-fg); }
   border-bottom: 1px solid var(--border);
 }
 .planning-conv-title { font-weight: 650; }
+.planning-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--border);
+}
 .planning-messages {
   flex: 1 1 auto;
   min-height: 0;
@@ -1711,6 +1719,7 @@ a.id:hover { color: var(--accent-fg); }
   font-size: var(--fs-xs);
 }
 .planning-msg-error { color: var(--danger-fg); }
+.planning-system-text { white-space: pre-wrap; max-height: 24em; overflow: auto; margin: 0; }
 .planning-md-heading { font-size: var(--fs-l); font-weight: 650; margin: var(--sp-2) 0; }
 .planning-md-paragraph { line-height: 1.55; margin: var(--sp-1) 0; }
 .planning-md-list { padding-left: var(--sp-5); line-height: 1.55; margin: var(--sp-1) 0; }

@@ -219,12 +219,17 @@ def test_system_message_never_reads_agents_md_against_the_real_prompt():
 def test_the_committed_planner_profile_passes_validate_planner():
     profile = profiles.load_planner_profile()
     assert profile["role"] == "planner"
-    # The two research tools' group: the Planner can
-    # search and read the web only through the sealed reader.
-    assert profile["tools"] == ["planner", "structurizr", "research",
-                                "ask_user_question"]
+    # The default set: the planning tools and the question. The two research
+    # tools' group, through which alone the Planner can search and read the
+    # web, and the proposals are the owner's to switch on for a session; the
+    # architecture tools come with a project that has `architecture.enabled`.
+    assert profile["tools"] == ["planner", "ask_user_question"]
+    assert profile["switchable"] == ["research", "proposals"]
     assert profile["max_steps"] == 40
-    assert profile["deadline_s"] == 600
+    # Twice the 600 s it was: a weak Planner's reading and filing ran past
+    # 600 s with work still to do. The step budget and the one automatic
+    # continuation stay as they were.
+    assert profile["deadline_s"] == 1200
 
 
 def test_validate_planner_refuses_a_worker_shaped_profile():
@@ -250,7 +255,8 @@ def test_validate_planner_refuses_a_model_or_a_harness():
 # ---------------------------------------------------------------------------
 
 
-def test_run_turn_calls_a_board_tool_then_answers_in_text(conn, planner):
+def test_run_turn_calls_a_board_tool_then_hands_its_answer_over_with_reply(
+        conn, planner):
     make_project(conn, "trivia-game")
     conn.commit()
     session_id = sessions.create(planner, "trivia-game", "t")
@@ -262,7 +268,7 @@ def test_run_turn_calls_a_board_tool_then_answers_in_text(conn, planner):
             return _reply(tool_calls=[{"name": "board_status",
                                        "arguments": {"project": "trivia-game"}}],
                           usage={"prompt_tokens": 11, "completion_tokens": 7})
-        return _reply(content="nothing is parked",
+        return _reply(tool_calls=[_reply_call("nothing is parked")],
                       usage={"prompt_tokens": 20, "completion_tokens": 4})
 
     fake = FakeModel(responder)
@@ -280,13 +286,16 @@ def test_run_turn_calls_a_board_tool_then_answers_in_text(conn, planner):
 
     rows = sessions.events(planner, session_id)
     assert [row["kind"] for row in rows] == \
-        ["user", "assistant", "tool_call", "tool_result", "assistant"]
+        ["user", "assistant", "tool_call", "tool_result", "assistant",
+         "tool_call", "tool_result"]
 
     assistant_rows = [row for row in rows if row["kind"] == "assistant"]
     assert [row["model_id"] for row in assistant_rows] == ["fake-model", "fake-model"]
     assert [row["tokens_in"] for row in assistant_rows] == [11, 20]
     assert [row["tokens_out"] for row in assistant_rows] == [7, 4]
-    assert assistant_rows[1]["payload"]["content"] == "nothing is parked"
+    answer = [row for row in rows if row["kind"] == "tool_call"][1]["payload"]
+    assert answer["name"] == tph_tools.REPLY
+    assert answer["arguments"]["message"] == "nothing is parked"
 
     tool_call_row = [row for row in rows if row["kind"] == "tool_call"][0]
     tool_result_row = [row for row in rows if row["kind"] == "tool_result"][0]
@@ -312,7 +321,7 @@ def test_endpoint_for_is_resolved_before_every_request_and_a_switch_is_used_by_t
         if responder.n == 1:
             return _reply(tool_calls=[{"name": "board_status",
                                        "arguments": {"project": "trivia-game"}}])
-        return _reply(content="done")
+        return _reply(tool_calls=[_reply_call("done")])
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -427,7 +436,7 @@ def test_ask_user_question_ends_the_turn_and_the_next_run_turn_continues_from_an
                     {"id": "size-choice", "question": "small or normal?"},
                 ]},
             }])
-        return _reply(content="thanks, filing it now")
+        return _reply(tool_calls=[_reply_call("thanks, filing it now")])
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -457,7 +466,8 @@ def test_ask_user_question_ends_the_turn_and_the_next_run_turn_continues_from_an
 
     assert result2.stop_reason == "answered"
     kinds = _kinds(planner, session_id)
-    assert kinds == ["user", "assistant", "question", "answer", "assistant"]
+    assert kinds == ["user", "assistant", "question", "answer", "assistant",
+                     "tool_call", "tool_result"]
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +599,7 @@ def test_structurizr_tools_are_dispatched_through_the_client_and_labelled_untrus
     try:
         endpoint = _endpoint(base_url)
         result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
-                           tools=tph_tools.definitions(["structurizr"]))
+                           tools=tph_tools.definitions(["architecture"]))
     finally:
         fake.stop()
 
@@ -632,7 +642,7 @@ def test_structurizr_tools_prescreen_a_refused_directive_before_calling_the_clie
     try:
         endpoint = _endpoint(base_url)
         _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
-                 tools=tph_tools.definitions(["structurizr"]))
+                 tools=tph_tools.definitions(["architecture"]))
     finally:
         fake.stop()
 
@@ -724,8 +734,10 @@ def test_a_step_records_the_cache_share_its_reply_reported(conn, planner):
 
     class CachingClient:
         def chat(self, messages, tools, *, endpoint=None):
-            return Reply(content="hi", tool_calls=[], tokens_in=5_000, tokens_out=40,
-                         finish_reason="stop", cache_read=4_200, cache_write=700)
+            return Reply(content="", tool_calls=[_reply_call("hi")],
+                         tokens_in=5_000, tokens_out=40,
+                         finish_reason="tool_calls", cache_read=4_200,
+                         cache_write=700)
 
     tph_loop.run_turn(conn=planner, session=session_id, client=CachingClient(),
                       endpoint_for=None, profile=PROFILE, tools=[], prompt=SYSTEM,
@@ -761,7 +773,7 @@ def test_a_tool_call_cut_off_at_the_output_limit_is_not_run_and_says_so(conn, pl
         responder.n = getattr(responder, "n", 0) + 1
         if responder.n == 1:
             return _cut(_reply(tool_calls=[{"name": "board_status", "arguments": {}}]))
-        return _reply(content="I will file it in parts")
+        return _reply(tool_calls=[_reply_call("I will file it in parts")])
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -775,7 +787,8 @@ def test_a_tool_call_cut_off_at_the_output_limit_is_not_run_and_says_so(conn, pl
     assert result.stop_reason == "answered" and result.steps == 2
     rows = sessions.events(planner, session_id)
     assert [row["kind"] for row in rows] == \
-        ["user", "assistant", "tool_call", "tool_result", "assistant"]
+        ["user", "assistant", "tool_call", "tool_result", "assistant",
+         "tool_call", "tool_result"]
     said = [row for row in rows if row["kind"] == "tool_result"][0]["payload"]["content"]
     assert said.startswith("not run:")
     assert "cut off at the output limit" in said and "32000" in said
@@ -885,7 +898,7 @@ def test_a_short_step_still_runs_close_to_the_deadline(conn, planner, monkeypatc
         if responder.n < 4:
             return _reply(tool_calls=[{"name": "board_status",
                                        "arguments": {"project": "trivia-game"}}])
-        return _reply(content="done")
+        return _reply(tool_calls=[_reply_call("done")])
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -916,7 +929,7 @@ def test_a_short_step_still_runs_close_to_the_deadline(conn, planner, monkeypatc
 
 def _slow_model(monkeypatch, *, step_s, answer_after=None, on_step=None):
     """A FakeModel whose every step takes ``step_s`` on the loop's clock and
-    calls a tool, until step ``answer_after`` answers in plain text."""
+    calls a tool, until step ``answer_after`` answers with ``reply``."""
     clock = {"now": 1000.0}
     monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
 
@@ -926,7 +939,7 @@ def _slow_model(monkeypatch, *, step_s, answer_after=None, on_step=None):
         if on_step is not None:
             on_step(responder.n)
         if answer_after is not None and responder.n >= answer_after:
-            return _reply(content="Alle Aufgaben sind angelegt.")
+            return _reply(tool_calls=[_reply_call("Alle Aufgaben sind angelegt.")])
         return _reply(tool_calls=[{"name": "board_status",
                                    "arguments": {"project": "trivia-game"}}])
 
@@ -1057,3 +1070,532 @@ def test_a_stopped_turn_is_never_continued(conn, planner, monkeypatch):
 
 def test_the_continuation_is_one_by_default():
     assert tph_loop.CONTINUATIONS == 1
+
+
+# ---------------------------------------------------------------------------
+# A turn ends on purpose: `reply` hands the message over, a plain reply gets
+# one notice, and a malformed reply is sent once more
+# ---------------------------------------------------------------------------
+#
+# Found in a benchmark run with a weaker Planner model: a reply with no tool
+# call ended the turn as "answered", so a weak Planner that wrote "Let me read …" and
+# stopped had ended its turn, four times, and the owner wrote "continue" five
+# times; one malformed reply ended a turn as an error after twelve minutes.
+
+
+def _requests(fake_requests: list) -> list:
+    """The message lists the model was sent, in order."""
+    return [request["messages"] for request in fake_requests]
+
+
+def _recording(responder):
+    """``responder``, with every request it was sent kept in ``.seen``."""
+    def wrapped(request):
+        wrapped.seen.append(request)
+        return responder(request)
+
+    wrapped.seen = []
+    return wrapped
+
+
+def _reply_call(message: str = "Two Tasks are filed: 12 and 13.") -> dict:
+    return {"name": tph_tools.REPLY, "arguments": {"message": message}}
+
+
+def test_reply_is_offered_on_every_turn_whatever_the_groups():
+    for groups in ([], ["planner"], ["planner", "ask_user_question"]):
+        names = [tool["function"]["name"] for tool in tph_tools.definitions(groups)]
+        assert tph_tools.REPLY in names, groups
+    schema = [tool for tool in tph_tools.definitions([])
+              if tool["function"]["name"] == tph_tools.REPLY][0]["function"]
+    assert schema["parameters"]["required"] == ["message"]
+    assert "ends this turn" in schema["description"]
+
+
+def test_the_notice_is_the_decided_sentence():
+    assert tph_loop.NO_TOOL_CALL == (
+        "You ended without a tool call. If you are done, hand your message to"
+        " the owner with `reply`; if you meant to go on, go on.")
+
+
+def test_a_plain_reply_gets_one_notice_and_a_second_plain_reply_ends_the_turn(
+        conn, planner, events):
+    session_id = _a_session(conn, planner)
+    responder = _recording(lambda request: _reply(content="Let me read the file."))
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 2
+    assert _kinds(planner, session_id) == ["user", "assistant", "notice",
+                                           "assistant"]
+    notice = [row for row in sessions.events(planner, session_id)
+              if row["kind"] == "notice"][0]
+    assert notice["payload"]["content"] == tph_loop.NO_TOOL_CALL
+    # TPH's own event, told apart from every other notice by its cause, so a
+    # report can count it from the session's own rows.
+    assert notice["payload"]["cause"] == tph_loop.CAUSE_NO_TOOL_CALL
+    # The model reads the notice as the next user message.
+    second = responder.seen[1]["messages"]
+    assert second[-1] == {"role": "user", "content": tph_loop.NO_TOOL_CALL}
+    assert [kind for component, kind, _f in events
+            if component == "tph.loop" and kind == "turn.no_tool_call"] == \
+        ["turn.no_tool_call"]
+
+
+def test_the_notice_is_given_once_per_turn_even_after_tool_work(conn, planner):
+    session_id = _a_session(conn, planner)
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 2:
+            return _reply(tool_calls=[{"name": "board_status",
+                                       "arguments": {"project": "trivia-game"}}])
+        return _reply(content="Let me look again.")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 3
+    assert _notices(planner, session_id) == [tph_loop.NO_TOOL_CALL]
+
+
+def test_the_next_turn_gets_its_own_notice(conn, planner):
+    session_id = _a_session(conn, planner)
+    fake = FakeModel(lambda request: _reply(content="Done, I think."))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                  tools=_board_tools("board_status"))
+        sessions.append(planner, session_id, "user", {"content": "and now?"})
+        _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                  tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert _notices(planner, session_id) == [tph_loop.NO_TOOL_CALL] * 2
+
+
+def test_reply_ends_the_turn_as_answered_without_a_notice(conn, planner, events):
+    session_id = _a_session(conn, planner)
+    fake = FakeModel(lambda request: _reply(tool_calls=[_reply_call()]))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        # The tools a test offers need not name it: every turn offers `reply`,
+        # and the loop acts on its name as it does on the question's.
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 1
+    rows = sessions.events(planner, session_id)
+    assert [row["kind"] for row in rows] == ["user", "assistant", "tool_call",
+                                             "tool_result"]
+    call, answer = rows[2]["payload"], rows[3]["payload"]
+    assert call["name"] == tph_tools.REPLY
+    assert call["arguments"]["message"] == "Two Tasks are filed: 12 and 13."
+    assert answer["id"] == call["id"]
+    assert _notices(planner, session_id) == []
+    assert [kind for component, kind, _f in events
+            if component == "tph.loop" and kind == "turn.replied"] == ["turn.replied"]
+    # The folded transcript stays one a provider accepts: the call is answered.
+    folded = sessions.transcript(rows)
+    assert folded[-1]["role"] == "tool"
+    assert folded[-1]["tool_call_id"] == call["id"]
+
+
+def test_the_calls_after_reply_in_the_same_reply_are_not_run(conn, planner,
+                                                             monkeypatch):
+    session_id = _a_session(conn, planner)
+    ran = []
+    monkeypatch.setattr(tph_tools, "execute",
+                        lambda name, arguments, **kw: ran.append(name) or "ran")
+    fake = FakeModel(lambda request: _reply(tool_calls=[
+        _reply_call(), {"name": "board_status",
+                        "arguments": {"project": "trivia-game"}}]))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered"
+    assert ran == []
+    rows = sessions.events(planner, session_id)
+    results = [row["payload"] for row in rows if row["kind"] == "tool_result"]
+    calls = [row["payload"] for row in rows if row["kind"] == "tool_call"]
+    # Every call is answered, so the next request is one a provider accepts.
+    assert [result["id"] for result in results] == [call["id"] for call in calls]
+    assert "not run" in results[1]["content"]
+
+
+def test_a_call_before_reply_in_the_same_reply_is_run(conn, planner):
+    session_id = _a_session(conn, planner)
+    fake = FakeModel(lambda request: _reply(tool_calls=[
+        {"name": "board_status", "arguments": {"project": "trivia-game"}},
+        _reply_call()]))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 1
+    rows = sessions.events(planner, session_id)
+    results = [row["payload"]["content"] for row in rows
+               if row["kind"] == "tool_result"]
+    assert "trivia-game" in results[0]
+
+
+def test_a_reply_without_a_message_is_refused_and_the_turn_goes_on(conn, planner):
+    session_id = _a_session(conn, planner)
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[{"name": tph_tools.REPLY, "arguments": {}}])
+        return _reply(tool_calls=[_reply_call("Here it is.")])
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 2
+    results = [row["payload"]["content"] for row in sessions.events(planner, session_id)
+               if row["kind"] == "tool_result"]
+    assert "`message` is required" in results[0]
+
+
+def test_a_malformed_reply_is_retried_once_with_the_same_request(conn, planner,
+                                                                  events):
+    session_id = _a_session(conn, planner)
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return b"this is not a reply"
+        return _reply(tool_calls=[_reply_call()])
+
+    responder = _recording(responder)
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 1
+    assert len(responder.seen) == 2
+    # The same request again: the retry sends exactly what the first one sent.
+    assert responder.seen[0]["messages"] == responder.seen[1]["messages"]
+    rows = sessions.events(planner, session_id)
+    assert [row["kind"] for row in rows] == ["user", "notice", "assistant",
+                                             "tool_call", "tool_result"]
+    retried = rows[1]["payload"]
+    assert retried["cause"] == tph_loop.CAUSE_RETRIED
+    assert "malformed" in retried["content"]
+    assert [kind for component, kind, _f in events
+            if component == "tph.loop" and kind == "turn.retried"] == ["turn.retried"]
+
+
+def test_a_second_malformed_reply_ends_the_turn_as_error(conn, planner):
+    session_id = _a_session(conn, planner)
+    responder = _recording(lambda request: b"still not a reply")
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "error"
+    assert len(responder.seen) == 2
+    assert _kinds(planner, session_id) == ["user", "notice", "error"]
+
+
+def test_an_endpoint_error_is_not_retried(conn, planner):
+    """Only a malformed reply is sent again: a refusal of the request is not
+    a reply at all, and the same bytes would be refused the same way."""
+    session_id = _a_session(conn, planner)
+    responder = _recording(lambda request: 400)
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "error"
+    assert len(responder.seen) == 1
+    assert _kinds(planner, session_id) == ["user", "error"]
+
+
+def test_the_prompt_says_to_end_every_turn_with_one_of_the_two_tools():
+    text = (ROOT / "prompts" / "planner.md").read_text(encoding="utf-8")
+    sentence = [line for line in text.splitlines()
+                if "`reply`" in line and "`ask_user_question`" in line]
+    assert sentence, "the prompt names neither way to end a turn"
+    assert "every turn" in sentence[0]
+
+
+class _ScriptedClient:
+    """A model client whose answers are a script: a reply, or an error raised."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.requests: list[list] = []
+
+    def chat(self, messages, tools, *, endpoint=None):
+        self.requests.append([dict(message) for message in messages])
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _handed_over(message: str = "done"):
+    from agentctl.agent.model import Reply
+    return Reply(content="", tool_calls=[{"id": "x", "name": tph_tools.REPLY,
+                                          "arguments": {"message": message}}],
+                 tokens_in=1, tokens_out=1, finish_reason="tool_calls")
+
+
+def test_a_refusal_by_the_model_is_not_retried(conn, planner, events):
+    """A 200 whose turn is the model's refusal is an answer that was read, not
+    a reply that could not be: the turn ends as an error at once, as before,
+    and no notice says the reply was unreadable."""
+    session_id = _a_session(conn, planner)
+    client = _ScriptedClient([ModelError("the model refused the request: no")])
+
+    result = tph_loop.run_turn(conn=planner, session=session_id, client=client,
+                               endpoint_for=None, profile=PROFILE, tools=[],
+                               prompt=SYSTEM, deadline_s=30)
+
+    assert result.stop_reason == "error"
+    assert len(client.requests) == 1
+    assert _kinds(planner, session_id) == ["user", "error"]
+    assert not [kind for component, kind, _f in events
+                if component == "tph.loop" and kind == "turn.retried"]
+
+
+def test_a_malformed_reply_after_a_context_compaction_is_retried_once(
+        conn, planner, monkeypatch):
+    """The request a context refusal's compaction sends again is a request
+    like any other: a reply to it that cannot be read is sent once more."""
+    from agentctl.agent.model import MalformedReply, Reply
+    from agentctl.tph import compact as tph_compact
+
+    session_id = _a_session(conn, planner)
+    client = _ScriptedClient([
+        EndpointRefused("context", "the request length exceeds the context"),
+        Reply("a summary", [], 5, 5, "stop"),
+        MalformedReply("malformed reply: the body is not JSON"),
+        _handed_over(),
+    ])
+    endpoint = _endpoint("http://127.0.0.1:1/v1")
+    compacted = []
+
+    def compact(conn_, session, client_, endpoint_):
+        compacted.append(True)
+        client_.chat([{"role": "user", "content": "summarise"}], [],
+                     endpoint=endpoint_)
+        return None
+
+    monkeypatch.setattr(tph_compact, "compact", compact)
+    result = tph_loop.run_turn(conn=planner, session=session_id, client=client,
+                               endpoint_for=lambda: endpoint, profile=PROFILE,
+                               tools=[], prompt=SYSTEM, deadline_s=30)
+
+    assert result.stop_reason == "answered", _kinds(planner, session_id)
+    assert compacted == [True]
+    # the refused request, the summary, the retried request, and its retry
+    assert len(client.requests) == 4
+    assert client.requests[2] == client.requests[3]
+    causes = [row["payload"].get("cause")
+              for row in sessions.events(planner, session_id)
+              if row["kind"] == "notice"]
+    assert causes.count(tph_loop.CAUSE_RETRIED) == 1
+
+
+def test_an_empty_reply_gets_the_notice(conn, planner):
+    """A reply with no text and no tool call is a plain reply too."""
+    session_id = _a_session(conn, planner)
+    fake = FakeModel(lambda request: _reply(content=""))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 2
+    assert _notices(planner, session_id) == [tph_loop.NO_TOOL_CALL]
+
+
+def test_a_plain_reply_at_the_last_step_is_the_answer(conn, planner):
+    """No step can follow it, so a notice could only end the turn as
+    "max_steps" and ask the owner for the "continue" it exists to spare."""
+    session_id = _a_session(conn, planner)
+    fake = FakeModel(lambda request: _reply(content="Here is the plan."))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"),
+                           profile={**PROFILE, "max_steps": 1})
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 1
+    assert _notices(planner, session_id) == []
+    assert _kinds(planner, session_id) == ["user", "assistant"]
+
+
+def test_a_plain_reply_the_deadline_leaves_no_step_after_is_the_answer(
+        conn, planner, monkeypatch):
+    session_id = _a_session(conn, planner)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
+
+    def responder(request):
+        clock["now"] += 230.0
+        return _reply(content="Here is the plan.")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        # 230 s of 300: the 70 s left cannot hold another step of 230 s.
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=300)
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 1
+    assert _notices(planner, session_id) == []
+
+
+def test_a_continued_turn_is_the_same_turn_for_the_one_notice(
+        conn, planner, monkeypatch):
+    """The automatic continuation goes on with the same turn, so a plain reply
+    after it is the answer when the first leg already had its notice."""
+    session_id = _a_session(conn, planner)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tph_loop.time, "monotonic", lambda: clock["now"])
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        clock["now"] += 230.0
+        if responder.n == 2:
+            return _reply(tool_calls=[{"name": "board_status",
+                                       "arguments": {"project": "trivia-game"}}])
+        return _reply(content="Let me see.")
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"), deadline_s=600)
+    finally:
+        fake.stop()
+
+    # 230 s: a plain reply, the notice; 460 s: tool work, and 140 s cannot
+    # hold a step, so the turn continues; the plain reply then is the answer.
+    assert result.stop_reason == "answered" and responder.n == 3
+    assert _notices(planner, session_id) == [tph_loop.NO_TOOL_CALL,
+                                             tph_loop.CONTINUED]
+
+
+def test_reply_after_a_refused_call_in_the_same_reply_is_not_carried_out(
+        conn, planner):
+    """A filing call refused in the reply that also hands a message over would
+    never be read: the `reply` is answered "not run" and the turn goes on, so
+    the Planner reads the refusal first."""
+    session_id = _a_session(conn, planner)
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[
+                {"name": "board_status", "arguments": {"project": "nowhere"}},
+                _reply_call("Filed.")])
+        return _reply(tool_calls=[_reply_call("The project name was wrong.")])
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 2
+    results = [row["payload"] for row in sessions.events(planner, session_id)
+               if row["kind"] == "tool_result"]
+    assert results[0]["content"].startswith("error:")
+    assert results[1]["content"] == tph_loop.NOT_RUN_AFTER_REFUSAL
+    assert not results[1].get("delivered")
+    assert results[2]["content"] == tph_loop.REPLIED and results[2]["delivered"]
+
+
+def test_the_calls_after_a_question_in_the_same_reply_are_recorded_not_run(
+        conn, planner, monkeypatch):
+    session_id = _a_session(conn, planner)
+    ran = []
+    monkeypatch.setattr(tph_tools, "execute",
+                        lambda name, arguments, **kw: ran.append(name) or "ran")
+    fake = FakeModel(lambda request: _reply(tool_calls=[
+        {"name": tph_loop.ASK_USER_QUESTION,
+         "arguments": {"questions": [{"id": "q", "question": "Which one?"}]}},
+        _reply_call("Asked."),
+        {"name": "board_status", "arguments": {"project": "trivia-game"}}]))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "question" and ran == []
+    rows = sessions.events(planner, session_id)
+    assert [row["kind"] for row in rows] == [
+        "user", "assistant", "question", "tool_call", "tool_result",
+        "tool_call", "tool_result"]
+    calls = [row["payload"] for row in rows if row["kind"] == "tool_call"]
+    results = [row["payload"] for row in rows if row["kind"] == "tool_result"]
+    assert [call["id"] for call in calls] == [result["id"] for result in results]
+    assert all(result["content"] == tph_loop.NOT_RUN_AFTER_QUESTION
+               for result in results)

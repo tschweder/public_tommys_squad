@@ -313,6 +313,30 @@ def test_an_edit_changes_the_row_the_body_the_acceptance_and_the_plan(panel, con
     ]
 
 
+def test_an_edit_of_the_goal_keeps_the_intended_architecture_and_the_new_units(
+        panel, conn):
+    """The two sections the Planner stated are part of what the owner approves:
+    rendering the goal and the criteria again keeps them as the Task holds them."""
+    statement = web_stages.validate_intended({
+        "elements": [{"identifier": "Calc", "parent": "Shop", "paths": ["src/calc/**"]}],
+        "relationships": [{"from": "Web", "to": "Calc"}]})
+    units = [{"path": "docs/calc.md", "covers": ["src/calc/**"]}]
+    stated = web_stages.with_new_units(web_stages.with_intended(BODY, statement), units)
+    task_id = make_task(conn, make_project(conn), body=stated)
+    cookie = _login(panel.server_address[1])
+
+    payload = current_payload(conn, task_id)
+    payload.update({"goal": "Drop the stale flag, and say why.",
+                    "acceptance_criteria": ["the flag is gone."]})
+    status, body = _edit(panel.server_address[1], task_id, payload, cookie=cookie)
+
+    assert status == 200, body
+    written = row_of(conn, task_id)["body"]
+    assert "Drop the stale flag, and say why." in written
+    assert web_stages.intended_of(written) == statement
+    assert web_stages.new_units_of(written) == units
+
+
 def test_an_edit_that_changes_only_the_title_keeps_every_other_field(panel, conn):
     """The fields the payload does not name keep the Task's own values."""
     task_id = make_task(conn, make_project(conn))
@@ -635,7 +659,15 @@ def test_the_migration_declares_the_function_and_its_grants():
                      "0061_planner_read_pieces.sql",
                      "0062_architecture_default_branch.sql",
                      "0063_decision_proposals.sql",
-                     "0064_stop_requests.sql"]
+                     "0064_stop_requests.sql",
+                     "0065_task_type_change.sql",
+                     "0066_planner_unlinks_parked.sql",
+                     "0067_replace_and_cancel_plan.sql",
+                     "0068_specification_hint.sql",
+                     "0069_missing_programs.sql",
+                     "0070_lesson_planner_model.sql",
+                     "0071_starter_pulls.sql",
+                     "0072_doc_unit_covers.sql"]
 
 
 def test_the_schema_version_is_thirty_seven(conn):

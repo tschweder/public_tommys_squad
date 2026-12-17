@@ -1,0 +1,1 @@
+{"_by":["openrouter","https://openrouter.ai/api/v1","deepseek/deepseek-v4.1-flash-1017"],"_reasoning":"","content":"","role":"assistant","tool_calls":[{"function":{"arguments":"{\"command\": \"cd /workspace && cat .tomsquad/note.md && python3 -m pytest -q -p no:cacheprovider tests/ 2>&1 | tail -2\"}","name":"run"},"id":"call_6_0","type":"function"}]}

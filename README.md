@@ -2,7 +2,9 @@
 
 ![tommy's squad — a cross draped with a red stole, wired into circuit traces, beside the wordmark](planner_panel/public/logo.svg)
 
-tommy's squad is a self-hosted system that has language models write code for you under fixed rules. You describe what you want in a chat with a planning model; it files the work as small **Tasks**; you release the ones you want; and for each released Task the system writes tests, then an implementation, in sealed containers, checks both mechanically, and opens **one pull request** in its own Forgejo instance. Nothing is merged unless you merge it.
+tommy's squad has language models write code under fixed rules and hands you proof for every change: tests written first by a different Worker, mechanical gates, and a sealed record you can verify yourself. Nothing is merged unless you merge it. It is for better code and for larger projects that stay maintainable over time, with fewer bugs — and it may cost more than a single coding agent to get there.
+
+It is self-hosted. You describe what you want in a chat with a planning model; it files the work as small **Tasks**; you release the ones you want; and for each released Task the system writes tests, then an implementation, in sealed containers, checks both mechanically, and opens **one pull request** in its own Forgejo instance. [One real Task](#one-real-task-and-how-to-check-it) shows what that pull request and its record look like.
 
 It runs as one Docker Compose project. No model runs inside it: every model call goes to an OpenAI-compatible endpoint you supply.
 
@@ -45,8 +47,8 @@ These are the services in [`docker-compose.yml`](docker-compose.yml). `docker co
 | `postgres` | The queue, which is the board: Task state, claims and leases, attempts, gate verdicts, frozen test hashes, metrics, events and the Planner's sessions. Not published to the host. |
 | `bootstrap` | Runs once per start: database migrations, one database role per service, the bot account and its token, each project's repository with branch protection, and the project files copied into the queue. It never creates a Task. |
 | `builder` | Runs the Scheduler (one loop per project) and the Workers' model loops, and creates the Sandboxes — which is why it mounts the Docker socket. It uses the bot account, which cannot merge. |
-| `panel` | The web interface, on `127.0.0.1:8090` by default: the board and your release, requeue and cancel actions, builder start/pause/stop, the Planning chat, metrics, events and the debug view, profile and endpoint settings, per-project settings, skill review, stale documentation. One password, from `.env`. |
-| `tph` | "Tommy's planner harness": the service that runs the Planner's sessions. No published port and no login of its own; the panel's proxy is its only caller. |
+| `panel` | The web interface, on `127.0.0.1:8090` by default: the board and your release, requeue, re-plan and cancel actions, builder start/pause/stop, the Planning chat, metrics, events and the debug view, profile and endpoint settings, per-project settings, skill review, stale documentation. One password, from `.env`. |
+| `tph` | "Tommy's planner harness": the service that runs the Planner's sessions. No published port and no login of its own; it is called with the one token it shares with the panel — by the panel's proxy, once your panel session passed, and by the owner's re-plan of a failed Task, from the panel's own route or the `cli` service. |
 | `board-mcp` | The board for an outside MCP client, over HTTP with one token: it can read the board and exchange messages with the Planner, and cannot create, release or change a Task. Published on `127.0.0.1:8091` by default. See [`docs/RUNBOOK-external-client.md`](docs/RUNBOOK-external-client.md). |
 | `structurizr` | Parses a project's optional architecture model (Structurizr DSL). Internal network only, no volume, no credentials. |
 | `research` | The Planner's only way to the web: it answers a search and a page-read request under fixed rules. |
@@ -56,7 +58,7 @@ These run only when you ask for them (Compose profile `tools`):
 
 | Service | What it is |
 |---|---|
-| `cli` | The command line for the human: `status`, `history`, `release`, `requeue`, `cancel`, `merge`. |
+| `cli` | The command line for the human: `status`, `history`, `release`, `requeue`, `replan`, `cancel`, `merge`. |
 | `release` | Deploys the stack itself on recorded image digests: `release plan`, `apply`, `status`, `rollback`. |
 | `check` | Runs the test suite and the checkers. |
 | `browser`, `app-deps` | A headless Chromium image for the panel's browser tests, and the cached image layer it is built on. |
@@ -121,31 +123,81 @@ The first start builds the images. `bootstrap` then copies the two project files
 Then:
 
 1. **Give the Planner a model.** Either set `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` in `.env` and restart `tph` (`docker compose up -d tph`), or open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`). A saved endpoint takes the place of the `PLANNER_*` values. The compose file passes all three from `.env` to `tph`, so a value in `.env`, an empty one too, replaces the same name in `providers.env`.
-2. **Pick a project** in the panel's project selector (`proof` to try it out), or create your own with *New project*, which writes `<slug>.yaml` into the deployment folder. `config/projects/_example.yaml` documents every key.
-3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board.
+2. **Pick a project** in the panel's project selector (`proof` to try it out), or create your own with *New project*, which writes `<slug>.yaml` into the deployment folder. `config/projects/_example.yaml` documents every key. A new project keeps documentation and an architecture model, so the builder opens one **starter pull request** in its repository that adds the docs directory and an empty Structurizr workspace (once `bootstrap` has given the bot its access). Merge it in Forgejo; until you do, the project's Tasks run without documentation and without a model, and the Task view says that the starter pull request is waiting. If you want neither, close it and switch both off in the project's settings.
+3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board — or, for a plan of several Tasks, give it one **Go** (below).
 4. **Read the pull request** in Forgejo and merge it yourself.
+
+### One real Task, and how to check it
+
+[`docs/example/`](docs/example/README.md) holds what one real green Task left behind: Task 249 of a benchmark project, which added a German dialect to a bookkeeping package's CSV export on 2026-12-17. [Its pull request body](docs/example/t249-pull-request.md) is shown as the Scheduler assembled it: who wrote the tests and who the implementation, the frozen test file, each acceptance criterion with its tests, the red/green matrix, the coverage and mutation score of the changed lines before and after the Mutation Worker, and the whole suite against the base commit. [Its Evidence Package](docs/example/t249-e1/) is the sealed record, as it was sealed. Check it from the root of a clone, once the application image is built (`docker build -f docker/app/Dockerfile -t tomsquad-app .`). [The project's repository](docs/example/f1-ledger-fix.bundle) is beside it as a git bundle; `verify.sh` takes a directory, so clone it first:
+
+```bash
+git clone docs/example/f1-ledger-fix.bundle ../f1-ledger-fix
+scripts/verify.sh docs/example/t249-e1 --repo ../f1-ledger-fix --root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
+```
+
+```
+Evidence package /package
+Task 249 execution 1 of f1-ledger-fix — recorded outcome: green
+
+  CONFIRMED    chain                     503 entries, each linked to the last
+  CONFIRMED    blobs                     183 blobs match their hashes
+  CONFIRMED    files                     30 files match the log
+  CONFIRMED    manifest                  root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
+  CONFIRMED    complete                  nothing was lost while recording
+  CONFIRMED    anchor                    the root is the one given
+  NOT CHECKED  signature                 the package is unsigned
+  CONFIRMED    verdicts                  30 gate verdicts, as the log recorded them
+  CONFIRMED    spec                      the stored specification hashes to f6375be7c2ed952a9f706595eb21687654d3386dfea143fe6af4c08c39454777
+  CONFIRMED    approval                  version 1, approved by panel at 2026-12-17T16:13:04.310780+00:00
+  CONFIRMED    green report              junit/attempt-840.xml holds 17 tests, 0 failed, 0 errors
+  CONFIRMED    red report                junit/attempt-839.xml holds 17 tests, 17 failed, 0 errors
+  CONFIRMED    matrix                    21 tests, each as the stored reports say
+  CONFIRMED    strengthen                4 appended tests, each passes on the implementation and fails against a surviving mutant; 3 mutants now killed, 0 left
+  CONFIRMED    criteria                  9 criteria, each traced to its tests
+  CONFIRMED    regression                170 tests on the base commit, 187 on the implementation: every test that passed before passes now
+  CONFIRMED    commits                   base f0b6200a0e52, test cafec0d37a2f, implementation 7eab19f7b581, head 39beb00d1e11 — the head is in the given repository
+  CONFIRMED    diff test 1.1             1 changed paths, as recorded
+  CONFIRMED    diff implementation 2.1   1 changed paths, as recorded
+  CONFIRMED    diff crosscheck 3.1       0 changed paths, as recorded
+  CONFIRMED    diff strengthen 3.1       1 changed paths, as recorded
+  CONFIRMED    paths test 1.1            every changed path is the Worker's own, none protected
+  CONFIRMED    paths implementation 2.1  every changed path is the Worker's own, none protected
+  CONFIRMED    paths crosscheck 3.1      every changed path is the Worker's own, none protected
+  CONFIRMED    paths strengthen 3.1      every changed path is the Worker's own, none protected
+  CONFIRMED    append strengthen 3.1     every changed file holds what it held before, and more after it
+  CONFIRMED    test changes              0 existing tests changed in the test Stage, 0 after it — as the package says
+  CONFIRMED    retired tests             the Task retired no existing test
+  CONFIRMED    frozen at implementation  1 frozen files hold their hashes
+  CONFIRMED    frozen at head            1 frozen files hold their hashes
+  NOT CHECKED  red run                   this Docker daemon does not hold the image sha256:57d9d555f2cb58a313287e0760fcc6a8d288dd5fd68d090922b27d9cd3526954
+  NOT CHECKED  green run                 this Docker daemon does not hold the image sha256:57d9d555f2cb58a313287e0760fcc6a8d288dd5fd68d090922b27d9cd3526954
+
+NOT CONFIRMED — nothing was refuted, but not every point could be checked.
+```
+
+Nothing was refuted, and the command does not yet confirm the whole package: it exits with 2 because the red run and the green run could not be made again. They need the Worker image the Task ran in, by its id; only the machine the Task ran on holds it, and it is not published yet. A full confirmation needs that image. Every other point is confirmed, the commits and the gates judged on git's own diffs included; the signature is reported because the package is unsigned and does not count against it. [`docs/example/README.md`](docs/example/README.md) has the details.
 
 ### A plan of several Tasks
 
-The Tasks one planning session filed are a **plan**, and three actions take a plan of N Tasks where single ones would take 3 × N:
+The Tasks one planning session filed are a **plan**. For a plan of N Tasks that runs cleanly you act 3 + N times, and each time because the decision is yours:
 
-- **Approve all** on the Planning view's rail shows every draft's Specification on one sheet and approves them together. The approval names each one with the hash of the text shown, so a Specification that changed in between, an open question of the Planner or a `protected` Task refuses all of it.
-- **Release all** queues every approved Task of the plan. A Task that waits on another is not workable until that one is merged; the rail says how many of the plan's Tasks do not wait on each other. How many run at once is the project's `concurrency_limit` (default 1). Raising it costs what it says: more Sandboxes in memory at once and more requests against the same model's rate limit.
-- **The follow-merge** merges the plan's pull requests as they become ready and waits for the builder between them:
+1. **Order.** Tell the Planner in the Planning view what you want.
+2. **Yes.** The Planner proposes the Tasks; answer yes, and it files them, parked, on the view's rail.
+3. **Go.** **Go** on the rail shows every draft's Specification on one sheet, approves each one with the hash of the text shown, and releases every Task of the plan. It is one action, all or nothing: a Specification that changed in between, an open question of the Planner or a `protected` Task refuses all of it, and then nothing is approved or released. A `protected` Task is approved by itself first, where its approval names its Protected Paths; Go then releases it with the rest.
+4. **One merge per Task.** Each Task ends in its own pull request. Read it, then merge it yourself: in Forgejo, or with `docker compose --profile tools run --rm -e FORGEJO_USER_TOKEN cli merge <slug> <number>`. Nothing in this flow merges a pull request you did not merge, one by one. A pull request that carries advisory Findings, an Independent Review with a note or a regression of the whole suite (below) says so in its first line, **Read this first**, and the Home view's **To merge** list shows the same words beside it, with a blocker's pull request before the ones that wait on it. A reviewer that failed is named in its section with the reason. A Task that waits on another is not workable until that one is merged, so it starts after your merge of its blocker.
 
-  ```sh
-  docker compose --profile tools run --rm -e FORGEJO_USER_TOKEN cli merge <slug> --plan <session id> --follow
-  ```
+Beyond these you act only when a Task fails or the Planner asks a question. The rail says how many of the plan's Tasks do not wait on each other. How many run at once is the project's `concurrency_limit` (default 1). Raising it costs what it says: more Sandboxes in memory at once and more requests against the same model's rate limit.
 
-  The session id is the last part of the Planning view's address. It is your tool and your token: each pull request passes the same guard a single `merge` runs. Each round it reads the plan again (a Task filed meanwhile belongs to it), passes over done and cancelled Tasks, and merges every reviewing Task whose blockers are merged — in dependency order, otherwise by id, so a ready Task does not wait behind unrelated ones still being built. A 405 from the forge right after another merge, or a lost connection, is tried again a few times. It stops, after the merges that were ready, at a Task that failed, needs a rebase, is back in draft or waits on a cancelled or failed Task, at a pull request the guard refuses, and at one that carries advisory Findings, an Independent Review or a regression of the whole suite (below). Read that one (the stop names its page) and start the follow-merge again with `--read <task>[,<task>]`: it then merges those itself. A pull request you merged by hand is passed over. Without `--follow` it merges what is ready now and says where it stands. Its lines are written as they happen, also into a log file.
+Beside Go, the rail keeps its two halves: **Approve all** approves every draft of the plan the same way and releases nothing, and **Release all** queues every approved Task of the plan.
 
-  The tool reaches the forge at its address inside the stack, as the builder does; `FORGEJO_ROOT_URL` is only the address it names for your browser.
+`cli merge` takes one pull request and has no form that merges more. Its guard refuses a draft, a pull request that is not a Task's of the project, a change under `sorry/` and a frozen test file that differs from the queue's record. It reaches the forge at its address inside the stack, as the builder does, never at `FORGEJO_ROOT_URL`, the address your browser opens.
 
 ### When a Task waits, runs too long or breaks another
 
-- **A Task that waits on a cancelled or failed one** will never be workable as it stands: a cancelled blocker releases nothing by itself, because only you or the Planner know whether the waiting Task still makes sense without it. The board card says "Waits on Cancelled #N", the Planner's `board_status` lists it under `stalled`, and cancelling a Task names the Tasks now waiting on it. Remove the relation with **Unlink** beside it in the Task view; the Planner can do the same with `unlink_blocking`, but only for a Task that is still parked or queued. Every unlink is an audit row.
+- **A Task that waits on a cancelled or failed one** will never be workable as it stands: a cancelled blocker releases nothing by itself, because only you or the Planner know whether the waiting Task still makes sense without it. The board card says "Waits on Cancelled #N", the Planner's `board_status` lists it under `stalled`, and cancelling a Task names the Tasks now waiting on it. Remove the relation with **Unlink** beside it in the Task view; the Planner can do the same with `unlink_blocking`, but only for a Task that is still parked, because a queued Task with no blocker left would start at once. Every unlink is an audit row.
 - **A Task that is claimed or building** cannot be cancelled, but it can be **stopped** from its Task view. The stop is bound to the execution you saw and takes effect at the next Worker boundary: a running Worker finishes its turn, the next one never starts, and the Task ends `cancelled` with its Evidence Package sealed and no pull request. The attempt that never ran counts as infrastructure, not as a model failure.
-- **A Task that breaks another one's tests.** Each Task's gates run its own Acceptance Command. With `gates.regression.mode` (default `advisory`) the Scheduler also runs the project's whole suite — its Acceptance convention without a selector — on the base commit and on the green implementation; a test that was green before and is not now is a regression. `advisory` names it in the pull request, the Evidence Package and `verify`, and the follow-merge stops there until you name the Task in `--read`; `required` refuses the implementation with the names; `off` runs nothing.
+- **A Task that breaks another one's tests.** Each Task's gates run its own Acceptance Command. With `gates.regression.mode` (default `advisory`) the Scheduler also runs the project's whole suite — its Acceptance convention without a selector — on the base commit and on the green implementation; a test that was green before and is not now is a regression. `advisory` names it in the pull request, the Evidence Package and `verify`, for you to read before you merge; `required` refuses the implementation with the names; `off` runs nothing.
 - **The Planner proposes a Decision Record entry** with `propose_decision`; the builder appends it on a branch of its own and opens a pull request with the Bot Account, which you merge or close in Forgejo. The Docs view shows the record with its commit, its entries and its broken or missing links.
 
 To stop: `docker compose stop`. `docker compose down -v` deletes the queue and every named volume.
@@ -161,7 +213,7 @@ To stop: `docker compose stop`. `docker compose down -v` deletes the queue and e
 
 ## Tuning a project
 
-Each project is one YAML file in the deployment folder, which the services see as `config/projects/<slug>.yaml`. The panel's **Project settings** view reads and saves it: the retry budgets, the Acceptance Command's timeout, a token ceiling, the size of a Sandbox, the default Worker of each Stage, and — for every Worker the project can run — its turn limit, its timeout, its model and guidance added to its briefing. A project can also add gates of its own: commands the Scheduler runs after a Stage in a fresh sealed Sandbox, such as a linter or a type check.
+Each project is one YAML file in the deployment folder, which the services see as `config/projects/<slug>.yaml`. The panel's **Project settings** view reads and saves it: the retry budgets, the Acceptance Command's timeout, a token ceiling, the size of a Sandbox, the default Worker of each Stage, and — for every Worker the project can run — its turn limit, its timeout, its model and guidance added to its briefing. A project can also add gates of its own: commands the Scheduler runs after a Stage in a fresh sealed Sandbox, such as a linter or a type check. Two switches turn the project's documentation (`docs.enabled`) and its Architecture Model (`architecture.enabled`) off and on again; a project created with *New project* starts with both on, and one whose file leaves a section out has it off.
 
 Three things hold whatever a project sets. The built-in gates — allowed paths, frozen files, tests fail, tests pass and the report gate — are not settings and cannot be switched off. An agent cannot change a setting: the Planner can propose one, and it takes effect only when you approve it. And a saved change applies to the next Task the project claims, never to one that is already running.
 
@@ -186,6 +238,8 @@ The record is an index: it holds at most 64 KiB, an agent is given its first 8,0
 
 Which model a Worker uses is set per **Agent Profile** (the files in `profiles/`: role, prompt, tools, limits) in the panel's Endpoints view; a profile without its own endpoint uses `WORKER_BASE_URL` and `WORKER_MODEL_ID`.
 
+**The recommended configuration is mixed.** Give a strong model to the Planner, the test writers (`testwriter`, `testwriter-small`, `testwriter-security`), the Cross-check (`crosscheck`) and the reviewer (`reviewer`), and a cheap one to the implementer (`implementer-small`), the reporters (`reporter`, `reporter-small`), the docs Worker (`docwriter`) and the model Worker (`modelwriter`). This rests on the runs of December 2026, in which a cheap model's implementation attempts mostly passed and its test-writing attempts mostly failed; not yet measured are the mixed configuration in a whole run (its one run so far was cut short) and whether a cheap implementer writes code that is harder to maintain. Leave the Holdout Suite off; nothing is recommended for its model. The models stay your settings: nothing in this repository chooses one. [`docs/BENCH.md`](docs/BENCH.md) has the three configurations the benchmark runs and every measured run of the Standing Suite with its date and configuration.
+
 Models are reached over OpenAI Chat Completions, with one exception: the catalog's `anthropic-native` provider sends a request with Anthropic's own SDK. A Worker's loop resends its whole conversation on every turn; with this provider the system prompt, the tools and the conversation so far are read from Anthropic's prompt cache at a fraction of the input price, the reasoning level is sent as `output_config.effort`, and a refusal is read as one. It needs `ANTHROPIC_API_KEY` in `providers.env`, and `config/prices.yaml` prices cached tokens apart.
 
 ## Releasing the stack
@@ -207,17 +261,22 @@ docker compose run --rm release release rollback
 
 ## Checking a result
 
-Every Task Execution leaves an **Evidence Package**: every model request and reply, tool result and gate verdict in order and hash-chained, with the specification, the JUnit reports, the image's id and the Task's commits, under one root the pull request repeats. `scripts/verify.sh <package> --repo <repository> --root <root>` checks one with Docker alone — the chain, the commits against git, and the gates run again in the recorded image — and answers confirmed or refuted, point by point. [`docs/EVIDENCE.md`](docs/EVIDENCE.md) has the format, the points and the optional signature.
+Every Task Execution leaves an **Evidence Package**: every model request and reply, tool result and gate verdict in order and hash-chained, with the specification, the JUnit reports, the image's id and the Task's commits, under one root the pull request repeats. `scripts/verify.sh <package> --repo <repository> --root <root>` checks one with Docker alone — the chain, the commits against git, and the gates run again in the recorded image — and answers confirmed or refuted, point by point. [`docs/EVIDENCE.md`](docs/EVIDENCE.md) has the format, the points and the optional signature, and [`docs/example/`](docs/example/README.md) holds one real package to try it on.
 
 ### What "green" has to mean
 
-Beyond *red, then green*, a Task is held to proofs its project can set ([`docs/PROOFS.md`](docs/PROOFS.md)): every new test must have been red **at an assertion** (a test that only failed to import is run again with the implementation stubbed), every acceptance criterion has an id and needs a test that names it, the green run is repeated and a test that does not repeat itself is flaky, and the coverage and mutation score of the changed lines — and, when switched on, a hidden suite written from the specification — are reported in the pull request. A reviewing Task's proof is for the commit it started from: **Prove on main** has the merge queue replay the branch onto today's default branch and run every gate again, with no model, before the human merges. The queue merges nothing.
+Beyond *red, then green*, a Task is held to proofs its project can set ([`docs/PROOFS.md`](docs/PROOFS.md)): every new or changed test must have been red in a run that collected it — at an assertion or by a crash — (a test file that could not import is run again with the implementation stubbed, and a test that passes there proves nothing), every acceptance criterion has an id and needs a test that names it, the green run is repeated and a test that does not repeat itself is flaky, an existing test that a Task of type `change` changed or removed is run unchanged against the finished implementation and must fail there, and the coverage and mutation score of the changed lines — and, when switched on, a hidden suite written from the specification — are reported in the pull request. A reviewing Task's proof is for the commit it started from: **Prove on main** has the merge queue replay the branch onto today's default branch and run every gate again, with no model, before the human merges. The queue merges nothing.
 
-A Task has a **type**. A `feature` is the above. A `refactor` writes no test: no test file may change, the whole suite is green before and after, the public interface of the changed files stays the same and the mutation score does not fall. A `protected` Task changes a Protected Path, which only the owner's approval of that Task allows, and its pull request shows that diff on its own.
+A Task has a **type**. A `feature` is the above, and it leaves every existing test as it is. A `change` is a feature that replaces a rule: it is the one type that may change or remove an existing test, and the owner is told so in words when approving it. A `refactor` writes no test: no test file may change, the whole suite is green before and after, the public interface of the changed files stays the same and the mutation score does not fall. A `protected` Task changes a Protected Path, which only the owner's approval of that Task allows, and its pull request shows that diff on its own.
 
-### Any model, on one machine
+### Local models: an open experiment
 
-The core presupposes no vendor and no large model: a local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps. [`docs/NIGHT.md`](docs/NIGHT.md) is the night trial that ran the whole chain with a 4B model on a CPU: every failure put where it belongs, every Evidence Package confirmed by `verify`, and what it takes later.
+Whether the squad can work with local models is not known yet. What there is:
+
+- **What is configured.** A local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other provider, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps.
+- **What was measured.** One trial, on 9 December 2026: a 4B model on a CPU, under an ageing rule that has since been removed. No Task turned green; no test attempt passed. The chain around the model held: every failure was traced to the model, the infrastructure or the configuration, and `verify` confirmed every Evidence Package ([`docs/NIGHT.md`](docs/NIGHT.md)).
+- **What is not known.** Whether any local model carries the test Stage: writes tests that fail for the right reason before the implementation exists.
+- **How to help.** After the one-time set-up in [`docs/LOCAL.md`](docs/LOCAL.md) ("A Local Trial"), run a Local Trial on your machine: `python3 scripts/bench/host.py --here trial --preset cpu`, or `--preset gpu`. It writes a result file, `result.json`, with a readable copy `result.md` beside it; report it with the GitHub issue template "Local model result".
 
 ## Measuring a change
 

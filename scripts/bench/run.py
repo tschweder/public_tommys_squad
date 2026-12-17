@@ -138,6 +138,25 @@ def project_row(conn, slug: str) -> dict:
             "default_branch": row[4], "worker_image": row[5]}
 
 
+def _without_docs_and_model(conn, slug: str) -> None:
+    """Refuse a project that keeps documentation or an Architecture Model.
+
+    The suite's reference values were measured without both, and a project made
+    with New project starts with both on. A run does not depend on that
+    default: the project's own settings must say off, or nothing is filed.
+    """
+    row = conn.execute(
+        "SELECT docs_enabled, architecture_enabled FROM projects WHERE slug = %s",
+        (slug,)).fetchone()
+    conn.commit()
+    if row is not None and (row[0] or row[1]):
+        raise Refused(
+            f"{slug} keeps documentation or an Architecture Model, and the suite's"
+            f" reference ran without both: switch `docs.enabled` and"
+            f" `architecture.enabled` off in its Project settings (and close its"
+            f" starter pull request), then start the run again (docs/BENCH.md)")
+
+
 def _files_of(tree: Path) -> dict:
     return {path.relative_to(tree).as_posix(): path.read_bytes()
             for path in sorted(Path(tree).rglob("*")) if path.is_file()}
@@ -229,62 +248,130 @@ def _attempts(conn, task_id: int) -> list[dict]:
 
 def carry_out(deps: Deps, conn, suite, filed: dict, budget: Decimal, *,
               timeout: float = TASK_TIMEOUT_S,
-              until: float | None = None) -> tuple[list, bool, str]:
-    """Release the Tasks one at a time under the budget.
+              until: float | None = None,
+              at_once: int = 1) -> tuple[list, bool, str]:
+    """Release the Tasks in the suite's order under the budget.
 
     ``(the keys released, whether the budget ended it, why it stopped early)``.
     ``until`` is the run's hard end: past it nothing more is released and a
-    Task still running is no longer waited for.
+    Task still running is no longer waited for. ``at_once`` is how many of the
+    run's Tasks may be released and not yet ended at the same time: one for
+    the benchmark, two for a Local Trial on a machine that serves two
+    (``scripts/bench/trial.py``). The budget is read before every release
+    either way, so a run can overshoot it by the Tasks in flight.
+
+    A stop — the budget, a refusal, a Task nobody carries — releases nothing
+    more, and returns only once every other Task in flight has ended or passed
+    its own wait, so what they spent is counted and they are reported as they
+    ended. The run does not stop a Task it released: a Stop Request is the
+    owner's own action. Only the run's hard end leaves Tasks running, and the
+    sentence names them.
     """
-    released = []
-    for task in suite.tasks:
-        task_id = filed[task.key]
-        if until is not None and deps.clock() >= until:
-            return released, False, (
-                f"the run's deadline {_stamp(until)} passed before {task.key}"
-                f" was released")
-        spent = costs.spent(conn, [filed[key] for key in released], deps.prices)["usd"]
-        if spent >= budget:
-            deps.say(f"bench: {spent:.4f} $ spent of {budget:.2f} $ — the budget"
-                     f" is reached, nothing more is released")
-            return released, True, ""
-        state = _task(conn, task_id).get("state")
-        if state == "parked":
-            # The bench is the owner's own run of a suite he chose: starting it
-            # is his approval of every specification in it.
-            try:
-                queue.approve(conn, task_id, ACTOR)
-            except queue.SpecRefused as refused:
-                return released, False, f"Task {task_id} ({task.key}): {refused}"
-            if not queue.release(conn, task_id, ACTOR):
-                return released, False, f"Task {task_id} ({task.key}) could not be released"
-        elif state not in ENDED and state not in ("queued", "claimed", "building"):
-            return released, False, f"Task {task_id} ({task.key}) is {state}"
-        released.append(task.key)
-        deps.say(f"bench: {task.key} released as Task {task_id}"
-                 f" ({spent:.4f} $ spent so far)")
-        deadline = deps.clock() + timeout
-        while True:
-            state = _task(conn, task_id).get("state")
-            if state in ENDED:
-                deps.say(f"bench: {task.key} is {state}")
+    if at_once < 1:
+        raise Refused("at least one Task is released at a time")
+    released: list = []
+    running: dict = {}          # key -> the moment it is no longer waited for
+    waiting = list(suite.tasks)
+
+    def poll() -> tuple[dict, str]:
+        """Read each Task in flight once: ``({key: state} still running, a refusal)``."""
+        still, refusal = {}, ""
+        for key in list(running):
+            task_id = filed[key]
+            row = _task(conn, task_id)
+            state = row.get("state")
+            if state not in ENDED:
+                still[key] = state
+                continue
+            deps.say(f"bench: {key} is {state}")
+            del running[key]
+            reason = row.get("failure_reason") or ""
+            if state == "failed" and reason.startswith(CONFIG_REFUSAL) and not refusal:
+                # The engine refused the project's configuration before any
+                # model was asked: every other Task would be refused in the
+                # same words.
+                refusal = (f"Task {task_id} ({key}) was refused by the engine —"
+                           f" {reason} — and the Tasks after it would be too")
+        return still, refusal
+
+    def past_end() -> bool:
+        return until is not None and deps.clock() >= until
+
+    def at_end(still: dict) -> str:
+        return (f"the run's deadline {_stamp(until)} passed while "
+                + ", ".join(f"Task {filed[key]} ({key}) was {state}"
+                            for key, state in still.items()))
+
+    def too_long(key: str, state) -> str:
+        return (f"Task {filed[key]} ({key}) was still {state} after"
+                f" {timeout:g} s — is the project's builder running?")
+
+    def finish(over_budget: bool, why: str) -> tuple[list, bool, str]:
+        """Wait for the Tasks in flight, each under its own wait, then stop."""
+        notes = [why] if why else []
+        while running:
+            still, refusal = poll()
+            if refusal and refusal not in notes:
+                notes.append(refusal)
+            if not still:
                 break
-            if until is not None and deps.clock() >= until:
-                return released, False, (
-                    f"the run's deadline {_stamp(until)} passed while Task"
-                    f" {task_id} ({task.key}) was {state}")
-            if deps.clock() >= deadline:
-                return released, False, (
-                    f"Task {task_id} ({task.key}) was still {state} after"
-                    f" {timeout:g} s — is the project's builder running?")
+            if past_end():
+                notes.append(at_end(still))
+                break
+            late = [key for key in still if deps.clock() >= running[key]]
+            if late:
+                notes += [too_long(key, still[key]) for key in late]
+                for key in late:
+                    del running[key]
+                continue
             deps.sleep(POLL_S)
-        reason = _task(conn, task_id).get("failure_reason") or ""
-        if state == "failed" and reason.startswith(CONFIG_REFUSAL):
-            # The engine refused the project's configuration before any model
-            # was asked: every other Task would be refused in the same words.
-            return released, False, (
-                f"Task {task_id} ({task.key}) was refused by the engine —"
-                f" {reason} — and the Tasks after it would be too")
+        return released, over_budget, "; ".join(notes)
+
+    while waiting or running:
+        while waiting and len(running) < at_once:
+            task = waiting[0]
+            task_id = filed[task.key]
+            if past_end():
+                return finish(False, f"the run's deadline {_stamp(until)} passed"
+                                     f" before {task.key} was released")
+            spent = costs.spent(conn, [filed[key] for key in released],
+                                deps.prices)["usd"]
+            if spent >= budget:
+                deps.say(f"bench: {spent:.4f} $ spent of {budget:.2f} $ — the budget"
+                         f" is reached, nothing more is released")
+                return finish(True, "")
+            state = _task(conn, task_id).get("state")
+            if state == "parked":
+                # The bench is the owner's own run of a suite he chose: starting
+                # it is his approval of every specification in it.
+                try:
+                    queue.approve(conn, task_id, ACTOR)
+                except queue.SpecRefused as refused:
+                    return finish(False, f"Task {task_id} ({task.key}): {refused}")
+                if not queue.release(conn, task_id, ACTOR):
+                    return finish(False, f"Task {task_id} ({task.key}) could not be"
+                                         f" released")
+            elif state not in ENDED and state not in ("queued", "claimed", "building"):
+                return finish(False, f"Task {task_id} ({task.key}) is {state}")
+            waiting.pop(0)
+            released.append(task.key)
+            running[task.key] = deps.clock() + timeout
+            deps.say(f"bench: {task.key} released as Task {task_id}"
+                     f" ({spent:.4f} $ spent so far)")
+        before = len(running)
+        still, refusal = poll()
+        if refusal:
+            return finish(False, refusal)
+        if len(running) < before or not running:
+            continue
+        if past_end():
+            # The run's hard end: what still runs is named, not waited for.
+            return released, False, at_end(still)
+        for key, state in still.items():
+            if deps.clock() >= running[key]:
+                del running[key]
+                return finish(False, too_long(key, state))
+        deps.sleep(POLL_S)
     return released, False, ""
 
 
@@ -383,8 +470,8 @@ def _configuration(conn, task_ids) -> dict:
 
 def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
         keep: bool = False, timeout: float = TASK_TIMEOUT_S,
-        until: float | None = None) -> dict:
-    """One whole run; its report document."""
+        until: float | None = None, at_once: int = 1) -> dict:
+    """One whole run; its report document. ``at_once`` as :func:`carry_out`."""
     if budget <= 0:
         raise Refused("the budget is an amount above 0")
     started = deps.clock()
@@ -392,6 +479,7 @@ def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
     work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
     try:
         project = project_row(conn, slug)
+        _without_docs_and_model(conn, slug)
         if not is_seeded(deps.clone(work / "seed", branch="bench/check"), suite, work):
             raise Refused(
                 f"{project['default_branch']} of {slug} is not the seed of suite"
@@ -401,7 +489,8 @@ def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
         deps.say(f"bench: {len(filed)} Tasks filed in {slug}, parked")
         try:
             released, over_budget, stopped = carry_out(
-                deps, conn, suite, filed, budget, timeout=timeout, until=until)
+                deps, conn, suite, filed, budget, timeout=timeout, until=until,
+                at_once=at_once)
             ids = [filed[key] for key in released]
             rows = {key: _task(conn, filed[key]) for key in released}
             heads = {key: rows[key]["head_sha"] for key in released

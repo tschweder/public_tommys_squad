@@ -1,0 +1,15 @@
+{
+  "allowed_tools": [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "run"
+  ],
+  "max_turns": 60,
+  "name": "implementer-small",
+  "path": "/srv/profiles/implementer-small.yaml",
+  "stage": "implementation",
+  "system_prompt": "prompts/implementer.md",
+  "timeout": 1200
+}

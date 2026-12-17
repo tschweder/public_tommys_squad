@@ -196,7 +196,8 @@ def test_preview_answers_every_problem_of_an_invalid_intent(conn):
     answer = answer_of(result)
     assert answer["valid"] is False
     problems = answer["problems"]
-    assert any("stage 1 (test)" in problem for problem in problems), problems
+    # The empty `test_paths` is refused naming the argument it leaves out.
+    assert planner_tools.required_refusal("test_paths") in problems, problems
     assert any("/etc/passwd" in problem for problem in problems), problems
     assert any(stages.JUNIT_VARIABLE in problem for problem in problems), problems
     assert answer["plan"] is None and answer["body"] is None
@@ -522,8 +523,8 @@ def test_the_migration_changes_no_grant_either_way():
 def test_the_schema_version_is_thirty_six(conn):
     # Later migrations raised the constant; none of them adds a column to the
     # tasks table or changes either of the two columns below.
-    assert db.EXPECTED_SCHEMA_VERSION == 64
-    assert db.schema_version(conn) == 64
+    assert db.EXPECTED_SCHEMA_VERSION == 72
+    assert db.schema_version(conn) == 72
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

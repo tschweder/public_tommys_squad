@@ -6,12 +6,13 @@ endpoint, the key and the transcript never reach the Sandbox. A scripted
 FakeModel serves OpenAI-compatible replies; a fake Sandbox records every
 exec; the Docker test proves the same Worker against a real Sandbox.
 
-The loop bounds what it keeps: a tool result is capped and old
-tool results are aged into one-line stubs, a repeated call or a repeated `run`
-failure ends the attempt as `stalled`, and the builder's watchdog destroys an
+The loop bounds what it keeps: a tool result is capped, old tool results are
+aged into one-line stubs only when the context window forces it, a repeated
+call or a repeated `run` failure ends the attempt as `stalled`, and the builder's watchdog destroys an
 attempt's Sandbox past its deadline and on lease loss.
 """
 
+import copy
 import json
 import os
 import re
@@ -25,9 +26,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import builder, config, debuglog, sandbox  # noqa: E402
+from agentctl import builder, carry, config, debuglog, endpoints, sandbox  # noqa: E402
+from agentctl.agent import loop  # noqa: E402
 from agentctl.agent import model as model_mod  # noqa: E402
-from agentctl.agent.model import InfraError, ModelError, ModelClient  # noqa: E402
+from agentctl.agent.history import estimate_tokens  # noqa: E402
+from agentctl.agent.model import (EndpointRefused, InfraError, ModelError,  # noqa: E402
+                                  ModelClient, Reply)
+from agentctl.budget import OUTPUT_RESERVE  # noqa: E402
 from agentctl.agent.tools import execute  # noqa: E402
 from agentctl.carry import Deps  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
@@ -360,7 +365,7 @@ def test_a_sandbox_the_watchdog_destroyed_ends_the_attempt_at_its_deadline(
     next tool call failed with `docker cp … No such container` — recorded as
     an infrastructure failure. Past the deadline that failure is the deadline's:
     the attempt ends with `stop_reason` `deadline`, as the watchdog intends."""
-    def gone(sandbox, name, arguments):
+    def gone(sandbox, name, arguments, **_options):
         raise sandbox_mod_error("docker cp failed: No such container: tsq-worker-x")
 
     monkeypatch.setattr("agentctl.agent.tools.execute", gone)
@@ -378,7 +383,7 @@ def test_a_sandbox_the_watchdog_destroyed_ends_the_attempt_at_its_deadline(
 
 def test_a_sandbox_failure_before_the_deadline_is_still_the_infrastructures(
         tmp_path, monkeypatch):
-    def gone(sandbox, name, arguments):
+    def gone(sandbox, name, arguments, **_options):
         raise sandbox_mod_error("docker cp failed: No such container: tsq-worker-x")
 
     monkeypatch.setattr("agentctl.agent.tools.execute", gone)
@@ -605,7 +610,12 @@ def test_read_and_write_file_roundtrip():
 
 
 def test_a_long_tool_result_keeps_its_head_and_its_tail(tmp_path, monkeypatch):
-    """Over 12,000 characters: the first 8,000, the last 2,000, and the count."""
+    """Over 12,000 characters: the first 4,000, the last 6,000, and the count.
+
+    A `run` result, which keeps more of its end, where a test run's failures and
+    summary stand (every other tool keeps 8,000 and 2,000): a `read_file`
+    answer is cut into pieces by the tool itself, below the cap, and names the
+    line to read on from."""
     blobs = []
     monkeypatch.setattr(
         debuglog, "emit_blob",
@@ -613,24 +623,22 @@ def test_a_long_tool_result_keeps_its_head_and_its_tail(tmp_path, monkeypatch):
             (component, kind, name, content)))
 
     seen = []
-    big = "x" * 20_000
+    big = "exit 0\n" + "y" * 15_000 + " 1"
 
     def responder(request):
         seen.append(request)
         if len(seen) == 1:
-            return _reply(tool_calls=[{"name": "read_file",
-                                       "arguments": {"path": "big.txt"}}])
+            return _reply(tool_calls=[{"name": "run",
+                                       "arguments": {"command": "heavy 1 15000"}}])
         return _reply(content="read it")
 
-    box = FakeSandbox()
-    box.files["big.txt"] = big.encode()
-    result, _ = _run(tmp_path, responder, sandbox=box)
+    result, _ = _run(tmp_path, responder, sandbox=HeavySandbox())
     assert result.stop_reason == "done"
 
     tool_message = seen[1]["messages"][3]
     assert tool_message["role"] == "tool"
-    marker = "[... 10000 chars elided; full text in the debug sink ...]"
-    assert tool_message["content"] == big[:8000] + "\n" + marker + "\n" + big[-2000:]
+    marker = f"[... {len(big) - 10_000} chars elided; full text in the debug sink ...]"
+    assert tool_message["content"] == big[:4000] + "\n" + marker + "\n" + big[-6000:]
     # the untruncated result still reaches the debug sink as a blob
     assert any(kind == "tool.result" and content == big
                for _component, kind, _name, content in blobs)
@@ -652,58 +660,397 @@ def test_a_short_tool_result_is_kept_whole(tmp_path):
     assert seen[1]["messages"][3]["content"] == "hello"
 
 
-# --- the ageing -------------------------------------------------
+# --- the ageing: only when the context window forces it --------------------------
+#
+# Found in the DeepSeek run of 2026-12-14: from the ninth turn on the loop
+# stubbed every tool result older than six turns for every provider that
+# declared no prefix cache, so a Worker forgot what it had read and read it again
+# until the turn limit. Now tool results are stubbed only when the request would
+# fill more than AGE_ABOVE_PERCENT of the endpoint's context window, oldest
+# first, down to AGE_DOWN_TO_PERCENT — one rule for every provider and for the
+# compact form too.
+
+CATALOG = endpoints.load_catalog(REPO / "config" / "providers.yaml")
+
+# A `heavy <n> <size>` command answers with this many characters by default:
+# a result about a thousand tokens long behind a call of a few words.
+HEAVY = 4_000
 
 
-def _ageing_run(tmp_path, turns=8, max_turns=12):
-    """Drive `turns` distinct tool calls and return every request the model saw."""
-    seen = []
+class HeavySandbox(FakeSandbox):
+    """FakeSandbox, and a ``heavy <n> <size>`` command that answers ``size``
+    characters ending in ``n`` — a long result of a short call."""
 
-    def responder(request):
-        seen.append(request)
-        if len(seen) <= turns:
-            return _reply(tool_calls=[{"name": "run",
-                                       "arguments": {"command": f"echo {len(seen)}"}}])
-        return _reply(content="done")
-
-    result, _ = _run(tmp_path, responder,
-                     profile=_profile(tmp_path, max_turns=max_turns))
-    return result, seen
+    def exec(self, command, *, timeout, stdin=None):
+        bare = command[len(TOMSQUAD_PREFIX):] if command.startswith(
+            TOMSQUAD_PREFIX) else command
+        if bare.startswith("heavy "):
+            _, number, size = bare.split()
+            self.calls.append((command, timeout, stdin))
+            return ExecResult(0, "y" * int(size) + f" {number}", False, False)
+        return super().exec(command, timeout=timeout, stdin=stdin)
 
 
-def test_old_tool_results_are_stubbed_from_the_ninth_turn(tmp_path):
-    result, seen = _ageing_run(tmp_path)
+def _window_endpoint(provider="openai", **over):
+    """Valid Endpoint Settings for the committed catalog's ``provider``.
+
+    By default a provider that declares no prefix cache: the one the old
+    ageing stubbed from the ninth turn on."""
+    data = {"provider": provider, "model": "m"}
+    if provider != "openai":
+        data["base_url"] = "http://model:8080/v1"
+    data.update(over)
+    return endpoints.validate_endpoint("test-profile", data, providers=CATALOG)
+
+
+class _ScriptedClient:
+    """A client double: one scripted tool-call turn per entry, then an answer.
+
+    It keeps a deep copy of every request it was sent, because the loop writes
+    a stub into its own conversation in place.
+    """
+
+    def __init__(self, script):
+        self.script = script
+        self.sent = []
+        self.tools = None
+
+    def chat(self, messages, tools, *, endpoint=None):
+        self.sent.append(copy.deepcopy(messages))
+        self.tools = tools
+        turn = len(self.sent)
+        if turn <= len(self.script):
+            calls = [{"id": f"provider-{turn}-{index}", **call}
+                     for index, call in enumerate(self.script[turn - 1])]
+            return Reply(content=f"step {turn}", tool_calls=calls, tokens_in=1,
+                         tokens_out=1, finish_reason="tool_calls")
+        return Reply(content="done", tool_calls=[], tokens_in=1, tokens_out=1,
+                     finish_reason="stop")
+
+
+def _heavy_script(turns, size=HEAVY):
+    """``turns`` distinct ``run`` calls whose results are ``size`` characters."""
+    return [[{"name": "run", "arguments": {"command": f"heavy {turn} {size}"}}]
+            for turn in range(1, turns + 1)]
+
+
+def _drive(tmp_path, endpoint, script, *, no_endpoint=False):
+    client = _ScriptedClient(script)
+    result = loop.run_worker(
+        sandbox=HeavySandbox(), briefing=BRIEFING, client=client,
+        profile=_profile(tmp_path, max_turns=len(script) + 1),
+        correlation={"task": 1}, deadline_s=60,
+        endpoint_for=None if no_endpoint else (lambda: endpoint))
+    return result, client
+
+
+def _is_stub(message):
+    return (message.get("role") == "tool"
+            and message["content"].startswith("[tool ")
+            and message["content"].endswith("bytes, elided]"))
+
+
+def _stubbed(messages):
+    return [index for index, message in enumerate(messages) if _is_stub(message)]
+
+
+def _need(client, messages, endpoint):
+    """What one request asks of the window: its estimate plus the answer's room."""
+    answer = endpoint.max_output or OUTPUT_RESERVE
+    return estimate_tokens(messages, client.tools) + answer
+
+
+def _aged_events(monkeypatch):
+    emitted = []
+    real = debuglog.emit
+
+    def record(component, kind, **fields):
+        if kind == "agent.aged":
+            emitted.append(fields)
+        return real(component, kind, **fields)
+
+    monkeypatch.setattr(debuglog, "emit", record)
+    return emitted
+
+
+def test_the_turn_counts_of_the_old_ageing_are_gone():
+    for name in ("AGE_FROM_TURN", "AGE_KEEP_TURNS", "COMPACT_AGE_FROM_TURN",
+                 "COMPACT_AGE_KEEP_TURNS"):
+        assert not hasattr(loop, name), name
+    assert loop.AGE_ABOVE_PERCENT == 70
+    assert loop.AGE_DOWN_TO_PERCENT == 50
+
+
+def test_a_long_conversation_far_below_the_window_keeps_every_tool_result(
+        tmp_path, monkeypatch):
+    aged = _aged_events(monkeypatch)
+    endpoint = _window_endpoint(context_window=200_000)
+    result, client = _drive(tmp_path, endpoint, _heavy_script(40, size=200))
+
+    assert result.stop_reason == "done" and result.turns == 41
+    last = client.sent[-1]
+    tools = [message for message in last if message["role"] == "tool"]
+    assert len(tools) == 40
+    for turn, message in enumerate(tools, start=1):
+        assert message["content"].endswith(f" {turn}"), turn
+        assert "y" * 200 in message["content"]
+    assert all(_stubbed(request) == [] for request in client.sent)
+    assert aged == []
+
+
+@pytest.mark.parametrize("briefing", [None, "compact"])
+def test_a_conversation_that_crosses_70_percent_is_aged_oldest_first_down_to_50(
+        tmp_path, monkeypatch, briefing):
+    aged = _aged_events(monkeypatch)
+    window = 16_384
+    extra = {"briefing": briefing} if briefing else {}
+    endpoint = _window_endpoint(context_window=window, max_output=1024, **extra)
+    result, client = _drive(tmp_path, endpoint, _heavy_script(40))
     assert result.stop_reason == "done"
 
-    # the eighth turn's request is before the ageing starts: nothing is stubbed
-    before = seen[7]["messages"]
-    assert before[3]["content"] == "exit 0\necho 1"
+    ageings = 0
+    for turn, request in enumerate(client.sent, start=1):
+        need = _need(client, request, endpoint)
+        # No request the loop sent fills more than 70 % of the window.
+        assert need * 100 <= window * loop.AGE_ABOVE_PERCENT, turn
+        tool_indices = [i for i, m in enumerate(request) if m["role"] == "tool"]
+        stubbed = _stubbed(request)
+        # The stubs are always the oldest tool results.
+        assert stubbed == tool_indices[:len(stubbed)], turn
+        # A stub names its call — the tool and its canonical arguments — and
+        # the byte size of the whole result it replaces.
+        for index in stubbed:
+            called = (index - 1) // 2
+            size = len(f"exit 0\n{'y' * HEAVY} {called}".encode("utf-8"))
+            assert request[index]["content"] == (
+                f'[tool run {{"command":"heavy {called} {HEAVY}"}}: {size} bytes,'
+                f' elided]'), (turn, index)
+        if stubbed:
+            assert request[3]["content"] == \
+                '[tool run {"command":"heavy 1 4000"}: 4009 bytes, elided]'
+        if turn == 1:
+            continue
+        # The newest assistant message is the reply the model gave, as given.
+        replied = request[2 * (turn - 1)]
+        assert replied["role"] == "assistant"
+        assert replied["content"] == f"step {turn - 1}"
+        assert [(call["function"]["name"], json.loads(call["function"]["arguments"]))
+                for call in replied["tool_calls"]] == \
+            [("run", {"command": f"heavy {turn - 1} {HEAVY}"})]
+        before = client.sent[turn - 2]
+        # Nothing but a tool result ever changes: the system message, the
+        # briefing and every assistant message are byte for byte as first sent.
+        for index, message in enumerate(before):
+            if message["role"] != "tool":
+                assert request[index] == message, (turn, index)
+            elif request[index] != message:
+                assert _is_stub(request[index]) and not _is_stub(message)
+        if len(stubbed) > len(_stubbed(before)):
+            ageings += 1
+            # The trigger counts the answer's room; the target is the estimate
+            # alone. The ageing went down to 50 % ...
+            estimate = estimate_tokens(request, client.tools)
+            assert estimate * 100 <= window * loop.AGE_DOWN_TO_PERCENT, turn
+            # ... and no further: the newest stub, restored, is above it.
+            newest = stubbed[-1]
+            restored = copy.deepcopy(request)
+            first = next(r for r in client.sent if len(r) > newest)
+            restored[newest] = first[newest]
+            assert (estimate_tokens(restored, client.tools) * 100
+                    > window * loop.AGE_DOWN_TO_PERCENT), turn
+    assert ageings >= 2
+    assert len(aged) == ageings
 
-    # the ninth turn's request keeps the last six turns and stubs the rest
-    messages = seen[8]["messages"]
-    assert messages[3]["content"] == '[tool run {"command":"echo 1"}: 13 bytes, elided]'
-    assert messages[5]["content"] == '[tool run {"command":"echo 2"}: 13 bytes, elided]'
-    for turn in range(3, 9):
-        assert messages[2 * turn + 1]["content"] == f"exit 0\necho {turn}"
+
+def test_each_ageing_is_an_event_with_its_turn_count_and_estimates(
+        tmp_path, monkeypatch):
+    aged = _aged_events(monkeypatch)
+    window = 16_384
+    endpoint = _window_endpoint(context_window=window, max_output=1024)
+    _result, client = _drive(tmp_path, endpoint, _heavy_script(40))
+
+    assert aged, "the conversation crossed 70 % and was aged"
+    for event in aged:
+        turn = event["turn"]
+        request = client.sent[turn - 1]
+        previous = client.sent[turn - 2]
+        assert event["results"] == len(_stubbed(request)) - len(_stubbed(previous))
+        assert event["results"] > 0
+        assert event["window"] == window and event["answer"] == 1024
+        assert ((event["estimate_before"] + 1024) * 100
+                > window * loop.AGE_ABOVE_PERCENT)
+        # The target is the estimate alone, without the answer's room.
+        assert event["estimate_after"] * 100 <= window * loop.AGE_DOWN_TO_PERCENT
+        assert ((event["estimate_after"] + 1024) * 100
+                > window * loop.AGE_DOWN_TO_PERCENT)
+        assert event["estimate_after"] == estimate_tokens(request, client.tools)
+        assert event["task"] == 1                      # the correlation rides along
 
 
-def test_the_ageing_never_touches_the_system_message_the_briefing_or_the_model(
-        tmp_path):
-    _result, seen = _ageing_run(tmp_path)
-    messages = seen[8]["messages"]
+@pytest.mark.parametrize("no_endpoint", [False, True])
+def test_an_endpoint_without_a_window_is_never_aged(tmp_path, monkeypatch,
+                                                    no_endpoint):
+    aged = _aged_events(monkeypatch)
+    endpoint = _window_endpoint()
+    assert endpoint.context_window is None
+    result, client = _drive(tmp_path, endpoint, _heavy_script(40),
+                            no_endpoint=no_endpoint)
 
-    assert messages[0] == {"role": "system", "content": "YOU ARE A WORKER"}
-    assert messages[1] == {"role": "user", "content": BRIEFING}
-    # the ageing ran — the first turn's result is a stub — and it wrote only
-    # the tool messages: the system message, the briefing and every assistant
-    # message above are byte for byte what the loop sent.
-    assert messages[3]["content"].endswith("bytes, elided]")
-    for turn in range(1, 9):
-        assistant = messages[2 * turn]
-        assert assistant["role"] == "assistant"
-        assert assistant["tool_calls"][0]["function"]["name"] == "run"
-        assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == \
-            {"command": f"echo {turn}"}
+    assert result.stop_reason == "done"
+    assert all(_stubbed(request) == [] for request in client.sent)
+    assert len([m for m in client.sent[-1] if m["role"] == "tool"]) == 40
+    assert aged == []
+
+
+def test_every_provider_is_aged_by_the_same_rule(tmp_path):
+    """A provider's prefix cache exempts it from nothing: a server that caches
+    the prefix — Anthropic's own API with a known window among them — is aged
+    exactly when and as much as one that declares no cache."""
+    patterns = {}
+    for provider in ("openai", "vllm", "llama-cpp", "local", "anthropic-native"):
+        endpoint = _window_endpoint(provider, context_window=16_384,
+                                    max_output=1024)
+        _result, client = _drive(tmp_path, endpoint, _heavy_script(30))
+        patterns[provider] = [_stubbed(request) for request in client.sent]
+    assert any(patterns["openai"]), "the conversation was aged"
+    assert patterns["vllm"] == patterns["openai"]
+    assert patterns["llama-cpp"] == patterns["openai"]
+    assert patterns["local"] == patterns["openai"]
+    assert patterns["anthropic-native"] == patterns["openai"]
+
+
+def _unseen_stubs(client):
+    """The requests that answered a call with a stub the model was never shown.
+
+    A tool message at an index the request before did not hold was appended
+    since that request: the model sees it here for the first time.
+    """
+    found = []
+    for turn in range(2, len(client.sent) + 1):
+        request, before = client.sent[turn - 1], client.sent[turn - 2]
+        for index in range(len(before), len(request)):
+            if _is_stub(request[index]):
+                found.append((turn, index))
+    return found
+
+
+@pytest.mark.parametrize("briefing", [None, "compact"])
+def test_every_result_is_shown_whole_once_where_the_window_is_tight(
+        tmp_path, briefing):
+    """A window whose lower share cannot hold much (8,192 tokens, 4,096 of them
+    the answer's room): the ageing never stubs a result the model has not yet
+    seen, so the newest results arrive whole in the request that follows."""
+    extra = {"briefing": briefing} if briefing else {}
+    endpoint = _window_endpoint(context_window=8_192, max_output=4_096, **extra)
+    client = _ScriptedClient(_heavy_script(30))
+    try:
+        loop.run_worker(
+            sandbox=HeavySandbox(), briefing=BRIEFING, client=client,
+            profile=_profile(tmp_path, max_turns=31), correlation={"task": 1},
+            deadline_s=60, endpoint_for=lambda: endpoint)
+    except EndpointRefused as refused:
+        assert refused.reason == "context"
+    assert len(client.sent) > 3
+    assert _unseen_stubs(client) == []
+    for turn in range(2, len(client.sent) + 1):
+        newest = client.sent[turn - 1][-1]
+        assert newest["role"] == "tool"
+        assert newest["content"].endswith(f" {turn - 1}"), turn
+        assert "y" * 1_000 in newest["content"], turn
+
+
+def test_newest_results_too_large_for_the_window_end_in_the_refusal(tmp_path):
+    """When even the results of the last turn do not fit, the attempt ends in
+    the refusal of a history too large for the window — never in a call
+    answered with a stub, which the model would take for its own failure."""
+    script = [[{"name": "run", "arguments": {"command": f"heavy {turn}1 12000"}},
+               {"name": "run", "arguments": {"command": f"heavy {turn}2 12000"}}]
+              for turn in range(1, 6)]
+    endpoint = _window_endpoint(context_window=8_192, max_output=4_096)
+    client = _ScriptedClient(script)
+    with pytest.raises(EndpointRefused) as refused:
+        loop.run_worker(
+            sandbox=HeavySandbox(), briefing=BRIEFING, client=client,
+            profile=_profile(tmp_path, max_turns=6), correlation={"task": 1},
+            deadline_s=60, endpoint_for=lambda: endpoint)
+    assert refused.value.reason == "context"
+    assert refused.value.turn == 2
+    assert "the history is about" in str(refused.value)
+    assert len(client.sent) == 1
+    assert _unseen_stubs(client) == []
+
+
+def test_a_result_whose_stub_is_no_shorter_is_left_as_it_is(tmp_path):
+    """A stub that saves nothing is not written: a short result stays whole."""
+    script = [[{"name": "run", "arguments": {"command": "ok"}}]] + _heavy_script(30)
+    endpoint = _window_endpoint(context_window=16_384, max_output=1024)
+    _result, client = _drive(tmp_path, endpoint, script)
+
+    last = client.sent[-1]
+    assert _stubbed(last), "the conversation was aged"
+    assert last[3]["role"] == "tool" and not _is_stub(last[3])
+    assert "ok" in last[3]["content"]
+
+
+def test_a_provider_refusing_an_unwindowed_conversation_names_the_setting(tmp_path):
+    """Without a known window nothing is aged; when the provider then refuses
+    the request for its size, the attempt ends as before — and its reason, which
+    the Failure Report carries, says to set ``context_window``."""
+    class Refusing(_ScriptedClient):
+        def chat(self, messages, tools, *, endpoint=None):
+            if len(self.sent) == 2:
+                raise EndpointRefused("context", "maximum context length exceeded")
+            return super().chat(messages, tools, endpoint=endpoint)
+
+    endpoint = _window_endpoint()
+    client = Refusing(_heavy_script(5))
+    with pytest.raises(EndpointRefused) as refused:
+        loop.run_worker(sandbox=FakeSandbox(), briefing=BRIEFING, client=client,
+                        profile=_profile(tmp_path, max_turns=6),
+                        correlation={"task": 1}, deadline_s=60,
+                        endpoint_for=lambda: endpoint)
+    error = refused.value
+    assert error.reason == "context"
+    assert "maximum context length exceeded" in error.detail
+    assert "context_window" in error.detail and "Endpoint Settings" in error.detail
+    assert error.partial.turns == 3 and error.partial.stop_reason == "error"
+    reason = carry._config_reason(error, "testwriter")
+    assert "set context_window in the Endpoint Settings for profile testwriter" \
+        in reason
+    assert not carry._refusal_is_final(error)        # tried again, as before
+
+
+def test_a_provider_refusing_a_windowed_conversation_says_what_it_said(tmp_path):
+    class Refusing(_ScriptedClient):
+        def chat(self, messages, tools, *, endpoint=None):
+            raise EndpointRefused("context", "maximum context length exceeded")
+
+    endpoint = _window_endpoint(context_window=16_384)
+    with pytest.raises(EndpointRefused) as refused:
+        loop.run_worker(sandbox=FakeSandbox(), briefing=BRIEFING,
+                        client=Refusing([]), profile=_profile(tmp_path),
+                        correlation={"task": 1}, deadline_s=60,
+                        endpoint_for=lambda: endpoint)
+    assert refused.value.detail == "maximum context length exceeded"
+
+
+def test_every_request_of_an_aged_attempt_is_a_wellformed_conversation(tmp_path):
+    """An empty file read, a refused tool and two calls in one turn, with enough
+    weight for the window to force the ageing: every request stays a valid
+    conversation."""
+    script = [
+        [{"name": "write_file", "arguments": {"path": "empty.txt", "content": ""}}],
+        [{"name": "read_file", "arguments": {"path": "empty.txt"}}],
+        [{"name": "run", "arguments": {"command": "mkdir -p out"}},
+         {"name": "delete_everything", "arguments": {}}],
+    ] + _heavy_script(25)
+    endpoint = _window_endpoint(context_window=16_384, max_output=1024)
+    result, client = _drive(tmp_path, endpoint, script)
+
+    assert result.finished
+    assert _stubbed(client.sent[-1]), "the conversation was aged"
+    for index, messages in enumerate(client.sent):
+        assert _wellformed(messages) == [], f"request {index + 1}"
 
 
 # --- the stall --------------------------------------------------
@@ -818,6 +1165,604 @@ def test_three_consecutive_identical_writes_still_stall(tmp_path):
     result, _ = _run(tmp_path, responder, profile=_profile(tmp_path, max_turns=20))
     assert result.stop_reason == "stalled" and result.finished is False
     assert result.turns == 3
+
+
+# --- edit_file is a write for the stall guard ------------------------------------
+
+
+class EditingSandbox(FakeSandbox):
+    """FakeSandbox, and the ``read_file`` an edit reads its file with."""
+
+    def read_file(self, path, **_limits):
+        return self.files.get(path)
+
+
+EDIT_TOOLS = ALL_TOOLS + ["edit_file"]
+
+
+def _edit_call(old_text, new_text, path="src/x.py"):
+    return {"name": "edit_file",
+            "arguments": {"path": path, "old_text": old_text, "new_text": new_text}}
+
+
+def _drive_edits(tmp_path, script, *, box=None, endpoint=None):
+    client = _ScriptedClient(script)
+    box = box or EditingSandbox()
+    result = loop.run_worker(
+        sandbox=box, briefing=BRIEFING, client=client,
+        profile=_profile(tmp_path, max_turns=len(script) + 1,
+                         allowed_tools=EDIT_TOOLS),
+        correlation={"task": 1}, deadline_s=60,
+        endpoint_for=None if endpoint is None else (lambda: endpoint))
+    return result, client, box
+
+
+def test_three_identical_edits_in_a_row_are_a_stall(tmp_path, monkeypatch):
+    """The first edit changes the file; the second and the third find nothing
+    to replace, so the workspace stands still and the same call three times in
+    a row ends the attempt."""
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((component, kind, fields)))
+    box = EditingSandbox()
+    box.files["src/x.py"] = b"a = 1\n"
+    script = [[{"name": "read_file", "arguments": {"path": "src/x.py"}}]] + \
+        [[_edit_call("a = 1", "a = 2")]] * 5
+
+    result, client, box = _drive_edits(tmp_path, script, box=box)
+
+    assert result.stop_reason == "stalled" and result.finished is False
+    assert result.turns == 4
+    assert box.files["src/x.py"] == b"a = 2\n"
+    stalled = [fields for _c, kind, fields in emitted if kind == "agent.stalled"]
+    assert stalled and stalled[0]["signature"].startswith("edit_file ")
+
+
+def test_an_edit_starts_the_run_count_again(tmp_path):
+    """run, edit, run, edit, run with the same failure each time is a Worker
+    fixing what it sees: the edit changed the workspace, so the next run may
+    answer differently, exactly as after a write_file."""
+    box = EditingSandbox()
+    box.files["src/x.py"] = b"a = 1\n"
+    script = [[{"name": "read_file", "arguments": {"path": "src/x.py"}}],
+              [{"name": "run", "arguments": {"command": "boom 1"}}],
+              [_edit_call("a = 1", "a = 2")],
+              [{"name": "run", "arguments": {"command": "boom 2"}}],
+              [_edit_call("a = 2", "a = 3")],
+              [{"name": "run", "arguments": {"command": "boom 3"}}]]
+
+    result, _client, box = _drive_edits(tmp_path, script, box=box)
+
+    assert result.stop_reason == "done", result
+    assert result.turns == len(script) + 1
+    assert box.files["src/x.py"] == b"a = 3\n"
+
+
+def test_edit_file_is_one_of_the_tools_that_change_the_workspace():
+    assert "edit_file" in loop.WORKSPACE_WRITING_TOOLS
+    assert "write_file" in loop.WORKSPACE_WRITING_TOOLS
+    assert "run" not in loop.WORKSPACE_WRITING_TOOLS
+
+
+# --- a stall carries its kind -------------------------------------------------
+#
+# The stop reason stays `stalled`; beside it the loop names what was repeated:
+# `same-call` (the identical call three times in a row), `same-result` (a `run`
+# with the same exit code and last characters three times with no write
+# between), `re-read` (the same file and range read three times with no write to
+# that file between, not necessarily in a row) and `re-sent-edit` (the same
+# write or edit three times in a row, or the same edit refused three times).
+
+# The warning's sentence, as it was decided, word for word.
+WARNING_SENTENCE = ("You made this call before and got the same result; nothing"
+                    " has changed since. The next repetition ends this attempt.")
+
+
+def _read_call(path, **lines):
+    return {"name": "read_file", "arguments": {"path": path, **lines}}
+
+
+def _run_call(command):
+    return {"name": "run", "arguments": {"command": command}}
+
+
+def _write_call(path, content):
+    return {"name": "write_file", "arguments": {"path": path, "content": content}}
+
+
+LIST_CALL = {"name": "list_dir", "arguments": {"path": "src"}}
+
+
+def _emitted(monkeypatch):
+    emitted = []
+    monkeypatch.setattr(
+        debuglog, "emit",
+        lambda component, kind, **fields: emitted.append((kind, fields)))
+    return emitted
+
+
+def _box():
+    box = EditingSandbox()
+    box.files.update({"a.txt": b"hello\n", "b.txt": b"world\n",
+                      "src/x.py": b"a = 1\n"})
+    return box
+
+
+def _tool_answers(client):
+    """What the Worker was shown for each tool call, in order, in the last
+    request — the conversation as the model saw it."""
+    return [m["content"] for m in client.sent[-1] if m["role"] == "tool"]
+
+
+@pytest.mark.parametrize("kind,script,turns", [
+    ("same-call", [[LIST_CALL]] * 3, 3),
+    ("same-result", [[_run_call("boom 1")], [_run_call("boom 2")],
+                     [_run_call("boom 3")]], 3),
+    ("re-read", [[_read_call("a.txt")]] * 3, 3),
+    ("re-sent-edit", [[_write_call("new.py", "# the same\n")]] * 3, 3),
+    ("re-sent-edit", [[_read_call("src/x.py")]] + [[_edit_call("a = 1", "a = 2")]] * 3,
+     4),
+], ids=["same-call", "same-result", "re-read", "re-sent-write", "re-sent-edit"])
+def test_a_stall_names_its_kind_beside_the_stop_reason(tmp_path, monkeypatch,
+                                                       kind, script, turns):
+    emitted = _emitted(monkeypatch)
+
+    result, _client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.finished is False
+    assert result.stall_kind == kind
+    assert result.turns == turns
+    (stalled,) = [fields for name, fields in emitted if name == "agent.stalled"]
+    assert stalled["stall_kind"] == kind
+    assert stalled["repeats"] == loop.STALL_REPEATS
+
+
+def test_the_stall_kinds_are_the_four_decided_names():
+    assert loop.STALL_KINDS == ("same-call", "same-result", "re-read", "re-sent-edit")
+
+
+def test_a_stop_that_is_not_a_stall_carries_no_kind(tmp_path):
+    result, _client, _box_ = _drive_edits(tmp_path, [[LIST_CALL]] * 2, box=_box())
+    assert result.stop_reason == "done" and result.stall_kind == ""
+
+
+def test_re_read_counts_reads_of_one_file_that_are_not_in_a_row(tmp_path):
+    """Attempt 506's shape: the same file read again and again with other
+    calls between. The identical call never comes twice in a row, so only the
+    re-read count sees it."""
+    script = [[_read_call("a.txt")], [_read_call("b.txt")], [_read_call("a.txt")],
+              [LIST_CALL], [_read_call("a.txt")]]
+
+    result, _client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "re-read"
+    assert result.turns == 5
+
+
+def test_a_write_to_the_file_between_reads_starts_the_re_read_count_again(tmp_path):
+    """The write puts back the same bytes: what counts is that the file was
+    written, so the next read is a new one."""
+    script = [[_read_call("a.txt")], [_read_call("a.txt")],
+              [_write_call("a.txt", "hello\n")],
+              [_read_call("a.txt")], [_read_call("a.txt")]]
+
+    result, _client, box = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done", result
+    assert box.files["a.txt"] == b"hello\n"
+
+
+def test_an_edit_of_the_file_between_reads_starts_the_re_read_count_again(tmp_path):
+    script = [[_read_call("src/x.py")], [_read_call("src/x.py")],
+              [_edit_call("a = 1", "a = 2")],
+              [_read_call("src/x.py")], [_read_call("src/x.py")]]
+
+    result, _client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done", result
+
+
+def test_a_write_to_another_file_does_not_end_the_re_read_count(tmp_path):
+    script = [[_read_call("a.txt")], [_write_call("c.txt", "c\n")],
+              [_read_call("a.txt")], [_write_call("d.txt", "d\n")],
+              [_read_call("a.txt")]]
+
+    result, _client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "re-read"
+    assert result.turns == 5
+
+
+def test_another_range_of_the_same_file_is_another_read(tmp_path):
+    first = _read_call("a.txt", first_line=1, line_count=2)
+    second = _read_call("a.txt", first_line=3, line_count=2)
+
+    alternating, _c, _b = _drive_edits(
+        tmp_path, [[first], [second], [first], [second]], box=_box())
+    assert alternating.stop_reason == "done", alternating
+
+    third, _c, _b = _drive_edits(
+        tmp_path, [[first], [second], [first], [second], [first]], box=_box())
+    assert third.stop_reason == "stalled" and third.stall_kind == "re-read"
+    assert third.turns == 5
+
+
+def test_a_read_whose_answer_changed_is_not_a_repetition(tmp_path):
+    """A command may write a file, and the loop cannot know it from the
+    command — but it knows it from the read: a read that answers differently
+    is of a file that changed, and starts the count again."""
+    script = [[_read_call("a.txt")], [_run_call("cat > a.txt")],
+              [_read_call("a.txt")], [_read_call("a.txt")]]
+
+    result, _client, box = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done", result
+    assert box.files["a.txt"] == b""
+
+
+@pytest.mark.parametrize("between", [
+    _edit_call("not in the file", "x"),         # answers "unchanged: ..."
+    _write_call("b.txt", "never read\n"),       # answers "refused: read ... first"
+], ids=["edit-that-changed-nothing", "refused-write"])
+def test_a_write_that_changed_nothing_does_not_start_the_run_count_again(
+        tmp_path, between):
+    """A Worker that alternates a failing run with edits that match nothing
+    never changed the workspace: the run that follows answers the same, and the
+    third such run ends the attempt as `same-result` instead of at max_turns."""
+    script = [[_read_call("src/x.py")],
+              [_run_call("boom 1")], [between],
+              [_run_call("boom 2")], [between],
+              [_run_call("boom 3")]]
+
+    result, _client, box = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "same-result"
+    assert result.turns == 6
+    assert box.files["src/x.py"] == b"a = 1\n" and box.files["b.txt"] == b"world\n"
+
+
+def test_the_same_edit_refused_three_times_is_a_stall_though_not_in_a_row(tmp_path):
+    refused = _edit_call("not in the file", "x")
+    script = [[_read_call("src/x.py")], [refused], [_run_call("echo 1")],
+              [refused], [LIST_CALL], [refused]]
+
+    result, _client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "re-sent-edit"
+    assert result.turns == 6
+
+
+def test_a_write_to_the_file_between_refused_edits_starts_their_count_again(tmp_path):
+    refused = _edit_call("not in the file", "x")
+    script = [[_read_call("src/x.py")], [refused], [_edit_call("a = 1", "a = 2")],
+              [refused], [_run_call("echo 1")], [refused]]
+
+    result, _client, box = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done", result
+    assert box.files["src/x.py"] == b"a = 2\n"
+
+
+# --- the warning before the stop -------------------------------------------------
+
+
+def test_the_warning_is_one_line_marked_as_the_schedulers():
+    assert "\n" not in loop.STALL_WARNING
+    assert WARNING_SENTENCE in loop.STALL_WARNING
+    assert loop.STALL_WARNING.startswith("[Scheduler]")
+
+
+def test_the_warning_comes_on_the_repetition_before_the_last(tmp_path, monkeypatch):
+    emitted = _emitted(monkeypatch)
+    script = [[_read_call("a.txt")], [_read_call("b.txt")], [_read_call("a.txt")],
+              [LIST_CALL], [_read_call("a.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stall_kind == "re-read"
+    answers = _tool_answers(client)
+    assert len(answers) == 4                    # the fifth call ended the attempt
+    warned = [WARNING_SENTENCE in answer for answer in answers]
+    assert warned == [False, False, True, False]
+    assert answers[2] == f"hello\n\n{loop.STALL_WARNING}"
+    (event,) = [fields for name, fields in emitted if name == "agent.warned"]
+    assert event["stall_kind"] == "re-read" and event["tool"] == "read_file"
+    assert event["turn"] == 3 and event["line"] == loop.STALL_WARNING
+
+
+@pytest.mark.parametrize("kind,script", [
+    ("same-call", [[LIST_CALL]] * 2),
+    ("same-result", [[_run_call("boom 1")], [_run_call("boom 2")]]),
+    ("re-sent-edit", [[_write_call("new.py", "# same\n")]] * 2),
+    ("re-sent-edit", [[_read_call("src/x.py")], [_edit_call("zz", "x")],
+                      [LIST_CALL], [_edit_call("zz", "x")]]),
+], ids=["same-call", "same-result", "re-sent-write", "refused-edit"])
+def test_every_kind_warns_on_its_second_repetition(tmp_path, monkeypatch, kind, script):
+    emitted = _emitted(monkeypatch)
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done"
+    answers = _tool_answers(client)
+    assert answers[-1].endswith("\n" + loop.STALL_WARNING)
+    assert not any(WARNING_SENTENCE in answer for answer in answers[:-1])
+    (event,) = [fields for name, fields in emitted if name == "agent.warned"]
+    assert event["stall_kind"] == kind
+
+
+def test_no_warning_where_nothing_repeats(tmp_path, monkeypatch):
+    emitted = _emitted(monkeypatch)
+    script = [[_read_call("a.txt")], [_read_call("b.txt")], [LIST_CALL],
+              [_run_call("boom 1")], [_write_call("c.txt", "c\n")],
+              [_run_call("boom 2")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done"
+    assert not any(WARNING_SENTENCE in answer for answer in _tool_answers(client))
+    assert not [name for name, _fields in emitted if name == "agent.warned"]
+
+
+def test_after_a_write_the_warning_waits_for_the_next_second_repetition(tmp_path):
+    script = [[_read_call("a.txt")], [_read_call("a.txt")],
+              [_write_call("a.txt", "hello\n")],
+              [_read_call("a.txt")], [_read_call("a.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done"
+    warned = [WARNING_SENTENCE in answer for answer in _tool_answers(client)]
+    assert warned == [False, True, False, False, True]
+
+
+# Under the 16 KiB of output the run tool keeps, over the loop's cap.
+LONG_RUN_OUTPUT = "s" * 4_500 + "m" * 4_000 + "e" * 6_999 + "\n"
+
+
+class LongRunSandbox(EditingSandbox):
+    """``long <n>`` fails with a long output whose start names ``n`` and whose
+    end is the same each time — a test run's summary comes last."""
+
+    def exec(self, command, *, timeout, stdin=None):
+        bare = command[len(TOMSQUAD_PREFIX):] if command.startswith(
+            TOMSQUAD_PREFIX) else command
+        if bare.startswith("long "):
+            self.calls.append((command, timeout, stdin))
+            return ExecResult(1, f"start {bare.split()[1]}\n" + LONG_RUN_OUTPUT,
+                              False, False)
+        return super().exec(command, timeout=timeout, stdin=stdin)
+
+
+@pytest.mark.parametrize("briefing", [None, "compact"])
+def test_the_warning_follows_a_capped_result_whole(tmp_path, briefing):
+    """The cap shortens what the tool answered; the warning is the loop's own
+    line after it, so no cap cuts it, in the compact form as in the full one."""
+    endpoint = (_window_endpoint(context_window=200_000, briefing=briefing)
+                if briefing else None)
+    script = [[_run_call("long 1")], [_run_call("long 2")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=LongRunSandbox(),
+                                         endpoint=endpoint)
+
+    assert result.stop_reason == "done"
+    first, second = _tool_answers(client)
+    assert WARNING_SENTENCE not in first
+    assert second.endswith("\n" + loop.STALL_WARNING)
+    assert second[:-len(loop.STALL_WARNING) - 1] == loop._cap_result(
+        "exit 1\nstart 2\n" + LONG_RUN_OUTPUT, compact=bool(briefing), tool="run")
+
+
+def test_the_warning_changes_nothing_else(tmp_path, monkeypatch):
+    """The tool's own answer is recorded as it came, the count goes on as if
+    there were no warning, and the third repetition still ends the attempt."""
+    blobs = []
+    monkeypatch.setattr(debuglog, "emit_blob",
+                        lambda component, kind, name, content, **fields:
+                        blobs.append((kind, name, content)))
+    script = [[_run_call("boom 1")], [_run_call("boom 2")], [_run_call("boom 3")]]
+
+    result, _client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "same-result"
+    results = [content for kind, name, content in blobs
+               if kind == "tool.result" and name == "result"]
+    assert results == ["exit 2\nthe same failure"] * 3
+
+
+# --- a repetition ends the attempt only after the warning was sent ---------------
+
+
+def test_a_reply_that_repeats_a_call_twice_is_warned_and_not_ended(tmp_path, monkeypatch):
+    """With one earlier read, a reply holding the same read twice reaches the
+    count that would end the attempt inside that reply — before the model was
+    ever sent the warning. Both are answered and warned, and the attempt goes on."""
+    emitted = _emitted(monkeypatch)
+    script = [[_read_call("a.txt")], [_read_call("a.txt"), _read_call("a.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done" and result.stall_kind == ""
+    first, second, third = _tool_answers(client)
+    assert WARNING_SENTENCE not in first
+    assert second.endswith("\n" + loop.STALL_WARNING)
+    assert third.endswith("\n" + loop.STALL_WARNING)
+    assert not [name for name, _fields in emitted if name == "agent.stalled"]
+
+
+def test_the_next_repetition_after_the_warning_was_sent_ends_the_attempt(tmp_path):
+    script = [[_read_call("a.txt")], [_read_call("a.txt"), _read_call("a.txt")],
+              [_read_call("a.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "re-read"
+    assert result.turns == 3
+    # The request before the stop carried the warning.
+    assert sum(WARNING_SENTENCE in answer for answer in _tool_answers(client)) == 2
+
+
+def test_three_repetitions_in_one_reply_are_answered_and_the_next_reply_ends_it(tmp_path):
+    script = [[LIST_CALL, LIST_CALL, LIST_CALL], [LIST_CALL]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "same-call"
+    assert result.turns == 2
+    warned = [WARNING_SENTENCE in answer for answer in _tool_answers(client)]
+    assert warned == [False, True, True]
+
+
+# --- a result the loop stubbed is not the Worker's to have kept -------------------
+
+
+class AgeingSandbox(LongRunSandbox):
+    """Files large enough that a few reads make the window force the ageing."""
+
+    def __init__(self):
+        super().__init__()
+        self.files.update({"big.txt": ("b" * 99 + "\n").encode() * 60})
+        self.files.update({f"f{n}.txt": (f"{n}" * 99 + "\n").encode() * 90
+                           for n in range(1, 5)})
+
+
+def _small_window():
+    return _window_endpoint(context_window=16_384, max_output=1_024)
+
+
+def test_a_re_read_of_a_result_the_loop_stubbed_starts_the_count_again(tmp_path):
+    """read, read (warned), the ageing stubs both results and the warning with
+    them, read: from the ageing on, neither the file nor the warning was in the
+    conversation, so this read is the first again — not the end of the attempt —
+    and the warning waits for the next second repetition."""
+    script = [[_read_call("big.txt")], [_read_call("big.txt")],
+              [_read_call("f1.txt")], [_read_call("f2.txt")],
+              [_read_call("f3.txt")], [_read_call("f4.txt")],
+              [_read_call("big.txt")], [_read_call("big.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=AgeingSandbox(),
+                                         endpoint=_small_window())
+
+    assert result.stop_reason == "done", result
+    tools_sent = [m for m in client.sent[-1] if m["role"] == "tool"]
+    assert _is_stub(tools_sent[0]) and _is_stub(tools_sent[1]), "the reads were aged"
+    warned = [WARNING_SENTENCE in m["content"] for m in tools_sent]
+    assert warned[6:] == [False, True]
+
+
+def test_a_run_whose_earlier_results_the_loop_stubbed_starts_the_count_again(tmp_path):
+    """The same holds for `same-result`: the Worker that runs the suite again
+    after the loop stubbed the output it had is fetching what it was made to
+    forget."""
+    script = [[_run_call("long 1")], [_run_call("long 2")],
+              [_read_call("f1.txt")], [_read_call("f2.txt")], [_read_call("f3.txt")],
+              [_run_call("long 3")], [_run_call("long 4")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=AgeingSandbox(),
+                                         endpoint=_small_window())
+
+    assert result.stop_reason == "done", result
+    tools_sent = [m for m in client.sent[-1] if m["role"] == "tool"]
+    assert _is_stub(tools_sent[0]) and _is_stub(tools_sent[1]), "the runs were aged"
+    warned = [WARNING_SENTENCE in m["content"] for m in tools_sent]
+    assert warned[5:] == [False, True]
+
+
+def test_a_stubbed_result_outside_the_count_changes_nothing(tmp_path):
+    """Only a result the count rests on starts it again: the ageing stubbing
+    other results leaves a repetition the Worker still sees counted."""
+    guard = loop._StallGuard()
+    first = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    other = guard.observe("read_file", {"path": "f1.txt"}, "x" * 100)
+    second = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    guard.forget(other.serial)
+    third = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    assert (first.repeats, second.repeats, third.repeats) == (1, 2, 3)
+    guard.forget(second.serial)
+    fourth = guard.observe("read_file", {"path": "a.txt"}, "hello")
+    assert fourth.repeats == 1
+
+
+# --- a run result keeps more of its end ----------------------------------------
+
+
+def _long(tail_char="z"):
+    """22,000 characters: 5,000 ``a``, 10,000 ``m`` and 7,000 of ``tail_char``."""
+    return "a" * 5_000 + "m" * 10_000 + tail_char * 7_000
+
+
+@pytest.mark.parametrize("compact,head,tail", [(False, 4_000, 6_000),
+                                               (True, 800, 2_000)])
+def test_a_long_run_result_keeps_more_of_its_end_than_of_its_start(compact, head, tail):
+    text = _long()
+    kept = loop._cap_result(text, compact=compact, tool="run")
+    start, marker, end = kept.split("\n")
+    assert start == "a" * head
+    assert end == "z" * tail
+    assert marker == (f"[... {len(text) - head - tail} chars elided;"
+                      " full text in the debug sink ...]")
+
+
+@pytest.mark.parametrize("tool", ["read_file", "list_dir", "write_file", "edit_file"])
+@pytest.mark.parametrize("compact,head,tail", [(False, 8_000, 2_000),
+                                               (True, 2_000, 800)])
+def test_every_other_tool_keeps_its_split(tool, compact, head, tail):
+    text = _long()
+    kept = loop._cap_result(text, compact=compact, tool=tool)
+    start, _marker, end = kept.split("\n")
+    assert start == ("a" * 5_000 + "m" * 10_000)[:head]
+    assert end == "z" * tail
+
+
+def test_the_run_split_keeps_to_the_same_caps():
+    assert loop.RUN_RESULT_HEAD + loop.RUN_RESULT_TAIL < loop.RESULT_CAP
+    assert (loop.COMPACT_RUN_RESULT_HEAD + loop.COMPACT_RUN_RESULT_TAIL
+            < loop.COMPACT_RESULT_CAP)
+    short = "x" * loop.COMPACT_RESULT_CAP
+    assert loop._cap_result(short, compact=True, tool="run") == short
+
+
+def test_a_long_run_result_reaches_the_worker_with_its_end(tmp_path):
+    result, client, _box_ = _drive_edits(tmp_path, [[_run_call("long 1")]],
+                                         box=LongRunSandbox())
+    assert result.stop_reason == "done"
+    (answer,) = _tool_answers(client)
+    assert answer.split("\n[")[0] == ("exit 1\nstart 1\n" + LONG_RUN_OUTPUT)[:4_000]
+    assert answer.rpartition("]\n")[2] == LONG_RUN_OUTPUT[-6_000:]
+
+
+# --- a long read is answered in a piece the cap keeps whole -------------------
+
+
+def _numbered_lines(count):
+    return "".join(f"{n:06d} " + "x" * 32 + "\n" for n in range(1, count + 1))
+
+
+@pytest.mark.parametrize("briefing", [None, "compact"])
+def test_a_long_read_reaches_the_model_as_a_piece_that_names_where_to_read_on(
+        tmp_path, briefing):
+    """Before, a file over the cap reached the Worker as its head and its
+    tail, and it read the middle through `run` in `sed -n` ranges. Now the
+    answer is whole lines from the first, under the cap, and its last line
+    says how many lines the file has and which one to read on from."""
+    box = EditingSandbox()
+    box.files["big.txt"] = _numbered_lines(1000).encode()
+    endpoint = (_window_endpoint(context_window=200_000, briefing=briefing)
+                if briefing else None)
+    cap = loop.COMPACT_RESULT_CAP if briefing else loop.RESULT_CAP
+    script = [[{"name": "read_file", "arguments": {"path": "big.txt"}}]]
+
+    result, client, _box = _drive_edits(tmp_path, script, box=box,
+                                        endpoint=endpoint)
+
+    assert result.stop_reason == "done"
+    answer = [m for m in client.sent[-1] if m["role"] == "tool"][0]["content"]
+    assert "chars elided" not in answer
+    assert len(answer) <= cap
+    body, _, note = answer.rpartition("[")
+    shown = body.count("\n")
+    assert body == _numbered_lines(shown)
+    assert note == f"lines 1–{shown} of 1000. Read on with first_line {shown + 1}.]"
 
 
 def test_the_models_own_words_never_stall_the_loop(tmp_path):
@@ -1082,9 +2027,10 @@ def _wellformed(messages) -> list:
 
 def test_every_request_of_an_attempt_is_a_wellformed_conversation(tmp_path):
     """The requests a real attempt sends — an empty file read, a command with no
-    output, a refused tool, two calls in one turn, and enough turns for the
-    ageing to stub old results — never carry an empty message, an orphaned
-    ``tool_call_id`` or anything between a call and its results."""
+    output, a refused tool, two calls in one turn, and many turns — never carry
+    an empty message, an orphaned ``tool_call_id`` or anything between a call
+    and its results. The same under window pressure, where old results are
+    stubbed, is ``test_every_request_of_an_aged_attempt_is_a_wellformed_conversation``."""
     requests = []
     script = [
         [{"name": "write_file", "arguments": {"path": "empty.txt", "content": ""}}],
@@ -1193,3 +2139,44 @@ def test_arguments_that_are_no_json_are_tolerated_only_in_a_cut_off_reply():
     with pytest.raises(ModelError):
         ModelClient(None)._parse(payload("tool_calls"))
 
+
+
+# --- the warning is on the record as the Worker saw it ----------------------------
+
+
+def test_the_evidence_package_holds_the_warning_as_the_worker_saw_it(
+        tmp_path, monkeypatch):
+    """The warning is the loop's text inside a tool result: the package keeps the
+    `agent.warned` event that says so, the next request's messages carry the
+    line where the Worker read it, the tool's own answer stays as it came, and
+    `verify` accepts the package."""
+    from agentctl import evidence, verify
+
+    monkeypatch.setenv("AGENTCTL_EVIDENCE_ROOT", str(tmp_path / "evidence"))
+    monkeypatch.delenv("EVIDENCE_SIGNING_KEY", raising=False)
+    recorder = evidence.begin(project=1, task=7, epoch=2)
+    client = _ScriptedClient([[_read_call("a.txt")], [_read_call("a.txt")]])
+    loop.run_worker(sandbox=_box(), briefing=BRIEFING, client=client,
+                    profile=_profile(tmp_path, max_turns=5,
+                                     allowed_tools=EDIT_TOOLS),
+                    correlation={"project": 1, "task": 7, "epoch": 2, "attempt": 5},
+                    deadline_s=60)
+    sealed = recorder.seal({})
+
+    entries = [json.loads(line) for line in
+               (Path(recorder.directory) / evidence.LOG).read_text().splitlines()]
+    (warned,) = [entry for entry in entries if entry["kind"] == "agent.warned"]
+    assert warned["fields"]["line"] == loop.STALL_WARNING
+    assert warned["fields"]["stall_kind"] == "re-read"
+    requests = [json.loads(evidence.read_blob(recorder.directory, entry["blob"]))
+                for entry in entries if entry["kind"] == "model.request"
+                and entry.get("blob")]
+    last_tool = [m for m in requests[-1] if m["role"] == "tool"][-1]
+    assert last_tool["content"] == f"hello\n\n{loop.STALL_WARNING}"
+    results = [evidence.read_blob(recorder.directory, entry["blob"])
+               for entry in entries if entry["kind"] == "tool.result"
+               and entry.get("blob") and entry["fields"].get("name", "result")
+               == "result"]
+    assert b"hello\n" in results and not any(b"[Scheduler]" in r for r in results)
+    points = verify.chain_points(recorder.directory, root=sealed.root)
+    assert verify.overall(points) == verify.CONFIRMED, points

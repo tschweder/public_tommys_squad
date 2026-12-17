@@ -19,8 +19,13 @@ the panel share, with four jobs and nothing else:
   :class:`Graph` of :class:`Element` and :class:`Relationship` values, with
   systems and containers flattened and each element's ``tomsquad.paths``
   property split into globs.
-- **The pure functions.** :func:`covering` and :func:`neighbourhood` answer the
-  two questions later readers ask of that graph, and they decide nothing.
+- **The pure functions.** :func:`covering`, :func:`uncovered` and
+  :func:`neighbourhood` answer the questions later readers ask of that graph,
+  and they decide nothing. :func:`missing` and :func:`added` compare two
+  graphs: what of the first is not in the second unchanged, and what the
+  second adds — the Model Worker's gate reads the first, its pull request the
+  second. :func:`planned_against_built` sets what a Task stated it would add
+  beside what the second adds, in three lists.
 - **The excerpt.** :func:`excerpt` is the one capped, scanned block of text a
   Worker's Task Briefing carries from that graph: the elements whose
   paths meet the Worker's paths and their one-hop relationships in both
@@ -45,6 +50,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass
 
 from agentctl import config, debuglog, gates, textscan
@@ -499,6 +505,195 @@ def covering(graph: Graph, path: str) -> list:
     """
     return [element for element in graph.elements
             if any(gates.matches(path, pattern) for pattern in element.paths)]
+
+
+def uncovered(graph: Graph, paths) -> list:
+    """The paths of ``paths`` that no element of ``graph`` covers, in their order."""
+    return [path for path in paths or () if not covering(graph, path)]
+
+
+# ---------------------------------------------------------------------------
+# Two models compared: what was there, and what was added
+#
+# The Worker that adds what a Task built to the model may only add. Whether it
+# did is decided here, on the two normalised graphs and with no model: every
+# element, relationship and path glob of the model it started from is in the
+# model it left, unchanged. An element is known by where it stands — its kind
+# and name, and those of every element that contains it — and never by the
+# number the parser gave it, because a new element written above an old one
+# renumbers every element after it. A relationship is known by its two ends,
+# its description and its technology.
+
+
+def _keys(graph: Graph) -> dict:
+    """Each element's id, as text, to where it stands: ``((kind, name), …)``,
+    outermost first. A parent the graph does not hold ends the chain, and so
+    does a cycle."""
+    by_id = {str(element.id): element for element in graph.elements}
+    keys = {}
+    for element in graph.elements:
+        chain, seen, current = [], set(), element
+        while current is not None and str(current.id) not in seen:
+            seen.add(str(current.id))
+            chain.append((current.kind, current.name))
+            current = (None if current.parent is None
+                       else by_id.get(str(current.parent)))
+        keys[str(element.id)] = tuple(reversed(chain))
+    return keys
+
+
+def _where(key) -> str:
+    """An element's place as a reader names it: ``System / Container``."""
+    return " / ".join(name for _kind, name in key)
+
+
+def _relationships(graph: Graph, keys: dict) -> list:
+    """Each relationship as ``(source key, destination key, description,
+    technology)``, in the graph's order; one whose end the graph does not hold
+    keeps that end's id."""
+    return [(keys.get(str(item.source), (("", str(item.source)),)),
+             keys.get(str(item.destination), (("", str(item.destination)),)),
+             item.description, item.technology)
+            for item in graph.relationships]
+
+
+def missing(base: Graph, head: Graph) -> list:
+    """What of ``base`` is not in ``head`` unchanged, one sentence each.
+
+    An element of ``base`` is in ``head`` when an element stands at the same
+    place there with the same technology and description, and its path globs
+    include every glob it had — a glob added to an element is an addition. A
+    relationship of ``base`` is in ``head`` when one with the same two ends,
+    description and technology is. ``[]`` when ``head`` only adds to ``base``.
+    """
+    base_keys, head_keys = _keys(base), _keys(head)
+    at = {}
+    for element in head.elements:
+        at.setdefault(head_keys[str(element.id)], []).append(element)
+    found = []
+    for element in base.elements:
+        key = base_keys[str(element.id)]
+        named = f"the element {_where(key)} ({element.kind})"
+        candidates = at.get(key) or []
+        if not candidates:
+            found.append(f"{named} is removed, renamed or moved")
+            continue
+        same = [other for other in candidates
+                if (other.technology, other.description)
+                == (element.technology, element.description)]
+        if not same:
+            found.append(f"{named} is altered: its technology or its description"
+                         f" changed")
+            continue
+        if not any(set(element.paths) <= set(other.paths) for other in same):
+            lost = sorted(set(element.paths) - set().union(
+                *(set(other.paths) for other in same)))
+            found.append(f"{named} is altered: its path globs no longer include "
+                         + ", ".join(f"`{glob}`" for glob in lost))
+    # Counted, not a set: of two identical relationships, removing one is a
+    # removal.
+    held = Counter(_relationships(head, head_keys))
+    for source, destination, description, technology in _relationships(base, base_keys):
+        if held[(source, destination, description, technology)] > 0:
+            held[(source, destination, description, technology)] -= 1
+            continue
+        said = ", ".join(part for part in (description, technology) if part)
+        found.append(f"the relationship {_where(source)} -> {_where(destination)}"
+                     + (f" ({said})" if said else "") + " is removed or altered")
+    return found
+
+
+def added(base: Graph, head: Graph) -> dict:
+    """What ``head`` holds beyond ``base``: the elements at a place ``base`` has
+    none, as ``Place (kind)``, and the relationships ``base`` does not have,
+    as ``From -> To: description``, each in ``head``'s order."""
+    base_keys, head_keys = _keys(base), _keys(head)
+    places = set(base_keys.values())
+    elements = [f"{_where(head_keys[str(element.id)])} ({element.kind})"
+                for element in head.elements
+                if head_keys[str(element.id)] not in places]
+    before = set(_relationships(base, base_keys))
+    relationships = [
+        f"{_where(source)} -> {_where(destination)}"
+        + (f": {description}" if description else "")
+        for source, destination, description, technology
+        in _relationships(head, head_keys)
+        if (source, destination, description, technology) not in before]
+    return {"elements": elements, "relationships": relationships}
+
+
+# ---------------------------------------------------------------------------
+# Planned against built
+#
+# A code Task may state the elements and relationships it is meant to add
+# (``stages.validate_intended``). What it built is what the model after it
+# holds beyond the model before it. The two are compared here, with no model:
+# an element by its identifier — the name it has in the model — and a
+# relationship by the identifiers of its two ends. Three lists come out:
+# planned and built, built but not planned, planned but not built. A Task that
+# states nothing planned nothing, so everything it added is built but not
+# planned. The lists are data: they decide nothing.
+
+#: The three lists, in the order a reader reads them.
+PLANNED_LISTS = ("planned_and_built", "built_not_planned", "planned_not_built")
+
+
+def _built(base: Graph, head: Graph) -> tuple:
+    """What ``head`` holds beyond ``base``: the names of the elements at a place
+    ``base`` has none, and the ``(from, to)`` names of the relationships
+    ``base`` does not hold, counted, each in ``head``'s order."""
+    base_keys, head_keys = _keys(base), _keys(head)
+    places = set(base_keys.values())
+    elements = [head_keys[str(element.id)][-1][1] for element in head.elements
+                if head_keys[str(element.id)] not in places]
+    held = Counter(_relationships(base, base_keys))
+    relationships = []
+    for item in _relationships(head, head_keys):
+        if held[item] > 0:
+            held[item] -= 1
+            continue
+        relationships.append((item[0][-1][1] if item[0] else "",
+                              item[1][-1][1] if item[1] else ""))
+    return elements, relationships
+
+
+def planned_against_built(statement, base: Graph, head: Graph) -> dict:
+    """The three lists of planned against built, for a Task's statement and
+    the model before (``base``) and after (``head``) it.
+
+    ``statement`` is a normalised statement (``stages.validate_intended`` or
+    ``stages.intended_of``); ``None`` states nothing. Each list holds
+    ``elements`` — identifiers — and ``relationships`` — ``From -> To`` — the
+    planned ones in the statement's order, the built ones in ``head``'s.
+    """
+    statement = statement or {}
+    planned_elements = [element["identifier"]
+                        for element in statement.get("elements") or ()]
+    planned_pairs = [(item["from"], item["to"])
+                     for item in statement.get("relationships") or ()]
+    built_elements, built_pairs = _built(base, head)
+
+    def unique(items) -> list:
+        return list(dict.fromkeys(items))
+
+    def arrow(pair) -> str:
+        return f"{pair[0]} -> {pair[1]}"
+    return {
+        "planned_and_built": {
+            "elements": [name for name in planned_elements if name in built_elements],
+            "relationships": [arrow(pair) for pair in planned_pairs
+                              if pair in built_pairs]},
+        "built_not_planned": {
+            "elements": unique(name for name in built_elements
+                               if name not in planned_elements),
+            "relationships": unique(arrow(pair) for pair in built_pairs
+                                    if pair not in planned_pairs)},
+        "planned_not_built": {
+            "elements": [name for name in planned_elements
+                         if name not in built_elements],
+            "relationships": [arrow(pair) for pair in planned_pairs
+                              if pair not in built_pairs]},
+    }
 
 
 def neighbourhood(graph: Graph, element_ids, depth: int = 1):

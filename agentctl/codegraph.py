@@ -82,11 +82,14 @@ COMPONENT = "codegraph"
 
 #: The most files a tree may hold. This repository's own tracked
 #: tree was measured at 897 files and the cap pinned at 2,000 — the 2.2x headroom the
-#: measurement justifies. The pin is the authority: ``tests/test_codegraph_facts.py``
+#: measurement justifies. On 2026-12-17 the tree held 959 files and was about to
+#: pass 1,000, half the cap; the cap was doubled to 4,000 before it did, so that it
+#: keeps at least twice this repository's tree.
+#: The pin is the authority: ``tests/test_codegraph_facts.py``
 #: asserts these three values against it, and this module never imports a test.
-MAX_FILES = 2000
+MAX_FILES = 4000
 #: A path's byte cap: the POSIX ``PATH_MAX``, so the pre-screen refuses a path
-#: the platform would refuse. The longest tracked path here is 102 bytes.
+#: the platform would refuse. The longest tracked path here is 103 bytes.
 MAX_PATH_BYTES = 4096
 #: How far :func:`neighbourhood` may walk: one hop, the briefing's own depth.
 MAX_DEPTH = 1

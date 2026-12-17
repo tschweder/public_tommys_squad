@@ -2,6 +2,6 @@
 name: reporter-small
 stage: report
 system_prompt: prompts/reporter.md
-allowed_tools: [read_file, write_file, list_dir, run]
-max_turns: 15
+allowed_tools: [read_file, write_file, edit_file, list_dir, run]
+max_turns: 20
 timeout: 300

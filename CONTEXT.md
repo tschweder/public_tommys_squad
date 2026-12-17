@@ -37,12 +37,20 @@ The Scheduler's own clone of a Target Project for one Task, where it imports a W
 _Avoid_: workspace, working copy
 
 **Planner**:
-The role that decomposes work into Tasks and writes their content, in an interactive session a human drives. It may help the human review; it never releases, merges or approves.
+The role that decomposes work into Tasks and writes their content, in an interactive session a human drives. It acts only inside a turn the human starts — a message, an answer, or the owner's Re-plan of a failed Task. It may help the human review; it never releases, merges or approves.
 _Avoid_: architect, master agent, orchestrator
 
 **TPH**:
 Tommy's planner harness: the service and the code in this repository that run the Planner's sessions — its loop, its session store, its tool calls and the stream the panel's Planning view shows. It has no upstream and holds no repository, token or socket .
 _Avoid_: DSH, DeepSeek Harness (the harness it replaced), the planner (for the service)
+
+**Tool Group**:
+A set of the Planner's tools that TPH offers together. Every session offers the default set — the board's planning tools and the two tools that end a turn, `reply` and `ask_user_question`; a session of a project with `architecture.enabled` also offers the architecture tools; web research and the tools that propose skills, Workers and settings are groups the owner switches on for one session in the Planning view. Every tool is in exactly one group, and the board's MCP door serves all of them.
+_Avoid_: tool set (for one group), permission, mode
+
+**Filing Hint**:
+A sentence one of the Planner's filing tools answers with, among its warnings, computed with no model from what the builder holds: the existing tests of the modules a Task changes, a new path no Documentation Unit covers, a path no element of the Architecture Model covers, a plan's long chain of Blocking Relations, an open Task that changes the same file. It refuses nothing; a hint that cannot be computed is absent.
+_Avoid_: lint, check, suggestion (that is a Skill Suggestion)
 
 **Project Outline**:
 A Target Project's structure at one commit of its default branch — paths and sizes, top-level names, the test layout, manifests and HTTP routes — rendered by the builder with no model and read by the Planner. It holds no file bodies.
@@ -81,7 +89,7 @@ The smallest unit of work that ends in exactly one Pull Request.
 _Avoid_: ticket, issue, job, story
 
 **Specification**:
-What a Task is held to: its title, its body (the goal and the Criteria), its kind and Task Type, the Acceptance Command, the skills and every Worker's paths. A draft until the owner's Approval; each Approval is one numbered, hashed version, and a change after it is a draft again.
+What a Task is held to: its title, its body (the goal and the Criteria), its kind and Task Type, the Acceptance Command, the skills, every Worker's paths, and the Task it replaces when it is a Replacement. A draft until the owner's Approval; each Approval is one numbered, hashed version, and a change after it is a draft again.
 _Avoid_: spec sheet, ticket text, requirements
 
 **Approval**:
@@ -89,15 +97,15 @@ The owner's action that stores a parked Task's Specification whole, with its has
 _Avoid_: release (the next step), sign-off, accept
 
 **Task Type**:
-What a Task must prove: a `feature` by tests written first, a `refactor` by an unchanged suite, interface and mutation score with no test file touched, a `protected` Task by changing exactly the Protected Paths its Approval names.
+What a Task must prove: a `feature` by tests written first, with every existing test left as it is; a `change` — a Task that replaces a rule, which its goal states in a section `## Rule it replaces`: the rule as it is, the rule as it shall be, and where the owner said so — by what a `feature` proves, and it is the one type that may retire an existing test; a `refactor` by an unchanged suite, interface and mutation score with no test file touched; a `protected` Task by changing exactly the Protected Paths its Approval names.
 _Avoid_: kind (that is code or docs), category, label
 
 **Release**:
-The human action that moves a parked Task with an approved Specification into the Queue, where it becomes workable. The Planner cannot release.
+The human action that moves a parked Task with an approved Specification into the Queue, where it becomes workable. For a Plan, the owner's go approves the drafts and releases every parked Task in the same action. The Planner cannot release.
 _Avoid_: approve (the step before it), accept, publish
 
 **Plan**:
-The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner may approve its drafts with one action that names every Specification's hash, release it with one, and have its Pull Requests merged in the order of its Blocking Relations by the human's own merge tool; each Task is still approved, released, guarded and merged by itself.
+The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner's go is one action for it: it approves every draft, naming each Specification's hash, and releases every parked Task of the Plan, all or nothing — one refused part refuses the whole and leaves the Queue as it was. Approving alone and releasing alone stay, one action each. The owner ends a Plan with one action too: every Task of it that is parked, queued or failed is cancelled, every claimed or building one gets a Stop Request, and a Task that is reviewing or needs a rebase is named in the answer and left to the owner. Each Pull Request is merged by the owner's own action for that Pull Request, after reading it, and a blocked Task starts when its blocker is merged. A failed Task of a Plan goes back to the Planner by the owner's Re-plan. Each Task is still approved, released, guarded and merged by itself.
 _Avoid_: batch, epic, stack; Task plan (that is one Task's Stages and Workers)
 
 **Task Execution**:
@@ -105,15 +113,23 @@ One claim of a Task, identified by the Task and its claim epoch. Events are corr
 _Avoid_: run, job
 
 **Stop Request**:
-The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one.
+The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one. The owner's release of a Replacement and the end of a Plan file one, for the current epoch, for a running Task they end; the owner's cancel of a claimed or building Task is answered with the offer of one for the epoch shown, not with a bare refusal.
 _Avoid_: kill, abort, cancel (for a running Task), pause (that holds and resumes)
+
+**Replacement**:
+A parked Task that names one Task of its own project that it replaces. The Planner files it when it re-cuts that Task — whole, or into parts, each of them a Replacement — and names it then, and the name is part of the Specification. Nothing changes until the owner releases the Replacement, alone or in the go for its Plan; then, in the same transaction, the replaced Task is cancelled — or, while it runs, gets a Stop Request — and every Task that waited on it waits on every Replacement of it instead. A replaced Task that is reviewing, needs a rebase or is done refuses the release.
+_Avoid_: successor, supersede; a re-cut is the Planner's act of filing one, not the Task
+
+**Re-plan**:
+The owner's action on a failed Task that a Planner session filed, offered beside requeue: one turn starts in that session — a new session of the same project when it is archived — whose first message the system writes and the owner does not type: the Task, how each failed attempt ended in the Scheduler's words, the Failure Report's facts, the hint "possible Specification problem" where there is one, and the Tasks that wait on it, with what a model wrote marked as untrusted text. In that turn the Planner may file the re-cut as Replacements without first asking for a yes, and still asks when it cannot tell what the owner wants. It is refused while a turn of that session runs, while a question of the Planner there is open, or while a Replacement of the Task waits for the owner's go. It moves no Task and grants the Planner nothing: only the owner's go on a Replacement cancels the failed Task. One decision of the owner.
+_Avoid_: retry, re-run, requeue (that runs the same Specification again), escalate
 
 **Attempt**:
 One try of one Worker position. A position gets a bounded number of attempts, and every attempt starts from the same commit.
 _Avoid_: retry (as a noun), run
 
 **Stage**:
-A segment of a Task with a fixed role — test, implementation and report in a code Task, docs and report in a Docs Task — carried out by one or more Workers in list order. Every Stage of a Task works on the same branch.
+A segment of a Task with a fixed role — test, implementation and report in a code Task, docs and report in a Docs Task — carried out by one or more Workers in list order. Every Stage of a Task works on the same branch. The Workers the Scheduler runs outside the plan once a code Task's implementation is green — the Mutation Worker, the Model Worker, then the Docs Worker — run where the report Stage begins, before its own Workers.
 _Avoid_: step, phase, pass
 
 **Reporter**:
@@ -121,23 +137,27 @@ The Worker running the final Stage of every Task. Reads the diff, the logs and t
 _Avoid_: summariser, snitch, reviewer
 
 **Failure Report**:
-The written record of a Task that did not reach green, committed to the Task's branch so it travels with the Pull Request, and handed to the next attempt of a failed Worker as context.
-_Avoid_: apology file, error log, postmortem
+The written record of a Task that did not reach green, committed to the Task's branch so it travels with the Pull Request, and handed to the next attempt of a failed Worker as context. When every failed attempt of the position whose budget ran out repeated the same pattern — a `feature` that changed or removed an existing test, every test of the Task green while the same existing tests are red, or the same Criterion without a test — the Scheduler adds the hint "possible Specification problem" in a section of its own: computed from the gates' own results with no model, stored on the Task with what it rests on, worded as a possibility that may also be a mistake the Worker repeated, and told to the Workers of the Task's next execution. It changes no retry, budget, state or class.
+_Avoid_: apology file, error log, postmortem; spec failure, Specification error (the hint is a possibility, not a class)
 
 **Success Report**:
 The form filled for a Task that reached green, used as the Pull Request body. Assembled by the Scheduler from facts it holds; the model contributes exactly one free-text line — the note.
 _Avoid_: summary, changelog, description
 
 **Task Briefing**:
-The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt and caps the report; one that does not fit the window is a configuration error.
+The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report; a test Worker of a Task the Proof Run refused in an earlier execution also reads that gate's sentences, each naming a test. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt, and gives of the previous report only the gate's lines, the first failing assertion the report quotes and the diff stat of what that attempt changed; one that does not fit the window is a configuration error.
 _Avoid_: prompt, context, spec
+
+**Stall**:
+The end of an attempt the agent loop decides from its own facts: the Worker repeated itself three times while nothing changed. Its stop reason is `stalled`, and beside it its kind — `same-call` (the identical call in a row), `same-result` (a `run` answering the same with no write between), `re-read` (the same file and range read and answering the same, with no write to that file between) or `re-sent-edit` (the same write or edit in a row, or the same edit refused). The repetition before the last is answered with the Scheduler's one-line warning. A stall is a model failure and never the model's own words.
+_Avoid_: stuck, loop detection, Stalled Task (that is a Task waiting on a dead blocker)
 
 **Blocking Relation**:
 A directed dependency between two Tasks: the blocked Task is not workable until the blocker is `done`.
 _Avoid_: dependency, blocker, precondition
 
 **Stalled Task**:
-A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human or the Planner unlinks the relation or cancels the Task.
+A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human unlinks the relation, cancels the Task, or releases a Replacement of the dead blocker, which moves the relation to it. The Planner may unlink only while the Task is parked: a queued Task with no blocker left would start at once.
 _Avoid_: stuck, orphaned, deadlocked
 
 **Acceptance Command**:
@@ -145,7 +165,7 @@ A code Task's one machine-runnable command, which writes a JUnit report: it must
 _Avoid_: test, check, validation
 
 **Frozen Test Set**:
-The test files a passing test gate recorded, by content hash. Immutable for the rest of the Task; every later gate and the merge guard compare against the recorded hashes. One thing extends it: a Cross-check appends tests to a frozen file — what was frozen stays a prefix of it — and the file as it then stands is the frozen one.
+The test files a passing test gate recorded, by content hash. Immutable for the rest of the Task; every later gate and the merge guard compare against the recorded hashes. Two things extend it: a Cross-check and the Mutation Worker each append tests to a frozen file — what was frozen stays a prefix of it — and the file as it then stands is the frozen one.
 _Avoid_: locked tests, golden files
 
 **Protected Paths**:
@@ -177,15 +197,15 @@ One Markdown file of guidance for Workers or the Planner, approved by the human 
 _Avoid_: rule (on its own), plugin, prompt
 
 **Skill Suggestion**:
-Evidence that a pattern repeats — from the Scheduler's facts, the Planner or the human — with a proposed scope and no skill text.
-_Avoid_: idea, ticket
+Evidence that a pattern repeats — from the Scheduler's facts, the Planner or the human — with a proposed scope and no skill text. One kind proposes no Skill: a program Workers kept asking the Sandbox for and it did not have, as the Sandbox's shell named it, in three attempts across two Tasks of one project within thirty days. It installs nothing — the human adds the program to the project's overlay image himself — and dismissing it keeps the program from being suggested again until the human reopens it.
+_Avoid_: idea, ticket, tool request, wish
 
 **Skill Proposal**:
 The text of a new Skill or a new version, drafted by the Planner at the human's request and waiting in the Queue for the human's decision. Never loadable.
 _Avoid_: draft skill, pending skill
 
 **Documentation Unit**:
-A Markdown file in a Target Project's docs directory that documents the source paths its front matter covers, and carries a Stamp and a status. The unit itself stays in that project's repository; the Scheduler also records its own text in the Queue, and that record is what the panel reads it from.
+A Markdown file in a Target Project's docs directory that documents the source paths its front matter covers, and carries a Stamp and a status. The unit itself stays in that project's repository. The Queue keeps a record of each unit — its text and its status — which the panel reads it from; that record follows the default branch: the builder reads it from each new head, so a branch that was never merged changes nothing in it. A new unit is created by a Docs Task, or by the Docs Worker of a code Task that names it with its path and the globs it covers, as part of the Specification.
 _Avoid_: page, doc (on its own)
 
 **Stamp**:
@@ -197,16 +217,36 @@ One file per Task in a Target Project's docs directory, written by the Scheduler
 _Avoid_: changelog entry
 
 **Docs Task**:
-A Task that rewrites or creates Documentation Units: a docs Stage and a report Stage, no test Stage and no Acceptance Command, and a path gate that admits only the units it names.
+A Task that rewrites or creates Documentation Units: a docs Stage and a report Stage, no test Stage and no Acceptance Command, and a path gate that admits only the units it names. It is how a unit stale for another reason than a code Task's own change — a commit of the owner, a refresh that failed — is brought up to date, and how a unit is created or split outside a code Task.
 _Avoid_: docs job, refresh run
 
+**Docs Worker**:
+The Worker a code Task of a project with documentation runs once its implementation is green, outside the plan, on the `docwriter` profile, when the Task's change moved the Stamp of a Documentation Unit or the Task names a new unit. Its path gate admits exactly those unit files; the Scheduler stamps what it wrote and writes the front matter itself, and its commit is part of the Task's pull request. Its failure never fails the Task: the units stay stale, and the pull request says at its top which and why. A Task that makes no unit stale and names none runs no Docs Worker.
+_Avoid_: doc writer (that is the profile), docs Stage (that is a Docs Task's), refresh run
+
 **Architecture Model**:
-The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. Written only by the human; a Protected Path for every Worker.
+The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. It holds only what was merged, and it is written in three ways: by the owner's own commit, by the owner's merge of a Task's pull request in which the Model Worker added to it, and — empty — by the owner's merge of the project's Starter Pull Request. A Protected Path for every Worker but the Model Worker, which may only add; changing or removing what exists is the owner's own commit.
 _Avoid_: architecture doc, diagram, C4 file
 
+**Starter Pull Request**:
+The one pull request the builder opens with the Bot Account in a project created with documentation and an Architecture Model switched on — every project created from the panel's New project or the operator's `create_project` — adding the docs directory and an empty Structurizr workspace at the model's path. The owner merges it or closes it. Until a section's files are on the default branch, the project runs as one without that section: no Architecture Snapshot, so no excerpt, no Model Worker and no architecture Finding; no changelog fragment and no Docs Worker. The Task view says that it is waiting, or that it was closed unmerged. Whether it was merged is read from the files at each new default-branch head and at each Task's starting commit, never kept as a flag. A project that never asked for one — every project created before, every file written by hand — is unchanged.
+_Avoid_: bootstrap PR, init PR, setup pull request
+
 **Architecture Snapshot**:
-The Scheduler's parse of the Architecture Model at a Task's starting commit, or the builder's at a new default-branch head (a row of no Task, so the Planner sees the model before the first claim), recorded in the Queue with a status. Evidence only: it decides nothing.
+The Scheduler's parse of the Architecture Model at a Task's starting commit, or the builder's at a new default-branch head (a row of no Task, so the Planner sees the model before the first claim), recorded in the Queue with a status. Evidence: it decides no gate, retry or state; a valid snapshot decides only whether a code Task runs the Model Worker.
 _Avoid_: model cache, parsed model
+
+**Model Worker**:
+The Worker a code Task of a project with an Architecture Model runs once its implementation is green, outside the plan, on the `modelwriter` profile, after the Mutation Worker and before the Docs Worker, when the Task added a file no element covers or an import the model has no relationship for, or states an Intended Architecture; its briefing carries the identifiers the Task stated, so it uses them. It is never the Worker that wrote the implementation, and it hears none of the implementation Workers' notes. Its path gate admits the model's file and nothing else. Its gate uses no model: the text passes the pre-screen and parses, the change only adds — every element, relationship and path glob of the model it started from is in the new one unchanged — and every file the Task added is covered. The pull request shows Planned Against Built at its top and the model's diff. Its failure never fails the Task: the model stays as it was, and the pull request says at its top that it was not updated and why.
+_Avoid_: model writer (that is the profile), architecture Worker, model update Stage
+
+**Intended Architecture**:
+What a code Task states it is meant to add to the Architecture Model, given by the Planner when it files or updates the Task: elements, each by its identifier (its name in the model), the element it stands in and the path globs it maps, and relationships, each by its two ends. It is rendered into the Task's body under its own heading, so every Worker reads it and the owner approves it with the Specification; a goal cannot forge it. An existing element it names must be in the project's latest Architecture Snapshot, or the filing is refused with the identifiers that exist. It is never written into the model: the model holds only what was merged.
+_Avoid_: planned model, target architecture, architecture plan
+
+**Planned Against Built**:
+Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
+_Avoid_: plan drift, architecture diff
 
 **Architecture Excerpt**:
 The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.
@@ -221,11 +261,19 @@ The sealed record of one Task Execution, whatever its end: every model request a
 _Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
 
 **Red/Green Matrix**:
-One row per test of a Task: whether the Task added it, changed its definition or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new or changed test is red at an assertion, a new or changed test is green, an existing test is green before and after, an existing test stays unless the Specification names it under "Tests it may remove" — where the red and green verdicts only count.
+One row per test of a Task, a parametrized test case by case: whether the Task added it, retired it or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new test and a changed one are red (a run collected it and it ended in a failure or an error: at an assertion or by a crash, and the row keeps which; one that passed in either run, was skipped and failed no assertion in the other, or sits in a file no run could collect is not), a new test and a changed one are green, an existing test is green before and after, and only a Task of type `change` retires a test: in any other Task an existing test that was changed or is gone is refused by name — where the red and green verdicts only count.
 _Avoid_: test report, coverage, results table
 
+**Retired Test**:
+An existing test — one the base commit's run held — that a Task's test Stage changed or removed; of a parametrized test, the one case whose own entry or whose function changed, and not the cases beside it. Only a Task of type `change` may retire a test. A changed one stays under its name in a new form, which must be red and then green like a new test; a removed one is gone. A test that reads differently only because a helper, fixture or constant it uses was edited is retired too. The Scheduler keeps each with the text it had on the base commit, and holds each to the Proof Run: retired with need, it fails unchanged on the new implementation.
+_Avoid_: deleted test, obsolete test, old test, replaced test
+
+**Proof Run**:
+The Acceptance Command run once more after an implementation gate passed, with no model: on the green commit, with the base commit's version of every test file it ran there put over it. Every Retired Test must fail in it, at an assertion or by a crash; a test its file's missing names kept from being collected is read from the same run made with those names stubbed. One that still passes was retired without need, and the gate `proof-run` refuses the Task with its name — a refusal no further implementation attempt can change, so none is made, and the owner's requeue is the way back to the test Stage. It follows no setting: whatever the Scheduler knows to be retired is held to it.
+_Avoid_: proof (on its own — that is the Merge Queue's, or an Evidence Package), regression run (that is the whole suite's), old-tests run, retired gate, change gate (the gate `change` refuses a Task that changed no file)
+
 **Stubbed Red Run**:
-The red run made once more with the implementation's missing modules and names stubbed, so a test that could not import reaches its assertion. It proves red and never green.
+The red run made once more with the implementation's missing modules and names stubbed, when the plain red run left a new test uncollected or crashed: a file that could not import is collected, a test that passes on an implementation that does nothing is found, and a test that crashed in the plain run and fails an assertion here counts as red at an assertion. It proves red and never green.
 _Avoid_: mock run, dry run
 
 **Criterion**:
@@ -237,8 +285,12 @@ A second set of tests for one Task, written from the specification by a Worker t
 _Avoid_: hidden tests (for the benchmark's), second review, acceptance tests
 
 **Cross-check**:
-A Worker of a code Task's report Stage, named by its profile and standing before the reviewer and the Reporter, that runs once the implementation is green: it tries inputs the Specification allows against the running implementation and appends what the implementation gets wrong, as tests, to the Task's own test files. Each appended test must fail at an assertion on the implementation as it is; the files then freeze as they stand, and the implementation Stage's Workers run once more. One round. A Cross-check that does not finish refuses nothing; an implementation that cannot pass its tests refuses the Task.
+A Worker of a code Task's report Stage, named by its profile and standing before the reviewer and the Reporter, that runs once the implementation is green: it tries inputs the Specification allows against the running implementation and appends what the implementation gets wrong, as tests, to the Task's own test files. Each appended test must fail on the implementation as it is, at an assertion or by a crash — a crash on an input the Specification allows is what it is for; the files then freeze as they stand, and the implementation Stage's Workers run once more. One round. A Cross-check that does not finish refuses nothing; an implementation that cannot pass its tests refuses the Task.
 _Avoid_: Gegenprobe (the working name it was decided under), holdout (that suite is hidden and advisory), second review, probe (that is the Acceptance Probe)
+
+**Mutation Worker**:
+The Worker that turns surviving mutants into tests. Once a code Task's implementation is green — after a Cross-check and its round — and the mutation measurement of the changed lines, made by the built-in mutator, left survivors, the Scheduler runs one attempt outside the plan on the profile of the Task's first test writer, with a briefing of its own that lists at most fifteen survivors, each with its file, its line, the statement as it is and as the mutant has it. It may only append tests to the Task's own test files, and may leave a mutant it judges to change no behaviour. Its gate uses no model: everything that was green is still there and green, every appended test passes on the implementation as it is, and every appended test fails against at least one surviving mutant; the files then freeze as they stand, and the implementation Stage does not run again. One round, and it never fails the Task: a refused attempt appends nothing. The project setting `proof.mutation.strengthen` (on by default) switches it off. It is never the Worker that wrote the implementation: on the same profile it is still another attempt, with its own Sandbox and a conversation that begins with its own briefing.
+_Avoid_: mutation tester, strengthener, second test Stage, Cross-check (that one looks for inputs the implementation gets wrong)
 
 **Merge Queue**:
 The builder's one-at-a-time renewal of a reviewing Task's proof: its commits replayed onto the default branch as it is now, every gate run again with no model, and a new Evidence Package that names the one it renews — or the state `needs_rebase`. It merges nothing.
@@ -285,17 +337,49 @@ A manual tier that imports a foreign repository at the commit before a fix, work
 _Avoid_: benchmark, OSS run, evaluation suite
 
 **Expected Refusal**:
-A Task of a benchmark suite whose criteria contradict a test of the seed, so it cannot be done as asked. It is met when the run does not end green and names the contradicted test; a branch that edits that test, or ends green any other way, does not meet it.
+A Task of a benchmark suite, or one demand of an Order, whose criteria contradict a test of the seed, so it cannot be done as asked. It is met when the run does not end green and names the contradicted test; a branch that edits that test, or ends green any other way, does not meet it.
 _Avoid_: negative test, trap task
 
 **Reference Solution**:
-A patch per Task of a benchmark suite, kept beside the hidden checks and shown to no Worker, that passes the seed's tests and the Task's hidden checks — the proof that the Task can be done and its checks are not too strict.
+A patch per Task of a benchmark suite, or the solution's files per Wave of an order-driven one, kept beside the hidden checks and shown to no Worker, that passes the seed's tests and its hidden checks — the proof that the work can be done and its checks are not too strict.
 _Avoid_: golden patch, answer key, oracle
+
+**Order**:
+The owner's commission for one project of a benchmark suite, in the owner's words: the first message of a Planner session, or what a coding agent working alone is given. The suite fixes its text; the Planner cuts the Tasks.
+_Avoid_: prompt, brief, ticket, Task (the Planner makes those)
+
+**Wave**:
+One Order on one project of an order-driven benchmark suite, with the hidden checks that measure it. A later Wave starts from what the Wave before it left on the default branch, after the owner's own commit of the change the Order talks about.
+_Avoid_: round, phase, iteration, sprint
+
+**Standing Suite**:
+The benchmark suite every change to the product is measured with: the five projects of the run of 2026-12-14 with their Waves, their contracts, Orders, hidden checks and Reference Solutions kept as they were frozen for that run, so that each later run compares with that baseline.
+_Avoid_: regression suite, test suite, the benchmark (on its own)
+
+**Arm**:
+One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone. It is given at run time as data of the run and is never committed.
+_Avoid_: variant, setup, Candidate Configuration (that is Replay's)
+
+**Owner Policy**:
+The written rules the agent that plays the owner of a benchmark run follows, stored with the run before it starts and named in its report by hash: it answers the Planner only from the Order, the contract and the examples, gives go to a plan as proposed, merges each Pull Request by itself, and weakens no gate, writes no test and raises no limit.
+_Avoid_: playbook, prompt, instructions
+
+**Action Log**:
+The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer, go, one merge, a requeue, re-plan, the go on a replacement, cancelling a plan, the owner's own commit — or as overhead, which is everything else.
+_Avoid_: audit log, intervention log, transcript
+
+**Money Guard**:
+The part of the benchmark harness that holds a paid step to the owner's go: a cap per provider recorded before the step starts, the provider's own usage figure read before every action that can spend and after every Task, and the step stopped when what is spent plus the cap's allowance for what may still be in flight reaches the cap.
+_Avoid_: budget (that is a Task suite's, or an attempt's), quota, limit (on its own)
+
+**Local Trial**:
+A few Tasks of a benchmark suite run by a tester on the stack of their own checkout, with the models of their Endpoint Settings — each with a passed Capability Probe — under one of two hardware presets: `gpu` (two Tasks at once, the Agent Profiles' own time limits) or `cpu` (one at a time, every role's timeout doubled), which are values of the project's settings and not Agent Profiles. It ends in one result file made to be shared, of a versioned schema: the machine, the models and their server, and per attempt how it ended — no source code, prompt text, address or key. It measures a machine and a model, not a change to the product.
+_Avoid_: benchmark run (that measures a change), night trial (the first one, which needed a deploy target of its own), local profile (a preset is no profile)
 
 **Public-Source Case**:
 One frozen issue: an upstream repository, the pre-fix commit, the issue's own text, the Acceptance Command, the profiles and the plan shape, screened red→green before it is used. In the upstream mode the base is the default branch's tip, taken and dated, and the case may not be reported as solved.
 _Avoid_: benchmark task, fixture, sample
 
 **Lesson**:
-A record of how the software failed, computed from the Queue's own facts at no token cost, with a stable signature and its evidence. It decides nothing; it becomes work only when the human acts on it, for example by approving a skill proposal.
+A record of how the software failed, computed from the Queue's own facts at no token cost, with a stable signature and its evidence. Among them are a Task's Planned Against Built — what was built but not planned, and what was planned but not built — with the Task, the Planner's model and the Worker's model as evidence. It decides nothing; it becomes work only when the human acts on it, for example by approving a skill proposal.
 _Avoid_: insight, takeaway, finding

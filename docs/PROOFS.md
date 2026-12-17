@@ -50,7 +50,8 @@ A Task's `type` is part of its specification and decides its plan.
 
 | Type | Plan | Must prove |
 |---|---|---|
-| `feature` (default) | test, implementation, report | everything below this section: new tests red at an assertion, then green |
+| `feature` (default) | test, implementation, report | everything below this section: new tests red — at an assertion or by a crash — then green. It may add tests to a file that exists; every existing test stays as it is |
+| `change` | test, implementation, report | what a `feature` proves. It replaces a rule, so it is the one type that may retire an existing test — change it or remove it; a changed test must be red, then green, like a new one, and every retired test must fail, unchanged, on the new implementation (the proof run, below) |
 | `refactor` | implementation, report | no test file changes; the whole suite is green before and after; the public interface of the changed files stays the same; the mutation score does not fall |
 | `protected` | implementation, report — with a test Stage first when it names `test_paths` | the owner allowed exactly the Protected Paths it names; the whole suite is green before and after; the pull request shows their diff on its own |
 
@@ -60,7 +61,20 @@ whole existing suite. It is run on the base commit **before any model is
 asked**: a suite that is red there ends the Task at once, with no request made.
 Afterwards every test of that run must still be there and end as well as it
 did (the gate `suite`). A Task of these types that changes no file is refused
-too (`change`): no new test forces it to do anything.
+too (the gate `change`, which has nothing to do with the type of that name): no
+new test forces it to do anything.
+
+**A Task that replaces a rule is of type `change`.** A rule the owner replaces
+makes existing tests wrong, and the test Stage is where they are put right. But
+a request can also contradict an existing test by accident, and then the right
+end is a Task that is not green and names the test. The two look alike in the
+tests; what tells them apart is the owner's word, and the type is where it is
+given: it is part of the Specification the owner approves, and the panel says in
+words, at the Approval, that a `change` Task may change or remove existing
+tests. In a Task of any other type the test gate refuses an existing test that
+was changed or removed, by name, before any implementation runs, and the
+refusal says which type a Task that replaces a rule is filed with. The type is
+not guessed from the request, and it is not changed after the release.
 
 **A refactor changes no test file** (`tests`): no changed path matches
 `gates.refactor.tests`, and none of its `impl_paths` may either.
@@ -144,13 +158,13 @@ Command's business.
 
 | `gates.regression.mode` | |
 |---|---|
-| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes. The follow-merge stops at a Task that reported one, as at a Finding |
+| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*, and counted in its first line, *Read this first*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes |
 | `required` | the implementation attempt is refused by the gate `regression`, with the names; the next attempt is told them |
 | `off` | the suite is not run; the execution is the one it was before |
 
 Advisory is the default because a suite can be red for reasons that are not
 the Task's (a test that reads the clock, a host it cannot reach): the human
-reads the names before merging, and the follow-merge makes sure they are read.
+reads the names before merging.
 `required` is for a project whose suite is known to be stable.
 
 The merge queue does not run the suite again: the regression a proof
@@ -163,31 +177,61 @@ names. It is one row per test:
 
 | | |
 |---|---|
-| `kind` | `new` when the base commit's run did not have the test; `changed` when it did and the Task changed its definition; else `existing` |
+| `kind` | `new` when the base commit's run did not have the test; `retired` when it did and the Task changed it or removed it; else `existing` |
 | `base` | how it ended on the base commit |
-| `red` | how it ended in the red run: `assertion`, `error`, `passed`, `skipped`, `missing` |
+| `red` | how it ended in the red run: `assertion`, `crashed` (any other failure or error), `passed`, `skipped`, `missing` |
 | `stubbed` | the same for the stubbed red run, when one was made |
 | `green` | how it ended in the green run |
 
 and it is read by four rules:
 
-1. **A new or changed test must be red at an assertion.** A test that passed
-   before the implementation exists asserts nothing about it. A test that only
-   failed to import, or was skipped, never ran. JUnit's `<error>` is never an
-   assertion.
-2. **A new or changed test must be green** after the implementation — and it
-   is changed in the test Stage only: a test whose definition moved after its
-   red run was never red as it now stands, and is refused.
+1. **A new test, and a retired test in its new form, must be red.** It is red when the plain red run
+   or the stubbed one collected it and it ended there in a failure or an
+   error. The matrix keeps the kind: `assertion` when the failure's message
+   matches the assertion pattern (`gates.matrix.assertion`), else `crashed`;
+   a test that crashed in the plain run and fails an assertion under the stub
+   is `assertion`. Still refused, each in its own sentence: a test that passed
+   before the implementation exists; one that passes in the stubbed run,
+   whatever the plain run said — it asserts nothing the implementation has to
+   provide; one that was skipped; and a file no run collected, one that still
+   does not import under the stub.
+2. **A new test, and a retired test in its new form, must be green** after the
+   implementation — and a test is changed in the test Stage only: one whose
+   definition moved after its red run was never red as it now stands, and is
+   refused.
 3. **An existing test must be green before and after.** A suite that was
    already failing proves nothing about this Task's change. It needs no red:
    it is not this Task's.
-4. **An existing test stays.** One the red run no longer holds — in the plain
-   run or the stubbed one — is refused at the test gate by name, unless the
-   Specification names it under `## Tests it may remove`.
+4. **Only a Task of type `change` retires a test.** In every other Task an
+   existing test that was changed, or that the red run no longer holds — in
+   the plain run or the stubbed one — is refused at the test gate by name,
+   in a sentence that ends: *an existing test stays as it is in this Task; a
+   Task that replaces a rule is filed with `type: "change"`*. No list in a
+   Specification permits it.
 
-**What a refusal says, and how the stubbed run names a test.** A failure
-that is not an assertion — a collection error above all — is quoted by the
-last line of the exception its report ends in (`AttributeError: __file__`),
+**Why a crash is red.** In the benchmark runs read on 2026-12-16, 12 of the
+46 test attempts the matrix refused were tests that crashed instead of failing an
+assertion, and about ten of them were ordinary tests: the stub used as a value
+before the assertion (`AttributeError: __name__`), existing code without the
+new parameter yet (`Journal.balance() got an unexpected keyword argument
+'currency'`), a file the implementation was to write. The briefing answered
+with advice to catch the error and call `pytest.fail`, which the blind review
+of 2026-12-09 marked down. Whether a crash comes from the code under test or
+from the test itself cannot be decided — a wrong argument raises at the test's
+own line — so it is not asked. The price is that a broken test now passes the
+test gate and is found at the green gate: where a test of the Task ends the
+green run with the very text it failed with in its red run, the Failure Report
+says in one sentence that it fails the same way with and without the
+implementation and may itself be wrong. That sentence changes no verdict.
+
+A package sealed before a crash was red holds `error` where `crashed` stands
+now, and no word of its rule; `verify` rebuilds and reads its matrix by the
+rule it was judged by. A package sealed since says so (`crash_is_red`), and is
+read by the rule it names.
+
+**What a refusal says, and how the stubbed run names a test.** A file no run
+could collect is quoted by the last line of the exception its report ends in
+(`AttributeError: __file__`),
 not by the report's one-word `message`, so the next attempt of the test Worker
 reads the reason it can fix. In the stubbed red run every stand-in carries the
 name it was asked for (`__name__`, `__qualname__`, `__module__`), a name a
@@ -200,37 +244,258 @@ sentence, *the same tests under other names*, and asks for fixed ids. A test
 that only checks that something exists passes on the stub and is refused as
 passing on an implementation that does nothing; the test briefing says so.
 
-**The tests that were there.** A Task may extend a test file that exists and
-change the tests in it that ask for a rule it replaces. Whether a test of the
-base run is still the same test is read from its definition, not its name:
-both commits' Python test files are read with `ast` — nothing is imported —
-and a test is *changed* when its own text, its class's, or a module-level name
-it uses (followed through the names that one uses, fixtures it takes by name,
-an autouse fixture, `pytestmark`) reads differently. One more name in an
-existing `from … import` line changes no test that does not use it. A test
-under a new name whose text is an existing test's is refused in one sentence,
-`<new> is <old> renamed — an existing test keeps its name`. In another
-language a test that kept its name is the test it was.
+**The tests that were there.** A Task may extend a test file that exists, and
+a Task of type `change` may retire the tests in it that ask for the rule it
+replaces. Whether a test of the base run is still the same test is read from
+its definition, not its name: both commits' Python test files are read with
+`ast` — nothing is imported — and a test is *changed* when its own text, its
+class's, or a module-level name it uses (followed through the names that one
+uses, fixtures it takes by name, an autouse fixture, `pytestmark`) reads
+differently. One more name in an existing `from … import` line changes no test
+that does not use it. A test under a new name whose text is an existing test's
+is refused in one sentence, `<new> is <old> renamed — an existing test keeps
+its name`. In another language a test that kept its name is the test it was.
 
-How a Specification permits removing a test: a section in the goal the Planner
-writes, like *How it is accepted*:
+**A parametrized test is read case by case.** One function with a list of
+parameters is as many tests as the list has entries, and a rule the owner
+replaces usually changes one of them. A case is the existing test it was when
+the function around the list reads as it did and its own entry does; the case
+whose entry was edited is retired, and where its id changes with the entry —
+`test_zinsen[1000-360-50]` becomes `test_zinsen[1000-360-60]` — the old id is a
+retired test that is gone and the new id a new test that must be red. In the
+benchmark run of 2026-12-14 one edited expected value made every case of the
+function a changed test, the edited case was gone under its old name, and the
+only way through the gate lost the cases nobody had touched. Which entry a
+report's case is, is pytest's naming; the matrix computes the ids from the
+text and believes them only where the base run and a red run show exactly
+those ids.
 
-```text
-## Tests it may remove
+Read case by case:
 
-- `tests/test_geld.py::test_k1_float_wird_abgelehnt[verteilen_gesamt]` — verteilen takes three arguments now
-- `tests/test_alt.py` — replaced by tests/test_neu.py
-```
+- one `parametrize` decorator on the function, its entries written out in the
+  decorator;
+- the same with the entries in a list the file binds once at module level
+  (`CASES = [...]`, `parametrize("a, b", CASES)`), written out there and read
+  by nothing but `parametrize`. Two tests that share the list are each read by
+  their own cases.
 
-An entry is a test as the runner names it, a test function with all its cases,
-a class, or a whole file; the first code span of the line is the entry. The
-owner approves it with the rest of the Specification, and the pull request
-lists the tests removed and the tests changed apart from the table, each by
-name. `verify` reads the list from the stored Specification and the changed
-definitions again from git (the point `test changes`); the merge queue reads
-both again on the replayed commits.
+An entry may be a tuple, a `pytest.param(…)`, a constant, a name the file
+binds, a call; an id comes from the entry's constants, from `ids=[…]` or
+`id=…` given as constants, or — for a value that has none, like
+`Decimal("1")` — from the argument's name and the entry's place in the list.
 
-**A pure repair of tests is refused when it is filed.** A feature whose
+Not read case by case — the function stays one definition, and an edit to its
+list changes every case:
+
+- more than one `parametrize` on the function, a class's or `pytestmark`'s
+  parameters, a parametrized fixture;
+- a list that is built (a call, a comprehension, `+`), bound more than once,
+  extended or changed after it was written, imported, or mentioned anywhere in
+  the file besides `parametrize` — a function that reads it could change it;
+- ids that are made rather than written (`ids=str`, a name), an entry behind a
+  name where the list has several arguments, two entries with one id;
+- cases the runs name otherwise than the text does: an enum member, a hook.
+
+What a Task can do with such a test. A `feature` leaves the test and its list
+as they were and puts a new case into a test of its own; the refusal says so.
+A `change` Task cannot retire one case of it: edited, every case counts as
+changed and the untouched ones are not red; left as it was, the case the new
+rule contradicts stays an existing test and fails after the implementation;
+replaced by a new test, the untouched cases are retired tests that still pass.
+The refusal says that the gate cannot tell the cases apart, why, and that the
+owner has to give the test a shape that is read case by case, in a commit of
+his own. Where it was the test Worker that made the list unreadable, the
+refusal asks for the list as it was written.
+
+A case named by its place moves when an entry before it is taken out or put
+in: the entry that reads as it did then runs under another id. Read by name
+that is a changed or a new test that is not red, and it is refused — with a
+sentence that says which case now runs what, and how the list has to be left:
+every entry at its place, a new or changed entry in the place of the one it
+replaces, further ones at the end. An entry that is not the last cannot be
+taken out of such a list without another in its place; the matrix does not
+follow an entry to its new id, because one name would then stand for a
+retired test and an existing one at once.
+
+**A test changed through a helper stays a changed test.** A test whose own
+text is untouched reads differently when a helper, a fixture, an autouse
+fixture, a constant, `pytestmark` or a bare statement at the top of its file
+does, and one edit there — a wider tolerance — would otherwise weaken every
+test behind it unseen. So the rule stays, and the refusal says what caused it,
+in one sentence per helper instead of one per test: `` `_buchung` was changed,
+and 10 existing tests use it (`test_a`, `test_b`, `test_c` and 7 more) — leave
+it as it was and add a new helper beside it``. The helper named is the one
+whose text differs, not one that merely uses it; where the Task added it — an
+autouse fixture, a statement at the top of the file — the sentence says so
+and asks for it to be taken out. The test briefing says the
+same before the Worker starts: a helper, fixture or constant that existing
+tests use is left as it is, and a new test that needs it differently gets its
+own. In a `change` Task such a test is a retired test in a new form: it must
+be red, and the sentence names the ones that were not.
+
+**What is kept of a retired test.** With the passed test attempt, in the queue
+(`attempts.evidence`, key `retired`) and in the Evidence Package
+(`tests.retired` of the manifest): each retired case by name, whether it was
+changed or removed, and for its definition the file, the text it had on the
+base commit, the text it has on the test commit and what changed it. `verify`
+reads the changed definitions and the cases again from git (the point `test
+changes`), and the retired tests with their texts (the point `retired tests`);
+the merge queue reads all of it again on the replayed commits. Where the
+matrix is off at a replay no rows are read: the renewed package then lists the
+retired tests of the package it renews, with their texts read again, so that it
+never says less about what was retired.
+
+**The proof run — a retired test must fail, unchanged, on the new
+implementation** (the gate `proof-run`). The test gate cannot tell a test the
+new rule contradicts from a test the Worker would rather not see fail: both
+are changed or removed, and what is left is red and then green. One more run
+tells them apart, and it uses no model. After every implementation gate that
+passed — so again in the round that follows a cross-check — the Scheduler
+exports the green commit, puts the base commit's version of every test file
+the Acceptance Command ran on the base commit over it, runs the Acceptance
+Command in a fresh Sandbox and reads the JUnit report. The files are the ones
+the base run's report names its tests by, and the files the test Stage changed
+or removed that the base commit holds. A file the test Stage added is not the
+base commit's and stays as the Task has it — a new `conftest.py` or helper
+module among them: a Retired Test that fails only because of such a file counts
+as contradicted, and the commit the pull request names shows every file the
+test Stage added. Each retired test is then read from that report:
+
+1. **It failed — at an assertion or by a crash.** That is the proof: the test
+   as it was is contradicted by the change. The kind is kept as the red run
+   keeps it, `assertion` where the message matches `gates.matrix.assertion`,
+   else `crashed`.
+2. **It passed, or was skipped.** No proof. The change does not contradict the
+   test, so it was retired without need, and the Task is refused with its name:
+   `<test> still passes unchanged on the new implementation — keep it as it
+   was`.
+3. **It was not collected** — its file is one pseudo-test, or the test is not
+   in the report. No proof yet: the test's file, as it was, may import a name the new
+   implementation no longer has. When `gates.matrix.stub` is `python`, the
+   proof run is made once more with the stub hook, the way the stubbed red run
+   is made, and a retired test that run collects is read by rules 1 and 2 —
+   the plain run's reading stands for every test the plain run did collect.
+   One that is in neither run is refused in a sentence that quotes the
+   collection error. Files and data the retired tests read are not stubbed.
+
+Where a retired test that still passes is a case of a parametrized test the
+gate could not read case by case, it was retired with the cases beside it, and
+"keep it as it was" is nothing its test Worker can do while it changes one of
+them. The refusal then says what the test gate says of that test, in one
+sentence for all its cases: that the owner has to give it a shape that is read
+case by case, in a commit of his own — or, where the test Worker made the list
+unreadable, that the list is to stay written out as it was.
+
+The refusal is a gate of its own and **final for the execution**: the test
+files are frozen, no implementation can mend a test that was retired without
+need, and there is no way back to the test Stage inside one execution. So no
+further implementation attempt is made — one implementation is lost, and no
+more. The Task ends `failed` in its draft pull request; the Failure Report
+names every such test, and the pull request's section for the tests that
+were there shows how each
+retired test ended, with the gate's sentences, one per test, however many. The
+owner requeues, which is a human action as always, and the test Workers of the
+next execution read those sentences under *The execution before this one*, in
+the full and the compact briefing — and of every execution after it, also when
+one in between ended some other way. The full briefing carries the first
+twenty of them and the compact one as many whole sentences as fit its bound;
+each then says how many more there are, and that the Failure Report holds
+them all.
+
+What a run printed is not among them. The proof run executes the refused
+execution's implementation and every file its test Stage added, so a
+collection error is a Worker's text. The Failure Report and the draft pull
+request, which the owner reads, quote its first line and say whose words they
+are — `(the run said: …)`; the sentence a later briefing carries says that the
+test was not collected and that what the run said of its file stands in the
+Failure Report. Every other sentence is the same in both places: a test's
+name, and what the Scheduler found. A proof run that wrote no JUnit report
+proves nothing either: the Failure Report then quotes the end of what it
+printed. A test that is true under both rules is not a `change` Task's to
+remove: left as it was, it stays green.
+
+A test Worker is told all of this before it starts, in every Task that may
+retire a test: *the Scheduler runs every test you change or remove once more,
+as it was before this Task, against the finished implementation: it must fail
+there.*
+
+**The gate has no mode.** Whatever the Scheduler knows to be retired is held
+to the proof run, and its refusal is never advisory. What a Task does under
+each value of `gates.matrix.mode`:
+
+| `gates.matrix.mode` | a Task of type `change` | a Task of any other type |
+|---|---|---|
+| `required` | the matrix refuses what it refuses; the retired tests are recorded; the proof run is made, and its refusal is final | a changed or removed existing test is refused at the test gate, so nothing is retired and no proof run is made |
+| `advisory` | the matrix's sentences are a report; the retired tests are recorded; the proof run is made, and its refusal is final | the test gate only reports that an existing test was changed or removed, so it is retired all the same: it is recorded, the test Worker is told of the proof run, the proof run is made, and its refusal is final |
+| `off` | read as `advisory`: which tests the Task retired is read from the matrix, so the matrix is built and kept, its sentences are a report, and the proof run is made, its refusal final | nothing is read: no matrix, no record of retired tests, no proof run |
+
+**What a retired test's end on the base commit says.** The proof run asks
+that a retired test does not pass on the new implementation; a test that was
+already failing on the base commit does not pass there whatever the Task
+changed. The record keeps how each retired test ended on the base commit, and
+the pull request shows it beside the proof run's end and points out every
+retired test that did not pass before the Task. The pseudo-test of a file the
+base run could not collect is no test and has nothing to prove.
+
+**What the pull request shows.** A section *Existing tests retired*, apart
+from the matrix's table: the commit the test Stage left the tests in; a row
+per retired test with how it was retired, how it ended on the base commit and
+how it ended in the proof run — a failed assertion or a crash, and whether
+that was read from the stubbed run; and per definition the text it had on the
+base commit and the text it has now, or that it is removed. The text is the
+function's, with its decorators: for one edited case of a parametrized test it
+is the function before and after. A test that was changed only through a
+helper has the text it had, so the section names the helper instead of showing
+the same text twice. The draft pull request of a Task the proof run refused
+carries the same section, with the tests that did not fail.
+
+**What is kept, and what `verify` does with it.** The proof run's report, and
+the stubbed proof run's where one was made, are stored beside the other JUnit
+reports (`junit/attempt-<id>-proof-run.xml`, `…-proof-run-stubbed.xml`), also for an
+attempt the gate refused. The manifest holds, under `tests.proof_run`, the commit
+the run was made on, the base commit, the files that were put over the export,
+the two reports and each retired test with its end on the base commit and in
+the proof run; the queue keeps the tests and the gate's sentences with the
+attempt (`attempts.evidence`, key `proof_run`). `verify` rebuilds the verdict from
+the stored reports (the point `proof-run`) and refutes a package recorded as
+green whose retired test did not fail, one that retired tests and holds no
+proof run, one of type `change` that holds no matrix to say which tests it
+retired, and one whose proof run was not made on the implementation commit;
+it reads the files that were put over the export again from git (`proof-run
+files`); and it makes both runs again in the recorded image (`proof run`,
+`stubbed proof run`). The merge queue makes the proof run again on the
+replayed commits, with the tests as they are on today's default branch — for a
+Task of type `change`, and for any Task whose package holds a proof run: a
+Task built while the matrix read nothing was told of no such run, and is not
+refused by it at a replay. Where the project has switched the matrix on since,
+the replay reads it and its package holds it, but of retired tests that
+package says what the one it renews said: it lists none and holds no proof
+run, also where its matrix calls a test retired. `verify` accepts that of the
+merge queue's package of a Task that is not of type `change`, and of no other
+package; it reads the package that one renews, beside it, holds it to the root
+the renewed one names, and accepts only where that package, too, lists no
+retired test and holds no proof run.
+
+It costs one more Sandbox run per implementation gate that passed, and a
+second one only when the file of a retired test no longer imports.
+
+**No list permits removing a test.** Until a Task had to be of type `change`
+to retire a test, any Task could change an existing test that was red first,
+and remove one its Specification named in a section `## Tests it may remove`.
+In every measured run that section was unused, unreadable, read too narrowly
+or read too widely, and it is gone: the Scheduler does not read it, a Task
+filed with it is told that it has no effect, and a test that still passes on
+the new code is removed by the owner's own commit, not by a Task. What was
+recorded then keeps verifying: a package sealed under that rule does not say
+`per_case`, and `verify` and the merge queue read it per function and with the
+list its stored Specification holds, as it was judged. A package sealed since
+says `per_case` and whether its Task may retire a test, which must be what its
+stored Specification's type says; its rows call a test the Task changed or
+removed `retired` where the rule before said `changed` or `existing`, so
+neither kind of package can be read as the other where the rule made a
+difference.
+
+**A pure repair of tests is refused when it is filed.** A feature or a change whose
 `impl_paths` name a test module its Acceptance Command runs is refused: a test
 the implementation changes is never red first, and the implementation would be
 judged by a test it wrote. A broken test helper is repaired like code: a new
@@ -252,9 +517,9 @@ tests, and the plain red run then reports an import error for every test. Two
 ways out were on the table: check each test again after green against the base
 commit — which only repeats the import error, because the base has no
 implementation either — or run red with the implementation stubbed. The second
-one answers the question that matters: *would this test fail at its assertion
-if the implementation were there and did nothing?* So when the plain red run
-leaves a new test at `error`, the Scheduler runs the Acceptance Command once
+one answers the question that matters: *would this test fail if the
+implementation were there and did nothing?* So when the plain red run leaves a
+new test uncollected or `crashed`, the Scheduler runs the Acceptance Command once
 more on the test commit with an import hook (`agentctl/redstub.py`): a module
 an implementation path could hold becomes importable as a stub, and a missing
 name of an existing module under those paths resolves to one. The stub absorbs
@@ -265,19 +530,20 @@ name in class spelling (`Rules`, `LineItem`) is a class nothing is an instance
 of, a dataclass with no fields, so `isinstance(load(path), Rules)` and
 `dataclasses.fields(Record)` fail at the assertion too. A test that
 still passes on the stub asserts nothing the implementation has to provide —
-`assert not is_valid("")` is the usual one — and is refused.
+`assert not is_valid("")` is the usual one — and is refused, whatever the
+plain run said.
 
-**What a refusal says.** A new test that ended the stubbed run in an error is
-refused in that run's words: `<test> failed in the stubbed run, but not at an
-assertion (<its first line>)`. The plain run's "could not import" is not the
-reason once the stubbed run reached the test, and "is not in the red run" is
+**What a refusal says.** A test file the stubbed run could not collect either
+is refused in that run's words: `<file> failed in the stubbed run, but not at
+an assertion (<its first line>)`. The plain run's "could not import" is not the
+reason once the stubbed run reached the file, and "is not in the red run" is
 kept for a test neither run held. In the bmd comparison of 2026-12-09 five of
-fifteen test attempts were refused with that sentence while the stubbed run
-held the cause — a `TypeError` from `isinstance` and `dataclasses.fields`
-against a class that did not exist yet, a `FileNotFoundError` for a data file
-the implementation was to write — and one Task needed a diagnosis from
-outside. A file is not stubbed: a test that opens one the implementation will
-write asserts that it exists first.
+fifteen test attempts were refused while the stubbed run held the cause — a
+`TypeError` from `isinstance` and `dataclasses.fields` against a class that did
+not exist yet, a `FileNotFoundError` for a data file the implementation was to
+write — and one Task needed a diagnosis from outside. Such a test is red by a
+crash now. A file is not stubbed: a test that opens one the implementation will
+write crashes there, which is red.
 
 The stubbed run proves red and never green: the red verdict is the plain
 run's, and the green run has no hook.
@@ -289,33 +555,34 @@ pytest reports the file as one pseudo-test, `::tests.test_x`. When another run
 pseudo-test is no row of the matrix: those tests are read one by one there. A
 file no run could collect keeps its row and is refused.
 
-**What the test Worker is told.** With `gates.matrix.stub: python` and a
-pytest Acceptance Command, the test Worker's briefing says what the gate
-accepts: plain pytest, imports at the top of the file, `pytest.raises` for an
-error case, and that a collection error in its own run before the
-implementation is expected — no `importlib` wrappers around an import. Where
-code that already exists raises before the fix, an error is still no red: the
-Worker catches it and calls `pytest.fail(...)`, which is an assertion
-("Failed: …"). The criteria trace reads the stubbed run's tests too, so a file
-only that run could collect still names its criteria. Told only "fail at an assertion", 12 of 21 test
-Workers in the comparison of 2026-12-09 built exactly those
-(`bench-results/compare-2026-12-09/REPORT.md`). Without the stub the briefing
-keeps the plain rule, since there a test must reach its assertion on its own.
+**What the test Worker is told.** Write each test as for finished code: it
+must fail now, and one that passes or is skipped now is refused. With
+`gates.matrix.stub: python` and a pytest Acceptance Command, the briefing adds
+what the gate accepts: plain pytest, imports at the top of the file,
+`pytest.raises` for an error case, and that a collection error in its own run
+before the implementation is expected — no `importlib` wrappers around an
+import. Told only "fail at an assertion", 12 of 21 test Workers in the
+comparison of 2026-12-09 built exactly those wrappers
+(`bench-results/compare-2026-12-09/REPORT.md`). Nothing tells a Worker to catch
+an error and call `pytest.fail` any more: a crash is red. The criteria trace
+reads the stubbed run's tests too, so a file only that run could collect still
+names its criteria. Without the stub a test file must be collected by the plain
+run on its own.
 
 It costs two more Sandbox runs per Task: the base commit's (once per
 execution) and the stubbed one (only when needed).
 
 | Setting | Default | |
 |---|---|---|
-| `gates.matrix.mode` | `required` | `advisory` reports the same sentences and refuses nothing; `off` builds no matrix |
+| `gates.matrix.mode` | `required` | `advisory` reports the same sentences and refuses nothing; `off` builds no matrix — except for a Task of type `change`, which is read as under `advisory`. The proof run follows none of the three: see above |
 | `gates.matrix.assertion` | pytest's and unittest's wording | the regular expression a failure's message matches when it is an assertion — for another runner, e.g. `expect\(` |
-| `gates.matrix.stub` | `python` | `off` for a project in another language: its tests are read by the plain red run alone, so they must reach their assertions without help |
+| `gates.matrix.stub` | `python` | `off` for a project in another language: its tests are read by the plain red run alone, so a test file must load in that run without help — one it cannot collect is refused |
 
 What the stub cannot do: it knows Python imports only; a directory pattern
 such as `src/` tells it nothing about the package names beneath it (name the
-files, or the package directory); and a test that fails on the stub with a
-`TypeError` — `isinstance(x, NewClass)` — is not proven. The refusal names the
-test and what it said, and the next attempt reads it.
+files, or the package directory); and a test file that does not import even
+under the stub is not proven. The refusal names the file and what it said, and
+the next attempt reads it.
 
 ## Flaky tests — `gates.green.repeat`
 
@@ -408,6 +675,7 @@ mutants (an even sample when there are more — the report says so), each under
 | `proof.mutation.timeout` | 60 | seconds per mutant; a timeout counts as killed |
 | `proof.mutation.budget` | 600 | seconds for the whole measurement |
 | `proof.mutation.command` | empty (the Python mutator) | another language: a command that reads `$TOMSQUAD_MUTATION_LINES` (`file:1,2;file:…`) and writes `{"killed": n, "survivors": [{"file", "line", "mutation"}]}` to `$TOMSQUAD_MUTATION` |
+| `proof.mutation.strengthen` | `true` | `false`: the survivors go to no Mutation Worker (below), and no tokens are spent on one |
 
 Why an own mutator and not mutmut: it needs nothing in the Worker image and no
 network, it mutates exactly the changed lines without a cache of its own, and
@@ -441,9 +709,11 @@ A Task that asks for a cross-check gets one more Worker (`profiles/crosscheck.ya
   Python — the appended part defines no name the file already held (a later
   `def test_x` would replace the earlier one);
 - the Acceptance Command runs on that commit, and the gate `crosscheck` reads
-  the run test by test: it added a test; every test it added **fails at an
-  assertion** on the implementation as it is — one that passes shows nothing —
-  and every test that was green before is still there and green. Each added
+  the run test by test: it added a test; every test it added **fails** on the
+  implementation as it is, at an assertion or by a crash — a crash on an input
+  the specification allows is exactly what a cross-check is for, and one that
+  passes or is skipped shows nothing — and every test that was green before is
+  still there and green. Each added
   test names the criterion it rests on (`criteria`);
 - the files **freeze as they stand** (a second record beside the test gate's;
   every reader takes the newer one), and the implementation Stage's Workers run
@@ -485,6 +755,207 @@ implementation position's next attempt (`attempt_no` 2), so a count that calls
 a Task green on the first try only when no Worker needed a second attempt —
 the benchmark's — does not count one whose cross-check found something.
 
+## The Mutation Worker — `proof.mutation.strengthen`
+
+The mutation score is measured for every green implementation, and only
+reported: over the measured runs a fifth of the mutants survived in the
+median, in suites every gate had accepted. A minimum score as a gate comes too
+late — the tests are frozen by then, so a weak suite would fail the Task after
+the implementation was paid for. The survivors are therefore handed to a
+Worker as targets.
+
+When the implementation is green — after a cross-check and its round, and
+after the mutation measurement — the Scheduler runs one more attempt, outside
+the plan, when the setting is on, the measurement was made by the built-in
+mutator and it left survivors. A project's own `proof.mutation.command`,
+`proof.mutation.mode` `off`, no survivor (also a measurement whose budget ran
+out before it listed one), a refactor (its measurement is over whole files and
+compared with the one before), a protected Task and a Task with no test Stage
+all mean no attempt.
+
+- It runs on the profile of the **Task's first test writer**, with that
+  profile's endpoint and limits, and with every test writer's paths. It is
+  never the Worker that wrote the implementation: where a project's test and
+  implementation profiles are one profile it is still another attempt, with a
+  Sandbox of its own and a conversation that begins with its own briefing and
+  holds no message of the implementation attempt's. The notes Workers pass on
+  reach it as they reach the Cross-check, except the implementation Workers'
+  notes: it judges the tests against the implementation, and hears nothing from
+  who wrote it.
+- It starts from the green commit and reads what a cross-check reads: the
+  whole tree, the implementation included. Its briefing lists at most 15
+  survivors, each with its file, its line, the change, and the statement as
+  it is and as the mutant has it — the project's own source, shown as data in
+  code blocks, each text cut to 300 characters. It is told to append tests that
+  would notice them, and that a mutant it judges to change no behaviour may be
+  left.
+- Its gate uses no model, and it is the cross-check's where the two agree:
+  the path gate, the gate `append` (every changed file is a frozen test file,
+  what was frozen is a prefix of it, and no name is defined again), the frozen
+  hashes of every other file and the parse gate; the project's own checks of
+  the test Stage (`gates.checks` with `stage: test`) run on its commit, and its
+  briefing names them. Then three parts:
+  1. **what was green is still green** (`strengthen`, `green`): the Acceptance
+     Command runs on the new commit; every test that passed in the
+     implementation's green run is still there and passes, and the green
+     verdict is drawn as on every implementation. The run is made
+     `gates.green.repeat` times in all, as the implementation's is, and a test
+     that does not end the same every time is refused (`flaky`);
+  2. **every appended test passes on the implementation as it is**
+     (`strengthen`): an appended test is one the new run holds and the
+     implementation's green run did not. (A cross-check reads its own tests
+     apart that way only where the matrix is not read; where it is, they are
+     the tests no earlier run of the Task held — the base, red and stubbed
+     runs.) One that fails, crashes or is skipped is refused;
+  3. **every appended test fails against at least one surviving mutant**
+     (`mutants`): the Acceptance Command runs again against each survivor —
+     the same mutant generated again from the commit, its file put in place,
+     in a fresh Sandbox of its own as the green run had — with the new tests,
+     and the report is read test by test by the red rule:
+     a collected test that ended in a failure or an error, at an assertion or
+     by a crash, noticed the mutant; one that passed, was skipped, or sits in a
+     file the run could not collect did not, and a run that timed out or wrote
+     no report noticed nothing. A mutant's file is written from its syntax
+     tree, so comments go and lines move: first, once per file the survivors
+     change, a **control run** is made with the file only rewritten that way,
+     unmutated, and a test counts as noticing a mutant only where it passed the
+     control run of the mutant's file — one that fails there notices how the
+     file is written, not what it does, and is refused as noticing nothing. At
+     most one run per such file and one per survivor, each under
+     `proof.mutation.timeout`, all inside `proof.mutation.budget`; a survivor
+     the budget left unrun is one no test failed against. A test that reads the
+     file's own bytes is beyond what a gate with no model can tell apart.
+- The matrix reads each appended test as new: its red run is the run against
+  the first mutant it fails on, its green run the run on the new commit,
+  which is from then on every test's green run.
+- The files then **freeze as they stand** — a record beside the test gate's,
+  and the newer one is what every later gate and the merge guard read. The
+  implementation Stage does not run again.
+
+It is **one round** and it **never fails the Task**. A Worker that does not
+finish, runs out of turns or time, or whose tests a gate refuses appends
+nothing: the checkout goes back to the green commit and the Task goes on as it
+was. A Worker that changes nothing has left every survivor.
+
+The pull request shows, below the mutation score, the score before and after,
+the mutants now killed with the test that kills each, and the mutants left —
+or, when nothing was appended, why. The attempt's `evidence` (`strengthen`)
+holds the score before, and where tests were appended the score after, the
+tests, the files and how many mutants were killed and left; it counts in the
+Task's cost like any attempt. The Evidence Package holds the same
+(`tests.strengthen`), each run against a killed mutant
+(`junit/attempt-<id>-mutant-<n>.xml`), each control run
+(`junit/attempt-<id>-control-<n>.xml`), the repeated green runs and the commit
+(`commits.strengthen`). The mutants now killed and the score after count only
+tests that passed the control run. The score after counts the measurement's
+own mutants: no mutant is added.
+
+`verify` reads all three parts again from the stored reports — the green run
+against the run on the new commit, each killed mutant's run and the control run
+of its file — and holds
+the numbers to them: the score before and the survivors are the measurement's
+in the same package (a package that holds none is refuted, unless the merge
+queue renewed it, and then they must be the ones of the package it renews,
+which must lie beside it under the root it names), the mutants killed are the ones whose runs show it, and
+the score after follows from them. It checks the append and the frozen hashes
+against git (at the implementation commit the earlier record, at the head the
+newer one), and it makes the run on the new commit, the run against every
+killed mutant and the control run of each of their files again in a Sandbox,
+the mutant and the rewritten file generated again from the commit. It does not
+make the repeated green runs again, for this Worker as for the implementation.
+The mutants left are not run again: no appended test needs them. The mutation
+measurement itself is not made again, as for every package.
+
+The merge queue makes the three parts again on the replayed commits: the path
+gate and the frozen hashes (the replayed commits are the same changes, so the
+hashes hold what the gate `append` held), the run on the replayed commit and
+its repetitions, the control runs, and the run against every survivor the
+proven package records, each generated again from the replayed implementation.
+The project's own checks are not made again there, for any Stage. The survivors and the score before are the proven
+package's — the measurement is not made again — and which of them the tests
+kill on today's default branch is what the new package says. The proof run is
+made on the implementation commit, which holds no appended test, so what is
+appended after it cannot unsettle it.
+
+`proof.mutation.min_score` stays as it was: an optional gate a project may set,
+judged on the measurement before this Worker.
+
+## The Model Worker — the Architecture Model inside a Task
+
+In a project with an Architecture Model (`architecture.enabled`), the model on
+the default branch holds only what was merged, and a Task's own pull request
+is where it grows. When the implementation is green — after the Mutation
+Worker, before the docs Worker — the Scheduler reads the change against the
+base commit and the Task's valid Architecture Snapshot: a file the Task added
+that no element covers, or an import it added that the model has no
+relationship for (the facts behind the Findings `architecture-unmapped` and
+`architecture-dependency`), or a Task that states an Intended Architecture,
+runs one Worker outside the plan on the `modelwriter` profile. A Task whose
+change the model already describes and that states nothing, a project without
+a model or with a snapshot that is not valid, and a protected Task run none.
+Neither does a Task of a new project whose starter pull request is not merged:
+until the default branch holds the empty workspace that pull request adds, the
+claim takes no snapshot, so the Task has no excerpt, no Model Worker and no
+architecture Finding — and, for the docs directory it adds, no changelog
+fragment and no docs Worker.
+
+- It is never the Worker that wrote the implementation: another attempt, with
+  a Sandbox of its own and a conversation that begins with its own briefing,
+  which names the model's file, the files no element covers, the imports
+  without a relationship and the identifiers of the Intended Architecture the
+  Task states, so it uses them for what was built. The notes Workers pass on
+  reach it except the implementation Workers'.
+- Its path gate admits the model's file and nothing else, rewritten and never
+  removed; every other Protected Path stays refused. For every other Worker
+  the file stays a Protected Path.
+- Its gate uses no model, in three parts: the text passes the pre-screen
+  (`model-prescreen`) and parses through the sealed service (`model-parse`);
+  the change only adds (`model-additive`) — every element, relationship and
+  path glob of the model it started from is in the new one unchanged, an
+  element known by its kind and name and those of what contains it, never by
+  the number the parser gave it, so an element written above another is an
+  addition and a glob added to an element is one too; and every file the Task
+  added is covered (`model-covers`). Changing or removing anything that exists
+  stays the owner's own commit. A service that cannot be reached judges
+  nothing: that is an infrastructure failure, not the Worker's.
+
+It **never fails the Task**. A Worker that does not finish, runs out of its
+budget, or whose change the gate refuses leaves the model as it was: the
+checkout goes back to the green commit, the Findings are reported as they
+always were, and the pull request says at its top that the model was not
+updated and why. When it passes, its commit reaches the branch after the
+implementation commit, and the pull request shows what it added — the
+elements, the relationships, the files it now covers — and the model's diff,
+in a fenced block, at most 200 lines.
+
+**Planned against built** is computed with no model from the statement in the
+Task's body — the Specification the owner approved — and the model before and
+after the Worker, in three lists: planned and built, built but not planned,
+planned but not built. An element is matched by its identifier, its name in
+the model; a relationship by its two ends. A Task that states nothing planned
+nothing, so everything added is built but not planned; a model the Worker did
+not update built nothing of what was stated. The lists stand at the top of the
+pull request, above the model's diff, and are kept in the `evidence` of the
+Worker's attempt, where the lesson detector reads the Task's last ones: built
+but not planned and planned but not built are each a Lesson, with the Task, the
+Planner's model and the Worker's model as evidence. They decide nothing.
+
+The Evidence Package holds what it was given and did (`model`): the files and
+imports, whether the model was updated and why not, what was added, and the
+normalised graph of the model before and after with the sha256 of each text,
+beside the commit (`commits.model`). `verify` makes again, from git, the path
+gate on its commit, the order of the commits and the files the Task added; it
+reads the two graphs — the parse needs the sealed service, which `verify` does
+not run — each bound by its sha256 to the text git holds, and makes the
+comparison and the coverage again on them, and planned against built from
+them and the statement of the Specification the package stores. The merge queue carries the commit
+as it was written and makes its whole gate again on the replayed commits: the
+path gate, the pre-screen and the parse of both versions through the sealed
+service, the comparison against the model today's default branch holds, and
+the coverage of every file the Task added on top of it, and planned against
+built from the two parsed versions. A service it cannot reach ends the proof in
+an error and leaves the Task as it was.
+
 ## The holdout suite — `proof.holdout.*`
 
 Tests and implementation come from the same briefing, and often from the same
@@ -515,6 +986,12 @@ Give it another model than the testwriter's: its Endpoint Settings are its
 own (Settings → `holdout`), and a second opinion from the same model is worth
 less.
 
+Whether the holdout suite runs or not, the pull request of a Task with a test
+Stage that ended green (the Success Report) names, in one line read from the
+attempt rows that passed, the model that wrote the tests and the model that
+wrote the implementation, and says "the same model wrote both" when one
+recorded model did; the Evidence Package holds the same fact (`authors`).
+
 | Setting | Default | |
 |---|---|---|
 | `proof.holdout.mode` | `off` | `advisory` switches it on. It is off by default because it spends tokens on every Task and needs an endpoint of its own: the panel refuses to switch it on while the profile `holdout` has no Endpoint Settings |
@@ -538,7 +1015,14 @@ branch. For one request it
 3. runs every gate again on the replayed commits, **with no model**: paths and
    protected paths on each position's new diff, the frozen hashes, the base
    run, red on the test commit with the matrix and the criteria trace, green on
-   the implementation commit with its repetitions;
+   the implementation commit with its repetitions, the proof run of the
+   tests the Task retired, the gate of the tests a Mutation Worker
+   appended (above), the Model Worker's whole gate (above), and the docs
+   Worker's path gate — its commits are carried
+   as they were written, never written again, and each unit it brought up to
+   date whose covered files the default branch has moved meanwhile is named in
+   the new package (`docs.moved`) and in an advisory event: it refuses nothing,
+   and once merged the record read from the default branch says it is stale;
 4. seals a new Evidence Package beside the old one (`t<task>-e<epoch>-p<n>`)
    whose `previous` names the root it renews.
 

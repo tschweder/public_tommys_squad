@@ -20,6 +20,13 @@ Sandbox's seal, grant a tool, release a Task or merge:
 the catalog has no key that could say so, and a test reads the catalog
 to prove it.
 
+**A gate's or a proof's setting is the owner's.** Every key that begins with
+one of :data:`OWNER_ONLY_PREFIXES` is not proposable (``Setting.proposable``):
+an agent may not ask for it to change, because the one thing a refused agent
+would ask for is a weaker gate. :func:`proposal_refusal` says why a proposal is
+refused, with one exception — ``gates.checks`` may be proposed when the list
+keeps every check in force and adds to them. The owner still sets any of them.
+
 This module is pure. It reads no file, no environment and no queue: the project
 file's loader (``agentctl.projects``) hands it a block, and the Scheduler hands
 it the deployment's values.
@@ -67,6 +74,14 @@ MAX_INSTRUCTIONS_CHARS = 4000
 MAX_MODEL_CHARS = 200
 MAX_PATTERN_CHARS = 300
 
+#: The settings an agent may not propose: a gate's and a proof's.
+OWNER_ONLY_PREFIXES = ("gates.", "proof.")
+#: What an agent reads when it proposes one of them.
+OWNER_ONLY_REFUSAL = ("a gate's or a proof's setting is the owner's to change;"
+                      " say in the conversation what you observed")
+#: The one owner-only key an agent may still propose, when the list only adds.
+ADDITIVE_KEY = "gates.checks"
+
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _SIZE = re.compile(r"^(\d+)([mg])$")
 _ROLE_KEY = re.compile(r"^roles\.([^.]*)\.([a-z_]+)$")
@@ -97,6 +112,12 @@ class Setting:
     #: The values a ``choice`` may take, the first being the strictest.
     choices: tuple = ()
 
+    def __post_init__(self) -> None:
+        # The rule is the key's prefix, so a gate or a proof added later is the
+        # owner's without its entry having to remember to say so.
+        if self.key.startswith(OWNER_ONLY_PREFIXES):
+            object.__setattr__(self, "proposable", False)
+
     @property
     def group(self) -> str:
         return self.key.split(".", 1)[0]
@@ -115,6 +136,9 @@ CATALOG = (
     Setting("limits.task_tokens", "int", None,
             "Tokens one Task Execution may spend before a refused attempt is no longer retried; empty means no ceiling.",
             low=1, high=1_000_000_000, nullable=True),
+    Setting("limits.planner_reads", "int", 60,
+            "How many reads one Planner session may make in this project; one read is at most 16,384 bytes of one file, so a longer file costs one read per piece, and a read that was refused counts too.",
+            low=1, high=500),
     Setting("sandbox.cpus", "cpus", "2",
             "CPUs one Sandbox may use.", low=0.25, high=32),
     Setting("sandbox.memory", "size", "2g",
@@ -163,7 +187,7 @@ CATALOG = (
             "How many times the green run is made; a test that does not end the same way every time refuses the attempt as flaky.",
             low=1, high=20),
     Setting("gates.matrix.mode", "choice", "required",
-            "Whether every new test must be red at an assertion and every test green: required refuses the attempt, advisory only reports, off does not look.",
+            "Whether every new or changed test must be red, at an assertion or by a crash, and every test green: required refuses the attempt, advisory only reports, off does not look — except at a Task of type change, which is then read as under advisory.",
             choices=("required", "advisory", "off")),
     Setting("gates.matrix.assertion", "pattern", None,
             "The regular expression a failure's message matches when it is an assertion; empty means pytest's and unittest's wording.",
@@ -220,6 +244,8 @@ CATALOG = (
     Setting("proof.mutation.command", "command", None,
             "A command that mutates instead of the built-in Python mutator and writes the result to $TOMSQUAD_MUTATION; empty means the mutator.",
             nullable=True),
+    Setting("proof.mutation.strengthen", "bool", True,
+            "Whether the mutants that survived the built-in mutator go to the Mutation Worker, which runs on the first test writer's profile and appends tests that notice them to the Task's own test files: it runs once and never fails the Task, and off spends no tokens on it."),
     Setting("proof.refactor.mutation", "choice", "required",
             "Whether a refactor's mutation score — of the lines it changed, before and after — may fall: required refuses a lower score, advisory only reports both, off does not measure.",
             choices=("required", "advisory", "off")),
@@ -252,6 +278,46 @@ def entry_for(key) -> Setting:
                         f" digits and hyphens)")
                 return entry
     raise SettingsError(f"unknown setting {key} — the catalog declares no such key")
+
+
+def proposal_refusal(key, value, in_force=()) -> str | None:
+    """Why an agent may not propose ``value`` for ``key``, or ``None`` when it may.
+
+    A key the catalog does not declare is not judged here: the catalog refuses
+    it in its own words. A key that is proposable is not judged either. An
+    owner-only key is refused whatever the value, ``None`` (which removes the
+    project's own value) included. ``gates.checks`` is the exception: it may be
+    proposed when the list keeps every check of ``in_force`` — the project's
+    checks as they stand — unchanged and adds at least one. Order is not a
+    drop; a check whose command, Stage or time bound changed is.
+    """
+    try:
+        entry = entry_for(key)
+    except SettingsError:
+        return None
+    if entry.proposable:
+        return None
+    if entry.key != ADDITIVE_KEY:
+        return f"{key}: {OWNER_ONLY_REFUSAL}"
+    rule = (f"{ADDITIVE_KEY} may be proposed only when the list keeps every check"
+            f" in force and adds to them")
+    if value is None:
+        return f"{rule}; this proposal removes the list — {OWNER_ONLY_REFUSAL}"
+    try:
+        proposed = check(ADDITIVE_KEY, value)
+    except SettingsError:
+        return None  # the catalog refuses the value itself, every problem named
+    try:
+        current = check(ADDITIVE_KEY, list(in_force or []))
+    except SettingsError:
+        current = [dict(item) for item in in_force or []]
+    lost = [item.get("name") or "?" for item in current if item not in proposed]
+    if lost:
+        return (f"{rule}; this proposal drops or changes {', '.join(map(str, lost))}"
+                f" — {OWNER_ONLY_REFUSAL}")
+    if len(proposed) <= len(current):
+        return f"{rule}; this proposal adds no check — {OWNER_ONLY_REFUSAL}"
+    return None
 
 
 def role_fields() -> tuple:

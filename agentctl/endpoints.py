@@ -80,10 +80,11 @@ PROVIDER_KEYS = ("api", "base_url", "api_key_env", "thinking_format", "levels",
 # provider written before a key existed keeps the meaning it had.
 OPTIONAL_PROVIDER_KEYS = {"prefix_cache": "none"}
 
-# How a server reuses a prompt it has already read: `none` not at all, so the
-# loop may shorten old tool results freely; `automatic` on its own, as long as
-# the conversation's start stays byte for byte the same; `cache_prompt` only
-# when the request asks for it (llama.cpp's server).
+# How a server reuses a prompt it has already read: `none` not at all;
+# `automatic` on its own, as long as the conversation's start stays byte for
+# byte the same; `cache_prompt` only when the request asks for it (llama.cpp's
+# server). It does not decide which tool results the loop keeps: those are
+# shortened only when the context window is nearly full, for every provider.
 PREFIX_CACHE = ("none", "automatic", "cache_prompt")
 
 # An endpoint's *declared* locality: whether a request

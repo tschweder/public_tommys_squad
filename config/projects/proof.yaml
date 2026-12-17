@@ -28,8 +28,9 @@ docs:
 
 # The architecture model the architecture proof reads: one
 # Structurizr DSL workspace in this project's own repository, written by the
-# human and read by the system. `path` is a Protected Path for every Worker of
-# every Task, so no Worker and no docs Task changes it.
+# human and added to by the Model Worker inside a Task's pull request. `path`
+# is a Protected Path for every other Worker of every Task, so no other Worker
+# and no docs Task changes it.
 architecture:
   enabled: true
   path: docs/architecture/workspace.dsl

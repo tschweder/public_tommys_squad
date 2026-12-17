@@ -208,9 +208,10 @@ def test_negative():
     assert ends == {"test_negative": "passed"}
 
 
-def test_a_data_file_the_implementation_will_write_is_named_in_the_refusal(tmp_path):
-    """A file is not stubbed. The test ends in an error — and the matrix's
-    sentence quotes it, so the Worker reads which file was missing."""
+def test_a_data_file_the_implementation_will_write_is_red_by_a_crash(tmp_path):
+    """A file is not stubbed. The test ends in an error in a run that collected
+    it — red by a crash, which the matrix keeps — and the error names the file
+    the implementation is to write."""
     tree_tests = """
 import json
 from rules import load
@@ -225,10 +226,12 @@ def test_example_file_loads():
     plain = {"::tests.test_it": {"outcome": "error", "message": "collection failure",
                                  "type": ""}}
 
-    (problem,) = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
+    rows = matrix.build({}, plain, None, stubbed=stubbed)
 
-    assert "failed in the stubbed run, but not at an assertion" in problem
-    assert "FileNotFoundError" in problem and "rules.example.json" in problem
+    assert matrix.red_problems(rows) == []
+    assert [(row["red"], row["stubbed"]) for row in rows] == [("missing", "crashed")]
+    (said,) = rows.stub_said.values()
+    assert "FileNotFoundError" in said and "rules.example.json" in said
 
 
 def test_a_missing_name_of_an_existing_module_is_stubbed_too(tmp_path):
@@ -269,7 +272,7 @@ def test_other():
     assert nothing_like_this.x == 1
 """, paths=["add.py"])
 
-    assert ends == {"test_other": "error"}
+    assert ends == {"test_other": "crashed"}
 
 
 def test_a_test_that_would_pass_on_nothing_is_shown_as_passing(tmp_path):
@@ -306,7 +309,7 @@ def test_other():
 """, paths=["shop/tax.py"],
                 files={"shop/__init__.py": "", "shop/pricing.py": "def net(x):\n    return x\n"})
 
-    assert ends == {"test_other": "error"}
+    assert ends == {"test_other": "crashed"}
 
 
 # --- what an idiomatic test meets: the comparison of 2026-12-09 -----------------
@@ -370,7 +373,7 @@ def test_unknown_code_is_refused():
     plain = _plain(tmp_path, tests, SHOP)
     stubbed = _run(tmp_path, tests, paths=["shop/discounts.py"], files=SHOP)
 
-    assert {matrix.red_kind(d) for d in plain.values()} <= {"error", "missing"}
+    assert {matrix.red_kind(d) for d in plain.values()} <= {"crashed", "missing"}
     assert stubbed == {"test_ten_percent": "assertion",
                        "test_unknown_code_is_refused": "assertion"}
 
@@ -473,7 +476,7 @@ def test_k10_klassen_sind_in_modell_py_definiert():
 
     assert {name: matrix.red_kind(detail) for name, detail in ends.items()} == {
         "test_k10_pfad": "assertion", "test_k10_beleg_hat_felder": "assertion",
-        "test_k10_klassen_sind_in_modell_py_definiert": "error"}
+        "test_k10_klassen_sind_in_modell_py_definiert": "crashed"}
     assert ends["test_k10_klassen_sind_in_modell_py_definiert"]["raised"].startswith(
         "FileNotFoundError: [Errno 2] No such file or directory: ")
     assert str(tmp_path / "tree" / "bmdbruecke" / "modell.py") in \

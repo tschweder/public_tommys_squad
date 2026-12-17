@@ -40,7 +40,8 @@ from psycopg.types.json import Jsonb
 from . import (config, control, db, debuglog, decision_proposals, evidence, health,
                lifecycle,
                outline_refresh,
-               planner_requests, probe, projector, profiles, queue, reprove, sandbox)
+               planner_requests, probe, projector, profiles, queue, reprove, sandbox,
+               starter)
 from .endpoints import Resolver, load_catalog, load_custom
 from .agent.model import ModelClient
 from .carry import ABANDONED, Deps, LostLease, carry
@@ -672,7 +673,9 @@ class ProjectLoop:
     starts one background pass over the pending rows of ``decision_proposals``,
     so the builder appends a proposed entry to the record on a branch of its
     own and opens a pull request with the Bot Account — no Worker, no model,
-    and the human merges it (``decision_proposals``).
+    and the human merges it (``decision_proposals``). The same pass opens the
+    project's starter pull request, when its creation asked for one
+    (``starter``).
     """
 
     def __init__(self, project: Project, deps: Deps, *,
@@ -684,7 +687,8 @@ class ProjectLoop:
                  refresh: Callable | None = None,
                  answers: Callable | None = None,
                  probes: Callable | None = None,
-                 proposals: Callable | None = None):
+                 proposals: Callable | None = None,
+                 starters: Callable | None = None):
         self.project = project
         self.connect = connect or _connect
         self.claimant = claimant or f"{socket.gethostname()}-{os.getpid()}"
@@ -711,6 +715,9 @@ class ProjectLoop:
         # a seam of their own: the bot appends the entry on a branch and opens
         # a pull request, and the human merges it or closes it.
         self.proposals = proposals or decision_proposals.answer_proposals
+        # The project's starter pull request, answered in the same pass with a
+        # seam of its own: the bot opens it, and the human merges or closes it.
+        self.starters = starters or starter.answer
         self._proposal_thread: threading.Thread | None = None
         self._running: dict[int, threading.Thread] = {}
         # This loop's carry threads report their position here, so the
@@ -961,11 +968,32 @@ class ProjectLoop:
         thread.start()
 
     def _propose(self) -> None:
-        """One proposal pass on its own connection, and never a raise."""
+        """One proposal pass on its own connection, and never a raise.
+
+        The same pass answers this project's starter pull request
+        (:mod:`agentctl.starter`): the bot opens it once, the forge's state of
+        the open one is read now and then, and the human merges it or closes
+        it. Each half's failure is its own event and leaves the other alone.
+        """
         connection = None
         try:
             connection = self.connect()
-            self.proposals(connection, self.deps)
+            try:
+                self.proposals(connection, self.deps)
+            except Exception as error:
+                debuglog.emit(COMPONENT, "decision_proposals.crashed",
+                              project=self.project.id, slug=self.project.slug,
+                              error=f"{type(error).__name__}: {error}")
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
+            try:
+                self.starters(connection, self.deps, self.project)
+            except Exception as error:
+                debuglog.emit(COMPONENT, "starter.crashed",
+                              project=self.project.id, slug=self.project.slug,
+                              error=f"{type(error).__name__}: {error}")
         except Exception as error:
             debuglog.emit(COMPONENT, "decision_proposals.crashed",
                           project=self.project.id, slug=self.project.slug,

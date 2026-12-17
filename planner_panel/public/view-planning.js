@@ -137,6 +137,18 @@
       icon('info'), h('span', { text: text || '' }));
   }
 
+  /** A message the system wrote and the owner did not type — the first message
+   * of a re-plan turn (`agentctl/replan.py`): its event is a `user` one marked
+   * `by: "system"`, drawn as a card that says who wrote it, the text as text. */
+  function systemCard(payload) {
+    const label = payload.action === 're-plan' && payload.task
+      ? `Written by the system for your re-plan of Task #${payload.task} \u2014 you did not type it`
+      : 'Written by the system \u2014 you did not type it';
+    return h('div', { class: 'planning-card planning-card-system' },
+      h('div', { class: 'planning-card-label' }, icon('info'), label),
+      h('pre', { class: 'code planning-system-text', text: payload.content || '' }));
+  }
+
   /** A pasted attachment: a chip naming it, never the paste itself —
    * the Planner reads the text with `read_attachment(id, offset)`, so the
    * conversation shows a reference and the whole paste stays one event. */
@@ -154,6 +166,10 @@
    * helper, so it carries `target="_blank"` and `rel="noopener noreferrer"`
    * like every other link out of the panel. */
   const RESEARCH_TOOLS = new Set(['web_search', 'web_read']);
+  /** The tool a Planner ends its turn with: its message is the answer, so it
+   * is drawn as the Planner's own bubble and not as a tool card
+   * (`agentctl/tph/loop.py`, `REPLY`). */
+  const REPLY_TOOL = 'reply';
 
   function researchArgs(args, subject) {
     const a = args || {};
@@ -394,9 +410,16 @@
   function transcriptNodes(events, onAnswer, choices, typed) {
     const nodes = [];
     const byId = new Map();
+    // The `reply` calls whose message was handed to the owner: only their
+    // result says so, and only they are drawn as the Planner's answer.
+    const delivered = new Set((events || [])
+      .filter((ev) => ev.kind === 'tool_result' && ev.payload && ev.payload.delivered === true)
+      .map((ev) => ev.payload.id));
     for (const ev of events || []) {
       const p = ev.payload || {};
-      if (ev.kind === 'user') {
+      if (ev.kind === 'user' && p.by === 'system') {
+        nodes.push(systemCard(p));
+      } else if (ev.kind === 'user') {
         nodes.push(messageBubble('user', p.content));
       } else if (ev.kind === 'assistant') {
         if (p.content) nodes.push(assistantBubble(p.content));
@@ -404,6 +427,12 @@
         nodes.push(noteBubble(ev.kind, p.content));
       } else if (ev.kind === 'attachment') {
         nodes.push(attachmentChip(p));
+      } else if (ev.kind === 'tool_call' && p.name === REPLY_TOOL
+                 && delivered.has(p.id)
+                 && p.arguments && typeof p.arguments.message === 'string') {
+        // Its result only says the message was handed over: nothing to show.
+        nodes.push(assistantBubble(p.arguments.message));
+        byId.set(p.id, { setResult() {} });
       } else if (ev.kind === 'tool_call') {
         const card = toolCard(p.name, p.arguments, p.content);
         byId.set(p.id, card);
@@ -456,6 +485,15 @@
       ...paths.map((path) => TS.ui.chip(path, 'mono')));
   }
 
+  /** What a Replacement ends when it is released: one line, or nothing. */
+  function replacesLine(task) {
+    const r = task.replaces;
+    if (!r) return null;
+    return h('div', { class: 'planning-rail-line planning-rail-replaces' },
+      h('span', { class: 'planning-rail-key', text: 'Replaces' }),
+      TS.ui.taskLink(r.id), h('span', { text: r.title }), TS.ui.stateBadge(r.state, true));
+  }
+
   /** The drafts of a plan: parked, and not approved as they stand now. */
   function planDrafts(filed) {
     return (filed || []).filter((task) =>
@@ -496,7 +534,8 @@
   }
 
   /** One draft as the plan's approval shows it: everything the hash covers
-   * that the owner reads — title, type, body, paths, Acceptance Command. */
+   * that the owner reads — title, type, body, paths, Acceptance Command — and,
+   * for a Task of type `change`, what that type allows, in words. */
   function draftSheet(task) {
     return h('section', { class: 'planning-plan-draft', 'aria-label': `Task ${task.id}` },
       h('p', {}, h('span', { class: 'id', text: `#${task.id}` }), ' ',
@@ -504,7 +543,10 @@
         (task.blockers || []).length
           ? h('span', { class: 'muted', text: ` after ${task.blockers.map((id) => `#${id}`).join(', ')}` })
           : null),
+      TS.ui.changeNotice(task.type),
       task.body ? h('pre', { class: 'code', text: task.body }) : null,
+      replacesLine(task),
+      task.replaces ? h('p', { class: 'muted', text: `Its release ends #${task.replaces.id} \u2014 cancelled, or stopped while it runs \u2014 and the Tasks waiting on #${task.replaces.id} wait on #${task.id} instead. A Task with a pull request refuses it.` }) : null,
       pathsLine('Tests', task.test_paths),
       pathsLine('Implementation', task.impl_paths),
       h('div', { class: 'planning-rail-line' },
@@ -556,6 +598,68 @@
     TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'approve' } }));
   }
 
+  /**
+   * The owner's go: one action that approves every draft of the plan and
+   * releases every parked Task of it, all or nothing. As with the approval, the
+   * rail is read again first, the dialog shows every draft the go will approve,
+   * and the go names each with the hash of exactly that text. It merges
+   * nothing: each pull request waits for the owner, who reads and merges it.
+   */
+  async function goPlan(session) {
+    let filed;
+    try {
+      filed = (await TS.api.planningTasks(session)).tasks;
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+      return;
+    }
+    const drafts = planDrafts(filed).sort((a, b) => a.id - b.id);
+    const parked = (filed || []).filter((task) => task.state === 'parked');
+    if (!parked.length) {
+      TS.ui.toast('error', 'No Task of this plan is parked.');
+      return;
+    }
+    // Said as it happens: how many specifications are approved now (the drafts
+    // the sheet shows) and how many Tasks are released (every parked one,
+    // those approved earlier included).
+    const d = drafts.length;
+    const n = parked.length;
+    const earlier = n - d;
+    const specsWord = (k) => `${k} specification${k === 1 ? '' : 's'}`;
+    const tasksWord = (k) => `${k} Task${k === 1 ? '' : 's'}`;
+    const replacing = parked.filter((task) => task.replaces);
+    const ok = await TS.ui.confirm({
+      title: d ? `Approve ${specsWord(d)} and release ${tasksWord(n)}?` : `Release ${tasksWord(n)}?`,
+      icon: 'send',
+      body: h('div', { class: 'stack-s planning-plan-sheet' },
+        h('p', { class: 'muted', text: d
+          ? `One action for the whole plan: the ${specsWord(d)} below ${d === 1 ? 'is' : 'are'} approved with the hash of the text shown here, and every parked Task of the plan is released \u2014 ${tasksWord(n)}${earlier ? `, ${earlier} of them approved earlier` : ''}. If one part is refused, nothing is approved or released.`
+          : `Every specification of this plan is approved already: the go releases its ${tasksWord(n)} and approves nothing.` }),
+        h('p', { class: 'muted', text: 'Nothing is merged. Each Task ends in its own pull request, which waits for you to read and merge it; a Task that waits on another starts when that one is merged.' }),
+        replacing.length ? h('p', { class: 'muted', text: `${tasksWord(replacing.length)} of the plan replace${replacing.length === 1 ? 's' : ''} another: the go ends ${replacing.map((task) => `#${task.replaces.id}`).join(', ')} \u2014 cancelled, or stopped while running \u2014 and moves the Tasks waiting on ${replacing.length === 1 ? 'it' : 'them'} to the replacement.` }) : null,
+        ...drafts.map(draftSheet)),
+      confirm: { label: d ? `Approve ${d} and release ${n}` : `Release ${tasksWord(n)}` },
+      cancel: 'Not yet',
+    });
+    if (!ok) return;
+    const specs = {};
+    for (const task of drafts) specs[String(task.id)] = task.spec.sha256;
+    try {
+      const answer = await TS.api.planGo(session, specs);
+      const a = answer.approved.length;
+      const r = answer.released.length;
+      TS.ui.toast('success', `${a ? `${specsWord(a)} approved and ` : ''}${tasksWord(r)} released \u2014 each pull request waits for your merge.`);
+      const ended = (answer.replaced || []);
+      if (ended.length) {
+        TS.ui.toast('info', `Replaced: ${ended.map((e) => `#${e.replaced} ${e.outcome === 'stopped' ? 'stops at its next Worker boundary' : e.outcome === 'cancelled' ? 'cancelled' : 'had ended'}`).join(', ')}; the Tasks that waited on ${ended.length === 1 ? 'it' : 'them'} wait on the replacement.`);
+      }
+    } catch (err) {
+      const problems = (err.data && err.data.problems) || [err.message];
+      TS.ui.toast('error', problems.join(' \u00b7 '));
+    }
+    TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
+  }
+
   /** The plan's one release: every approved parked Task of the session. */
   async function releasePlan(session) {
     try {
@@ -565,6 +669,65 @@
       TS.ui.toast('error', err.message);
     }
     TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
+  }
+
+  /** The Tasks a plan's cancel ends, and the ones it leaves to the owner. */
+  const PLAN_CANCELLED = ['parked', 'queued', 'failed'];
+  const PLAN_STOPPED = ['claimed', 'building'];
+  const PLAN_LEFT = ['reviewing', 'needs_rebase'];
+
+  function planOpen(filed) {
+    return (filed || []).filter((task) =>
+      PLAN_CANCELLED.includes(task.state) || PLAN_STOPPED.includes(task.state));
+  }
+
+  /**
+   * The owner's end of a plan: one action that cancels every parked, queued or
+   * failed Task of it and stops every running one. A Task with a pull request
+   * is named and left: it is the owner's to merge or close. The rail is read
+   * again first, so the dialog lists what the queue holds now.
+   */
+  async function cancelPlan(session) {
+    let filed;
+    try {
+      filed = (await TS.api.planningTasks(session)).tasks || [];
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+      return;
+    }
+    const ids = (states) => filed.filter((task) => states.includes(task.state))
+      .sort((a, b) => a.id - b.id).map((task) => `#${task.id}`).join(', ');
+    const cancelled = ids(PLAN_CANCELLED);
+    const stopped = ids(PLAN_STOPPED);
+    const left = ids(PLAN_LEFT);
+    if (!cancelled && !stopped) {
+      TS.ui.toast('error', 'No Task of this plan runs or waits: there is nothing to end.');
+      return;
+    }
+    // A template literal: a single-quoted `title:` line is what names a view's
+    // own heading, and the browser pass reads the first one in the file.
+    const ok = await TS.ui.confirm({
+      title: `Cancel this plan?`,
+      icon: 'ban',
+      tone: 'danger',
+      body: h('div', { class: 'stack-s' },
+        cancelled ? h('p', { text: `Cancelled: ${cancelled}.` }) : null,
+        stopped ? h('p', { text: `Stopped at the next Worker boundary: ${stopped}.` }) : null,
+        left ? h('p', { class: 'muted', text: `Left to you, with a pull request: ${left}.` }) : null,
+        h('p', { class: 'muted', text: 'Done Tasks stay done. Nothing is merged and no pull request is closed.' })),
+      confirm: { label: 'Cancel plan', tone: 'danger-solid' },
+      cancel: 'Keep it',
+    });
+    if (!ok) return;
+    try {
+      const answer = await TS.api.planCancel(session);
+      const c = answer.cancelled.length;
+      const st = answer.stopped.length;
+      TS.ui.toast('success', `Plan cancelled: ${c} Task${c === 1 ? '' : 's'} cancelled, ${st} stopping.${answer.left.length ? ` Left to you: ${answer.left.map((e) => `#${e.task}`).join(', ')}.` : ''}`);
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+    }
+    TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'cancel' } }));
   }
 
   /**
@@ -608,6 +771,7 @@
         task.state === 'parked' && task.spec
           ? TS.ui.chip(task.spec.approved ? 'approved' : 'draft') : null,
         h('span', { class: 'planning-rail-title', text: task.title })),
+      replacesLine(task),
       pathsLine('Tests', task.test_paths),
       pathsLine('Implementation', task.impl_paths),
       h('div', { class: 'planning-rail-line' },
@@ -620,6 +784,16 @@
         h('span', { text: 'the reviewer runs before the Reporter' })) : null,
       foot);
   }
+
+  /* ----------------------------------------------------------- Tool Groups */
+
+  // The Tool Groups the owner switches on for one session, in plain words;
+  // a group with no entry here is shown by its own name.
+  const GROUP_LABELS = {
+    research: 'Web research',
+    proposals: 'Proposals of skills, Workers and settings',
+  };
+  const groupLabel = (group) => GROUP_LABELS[group] || group;
 
   /* -------------------------------------------------------------- the view */
 
@@ -640,6 +814,11 @@
       this.stream = null;
       this.filed = null;
       this.filedError = null;
+      // The open session's Tool Groups, as TPH's `GET /sessions/<id>/groups`
+      // answers them, or `{ error }` when they could not be read.
+      this.groups = null;
+      this.groupsBusy = false;
+      this.groupsPending = null;
       // What the human has chosen on the current session's question cards and
       // not yet submitted (the transcript is rebuilt on every event, so this
       // is what keeps the choices across a rebuild). Keyed by question-call
@@ -776,6 +955,83 @@
       }
     },
 
+    /* ---------------------------------------------------- the Tool Groups */
+
+    async loadGroups(id) {
+      let answer;
+      try {
+        answer = await TS.api.tphGroups(id);
+      } catch (err) {
+        answer = { error: err };
+      }
+      if (this.sessionId !== id) return;
+      this.groups = answer;
+      this.renderGroups();
+    },
+
+    /** The owner switches one group on or off: TPH takes the whole list. */
+    async switchGroup(name, on) {
+      const id = this.sessionId;
+      const state = this.groups;
+      if (!id || !state || state.error || this.groupsBusy) return;
+      const current = new Set(state.on || []);
+      if (on) current.add(name); else current.delete(name);
+      const wanted = (state.switchable || []).filter((group) => current.has(group));
+      this.groupsBusy = true;
+      // Drawn as asked while TPH answers, so the box the owner clicked does
+      // not flip back before the state is read again.
+      this.groupsPending = wanted;
+      this.renderGroups();
+      try {
+        await TS.api.tphSetGroups(id, wanted);
+        TS.ui.toast('success', wanted.length
+          ? `Tools for this session: ${wanted.map(groupLabel).join(' and ')} switched on.`
+          : 'Tools for this session: only the default set.');
+      } catch (err) {
+        TS.ui.toast('error', err.message);
+      }
+      this.groupsBusy = false;
+      this.groupsPending = null;
+      if (this.sessionId === id) await this.loadGroups(id);
+    },
+
+    renderGroups() {
+      const host = this.groupsEl;
+      if (!host) return;
+      const state = this.groups;
+      if (!state) {
+        replace(host);
+        host.hidden = true;
+        return;
+      }
+      if (state.error) {
+        host.hidden = false;
+        replace(host, h('span', {
+          class: 'muted', text: `The tools of this session could not be read: ${state.error.message}`,
+        }));
+        return;
+      }
+      const switchable = state.switchable || [];
+      const on = new Set((this.groupsBusy && this.groupsPending) || state.on || []);
+      const boxes = switchable.map((group) => h('label', {
+        class: 'check planning-group', dataset: { group },
+      },
+        h('input', {
+          type: 'checkbox', checked: on.has(group), disabled: this.groupsBusy,
+          dataset: { group },
+          on: { change: (ev) => this.switchGroup(group, ev.target.checked) },
+        }),
+        groupLabel(group)));
+      const architecture = state.architecture ? h('span', {
+        class: 'muted planning-groups-architecture',
+        text: 'The project’s Architecture Model tools are on: the project has the model enabled.',
+      }) : null;
+      host.hidden = !boxes.length && !architecture;
+      replace(host,
+        boxes.length ? h('span', { class: 'planning-groups-label', text: 'Tools:' }) : null,
+        boxes, architecture);
+    },
+
     sessionListNodes() {
       const visible = (this.sessions || []).filter((s) => !s.archived_at);
       if (!visible.length) {
@@ -820,6 +1076,9 @@
       this.eventsError = null;
       this.filed = null;
       this.filedError = null;
+      this.groups = null;
+      this.groupsBusy = false;
+      this.groupsPending = null;
       this.renderConversation();
       this.renderSidebar();
       this.renderRail();
@@ -829,6 +1088,7 @@
       // two are read separately so a session the panel knows and TPH does not
       // still shows what it filed.
       this.loadFiled(id);
+      this.loadGroups(id);
 
       let answer;
       try {
@@ -940,27 +1200,44 @@
           small: true, kind: 'ghost', icon: 'refresh',
           onClick: () => this.loadFiled(this.sessionId),
         }));
-      // The plan's two actions, offered only when they can work: an approval
-      // while a draft is parked, a release once none is left.
+      // The plan's actions, offered only when they can work. Go — approve and
+      // release in one action — whenever a Task of the plan is parked; beside
+      // it the two single steps: an approval while a draft is parked, a release
+      // once none is left.
       const drafts = planDrafts(this.filed);
       const releasable = planReleasable(this.filed);
       const session = this.sessionId;
       const reload = () => this.loadFiled(session);
       let planBar = null;
+      // The plan's end: offered while a Task of it runs or waits.
+      const open = planOpen(this.filed);
+      const cancelBtn = open.length ? TS.ui.button(`Cancel plan (${open.length})`, {
+        small: true, kind: 'danger', icon: 'ban',
+        onClick: async () => { await TS.ui.busy(cancelBtn, () => cancelPlan(session)); reload(); },
+      }) : null;
       if (drafts.length || releasable.length) {
+        const parked = drafts.length + releasable.length;
+        const goBtn = TS.ui.button(`Go (${parked})`, {
+          small: true, kind: 'primary', icon: 'send',
+          onClick: async () => { await TS.ui.busy(goBtn, () => goPlan(session)); reload(); },
+        });
         const approveBtn = drafts.length ? TS.ui.button(`Approve all (${drafts.length})`, {
-          small: true, kind: 'primary', icon: 'shield',
+          small: true, kind: 'ghost', icon: 'shield',
           onClick: async () => { await TS.ui.busy(approveBtn, () => approvePlan(session)); reload(); },
         }) : null;
         const releaseBtn = !drafts.length ? TS.ui.button(`Release all (${releasable.length})`, {
-          small: true, kind: 'primary', icon: 'send',
+          small: true, kind: 'ghost', icon: 'send',
           onClick: async () => { await TS.ui.busy(releaseBtn, () => releasePlan(session)); reload(); },
         }) : null;
         const width = planWidth(this.filed);
         planBar = h('div', { class: 'planning-rail-plan' },
-          h('span', { class: 'planning-rail-key', text: 'Plan' }), approveBtn, releaseBtn,
+          h('span', { class: 'planning-rail-key', text: 'Plan' }), goBtn, approveBtn, releaseBtn,
+          cancelBtn,
           width > 1 ? h('span', { class: 'muted planning-rail-width',
             text: `Up to ${width} of these Tasks do not wait on each other \u2014 the project's concurrency limit decides how many run at once.` }) : null);
+      } else if (cancelBtn) {
+        planBar = h('div', { class: 'planning-rail-plan' },
+          h('span', { class: 'planning-rail-key', text: 'Plan' }), cancelBtn);
       }
       let body;
       if (this.filedError) {
@@ -1044,6 +1321,11 @@
           small: true, kind: 'ghost', icon: 'x',
           onClick: () => this.archiveSession(),
         }));
+      this.groupsEl = h('div', {
+        class: 'planning-groups', id: 'planning-groups',
+        role: 'group', 'aria-label': 'Tools for this session',
+      });
+      this.renderGroups();
       this.messagesEl = h('div', { class: 'planning-messages' },
         this.events === null ? TS.ui.skeletons('row', 3) : null);
       this.composeInput = h('input', {
@@ -1053,7 +1335,7 @@
       const compose = h('form', { class: 'planning-compose' },
         this.composeInput, TS.ui.button('Send', { kind: 'primary', icon: 'send', type: 'submit' }));
       compose.addEventListener('submit', (e) => { e.preventDefault(); this.sendMessage(); });
-      replace(this.conversation, head, this.messagesEl, compose);
+      replace(this.conversation, head, this.groupsEl, this.messagesEl, compose);
     },
 
     renderMessages() {
@@ -1077,5 +1359,8 @@
   // callback does, and ``choices`` is the map a re-render carries.
   TS.planningQuestionCard = (payload, onAnswer, choices, typed) =>
     questionCard(payload, onAnswer, choices, typed);
+  // The transcript itself, from a list of session events, so a test can show
+  // which `reply` is drawn as the Planner's answer without a turn behind it.
+  TS.planningTranscript = (events) => transcriptNodes(events, () => {}, {}, {});
   TS.app.registerView(planning);
 })();

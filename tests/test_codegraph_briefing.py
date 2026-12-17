@@ -804,7 +804,7 @@ def test_a_store_that_fails_never_raises_into_the_scheduler(conn, tmp_path,
 
 def test_the_block_changes_no_path_no_frozen_set_and_no_tool(conn, tmp_path,
                                                             monkeypatch):
-    """It grants nothing: the request's own gate inputs and the four tools."""
+    """It grants nothing: the request's own gate inputs and the five tools."""
     project_id, task_id = _seed(conn)
     record = _snapshot(conn, tmp_path, project_id, task_id)
     monkeypatch.setattr(carry, "_frozen", lambda facts: {})
@@ -831,4 +831,4 @@ def test_the_block_changes_no_path_no_frozen_set_and_no_tool(conn, tmp_path,
     assert plain.briefing_inputs == with_block.briefing_inputs
 
     names = [tool["function"]["name"] for tool in tools.TOOLS]
-    assert names == ["read_file", "write_file", "list_dir", "run"]
+    assert names == ["read_file", "write_file", "edit_file", "list_dir", "run"]

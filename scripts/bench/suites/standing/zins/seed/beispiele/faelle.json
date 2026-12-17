@@ -1,0 +1,16 @@
+[
+{"funktion": "zinstage", "argumente": {"start": "2025-03-31", "ende": "2025-05-15", "methode": "30/360"}, "ergebnis": 45},
+{"funktion": "zinstage", "argumente": {"start": "2024-02-01", "ende": "2024-03-01", "methode": "ACT/365"}, "ergebnis": 29},
+{"funktion": "jahresanteil", "argumente": {"start": "2023-12-31", "ende": "2024-12-31", "methode": "ACT/ACT"}, "ergebnis": "1/1"},
+{"funktion": "jahresanteil", "argumente": {"start": "2025-01-01", "ende": "2025-04-01", "methode": "ACT/360"}, "ergebnis": "1/4"},
+{"funktion": "runden", "argumente": {"betrag": "2.675"}, "ergebnis": "2.68"},
+{"funktion": "runden", "argumente": {"betrag": "-1/3"}, "ergebnis": "-0.33"},
+{"funktion": "zins", "argumente": {"betrag": "10000", "satz": "4.5", "start": "2025-01-01", "ende": "2025-07-01", "methode": "ACT/365"}, "ergebnis": "223.15"},
+{"funktion": "zins", "argumente": {"betrag": "10000", "satz": "4.5", "start": "2025-07-01", "ende": "2025-01-01", "methode": "ACT/365"}, "fehler": "ValueError"},
+{"funktion": "zins", "argumente": {"betrag": {"float": "10000.0"}, "satz": "4.5", "start": "2025-01-01", "ende": "2025-07-01", "methode": "ACT/365"}, "fehler": "TypeError"},
+{"funktion": "zinsplan", "argumente": {"betrag": "5000", "satz": "3", "stichtage": ["2024-12-01", "2025-01-01", "2025-02-01", "2025-03-01"], "methode": "ACT/ACT"}, "ergebnis": [["2024-12-01", "2025-01-01", 31, "12.71"], ["2025-01-01", "2025-02-01", 31, "12.74"], ["2025-02-01", "2025-03-01", 28, "11.51"]]},
+{"funktion": "zinssumme", "argumente": {"plan": [["2024-12-01", "2025-01-01", 31, "12.71"], ["2025-01-01", "2025-02-01", 31, "12.74"], ["2025-02-01", "2025-03-01", 28, "11.51"]]}, "ergebnis": "36.96"},
+{"funktion": "betrag_lesen", "argumente": {"text": " 1.234,5 €"}, "ergebnis": "1234.50"},
+{"funktion": "betrag_lesen", "argumente": {"text": "12.34"}, "fehler": "ValueError"},
+{"funktion": "betrag_schreiben", "argumente": {"betrag": "-1234.5"}, "ergebnis": "-1.234,50 €"}
+]

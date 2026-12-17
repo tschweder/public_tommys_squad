@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import briefing, profiles  # noqa: E402
+from agentctl import briefing, profiles, stages  # noqa: E402
 from agentctl.agent import tools  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -88,11 +88,11 @@ def test_the_stage_line_matches_the_stage_type():
 
 
 def test_a_test_worker_is_told_what_red_means_test_by_test():
-    """The red run is read per test: one that only failed to import, or that
+    """The red run is read per test: one that passes or is skipped, or that
     would pass on an implementation that does nothing, is not red. The Worker
     that writes the tests is told before the gate says it."""
     assert briefing.ASSERTION_NOTE in _briefing(0)
-    assert "fail at an assertion" in briefing.ASSERTION_NOTE
+    assert "must fail now" in briefing.ASSERTION_NOTE
     assert briefing.ASSERTION_NOTE not in _briefing(1)
     assert briefing.ASSERTION_NOTE not in _briefing(2)
 
@@ -107,7 +107,7 @@ def test_where_the_stubbed_red_run_proves_red_the_worker_writes_plain_pytest():
     assert briefing.ASSERTION_NOTE_STUBBED in text
     assert briefing.ASSERTION_NOTE not in text
     for said in ("at the top of the file", "pytest.raises", "collection error",
-                 "importlib", "pytest.fail"):
+                 "importlib"):
         assert said in briefing.ASSERTION_NOTE_STUBBED
     assert briefing.ASSERTION_NOTE_STUBBED not in _briefing(1, red_proof="python-stub")
 
@@ -343,9 +343,229 @@ def test_the_planner_is_told_to_carry_how_the_work_is_accepted():
     from pathlib import Path
     prompt = (Path(__file__).resolve().parent.parent / "prompts"
               / "planner.md").read_text(encoding="utf-8")
-    good_task = prompt.partition("## A good Task")[2].partition("## Specialists")[0]
+    good_task = prompt.partition("## A good Task")[2].partition("## When to ask")[0]
     assert "## How it is accepted" in good_task
     assert "in their words" in good_task
     asks = prompt.partition("## When to ask")[2].partition("## Helping review")[0]
     assert "how the result will be checked" in asks
 
+
+
+# --- What a test Worker is told about the tests that were there ------------------
+
+
+def test_a_test_worker_is_told_to_leave_existing_tests_and_their_helpers_as_they_are():
+    """Before the gate says it: an existing test stays, and a helper, fixture
+    or constant existing tests use is left alone — a new test gets its own.
+    No word of a list of tests it may remove: none is read."""
+    text = _briefing(0)
+    note = briefing.EXISTING_TESTS_NOTE
+    assert note in text
+    for said in ("stays as it is", "keeps its name", "helper, fixture or constant",
+                 "left as it is", "gets its own",
+                 # Where a new case of a parametrized test goes, for every
+                 # shape of list: at the end of one the gate reads case by
+                 # case, and into a test of its own otherwise.
+                 "at the end of its list only where that list is written out",
+                 "in the test's decorator, or bound once in the file",
+                 "otherwise into a test of its own"):
+        assert said in note, said
+    assert "may remove" not in text and "Tests it may remove" not in text
+    assert briefing.EXISTING_TESTS_NOTE_CHANGE not in text
+    assert note not in _briefing(1) and note not in _briefing(2)
+
+
+def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
+    """A Task of type `change` replaces a rule: its test Worker may change or
+    remove the tests that ask for the old one, each changed test failing first,
+    and is told the same about helpers."""
+    stage = PLAN["stages"][0]
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0])
+    note = briefing.EXISTING_TESTS_NOTE_CHANGE
+    assert note in text and briefing.EXISTING_TESTS_NOTE not in text
+    for said in ("replaces a rule", "retire", "change it or remove it", "must fail now",
+                 "helper, fixture or constant", "left as it is", "gets its own",
+                 # What it may do to a parametrized test, for every shape
+                 # of list: an entry in its place where the list is written
+                 # out, and no single case where it is not.
+                 "whose list is written out", "in the test's decorator, or bound once"
+                 " in the file", "only the entries the new rule changes, each in its"
+                 " place", "a new entry at the end", "you cannot change one case"):
+        assert said in note, said
+    # What it is told of the proof run stands beside it, before how to edit.
+    assert f"{note} {briefing.PROOF_RUN_NOTE} {briefing.EDIT_NOTE}" in text
+    # It points at the section of the goal that states the rule it replaces.
+    assert '"Rule it replaces"' in note
+    assert stages.RULE_HEADING == "## Rule it replaces"
+    assert "the rule as it is and as it shall be" in note
+    for other in ("feature", "protected", None):
+        plain = briefing.worker_briefing({**TASK, "task_type": other}, PLAN, stage,
+                                         stage["workers"][0])
+        assert briefing.EXISTING_TESTS_NOTE in plain and note not in plain
+
+
+def test_a_test_worker_that_may_retire_a_test_is_told_of_the_proof_run_up_front():
+    """Every test briefing of a Task that may retire tests says, before the
+    Worker starts, that a test it changes or removes is run unchanged against
+    the finished implementation and that the Task fails if it still passes
+    there. The test files are frozen by then: this Worker is the only one that
+    can prevent it."""
+    stage = PLAN["stages"][0]
+    note = briefing.PROOF_RUN_NOTE
+    for said in ("every test you change or remove", "as it was before this Task",
+                 "against the finished implementation", "must fail there",
+                 "still passes", "the whole Task fails", "exactly as it was"):
+        assert said in note, said
+
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0])
+    # Beside what it is told of the tests that were there.
+    assert f"{briefing.EXISTING_TESTS_NOTE_CHANGE} {note}" in text
+    # The compact form says it too: it is a rule of the Stage, not a comfort.
+    assert note in briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                            stage["workers"][0], compact=True)
+    # A Task that may retire no test is told nothing of a run it never meets …
+    for other in ("feature", "protected", None):
+        assert note not in briefing.worker_briefing(
+            {**TASK, "task_type": other}, PLAN, stage, stage["workers"][0])
+    # … unless the project's matrix only reports, and a changed test is then
+    # retired all the same: the Scheduler says so.
+    held = briefing.worker_briefing(TASK, PLAN, stage, stage["workers"][0], proof_run=True)
+    assert f"{briefing.EXISTING_TESTS_NOTE} {note}" in held
+    # No other Stage's Worker decides which tests are retired.
+    for number in (1, 2):
+        later = PLAN["stages"][number]
+        assert note not in briefing.worker_briefing(
+            {**TASK, "task_type": "change"}, PLAN, later, later["workers"][0],
+            proof_run=True)
+
+
+def test_the_test_worker_of_a_requeued_task_reads_what_the_proof_run_refused():
+    """The execution before this one was refused by the proof run: the test
+    Worker of the next one is told which tests, in the gate's own sentences,
+    under a heading of their own and in both forms of the briefing."""
+    stage = PLAN["stages"][0]
+    said = ["tests.test_geld::test_k3_float_gesamt_abgelehnt still passes unchanged on"
+            " the new implementation — keep it as it was",
+            "tests.test_geld::test_k1_summe_bleibt still passes unchanged on the new"
+            " implementation — keep it as it was"]
+    task = {**TASK, "task_type": "change"}
+
+    plain = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0])
+    assert briefing.PREVIOUS_EXECUTION_HEADING not in plain
+
+    for compact in (False, True):
+        text = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0],
+                                        previous_execution=said, compact=compact)
+        section = text[text.index(briefing.PREVIOUS_EXECUTION_HEADING):]
+        assert briefing.PREVIOUS_EXECUTION_NOTE in section
+        assert all(f"- {sentence}" in section for sentence in said)
+    # It stands before the report of this execution's own previous attempt.
+    both = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0],
+                                    previous_execution=said, failure="gate: red\n")
+    assert both.index(briefing.PREVIOUS_EXECUTION_HEADING) < both.index(
+        "## Previous attempt")
+    # The implementation Worker cannot change a frozen test: it is not told.
+    later = PLAN["stages"][1]
+    assert briefing.PREVIOUS_EXECUTION_HEADING not in briefing.worker_briefing(
+        task, PLAN, later, later["workers"][0], previous_execution=said)
+
+
+def _refused(count: int) -> list:
+    return [f"tests.test_geld::test_k{number}_eine_regel_die_bleibt still passes"
+            f" unchanged on the new implementation — keep it as it was"
+            for number in range(count)]
+
+
+def _previous_execution(text: str) -> list:
+    """The list items under the heading, as the briefing carries them."""
+    section = text[text.index(briefing.PREVIOUS_EXECUTION_HEADING):]
+    section = section.split("\n## ", 1)[0]
+    return [line for line in section.splitlines() if line.startswith("- ")]
+
+
+def test_the_full_briefing_carries_a_stated_number_of_the_gates_sentences():
+    """However many tests the proof run refused, the briefing carries the
+    first of the gate's sentences, says how many more there are and where all
+    of them stand."""
+    stage = PLAN["stages"][0]
+    task = {**TASK, "task_type": "change"}
+    limit = briefing.PREVIOUS_EXECUTION_SENTENCES
+    assert limit == 20
+
+    few = _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=_refused(limit)))
+    assert few == [f"- {sentence}" for sentence in _refused(limit)]
+
+    many = _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=_refused(limit + 7)))
+    assert many[:limit] == [f"- {sentence}" for sentence in _refused(limit)]
+    assert many[limit:] == ["- … and 7 more: the Failure Report of that execution"
+                            " holds them all."]
+
+
+def test_the_compact_briefing_cuts_the_gates_sentences_at_a_line():
+    """Within the compact form's bound, and no sentence — and so no test's
+    name — cut in the middle: whole sentences, then how many more there are."""
+    stage = PLAN["stages"][0]
+    task = {**TASK, "task_type": "change"}
+    said = _refused(40)
+
+    items = _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=said, compact=True))
+
+    kept = len(items) - 1
+    assert 0 < kept < briefing.PREVIOUS_EXECUTION_SENTENCES
+    assert items[:kept] == [f"- {sentence}" for sentence in said[:kept]]
+    assert items[-1] == (f"- … and {40 - kept} more: the Failure Report of that"
+                         f" execution holds them all.")
+    assert len("\n".join(items)) <= briefing.COMPACT_FAILURE_CHARS
+    assert "chars elided" not in "\n".join(items)
+    # One more whole sentence would not have fitted.
+    assert len("\n".join([*items[:kept], f"- {said[kept]}", items[-1]])) > \
+        briefing.COMPACT_FAILURE_CHARS
+    # A few short sentences are carried whole, with no word of more.
+    assert _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=said[:3],
+        compact=True)) == [f"- {sentence}" for sentence in said[:3]]
+
+
+# --- How a test Worker changes a file it did not create -------------------------
+
+
+def test_a_test_worker_is_told_to_edit_a_passage_and_to_create_with_write_file():
+    """Beside the note about the tests already there: a Worker that rewrites a
+    whole test file to add one test can drop or rename the others; an edit of a
+    passage leaves the tests around it as they were."""
+    text = _briefing(0)
+    assert briefing.EDIT_NOTE in text
+    assert f"{briefing.EXISTING_TESTS_NOTE} {briefing.EDIT_NOTE}" in text
+    for said in ("`edit_file`", "`write_file`", "new file", "as they were"):
+        assert said in briefing.EDIT_NOTE, said
+    assert briefing.EDIT_NOTE not in _briefing(1)
+    assert briefing.EDIT_NOTE not in _briefing(2)
+
+
+def test_a_test_worker_whose_profile_lacks_edit_file_is_not_told_to_use_it():
+    """A custom profile a human approved before the tool existed keeps the
+    tools it has; its Worker is not sent to a tool the loop would refuse."""
+    narrow = _profile(allowed_tools=["read_file", "write_file", "list_dir", "run"])
+    assert briefing.EDIT_NOTE not in _briefing(0, profile=narrow)
+    assert briefing.EXISTING_TESTS_NOTE in _briefing(0, profile=narrow)
+    wide = _profile(allowed_tools=["read_file", "edit_file", "write_file"])
+    assert briefing.EDIT_NOTE in _briefing(0, profile=wide)
+
+
+def test_a_test_worker_writes_a_test_as_for_finished_code_and_catches_no_error():
+    """A test that crashes before the implementation exists is red: the notes
+    no longer tell a Worker to catch an error and call `pytest.fail`, which the
+    blind review of 2026-12-09 marked down as hard to read."""
+    for note in (briefing.ASSERTION_NOTE, briefing.ASSERTION_NOTE_STUBBED):
+        assert "as you would for finished code" in note
+        assert "must fail now" in note
+        assert "passes or is skipped now is refused" in note
+        assert "pytest.fail" not in note and "catch" not in note
+        assert "at an assertion" not in note
+    # The advice against wrapping imports stays where the stub proves red.
+    assert "do not wrap imports" in briefing.ASSERTION_NOTE_STUBBED

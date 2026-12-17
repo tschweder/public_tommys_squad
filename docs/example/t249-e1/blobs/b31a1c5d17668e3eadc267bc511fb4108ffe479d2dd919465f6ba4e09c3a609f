@@ -1,0 +1,1 @@
+{"command": "cd /workspace && python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors 2>&1 | tail -5 && python3 -c \"\nfrom ledger import csvexport\nfrom tests.sample import sample_journal\n\" 2>/dev/null; echo ok"}

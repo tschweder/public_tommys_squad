@@ -24,10 +24,10 @@
    *  path a view calls and a route the panel serves cannot drift apart. */
   const ROUTE_PATTERNS = [
     /^\/api\/(login|logout|whoami)$/,
-    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop)$/,
+    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop|replan)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/tasks\/\d+\/unlink$/,
-    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release)$/,
+    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release|go|cancel)$/,
     /^\/api\/builder(\/|$)/,
     /^\/api\/projects$/,
     /^\/api\/board$/,
@@ -291,6 +291,10 @@
     tphAnswer: (id, callId, content) => tphCall('POST', `/sessions/${enc(id)}/answers`, { id: callId, content }),
     tphArchive: (id) => tphCall('POST', `/sessions/${enc(id)}/archive`, {}),
     tphStop: (id) => tphCall('POST', `/sessions/${enc(id)}/stop`, {}),
+    // The session's Tool Groups: what the owner may switch and what is on; the
+    // POST takes the whole list the owner wants on ([] switches every one off).
+    tphGroups: (id) => tphCall('GET', `/sessions/${enc(id)}/groups`),
+    tphSetGroups: (id, groups) => tphCall('POST', `/sessions/${enc(id)}/groups`, { groups }),
     tphStream: (id, after, handlers) => openTphStream(id, after, handlers),
 
     // Session
@@ -364,6 +368,13 @@
     // Task. Each Task still passes the human's own function, once.
     planApprove: (session, specs) => call('POST', `/api/planning/sessions/${enc(session)}/approve`, null, { specs }),
     planRelease: (session) => call('POST', `/api/planning/sessions/${enc(session)}/release`, null, {}),
+    // The owner's go: every draft approved by the hash that was read and every
+    // parked Task of the plan released, as one action, all or nothing. It
+    // merges nothing.
+    planGo: (session, specs) => call('POST', `/api/planning/sessions/${enc(session)}/go`, null, { specs }),
+    // The owner's end of a plan: every Task of it that runs or waits is
+    // cancelled or stopped, at once; the ones with a pull request are left.
+    planCancel: (session) => call('POST', `/api/planning/sessions/${enc(session)}/cancel`, null, {}),
     editTask: (id, fields) => call('POST', `/api/tasks/${enc(id)}/edit`, null, fields),
 
     // Builder control

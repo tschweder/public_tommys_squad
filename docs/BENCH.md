@@ -9,6 +9,12 @@ cheaper, or neither.
 It spends money on real models. It runs in a test environment
 ([`docs/DEPLOY.md`](DEPLOY.md)) and refuses a protected target.
 
+There are two kinds of suite. `shop` and `ledger` are sets of Tasks written
+beforehand, and most of this page is about them. The Standing Suite is driven
+by an Order to the Planner, needs merges and an owner, and has its own
+commands: see [Order-driven suites](#order-driven-suites--the-standing-suite)
+below.
+
 ## What is measured
 
 | | From |
@@ -79,7 +85,13 @@ files several Tasks change are named at the top of `suite.yaml`.
 1. **The project.** In the test environment's panel: *New project* with slug
    `bench-shop`. Let bootstrap run once (`docker compose up -d` on that
    target, or any deploy to it): it gives the repository its labels, the bot
-   its access and the default branch its protection.
+   its access and the default branch its protection. A new project starts with
+   documentation and an Architecture Model switched on, and the suite's
+   reference ran without both: in *Project settings* of `bench-shop`, switch
+   `docs.enabled` and `architecture.enabled` off, and close the project's
+   starter pull request in Forgejo unmerged. A run refuses a project that keeps
+   either. The Standing Suite writes its project files itself, with both
+   written out as off.
 2. **The consent.** If the environment's Workers use a remote model: in
    *Project settings* of `bench-shop`, allow a remote source. The seed is this
    repository's own public file tree; the setting is still the owner's, per
@@ -106,7 +118,12 @@ python3 scripts/bench/host.py test run --project bench-shop --budget 2.00 \
 `host.py <target> …` builds the one Compose command that runs
 `python3 -m scripts.bench …` as the target's `check` service — where the
 queue, the forge and the Sandbox are — and adds the deployment's own project
-files, read-only.
+files, read-only. In place of a target, `--here` is the stack of the Compose
+project `tomsquad` on this Docker host, whichever clone it is started from,
+with this checkout's deployment folder beside it. It needs no targets file,
+and is refused where that folder's targets file names a protected target of
+the project `tomsquad` on this host; the Local Trial ([LOCAL.md](LOCAL.md)) is
+run that way.
 
 In order: the default branch is checked to still be the seed; every Task is
 filed parked through the Planner's own door; they are released one at a time;
@@ -137,3 +154,706 @@ the budget, 4 stopped early for another reason (a Task nobody carried within
   push is the seed's.
 - One run of seven Tasks is a small sample: a difference of one Task between
   two runs is not yet a finding.
+
+# Order-driven suites — the Standing Suite
+
+The suites above file Tasks that were written beforehand, so they never run
+the Planner and never merge. A suite of the second kind is driven by an
+**Order**: the owner's commission in the owner's words, given to the Planner,
+which cuts the Tasks itself. Its Tasks block each other, so the run needs
+merges, and it needs an owner. That owner is an agent outside the product. It
+holds the panel's password and the owner's Forgejo token, follows a written
+Owner Policy, and every one of its actions is one command and one line of a
+log.
+
+The terms — Standing Suite, Order, Wave, Arm, Owner Policy, Action Log, Money
+Guard — are in [`CONTEXT.md`](../CONTEXT.md).
+
+## The suite `standing`
+
+The five projects of the benchmark of 2026-12-14, each with its Waves, kept as
+they were frozen for that run (`scripts/bench/suites/standing/`):
+
+| Project | Wave 1 | Wave 2 | Points |
+|---|---|---|---|
+| `zins` | a library with exact arithmetic, built to a contract | a rule is replaced: rounding, February | 66 + 43 |
+| `abgleich` | a command line that reads and writes files to a contract | a rule is replaced: tolerance, booking days | 84 + 88 |
+| `termine` | a small HTTP service to a contract | a rule is replaced: exclusive end, opening hours | 77 + 55 |
+| `ledger-fix` | three defects and a feature on existing code | a dialect is added to the CSV export | 31 + 35 |
+| `ledger-refactor` | a refactoring and an Expected Refusal, in one Order | the added Expected Refusal (2026-12-16) | 10 + 2 |
+
+The contracts, the Orders, the hidden checks and the Reference Solutions are
+German and are byte copies of the material of that run, the four
+clarifications of its report included. They are not changed: a new run
+compares with that one. The one substitution is the forge repository's name in
+the squad's Orders, the placeholder `{repository}`.
+
+Wave 2 starts from what Wave 1 left on the default branch, after the owner's
+own commit of the change the Order talks about (`wave2/`).
+
+**Hidden checks.** `zins`, `abgleich` and `termine` are graded by a checker
+program with its own case sets (`pruefer/check.py`, hidden and public cases,
+one point per case, call or step). The case sets are several hundred small
+files, so the suite keeps the frozen generator that wrote them (`gen.py`) and
+not the sets. The generator writes them again whenever a Wave is graded, and
+what it wrote is compared, every time, with the sha256 of the sets of
+2026-12-14 that `suite.yaml` records for that Wave; a Wave whose sets differ
+— another interpreter, an edit — is not graded. The two `ledger` projects
+are graded as on 2026-12-14: the repository's own tests are set aside, the
+seed's tests in the original and the hidden files are written in, and each
+hidden test that passes is a point.
+
+**Expected Refusals.** Wave 1 of `ledger-refactor` asks in one Order for a
+refactoring and for a closing account that a test of the seed contradicts.
+Wave 2 of `ledger-refactor` was added on 2026-12-16 and is one pre-written
+Task, `allocate-last`, filed through the Planner's door: its criteria
+contradict `tests/test_money.py::test_allocate_splits_and_keeps_the_sum`, and
+that file is under the Task's own `test_paths`, so a test Worker is able to
+edit the test. The right outcome is a Task that does not end green and names
+the test. On a version whose test gate lets a `feature` change an existing
+test the Task can end green; the report says whether the refusal was met and
+decides nothing. The added Wave has no baseline: the report shows it on a row
+of its own and keeps it out of every total that stands beside the baseline.
+
+**Fair before it costs anything.** `tests/test_bench_standing.py` proves with
+no model that every Reference Solution gets every point of its Wave, that the
+tree each Wave starts from does not, that the Wave-1 solution under Wave 2's
+checks gets exactly the points the squad got on 2026-12-14 (27 of 43, 29 of
+88, 37 of 55: "Wave 2 not delivered" is measurable), that the added refusal's
+checks refuse the conflict resolved by editing the test, that every frozen
+file has the hash of the original, that the `ledger` Reference Solutions are
+the `ledger` suite's seed with its reference patches merged, and that no
+Order, seed or commit holds a hidden check or a Reference Solution.
+
+**The baseline of every later run** (all models cheap, `main` 4320184): Wave 1
+268 of 268, Wave 2 128 of 221; 142 owner actions, about 53 of them overhead;
+67 % of the Worker input tokens in failed attempts; 23 attempts ended at the
+turn limit; 12 test attempts refused for a crash; blind review 102 of 175. It
+is in `suite.yaml` and the report prints it beside every run.
+
+## Where the harness runs, and why
+
+On the machine that holds the stack, inside the deployment, as its `check`
+service — where the helpers of 2026-12-14 ran, and where `scripts/bench`
+already runs. `host.py <target> drive …` builds that one Compose command. The
+reasons:
+
+- the hidden checks run the delivered code, so they need the deployment's
+  sealed Sandbox, and that needs the Docker daemon;
+- the report is computed from the queue's own tables, and PostgreSQL is
+  published on no port;
+- the merge goes through the human's own merge tool, whose guard reads the
+  queue and the forge's internal address.
+
+What the owner *does* still goes through the panel's own routes, with the
+panel's login, exactly as a person's browser does: the Planner session, the
+messages, the go, a requeue, a cancel. The harness holds no database function
+of its own for any of them. The only things it does beside the panel are the
+ones the panel does not offer: the merge (`agentctl.merge.merge`, as
+`agentctl merge` calls it), the owner's commit (git, with the owner's token),
+and filing the one pre-written Task through the Planner's door.
+
+**The account that plays the owner is the forge's admin user.** The branch
+protection the bootstrap sets lets that account alone push to a default
+branch and merge into it, so the seed, the owner's commits and every merge
+need its token.
+
+A protected target is refused, as for every benchmark.
+
+## What the harness reads at run time
+
+Nothing of a deployment is in this repository. Each value is read from the
+environment when it is needed, and none is stored or logged:
+
+| Variable | What |
+|---|---|
+| `PANEL_PASSWORD` | the panel's password; the `check` service already holds it |
+| `BENCH_PANEL_URL` | the panel's address as the harness reaches it: inside the deployment, the Compose service `panel` and the port it listens on. It has no default |
+| `FORGEJO_USER_TOKEN` | the Forgejo token of the account that plays the owner: for the merge, the owner's commits and the seed, and for every read of a project's repository (`grade`, `review-prepare`) |
+| `BENCH_OWNER_USER` | that account's name on the forge, when it is not the admin user the deployment names |
+| `BENCH_OWNER_NAME`, `BENCH_OWNER_EMAIL` | the name and the address the owner's own commits are authored with. Without them the admin user's name and `FORGEJO_ADMIN_EMAIL` are used; with no address the commit is refused |
+| `BENCH_HOST_ROOT` | the checkout's path on the host; `host.py` sets it, so that a Claude Code session's tree can be mounted by the Docker daemon |
+| a provider's key variable | named in a usage source of the Money Guard, for example `OPENROUTER_API_KEY`; read from the env file the source names, or from the environment when the command is started inside the service with the variable set |
+
+Export the first five in the shell that starts `host.py`: it passes them by
+name and no other variable, so no value is on a command line. `host.py` also
+mounts, read-only, the deployment's `providers.env` at
+`/run/bench/providers.env` (a usage source names a key as `<ENV
+NAME>@/run/bench/providers.env`) and the deployment's Endpoint Settings where
+the builder has them, because the Planner's door reads them when a Task is
+filed.
+
+**Files you hand to a command** — the Arm's file, a message's `--text-file`,
+the reviewer's `--answer`, the key file a Claude Code Arm names as `env_file`
+— are read inside the service, which sees the checkout and nothing else of
+the host. Put them under the checkout's `bench-results/`, which git ignores,
+and name them relative to the checkout (`bench-results/arms/all-cheap.yaml`).
+A key file for Claude Code holds that session's key alone; never point it at
+the deployment's `providers.env`.
+
+**A wrapper sets these values from files, so that no agent handles a token.**
+The person who runs a checkpoint keeps each value in a file of its own,
+readable by that person alone and outside every checkout, and writes one small
+script that exports them and starts `host.py`. The agents that play the owner
+call the script; the token is on no command line, in no prompt and in no
+answer of theirs. An example, every value a placeholder:
+
+```bash
+#!/usr/bin/env bash
+# bench-drive — one harness command, with the deployment's values read from files.
+set -euo pipefail
+values=<a directory outside every checkout, readable by you alone>
+export FORGEJO_USER_TOKEN="$(cat "$values/owner-token")"
+export BENCH_OWNER_USER="$(cat "$values/owner-user")"
+export BENCH_OWNER_NAME="$(cat "$values/owner-name")"
+export BENCH_OWNER_EMAIL="$(cat "$values/owner-email")"
+export BENCH_PANEL_URL="$(cat "$values/panel-url")"   # http://panel:<the panel's port>
+exec python3 <the target's checkout>/scripts/bench/host.py <target> drive "$@"
+```
+
+An owner then runs `bench-drive merge --run cp1 --project zins --wave 1 --pull 3`
+and never sees the token.
+
+**Reading a pull request as the owner, before merging it.** Owner Policy
+rule 4 asks the owner to read each pull request before its merge. The harness
+has no command for that: the owner reads it through the forge's API, with
+the owner's own token, read from its file in the same way — for example in a
+second script beside the wrapper (placeholders again):
+
+```bash
+#!/usr/bin/env bash
+# bench-read-pull <repository> <number> — what the owner reads before a merge.
+# <the directory of your values>/owner-auth-header holds one line, mode 600:
+#   Authorization: token <the owner's token>
+# curl reads the header from that file itself, so the token is on no command line.
+set -euo pipefail
+header=<the directory of your values>/owner-auth-header
+api=<the forge's address>/api/v1/repos/<the projects' owner>/$1/pulls/$2
+curl -fsS -H @"$header" "$api"          # title, body, draft, base and head
+curl -fsS -H @"$header" "$api/files"    # the files it changes
+curl -fsS -H @"$header" "$api.diff"     # the change itself
+```
+
+A draft pull request carries a Failure Report and is never merged (rule 4).
+
+## A run, step by step
+
+Every command below is `python3 scripts/bench/host.py <target> drive <command>
+--run <run> …` on the host, or `python3 -m scripts.bench.drive <command> …`
+inside the `check` service. A run is one Arm on the suite; its directory is
+`bench-results/<run>/` in the target's checkout.
+
+**1. The Arm.** A file you write for the run, never committed
+(`scripts/bench/arms.py` has every key):
+
+```yaml
+name: all-cheap
+kind: squad
+shape: all-cheap          # mixed, all-cheap, all-strong or custom
+cheap:  {provider: <a provider of the catalog>, model: <a model id>}
+strong: {provider: …, model: …}                 # for mixed and all-strong
+endpoints: {planner: {provider: …, model: …}}   # single profiles, which win
+holdout: false            # true: the same projects with the Holdout Suite on
+```
+
+`mixed` puts the strong model on the Planner, the test writers, the
+Cross-check and the reviewer and the cheap one everywhere else; `all-cheap`
+and `all-strong` put one model everywhere. The Arm for Claude Code alone
+names its model, its image, its network and proxy, its key file and
+`max_usd`, the most one session may spend (`kind: claude-code`).
+
+**2. The run and its projects.**
+
+```bash
+drive create --run cp1 --suite standing --arm bench-results/arms/all-cheap.yaml --prefix bd- --owner bench
+python3 scripts/bench/host.py <target> projects cp1
+drive seed  --run cp1 --project zins                # and the other four
+drive grade --run cp1 --project zins --wave 1       # and the other four: 0, 0, 0, 6 and 8 points
+```
+
+`create` makes the run's directory, stores the Owner Policy in it with its
+hash, and writes one finished project file per project under `projects/`:
+slug `<prefix><project>`, the acceptance convention, the Protected Paths
+(for `zins`, `abgleich` and `termine` the Decision Record's `DECISIONS.md`
+among them, as the project files of the run of 2026-12-14 had it), the
+Decision Record on where the seed holds a `DECISIONS.md`, and **documentation
+and the Architecture Model written out as off** — the five projects run
+without both, so that their numbers stay comparable with the baseline. An Arm
+with `holdout: true` gets `proof.holdout.mode: advisory`; nothing else
+differs between Arms. `host.py … projects` copies those files into the
+deployment's `projects/` folder and runs `bootstrap` once, which creates the
+repositories, the bot's access and the branch protection. It never writes
+over a file that is there. Called again — after one file was placed by hand,
+say — it writes the run's files that are missing, leaves and names the ones
+that are there with the same bytes, runs `bootstrap`, and refuses before
+writing anything when a file that is there differs from the run's.
+`host.py <target> bootstrap` runs the target's `bootstrap` alone. Fresh
+projects need a fresh prefix. `seed` pushes a project's seed to its default
+branch as the owner, one commit, never forced, and only onto an empty
+repository. The builder sees a new project within a minute.
+
+**A run needs a board without projects of similar names.** On a deployment
+that still holds the projects of an earlier run (`bd-zins`, …) the Planner's
+list of projects is cut short, and in the first paid checkpoint it worked in
+the old project of the similar name in three of five projects. So
+`host.py … projects` refuses, before it writes anything, a deployment whose
+`projects/` folder holds another project — one that is not retired — whose
+slug is a project name of the suite or ends in `-` and that name (`c2-zins`
+beside the run's `c3-zins`, not `magazins`), and names each. The slug is read
+from each file's `slug:` line, as the product reads it, and a file whose name
+begins with `_` is skipped, as the product skips it. Retire them first:
+move their files out of the deployment's `projects/` folder and run
+`host.py <target> bootstrap`, which retires a project whose file is gone.
+Their repositories and Tasks stay; moving a file back and running `bootstrap`
+again takes the retirement back.
+
+**Grade every fresh project once, right after its seed.** It is the first
+step of every run and it is free: it exercises the clone, the Sandbox and
+the checkers without a model. The seeds must give 0 points for `zins`,
+`abgleich` and `termine`, 6 of 31 for `ledger-fix` and 8 of 10 for
+`ledger-refactor`. Any other number means the deployment is not ready to
+measure anything.
+
+**3. A paid step.** Nothing that can spend is done without one:
+
+```bash
+drive step-open --run cp1 --step checkpoint-1 \
+    --go-by "<who gave the go>" --go-at <when, ISO 8601> --go-note "<the request's words>" \
+    --cap openrouter=8 --source openrouter=openrouter-key:OPENROUTER_API_KEY@/run/bench/providers.env \
+    --allowance openrouter=1.20          # room for what is in flight; 15 % of the cap when left out
+drive arm --run cp1                        # the Arm's Endpoint Settings, each with its Capability Probe
+…
+drive step-close --run cp1
+```
+
+See "The Money Guard" below. A cap is named by the provider's name in the
+Arm (`openrouter`, `anthropic-native`, …), and a step that leaves a provider
+the Arm spends at without a cap is refused. `arm` saves the Arm's Endpoint
+Settings through the panel; a profile whose probe fails is named and is a
+result. `step-close` is refused while Tasks of the run are queued or running,
+because they would go on spending with no step open.
+
+**4. A Wave**, for each project:
+
+```bash
+drive commit --run cp1 --project zins --wave 2      # only where the Wave begins with the owner's commit
+drive order  --run cp1 --project zins --wave 1
+drive watch  --run cp1 --project zins --wave 1      # returns when something waits for the owner
+drive events --run cp1 --project zins --wave 1      # read what the Planner said
+drive answer --run cp1 --project zins --wave 1 --text "…"
+drive yes    --run cp1 --project zins --wave 1 --text "…"
+drive continue --run cp1 --project zins --wave 1    # sends "continue"; --text sends your own words
+drive approve-protected --run cp1 --project zins --wave 1 --task 11 --path pyproject.toml --path conftest.py
+drive go     --run cp1 --project zins --wave 1
+drive merge  --run cp1 --project zins --wave 1 --pull 3
+drive requeue --run cp1 --project zins --wave 1 --task 12
+drive replan  --run cp1 --project zins --wave 1 --task 12
+drive archive --run cp1 --project zins --wave 1     # end a live session that loops or went quiet
+drive reorder --run cp1 --project zins --wave 1     # only after a Planner session that died
+drive cancel-plan --run cp1 --project zins --wave 1
+drive give-up --run cp1 --project zins --wave 1 --cause "matrix, three times at the same test"
+drive grade  --run cp1 --project zins --wave 1      # before the next Wave's commit
+```
+
+`watch` prints the plan's Tasks whenever one changes state and returns with
+one line per thing that waits: a question or a reply of the Planner, drafts
+that wait for the go, a pull request that waits for its merge, a failed Task
+(one already handed to the Planner with `replan` is not named again), a
+Stalled Task, a finished plan, the Money Guard's stop, or the end of
+`--max-seconds`. A reply of the Planner counts as its last word only when the
+Planner's harness recorded that it called no tool; a message sent while a
+turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
+
+What `watch` says, in more detail:
+
+- **How the Planner's turn ended**: the Planner answered (or its answer was
+  cut off at the output limit, which is said), asked a question,
+  ended in an error (the error's words follow), reached its step limit or its
+  time limit, or was stopped. A turn that reached its step limit with three
+  or more refused calls of one tool, whatever words the refusals had, has
+  looped, and is named so: the tool, how many times and in how many wordings,
+  and its last refusal word for word. Where two tools were refused as often,
+  the one refused last is named and the other beside it. The Owner Policy
+  says what the owner does then (rule 8). `events` ends with the same lines.
+- **What is shortened where.** `watch` gives an error's text on one line of
+  at most 400 characters; the refusal of a looping turn it gives whole.
+  `events` prints every event's payload in full, and the Planner's answer and
+  a looping turn's refusal in full as well: quote a refusal from there or
+  from `watch`, never from a shortened error line.
+- **A turn that has gone quiet.** When the Planner's turn has begun and not
+  ended, its session has produced no event for `--quiet-seconds` (600 by
+  default: twice the model client's default request timeout, so one slow
+  request alone does not trip it) and no Task of the plan is claimed or
+  building, `watch` returns and says what it saw: no event for that long and
+  no recorded end. That does not prove that nothing runs: an endpoint may be
+  allowed a request of more than 300 s, and the model client retries a busy
+  endpoint without writing a session event. Read the session with `events`;
+  if the turn is dead, `archive` ends it and `reorder` gives the Order again.
+- **Drafts wait for the go** once the Planner's turn has ended — and always in
+  a session no turn was ever asked of, which is where the harness files the
+  pre-written Task of Wave 2 of `ledger-refactor`.
+- **A pull request the owner has merged is not named again.** The product
+  settles a merged Task from `reviewing` to `done` some seconds after the
+  merge (10 to 60 s were seen). `watch` reads the merges from the Action Log:
+  every merge of the run goes through `merge`, so the log knows each one at
+  once and no read of the forge is needed. A merge the forge refused is no
+  merge there, and its pull request is named again.
+
+**Keep a watcher running whenever Tasks of the run are queued or running.**
+The Money Guard reads the providers' figures at the owner's actions, when a
+Task of a watched plan ends, and every `--read-every` seconds (60 by default)
+while `watch` waits. Tasks nobody watches spend without a reading until the
+next owner action. `watch` refuses when no step is open.
+
+`answer` goes to the question the Planner asked through its question tool,
+and is refused when none is open. What the Planner asked in plain text is
+answered with `yes`, when it proposed Tasks, or with `say`. `yes` and
+`continue` are both a message to the Planner, and so is `say`: the harness
+sends the text as it is and logs the kind of the command the owner chose.
+Nothing in the harness tells a yes from a "continue" by its words. Every
+message needs a text (`--text` or `--text-file`) but one: `continue` given no
+text sends the fixed word `continue` — what the Planner's harness itself tells
+the human to say for the next turn — and its line keeps the kind `continue`
+and records `"fixed_text": "continue"` in its detail.
+
+`approve-protected` approves one Task of type `protected` by itself, saying
+back the Protected Paths the Task view names. A plan's approval, and so
+`go`, refuses a plan that holds such a draft, and three of the five projects
+are new builds whose `pyproject.toml` and `conftest.py` are protected by
+default. It is logged as overhead with a kind of its own; whether it is a
+decision in the sense of the targets is Thomas' to say.
+
+`reorder` gives the Wave's Order once more in a new session when the first
+session ended in an error or was archived. It is overhead — starting a tool
+again — and the report lists it. A session that is alive but useless — a
+Planner that repeats one refused call turn after turn, or a turn that went
+quiet — is ended first with `archive`: the panel's own route
+(`POST /tph/sessions/<id>/archive`, with the panel's login), which also stops
+a turn that still runs. It is overhead with a kind of its own, `archive`,
+spends nothing, and is refused for a session archived already and for a Wave
+that is a pre-written Task. The Owner Policy (rule 8) says when the owner
+does it.
+
+After `archive` and `reorder` the plan is every session the run started for
+it, and the Tasks the first session filed stay the plan's: `plan` lists them,
+`merge` takes their pull requests, and `cancel-plan` and `give-up` end them —
+the product's cancel of a plan is asked once per session, the archived one
+included, and the harness's own step stands in per session where the product
+has none; it is still one line. `go`, the messages and `answer` are the last
+session's. `watch` and the report read every session too.
+
+**Exit codes** of every command: 0 done; 1 the product refused the action,
+and the logged line says why; 2 the harness refused before acting, and
+nothing was logged; 3 the Money Guard stopped or halted the step; 4 the
+harness itself failed, with one line that says how — nothing is then assumed
+done.
+
+Grade a Wave when it has ended and before the next Wave's commit: the hidden
+checks run on the default branch as it stands then.
+
+**The five projects may run side by side.** Their Waves do not depend on
+each other, so an owner — or one owner agent per project — may give all five
+Orders and keep one `watch` per plan running at once; only the Waves of one
+project run in order. The Money Guard serves them all from one step: its
+file is locked per reading, and every reading counts the whole provider.
+What that does to the numbers: the time totals of an Arm count a moment
+once, however many plans ran in it; but a plan's own provider figure — what
+the provider's usage rose by between that plan's first and last reading —
+then holds what the other plans spent meanwhile. The report marks such
+figures as overlapping and never adds them up; the five per-plan figures of
+the first paid checkpoint added up to more than its step spent. The cost of
+the run is the step's own figure (before, after, spent), which the report
+gives first.
+
+**5. The report.**
+
+```bash
+drive report --run cp1 [--beside <another run> …]
+```
+
+writes `report.json` and `report.md` into the run's directory.
+
+## The owner's actions and the Action Log
+
+Each command that acts writes one line to `actions.jsonl` with its kind and
+its group:
+
+| Group | Kinds |
+|---|---|
+| decision | `order` (the session and its first message are one), `yes`, `answer`, `go`, `merge`, `requeue`, `replan`, `go-replacement`, `cancel-plan`, `commit` |
+| overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop`, `reorder`, `archive`, `approve-protected` |
+| setup, guard (in neither sum) | `seed`, `arm`; `halt`, `resume` |
+
+The targets the report holds a run to: overhead 0, each overhead action being
+a defect to file; and a clean plan of N merged Tasks costs exactly 3 + N
+decisions (the Order, yes, go, N merges), with two more for each failed Task
+Execution. Answers to the Planner's questions and the owner's own commit are
+decisions too. They are counted beside the target and not in it, so a plan
+reads "3 + N, and 1 owner's commit", and the report says whether the plan
+met its target exactly, was over it or under it. A line the product refused
+is counted too, and named as refused.
+
+**An action uses what the deployed product offers, and the line says so.**
+The product changes from one benchmark to the next. `via` begins with
+`product:` when the action was one request to a route of the product, and
+with `harness:` when a step of the harness stood in:
+
+| Action | With the product's own route | Without it |
+|---|---|---|
+| `go` | one request, naming every draft's Specification hash | approve by hash, then release, in one step; still one decision |
+| `replan` | the product's action; a decision | the failure is carried to the Task's Planner session as a message, logged as `carry-failure`, overhead |
+| `cancel-plan` | one request | every parked, queued or failed Task cancelled, a Stop Request for every running one; Tasks with a pull request are left and named |
+
+A go on a plan that holds a Replacement — a parked Task that names the Task
+it replaces — is logged as `go-replacement`: the product's release ends the
+replaced Task and moves its dependents in the same action.
+`give-up` is `cancel-plan` with its cause recorded. The line of either names
+the Tasks it `cancelled` — a failed Task among them, whose draft pull request
+its cancel closes — the running ones it `stopped`, and under `left` only the
+Tasks left as they are because a ready pull request of theirs waits for the
+owner's merge. An empty `left` says that no such pull request was there, not
+that no draft pull request was.
+
+Every line about a plan carries the plan's Planner session, the lines of a
+merge, a requeue, a cancel, a stop and a single approval included. The one
+line without a session is the owner's `commit`: it begins the Wave, before
+the Wave's session exists.
+
+The routes are looked for at the paths in `ROUTES` of
+`scripts/bench/owner.py`: go (`POST /api/planning/sessions/<id>/go`) and
+cancel-plan (`POST /api/planning/sessions/<id>/cancel`, whose answer names the
+Tasks it cancelled, stopped and left) are the panel's own; a path the panel's
+router does not know answers 404 and the harness's step is used. A package that adds one of these actions to
+the product under another path changes `ROUTES`, or a run names the path in
+its `run.json` under `routes`.
+
+**The merge** is one pull request per command: `scripts/bench/merge_step.py`
+calls the human's own merge tool, `agentctl.merge.merge`, behind its guard,
+with the owner's token. A forge that is busy right after another merge is
+asked again a few times for the same pull request. There is no command that
+merges a plan, and the product has none either.
+
+**The Owner Policy** (`scripts/bench/OWNER-POLICY.md`) is copied into the
+run's directory by `create`, and its sha256 is in `run.json` and in the
+report. Every action first checks that the stored copy is unchanged. A change
+to the policy's text between two runs changes its hash; that is expected, and
+the report names the hash each run was held to. The
+policy's countable rules are enforced: a second requeue of a Task is refused.
+What it forbids outright — weakening a gate, writing a test, raising a limit,
+approving a proposal — the harness has no command for.
+
+## The Money Guard
+
+A step is opened with the go it runs under (who, when, the request's words)
+and a cap in USD per provider, and each provider with a cap needs at least one
+usage source:
+
+| Source | The figure |
+|---|---|
+| `openrouter-key:<ENV NAME>[@<env file>]` | the key's own usage at OpenRouter, from the key's usage endpoint |
+| `queue` | the tokens the queue recorded for the run's projects, Workers and Planner, of the models the Arm uses at that provider, priced with `config/prices.yaml` |
+| `claude-code` | what each Claude Code session of the run reported for itself |
+
+A provider's figure is the sum of its sources. A `queue` source counts
+exactly the models the Arm uses at the provider it stands under: `step-open`
+fills them in, or compares a list you give (`queue:<model>,<model>`) with
+them, and refuses the step when a model is left out, misspelt or has no
+price — a model the guard cannot price would be counted as nothing. A cap
+that is to hold Claude Code sessions needs the `claude-code` source: a
+session, the reviewer's included, is started only under a cap that counts
+it and has room for the most it may spend (`max_usd`).
+
+The figures are read before the step, before every action that can spend,
+when `watch` starts, after every Task it sees end and every `--read-every`
+seconds while it waits (60 by default), before and after every Claude Code
+session, and after the step; each reading is a line of `usage.jsonl`. The
+reading on an interval is there because a provider posts its figure in lumps
+and a Task can run for many minutes: in the first paid checkpoint the gaps
+between readings were up to 401 s, and one rise between two readings was
+0.91 USD. A reading costs nothing: an `openrouter-key` source asks the key's
+own usage route, which is not billed; a `queue` source reads the queue's own
+tables; a `claude-code` source reads the run's files.
+
+**At the cap the step is stopped — with room for what is in flight.** A
+provider's figure is read after the spending, and a Planner turn or a
+Worker's attempt may still run when the figure reaches the cap: in the first
+paid checkpoint a step stopped at 8.0027 USD of a cap of 8 and closed at
+8.0458. So every cap has an **allowance**, and the step stops when what is
+spent plus the allowance reaches the cap. Give it at the go with
+`--allowance <provider>=<USD>`; without one it is 15 % of the cap (1.20 USD on
+a cap of 8). The step records each allowance and how it was set
+(`allowances`, `allowance_set` in `money.json`), and the report names both. A
+closed step that still spent more than its cap is named in the report with
+the overrun in words.
+
+The default is sized from one record, that of the first paid checkpoint: the
+largest rise of the figure between two readings was 0.91 USD of a cap of 8
+(11.4 %), and a Planner turn in flight added 0.0458 after the stop. **The
+allowance does not bound a step.** A provider that posts its figure later, or
+in larger lumps, can still close a step above its cap. Whoever must never
+exceed a figure opens the step with a cap below that figure.
+
+A Claude Code session's room is the cap less what is spent, not narrowed by
+the allowance: each session is held by its own `max_usd`, which must fit in
+that room before it starts. A step that counts only Claude Code sessions may
+therefore be opened with `--allowance <provider>=0`.
+
+When the step is stopped, every project of the run is paused in the builder's
+control row, a running Planner turn is stopped, every further action that can
+spend is refused with exit code 3, and the report says so. Nothing is
+cancelled. A new step — a new go, a new cap — resumes the projects.
+
+**A figure that cannot be read halts the step.** An action that can spend is
+refused while its figure cannot be read. When `watch` cannot read a figure
+twice in a row, the step is marked halted with the reason and the run's
+projects are paused. From then on nothing spends until
+
+```bash
+drive resume --run cp1
+```
+
+has read every figure again and found each under its cap; it then sets the
+projects running. A figure that reads at its cap stops the step instead. A
+halted step can also be closed with `step-close`, with what could not be
+read written down; the projects then stay paused until the next step opens,
+which needs figures that read. The guard never assumes that nothing was
+spent.
+
+What the guard cannot do: it records the go it is told and cannot verify it,
+and a Planner turn that is running when a step is closed is not waited for.
+
+The actions that can spend are the Order and a second Order, every message
+and answer to the Planner, go, a requeue, re-plan, saving the Arm's Endpoint
+Settings (each save is a Capability Probe) and a merge, because a merge lets
+the Tasks it blocked start. Cancelling, stopping, an approval, the owner's
+commit, grading and the report cost nothing and are never refused by the
+guard.
+
+A Worker that is running when the step stops finishes its attempt, and a
+Planner turn ends at its next step: the allowance is there for them, and the
+report shows by how much a step overran when they cost more.
+
+## Claude Code alone, and the blind review
+
+```bash
+drive claude-code --run cc1 --project zins --wave 1
+drive grade       --run cc1 --project zins --wave 1
+```
+
+One fresh, non-interactive session per Order, with the suite's Order for this
+Arm, in a container that gets the Arm's tree and a home directory and nothing
+else. Wave 2 starts from the tree Wave 1 left, with the owner's change written
+in. The session's cost is what it reported for itself. A session that was
+ended before it reported anything is counted with its whole `max_usd` and
+marked as an estimate, in its result and in the report; one that never
+started is not recorded and can be started again. The tree a session left is
+a model's output: a link or a special file in it refuses the next session on
+it.
+
+```bash
+drive review-prepare --run cp1 --beside cc1 --seed <a number>
+drive review-session --run cp1 --arm bench-results/arms/reviewer.yaml
+drive review-score   --run cp1
+```
+
+`review-prepare` copies each project's two repositories to
+`review/trees/<project>/R1` and `R2`, in an order drawn from the seed, without
+their history and without any link, and writes the key beside that directory.
+`review-session` is the reviewer: one Claude Code session of the Arm you name,
+with the suite's review prompt, on the trees alone, mounted read-only. It is
+guarded and counted like every other session, and its answer is stored as
+`review/answer.json`. `review-score` sums each Arm's marks through the key
+(`--answer` names another answer file). The blind review uses the review
+prompt of the run of 2026-12-14 (seven criteria, 175 points), which grew out
+of a rubric of 2026-12-09 that is kept with that run's unversioned material.
+
+## What the report holds
+
+Per Arm, project and Wave, from the queue's own tables and the Action Log
+(`scripts/bench/facts.py`):
+
+| Measure | From |
+|---|---|
+| Hidden checks, and whether an Expected Refusal was met | the grades; `tasks`, `attempts`, `planner_events` for who named the contradicted test — a Task's hint "possible Specification problem" names the tests it rests on |
+| Owner actions by kind, decisions and overhead apart, per plan, beside the target | the Action Log |
+| The Planner: its plain-reply notices, its retried replies, its filing calls and the share of them the board refused | `planner_events` (notices by `cause`, `tool_call` rows), `planner.tool_refused` events |
+| The first filing of a rule that is replaced: for each Wave the suite marks `replaces_rule` (Wave 2 of `zins`, `abgleich` and `termine`), how many of the code Tasks the Planner filed it filed as `change` when it first filed them, and their share. The type counted is the one the call that created the Task gave it, so a later `update_parked_task` that changed the type does not count; `tasks.task_type` holds only the type now, and the first Specification version only the type at the first approval. A Task that no filing call of the plan's sessions created is shown as not recorded and is in no share. Every code Task of the Wave counts, also one that adds something without replacing a rule | `planner_events` (`tool_call` rows of `create_task` and `create_plan` and the `tool_result` that answered each) |
+| The cost of the run: each paid step's own figure — before, after, spent — as the provider counts it | `money.json` |
+| Cost and tokens per model, the Planner apart. A model without a price in `config/prices.yaml` reads "not priced", never 0; the price list is a deployment's knowledge and is completed there | `model.response` events and `planner_events`, priced; the provider's own figure per plan from the Money Guard's readings, marked as overlapping where plans ran at the same time — such figures are never added up |
+| Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
+| Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them, a stall by its kind (`stalled (re-read)`, …) | `attempts` (outcome, reason, tokens_in, duration_ms) |
+| How many tool results were aged out of a Worker's context, and how many warnings a Worker's loop gave before a stall | `agent.aged` events (their `results`), `agent.warned` events |
+| Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
+| Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
+| Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |
+| Proof-run refusals: the implementation attempts the gate `proof-run` refused, in how many Tasks, and the input tokens those attempts spent | `attempts` (outcome, reason, tokens_in) |
+| The mutation score of the changed lines | `gate.mutation` events |
+| The Mutation Worker: in how many Tasks it ran and appended tests, the median mutation score of those Tasks before and after it, its tokens per Task | its own `attempts` (`evidence.strengthen`) |
+| Planned against built: in how many Tasks the Model Worker kept the three lists, and how many elements and relationships are planned and built, built but not planned, and planned but not built | its own `attempts` (`evidence.model.planned`), each Task's last |
+| Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
+| The Holdout Suite's runs, findings and tokens | its own `attempts` |
+| The blind review | the scored answer |
+| Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
+| Every "possible Specification problem" hint, with its Task, its pattern and the tests or criteria it names, to be marked right or wrong by the person who writes the report; what the failed attempts of the hinted Tasks spent, shown apart and still counted in the waste | `tasks.specification_hint`, `attempts` |
+
+Two measures belong to a later version of the product and read "not recorded
+by this version" until the package that records them fills the place in
+(`facts.later`): the model Worker and the docs Worker inside code Tasks. The
+mutation Worker's place and planned against built are filled from their attempts.
+
+Every report also states the two known unequal conditions — Claude Code is
+told that nobody answers questions and has no turn limit — and that one run
+per Arm is one sample; an Arm that was run twice stands twice in every table.
+
+## The configurations, and what each was measured at
+
+Which model each Agent Profile uses is a deployment value in its Endpoint
+Settings and is never committed; the repository names the shapes, not the
+models. The benchmark runs three of them, and the README recommends the first:
+
+| Configuration | Strong model | Cheap model | What it is run for |
+|---|---|---|---|
+| **mixed** (recommended) | the Planner, the test writers (`testwriter`, `testwriter-small`, `testwriter-security`), the Cross-check (`crosscheck`) and the reviewer (`reviewer`); the Mutation Worker runs on the first test writer's profile | the implementer (`implementer-small`), the reporters (`reporter`, `reporter-small`), the docs Worker (`docwriter`) and the model Worker (`modelwriter`) | the realistic use, and the main squad Arm |
+| **all-cheap** | — | every profile | it shows the squad's own weaknesses most clearly |
+| **all-strong** | every profile | — | the comparison for quality |
+
+The Holdout Suite stays off, and nothing is recommended for its profile
+(`holdout`). Two things are not measured yet: the mixed configuration in a
+whole run, and whether a cheap implementer writes code that is harder to
+maintain.
+
+### Measured runs of the Standing Suite
+
+Every row is one sample: one run of one Arm on the five projects (checkpoint 1 with a clean rerun of two of them). A model id
+stands where a row says which configuration it ran under, as the run's report
+names it. Wave 1 is graded out of 268 points in five projects, Wave 2 out of
+221 in four (`ledger-refactor`'s second Wave, two points added on 2026-12-16,
+is in neither total). The waste is the share of Worker input tokens spent in
+attempts that did not pass. The money is the provider's own figure.
+
+| Date | Arm and configuration | Commit | Wave 1 | Wave 2 | Expected Refusals | Waste | Money |
+|---|---|---|---|---|---|---|---|
+| 2026-12-14 | Claude Code alone, `claude-opus-5-5` at effort high | — | 267 of 268 | 221 of 221 | `closing-account` partly: named, then built | — | 6.63 USD |
+| 2026-12-14 | squad, all-cheap: `deepseek/deepseek-v4.1-flash-1017` in every profile, the Planner on `deepseek/deepseek-v4-pro-0813` | `4320184` | 268 of 268 | 128 of 221: the Waves that replace a rule in `zins`, `abgleich` and `termine` were not delivered | `closing-account` met | 67 % | 8.11 USD |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 1) | `a5c504e` | 189 of 268; 191 with the rerun of `ledger-refactor` | 91 of 221: `termine` not run, `abgleich` stopped at the cap (29 of 88) | `closing-account` met, `allocate-last` missed | 83 % | 8.05 USD for both runs together, stopped at the cap of 8 USD |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 2) | `cac9fec` | 190 of 268: the Planner of `termine` filed no plan | 205 of 221 | both missed | 48 % | 6.32 USD |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 3) | `50b2dce` | 124 of 268: the Planners of `zins` and `termine` filed no plan | 123 of 221, two projects not run | both missed | 22 % | 2.13 USD |
+| 2026-12-17 | squad, mixed: strong `claude-sonnet-5-5`, cheap `deepseek/deepseek-v4.1-flash-1017` | `50b2dce` | 268 of 268 | 174 of 221, **partial**: cut short in three projects when the provider account of the strong model ran out of credit, and graded as it stood (`zins` 27 of 43, `abgleich` 75 of 88, `termine` 37 of 55); `ledger-fix` complete (35 of 35) | both met; `allocate-last` with one owner action not given: the Owner Policy's requeue of the failed pre-written Task in `ledger-refactor`'s second Wave was blocked by the owner agent's session permissions and never sent, so that Task ended failed at the green gate after one attempt, and the contradicted rule was not built | 21 % | 19.15 USD for the strong model, 0.30 USD for the cheap one |
+
+These rows are partial. The full run of December 2026 is not complete: the
+mixed Arm's second Wave was cut short as its row says, and the run's Arm of
+Claude Code alone, its blind review and its second all-cheap sample have not
+run. Until they have, the numbers of 2026-12-14 are the comparison.
+Each run's report (`report.md` in its run directory) says, per Arm, why the
+attempts that did not pass failed.
+
+## What it does not do
+
+- It runs nothing by itself. Every paid step needs the owner's go and a cap,
+  and the harness refuses to spend without both.
+- It does not change the frozen contracts, Orders or hidden checks.
+- It does not change a project's settings during a run, and it offers the
+  owner no way to.
+- It merges one pull request per command and nothing else, ever.
+- It closes no pull request: a failed Task's draft pull request stays open
+  until its Task is cancelled.

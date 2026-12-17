@@ -355,9 +355,13 @@ td code, th code { white-space: nowrap; }
   <p class="eyebrow">Operator's manual</p>
   <h1>tommy's&nbsp;squad</h1>
   <p class="lede">
-    A self-hosted system that turns things you want built into <b>Tasks</b>, has sealed
+    tommy's squad has language models write code under fixed rules and hands you proof for
+    every change: tests written first by a different Worker, mechanical gates, and a sealed
+    record you can verify yourself. Nothing reaches <code>main</code> without you merging it.
+    It is for better code and for larger projects that stay maintainable, and it may cost more
+    than a single coding agent. It turns things you want built into <b>Tasks</b>, has sealed
     <b>Workers</b> build them through gated <b>Stages</b>, and hands you one <b>Pull Request</b>
-    per Task. Nothing reaches <code>main</code> without you merging it.
+    per Task.
   </p>
   <div class="meta">
     <span class="chip">Panel · <code>http://127.0.0.1:8090</code></span>
@@ -646,7 +650,7 @@ One Compose project, one <code>docker compose up</code>. No model runs inside
     <tr><td><span class="pill building">building</span></td><td>Stages are running. Workers work; the Scheduler gates each Stage.</td><td>Green → reviewing. Red and out of budget → failed.</td></tr>
     <tr><td><span class="pill reviewing">reviewing</span></td><td>The pull request is open and <b>waits for you</b>.</td><td>You merge → done. Or you cancel it.</td></tr>
     <tr><td><span class="pill done">done</span></td><td>Merged. The builder marked it done from the pull request's own state.</td><td>Terminal.</td></tr>
-    <tr><td><span class="pill failed">failed</span></td><td>It did not reach green. A <b>draft</b> pull request carries the Failure Report.</td><td>You requeue it, or cancel it.</td></tr>
+    <tr><td><span class="pill failed">failed</span></td><td>It did not reach green. A <b>draft</b> pull request carries the Failure Report.</td><td>You requeue it, re-plan it (when a Planner session filed it), or cancel it.</td></tr>
     <tr><td><span class="pill cancelled">cancelled</span></td><td>You stopped it.</td><td>Terminal.</td></tr>
   </tbody>
 </table>
@@ -822,6 +826,15 @@ One Compose project, one <code>docker compose up</code>. No model runs inside
   you; you can also write it by hand:
 </p>
 
+<p>A project made with <em>New project</em> starts with documentation and the Architecture Model
+switched on, and the builder opens one <b>starter pull request</b> in its repository that adds the
+docs directory and an empty Structurizr workspace. Merge it in Forgejo. Until you do, the project's
+Tasks run without documentation and without a model — no Docs Worker, no Model Worker, no changelog
+fragment and no architecture Finding — and the Task view says that the starter pull request is
+waiting. If you want neither, close it and switch <code>docs.enabled</code> and
+<code>architecture.enabled</code> off in the project's settings. A file you write by hand keeps
+what it says, and gets no starter pull request.</p>
+
 <pre><code><span class="c"># ../tommys_squad.deploy/projects/notes-api.yaml</span>
 <span class="k">slug</span>: notes-api
 <span class="k">owner</span>: demo
@@ -836,7 +849,7 @@ One Compose project, one <code>docker compose up</code>. No model runs inside
   <span class="k">enabled</span>: false
   <span class="k">directory</span>: docs
 
-<span class="c"># optional: one C4 model in Structurizr DSL, written only by the human</span>
+<span class="c"># optional: one C4 model in Structurizr DSL, written by you; Tasks may only add to it</span>
 <span class="k">architecture</span>:
   <span class="k">enabled</span>: false
   <span class="k">path</span>: docs/architecture/workspace.dsl</code></pre>
@@ -848,8 +861,8 @@ starts with <code>_</code> are templates and are skipped.</p>
   <dt><code>concurrency_limit</code></dt><dd>How many Tasks of this project may build at once. Start at 1.</dd>
   <dt><code>worker_image</code></dt><dd>An overlay image for this project, or <code>null</code> for the base.</dd>
   <dt><code>protected_paths</code></dt><dd>Extra runner-configuration files no implementation Worker may touch, on top of the defaults.</dd>
-  <dt><code>docs</code></dt><dd>Opt in to maintained documentation. Every code Task then writes a changelog fragment and flags the units its changes made stale — <b>in that Task's own pull request</b>.</dd>
-  <dt><code>architecture</code></dt><dd>Opt in to a C4 model. The file is a Protected Path: you write it, the system only reads it, and each claim records a snapshot as evidence.</dd>
+  <dt><code>docs</code></dt><dd>Opt in to maintained documentation (on for a project made with <em>New project</em>; a switch in the project's settings). Every code Task then writes a changelog fragment, and a docs Worker inside the Task brings the units its changes made stale up to date and writes the new units the Task names — <b>in that Task's own pull request</b>. A unit it could not refresh is flagged stale there, and the panel's Docs view shows the default branch's units once a pull request is merged.</dd>
+  <dt><code>architecture</code></dt><dd>Opt in to a C4 model (on for a project made with <em>New project</em>, whose starter pull request adds an empty one; a switch in the project's settings). Each claim records a snapshot as evidence. The file is a Protected Path for every Worker but the Model Worker, which may only add to it: changing or removing what it holds is your own commit. When a Task adds a file no element covers, or an import the model has no relationship for, a Model Worker adds what was built to the model <b>in that Task's own pull request</b>, which shows the model's diff; it may only add, and if its change is refused the model stays as it was and the pull request says so at its top.</dd>
   <dt><code>repo_origin</code></dt><dd><code>bootstrap</code> (default) means the bootstrap creates the repository. <code>imported</code> means an operator step creates it instead, and the bootstrap leaves it alone until it exists.</dd>
 </dl>
 
@@ -950,7 +963,7 @@ and this is how the project reaches the queue:</p>
     <tr><td><span class="pill claimed">Claimed</span></td><td>A builder holds it under a lease. You may <b>Stop</b> it.</td></tr>
     <tr><td><span class="pill building">Building</span></td><td>Stages are running. Open the Task to watch attempts arrive live. <b>Stop</b> ends it at the next Worker boundary: the Worker that runs finishes its turn, no further Worker starts, and the Task is cancelled with no pull request.</td></tr>
     <tr><td><span class="pill reviewing">Reviewing</span></td><td><b>The pull request waits for you.</b> Open it, review it, merge it — or cancel the Task.</td></tr>
-    <tr><td><span class="pill failed">Failed</span></td><td>Something went wrong. Read the reason, then <b>Requeue</b> (try again from the same commit) or <b>Cancel</b>.</td></tr>
+    <tr><td><span class="pill failed">Failed</span></td><td>Something went wrong. Read the reason, then <b>Requeue</b> (try again from the same commit), <b>Re-plan</b> in the Task view (hand the failure to the Planner that filed it) or <b>Cancel</b>.</td></tr>
     <tr><td><span class="pill done">Done</span></td><td>Merged. Each card carries its <code>PR #n</code> link.</td></tr>
     <tr><td><span class="pill cancelled">Cancelled</span></td><td>Stopped by you. Kept for the record.</td></tr>
   </tbody>
@@ -1133,7 +1146,7 @@ and this is how the project reaches the queue:</p>
   <dt><b>Suggestions</b></dt><dd>Evidence that a pattern repeats — a scope and no text. Dismissible, and reopenable.</dd>
   <dt><b>Proposals</b></dt><dd>The <em>text</em> of a new skill or a new version, waiting for your decision. Approve, reject with a reason, or edit.</dd>
   <dt><b>Approved</b></dt><dd>The live versions. Retire one with a reason. A skill grants nothing — no tool, no path, no network access.</dd>
-  <dt><b>Suppressed</b></dt><dd>Failure signatures you have decided are noise.</dd>
+  <dt><b>Suppressed</b></dt><dd>Failure signatures you have decided are noise, and the missing programs whose suggestion you dismissed. Each stays here until you reopen it.</dd>
 </dl>
 
 <figure>
@@ -1703,12 +1716,18 @@ Blocked: nothing.</code></pre>
       <td>anything not terminal</td>
       <td>Stops the Task. It is the only way to stop a Task that is <em>currently building</em> — pausing the builder waits for a boundary.</td>
     </tr>
+    <tr>
+      <td><b>Re-plan</b></td>
+      <td><span class="pill failed">failed</span>, filed by a Planner session</td>
+      <td>Hands the failure to the Planner: one turn starts in the session that filed the Task (a new one when that is archived), and the system — not you — writes its first message: the Task, how each failed attempt ended in the Scheduler's words, the Failure Report's facts, the hint "possible Specification problem" where there is one, and the Tasks that wait on it. The Planner may file the re-cut as drafts that replace the Task, without asking you for a yes first. It moves no Task: the failed Task is cancelled only by your go on its replacement. It is refused while a turn of that session runs, while the Planner waits for your answer, or while a replacement already waits for your go.</td>
+    </tr>
   </tbody>
 </table>
 
 <pre><code><span class="p">$</span> docker compose run --rm cli release 73
 <span class="p">$</span> docker compose run --rm cli requeue 109
-<span class="p">$</span> docker compose run --rm cli cancel 133</code></pre>
+<span class="p">$</span> docker compose run --rm cli cancel 133
+<span class="p">$</span> docker compose run --rm cli replan 109</code></pre>
 
 <h3 id="builderops" class="anchor">6.3 · Pausing the builder</h3>
 
@@ -1801,7 +1820,11 @@ Blocked: nothing.</code></pre>
 <ol>
   <li><b>A suggestion appears.</b> The builder raises one when a failure repeats — three attempts
       across two Tasks in thirty days. You can raise one from any Task or attempt, and the Planner
-      records its own with a proposal. A suggestion carries <em>no text</em>, only evidence.</li>
+      records its own with a proposal. A suggestion carries <em>no text</em>, only evidence.
+      The builder also raises one, at the same counts, when Workers keep calling a program the Sandbox does
+      not have. That one asks for no skill: accepting it installs nothing, so you add the program
+      to the project's overlay image yourself, and dismissing it keeps the program from being
+      suggested again until you reopen it.</li>
   <li><b>You ask the Planner to draft it.</b> Nothing drafts on its own. This is the step that turns
       evidence into a document.</li>
   <li><b>A proposal waits.</b> You approve it, reject it with a reason, or edit it. A proposal is

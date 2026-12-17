@@ -1,0 +1,30 @@
+{
+  "api_key_env": "ANTHROPIC_API_KEY",
+  "base_url": null,
+  "context_window": null,
+  "locality": "remote",
+  "model": "claude-sonnet-5-5",
+  "profile": "crosscheck",
+  "provider": {
+    "api": "anthropic-messages",
+    "api_key_env": "ANTHROPIC_API_KEY",
+    "base_url": "https://api.anthropic.com",
+    "levels": {
+      "high": "high",
+      "low": "low",
+      "max": "max",
+      "medium": "medium",
+      "minimal": null,
+      "off": null,
+      "xhigh": "xhigh"
+    },
+    "name": "anthropic-native",
+    "passback": "none",
+    "prefix_cache": "automatic",
+    "temperature": "never",
+    "thinking_format": "anthropic-effort",
+    "tool_choice": false
+  },
+  "reasoning": null,
+  "temperature": null
+}

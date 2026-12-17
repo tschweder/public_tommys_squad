@@ -95,7 +95,8 @@ def test_the_six_shipped_prompts_pass():
     # the marker's own set.
     shipped = [path for path in (REPO / "prompts").glob("*.md")
                if path.read_text(encoding="utf-8").startswith(SHIPPED_MARKER)]
-    assert len(shipped) == 9    # the holdout Worker's and the cross-check's joined them
+    # the holdout Worker's and the cross-check's joined them, then the Model Worker's
+    assert len(shipped) == 10
 
 
 def test_the_clean_candidate_passes(tmp_path):
@@ -125,9 +126,9 @@ def test_a_prompt_naming_the_write_tool_fails(tmp_path):
 
 
 def test_a_prompt_naming_an_unknown_tool_fails(tmp_path):
-    result = candidate(tmp_path, "Use `edit_file` to change a file.\n")
+    result = candidate(tmp_path, "Use `patch_file` to change a file.\n")
     assert result.returncode == 1, result.stdout
-    assert "edit_file" in result.stdout
+    assert "patch_file" in result.stdout
 
 
 # --- the exchange directory ---------------------------------------------------

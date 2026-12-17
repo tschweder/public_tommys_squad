@@ -79,6 +79,12 @@ python3 scripts/bench/host.py localpoc run --project bench-shop --budget 1 \
 The project runs with `sandbox.offline: true` and needs no
 `allow_remote_source`: nothing leaves the host.
 
+**On a tester's machine** the same three Tasks are the default of the Local
+Trial ([LOCAL.md](LOCAL.md), "A Local Trial"): one command on the stack the
+checkout runs, with no deploy target, no slice and no timers of its own, a
+preset instead of hand-set timeouts, and one result file made to be shared in
+place of `night.json`. It reads the failures as this report does.
+
 ## The first trial, 9 December 2026
 
 On the stragas server (AMD Ryzen 5 3600, 6 cores / 12 threads, 62 GB RAM),
@@ -133,6 +139,12 @@ What was measured (run 3; runs 1 and 2 within a few per cent):
 attempt at the test Stage in three ways: `stalled` (the same call three times
 over — listing a directory, reading one file, `cat conftest.py`), `max_turns`
 (40 turns without a test the gates accept) and `deadline` (the profile's 900 s).
+These attempts ran under an ageing rule that has since been removed: with
+`briefing: compact` the loop replaced every tool result older than two turns by
+a one-line stub from the third turn on, while the largest prompt filled 23 % of
+the window. The model was made to forget what it had read and then stopped for
+reading it again. Since 2026-12-16 tool results are stubbed only when a request
+would fill more than 70 % of the window ([LOCAL.md](LOCAL.md), rows 1 and 9).
 Once, in run 2, a test attempt reached the red run and was refused by the
 matrix: two of its tests passed before the implementation existed. The chain
 ran every time from the approved specification through the test Stage's gates
@@ -141,14 +153,17 @@ implementation Stage and the green run were never reached by this model.
 
 ## What it takes later
 
-- **Which roles a small model loses** (the audit's row 12): with 4B, the test
-  Worker already — it does not keep to a plan over 40 tool calls and repeats
-  itself. The implementation and report Stages were not reached. The Planner
-  needs about 14,000 tokens before its first word (LOCAL.md) and stays on a
-  large model.
+- **Which roles a small model loses** (the audit's row 12): open. The trial
+  above does not show that a 4B model cannot keep to a plan over 40 tool calls:
+  it was measured under the removed ageing rule, which stubbed the model's
+  reading from the third turn. What a small model can do in the test Stage is
+  to be measured again under the present rule. The implementation and report
+  Stages were not reached. The Planner needs about 10,000 tokens before its
+  first word (LOCAL.md) and stays on a large model.
 - **Time on a CPU.** At 10 output tokens per second a test attempt needs
   10–20 minutes: the profiles' 900 s deadline ended several. A CPU deployment
-  sets `timeout` to 1,800–3,600 s per role.
+  sets `timeout` to 1,800–3,600 s per role; the `cpu` preset of the Local
+  Trial ([LOCAL.md](LOCAL.md)) doubles every role's own.
 - **Hardware, an estimate, not measured here.** A Worker that writes tests a
   matrix accepts is a model of the 30B class. A mixture-of-experts coder with
   about 3B active parameters (the Qwen3-Coder-30B-A3B kind) reads and writes at
@@ -156,5 +171,5 @@ implementation Stage and the green run were never reached by this model.
   at Q4; a dense 30B model on a CPU is about ten times slower and not worth
   it. For the test and implementation Workers in parallel and an acceptable
   wait: one GPU with 24 GB (a model of that class at Q4 with a 32k window), or
-  a CPU machine with 8+ cores and 64 GB for the MoE model at night. The
-  reporter is the one role a 4B model may serve. The Planner stays remote.
+  a CPU machine with 8+ cores and 64 GB for the MoE model at night. Which
+  roles a 4B model may serve is open (above). The Planner stays remote.

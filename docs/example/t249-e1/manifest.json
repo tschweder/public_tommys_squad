@@ -1,0 +1,1401 @@
+{
+  "attempts": [
+    {
+      "attempt_no": 1,
+      "changes": [
+        [
+          "A",
+          "tests/test_csvexport_de.py"
+        ]
+      ],
+      "detail": "",
+      "gate": "",
+      "head": "cafec0d37a2f6a93f7b40dd665bf274b9d139724",
+      "id": 839,
+      "outcome": "pass",
+      "position": "1.1",
+      "profile": "testwriter",
+      "report": "junit/attempt-839.xml",
+      "stage": "test",
+      "start": "f0b6200a0e52ffe9c1e68f00e7e30981f8be5765",
+      "tokens_in": 42066,
+      "tokens_out": 3531,
+      "turns": 4,
+      "usage": {
+        "claude-sonnet-5-5": {
+          "tokens_cache_read": 30474,
+          "tokens_cache_write": 11582,
+          "tokens_in": 42066,
+          "tokens_out": 3531
+        }
+      }
+    },
+    {
+      "attempt_no": 1,
+      "changes": [
+        [
+          "M",
+          "ledger/csvexport.py"
+        ]
+      ],
+      "detail": "",
+      "gate": "",
+      "head": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "id": 840,
+      "outcome": "pass",
+      "position": "2.1",
+      "profile": "implementer-small",
+      "report": "junit/attempt-840.xml",
+      "stage": "implementation",
+      "start": "cafec0d37a2f6a93f7b40dd665bf274b9d139724",
+      "tokens_in": 54504,
+      "tokens_out": 1539,
+      "turns": 7,
+      "usage": {
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "tokens_in": 54504,
+          "tokens_out": 1539
+        }
+      }
+    },
+    {
+      "attempt_no": 1,
+      "changes": [],
+      "detail": "",
+      "gate": "",
+      "head": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "id": 842,
+      "outcome": "pass",
+      "position": "3.1",
+      "profile": "crosscheck",
+      "report": null,
+      "stage": "crosscheck",
+      "start": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "tokens_in": 31655,
+      "tokens_out": 1950,
+      "turns": 3,
+      "usage": {
+        "claude-sonnet-5-5": {
+          "tokens_cache_read": 20259,
+          "tokens_cache_write": 11388,
+          "tokens_in": 31655,
+          "tokens_out": 1950
+        }
+      }
+    },
+    {
+      "attempt_no": 1,
+      "changes": [
+        [
+          "M",
+          "tests/test_csvexport_de.py"
+        ]
+      ],
+      "detail": "",
+      "gate": "",
+      "head": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+      "id": 844,
+      "outcome": "pass",
+      "position": "3.1",
+      "profile": "testwriter",
+      "report": "junit/attempt-844.xml",
+      "stage": "strengthen",
+      "start": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "tokens_in": 28632,
+      "tokens_out": 1100,
+      "turns": 3,
+      "usage": {
+        "claude-sonnet-5-5": {
+          "tokens_cache_read": 18996,
+          "tokens_cache_write": 9628,
+          "tokens_in": 28632,
+          "tokens_out": 1100
+        }
+      }
+    },
+    {
+      "attempt_no": 1,
+      "changes": [],
+      "detail": "",
+      "gate": "",
+      "head": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+      "id": 845,
+      "outcome": "pass",
+      "position": "3.2",
+      "profile": "reporter",
+      "report": null,
+      "stage": "report",
+      "start": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+      "tokens_in": 46241,
+      "tokens_out": 1297,
+      "turns": 7,
+      "usage": {
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "tokens_in": 46241,
+          "tokens_out": 1297
+        }
+      }
+    }
+  ],
+  "authors": {
+    "implementation": [
+      {
+        "attempt": 840,
+        "model": "deepseek/deepseek-v4.1-flash-1017",
+        "position": "2.1"
+      }
+    ],
+    "line": "Who wrote what: the tests were written by `claude-sonnet-5-5`, the implementation by `deepseek/deepseek-v4.1-flash-1017`.",
+    "same": false,
+    "tests": [
+      {
+        "attempt": 839,
+        "model": "claude-sonnet-5-5",
+        "position": "1.1"
+      }
+    ]
+  },
+  "chain": {
+    "algorithm": "sha256",
+    "entries": 503,
+    "root": "e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265"
+  },
+  "commits": {
+    "base": "f0b6200a0e52ffe9c1e68f00e7e30981f8be5765",
+    "branch": "task/249",
+    "head": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+    "implementation": "7eab19f7b5815e49046453be92180997dc54a32d",
+    "strengthen": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+    "test": "cafec0d37a2f6a93f7b40dd665bf274b9d139724"
+  },
+  "environment": {
+    "image": {
+      "id": "sha256:57d9d555f2cb58a313287e0760fcc6a8d288dd5fd68d090922b27d9cd3526954",
+      "ref": "tomsquad-worker-base:1",
+      "repo_digests": [
+        "tomsquad-worker-base@sha256:57d9d555f2cb58a313287e0760fcc6a8d288dd5fd68d090922b27d9cd3526954"
+      ]
+    },
+    "sandbox": [
+      "docker",
+      "create",
+      "--name",
+      "<name>",
+      "--init",
+      "--network",
+      "none",
+      "--read-only",
+      "--tmpfs",
+      "/tmp:rw,size=512m,mode=1777",
+      "--mount",
+      "type=volume,dst=/workspace",
+      "--user",
+      "10001:10001",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--pids-limit",
+      "512",
+      "--memory",
+      "2g",
+      "--cpus",
+      "2",
+      "--workdir",
+      "/workspace",
+      "-e",
+      "HOME=/tmp/home",
+      "-e",
+      "PYTHONDONTWRITEBYTECODE=1",
+      "-e",
+      "PYTEST_ADDOPTS=-p no:cacheprovider",
+      "<image>",
+      "sleep",
+      "infinity"
+    ]
+  },
+  "files": {
+    "attempts/839/endpoint.json": "5b0075240efb20a35181219305a1a2c9a573e66a3102813da04c0f0e7ff65a8e",
+    "attempts/839/profile.json": "eaf41217c2943daeeb12ade425b7fce7c0655424e891321b1fedb2bdbbf94a78",
+    "attempts/840/endpoint.json": "8a8251e3094264413d082808e5b2ada9658268b5f3ddcd9d879445cfc18fc8af",
+    "attempts/840/profile.json": "721a9f2a2efca50c7f4eba5302fb68f22235aeca06bcf8c4f43e35184b38e251",
+    "attempts/842/endpoint.json": "beaf0f561a6d830c943652407e4ad43fcb56fc8958b132499aac888ad3cf8625",
+    "attempts/842/profile.json": "360b35e4d9dc3d3cb67e7b1c13c00dbbca8483b85b5662d47b2ca9c683a4581a",
+    "attempts/844/endpoint.json": "5b0075240efb20a35181219305a1a2c9a573e66a3102813da04c0f0e7ff65a8e",
+    "attempts/844/profile.json": "eaf41217c2943daeeb12ade425b7fce7c0655424e891321b1fedb2bdbbf94a78",
+    "attempts/845/endpoint.json": "b04b04ebcecd7152b0c6b4f5ac34beff6cdee54b46bd03086c36d74a4aefd239",
+    "attempts/845/profile.json": "bc0d1570cf3539a44b4f4f07d2866a2723cc4dd88b4adf0500e04d103aa39fcc",
+    "config/project.json": "fa4a0f94e76e137f7d0ca3b4b520744e7235e4f25b5ac9ea20b53ecd61724772",
+    "config/project.yaml": "b03582ce9ed2688238016fc066d82232d7f8f486295e8c9440091adbc8db6014",
+    "config/settings.json": "eb9d9b375fe0b8edb3e754418dd1d20336fa3b7f1b1dc05f4cd88e0eedff183b",
+    "junit/attempt-839-stubbed.xml": "db0072db91a02dcee531d9672a9eb2924008a87db0db16a5d337a3ccbdf6e2d7",
+    "junit/attempt-839.xml": "d419f3c0287712d66b14dae2b10e69e933be9f39a0799021f0e83ecae9cbc8dd",
+    "junit/attempt-840-green-2.xml": "ac8facd2cd92d3dc6d6ea4f8efe86333d8afe9b665d0750f8270d12b2f4e40c6",
+    "junit/attempt-840-green-3.xml": "e8d3f25e36daf45a9648ffdc69302bc9a9f36626914f717ee5811b6050e2f18d",
+    "junit/attempt-840.xml": "70fe3b500aab8d377d5d432b5190582689d2358f5451a132a8a7eb6c95a893cc",
+    "junit/attempt-844-control-1.xml": "7e4713657106b826fd424e3231f01eb3633835a527bcb3d787386cf3ee44e113",
+    "junit/attempt-844-green-2.xml": "07ffab5720c7f167679d30916a351d87f3e88e459d6fe73e13699422f9b03807",
+    "junit/attempt-844-green-3.xml": "d60c0e2ee831cd59f90bb8e3711be73eb3f813a895ec472616f47baa4028dadf",
+    "junit/attempt-844-mutant-1.xml": "5b3ccbc8fa6e95774c62e6f2c7c6e3bc9e1c8656cc9c086c7470d9fcbf99aaa2",
+    "junit/attempt-844-mutant-2.xml": "ddb001e42a7d623a18852873405e218e445dea5e4ef19f5f385e122fa6ba40a8",
+    "junit/attempt-844-mutant-3.xml": "7370cd21ac8edb7c3ee08d33ab976be191f688aea2066f5ae7c74b769488c65b",
+    "junit/attempt-844.xml": "27034377984f816f68e5930fbd42c2fa1a117cb1d133482c8636628d26e90099",
+    "junit/base.xml": "71197a8a7e3b03909c0a84308c1894be9c0e3a838c18ffdd4127cebdae30a247",
+    "junit/regression-840.xml": "7b8950ee6e9d688015a5717b4210da0ac1c84a657554dd2ef1dedd7d84de18b1",
+    "junit/regression-base.xml": "130185616fd3516bab2d8500ea8ea85f3c5cd3ad67ac78b8b86abb6ef6446c05",
+    "spec.json": "e02f1b762748af361539ae851d3bb38281c3207b12c3afc3dd5b817816dfabae",
+    "spec.versions.json": "52dff67f2172ec41a4d439a169f2192ea5b8f0f9be5d3000318d4d40e1662043"
+  },
+  "gates": {
+    "config": {
+      "acceptance": "python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=$TOMSQUAD_JUNIT tests/test_csvexport_de.py",
+      "acceptance_timeout": 600,
+      "checks": [],
+      "docs_protected": [],
+      "frozen": {
+        "tests/test_csvexport_de.py": "3f49ea8ad4dec749142ec0a6c787de4c77ec2347a3626729c00feb1baa754095"
+      },
+      "limits": {
+        "cpus": "2",
+        "memory": "2g",
+        "pids": 512,
+        "tmp_size": "512m"
+      },
+      "max_new_skips": null,
+      "parse": true,
+      "permitted": [],
+      "project": "config/project.json",
+      "protected": [
+        "**/conftest.py",
+        "pytest.ini",
+        "pyproject.toml",
+        "setup.cfg",
+        "tox.ini",
+        "package.json",
+        "jest.config.*",
+        "vitest.config.*",
+        "Makefile",
+        "docs/BRIEF.md",
+        "docs/AENDERUNG-2.md"
+      ],
+      "settings": "config/settings.json"
+    },
+    "verdicts": [
+      {
+        "attempt": 839,
+        "detail": "",
+        "gate": "paths",
+        "passed": true,
+        "position": "1.1"
+      },
+      {
+        "attempt": 839,
+        "detail": "(none)",
+        "gate": "frozen",
+        "passed": true,
+        "position": "1.1"
+      },
+      {
+        "attempt": 839,
+        "detail": "tests/test_csvexport_de.py",
+        "gate": "parse",
+        "passed": true,
+        "position": "1.1"
+      },
+      {
+        "attempt": 839,
+        "detail": "17 tests, 17 failed, 0 errors",
+        "gate": "red",
+        "passed": true,
+        "position": "1.1"
+      },
+      {
+        "attempt": 839,
+        "detail": "17 tests read",
+        "gate": "matrix",
+        "passed": true,
+        "position": "1.1"
+      },
+      {
+        "attempt": 839,
+        "detail": "9 criteria, each with a test",
+        "gate": "criteria",
+        "passed": true,
+        "position": "1.1"
+      },
+      {
+        "attempt": 839,
+        "detail": "tests/test_csvexport_de.py ae49a9ac34b6c2c6a1575be99b5bc404fc4a1c49260a02d7ea95d87d48f191ee",
+        "gate": "frozen",
+        "passed": true,
+        "position": "1.1"
+      },
+      {
+        "attempt": 840,
+        "detail": "",
+        "gate": "paths",
+        "passed": true,
+        "position": "2.1"
+      },
+      {
+        "attempt": 840,
+        "detail": "no limit",
+        "gate": "size",
+        "passed": true,
+        "position": "2.1"
+      },
+      {
+        "attempt": 840,
+        "detail": "tests/test_csvexport_de.py ae49a9ac34b6c2c6a1575be99b5bc404fc4a1c49260a02d7ea95d87d48f191ee",
+        "gate": "frozen",
+        "passed": true,
+        "position": "2.1"
+      },
+      {
+        "attempt": 840,
+        "detail": "17 tests, 0 failed, 0 errors",
+        "gate": "green",
+        "passed": true,
+        "position": "2.1"
+      },
+      {
+        "attempt": 840,
+        "detail": "3 runs end the same",
+        "gate": "flaky",
+        "passed": true,
+        "position": "2.1"
+      },
+      {
+        "attempt": 840,
+        "detail": "17 tests read",
+        "gate": "matrix",
+        "passed": true,
+        "position": "2.1"
+      },
+      {
+        "attempt": 840,
+        "detail": "tests/test_csvexport_de.py ae49a9ac34b6c2c6a1575be99b5bc404fc4a1c49260a02d7ea95d87d48f191ee",
+        "gate": "frozen",
+        "passed": true,
+        "position": "2.1"
+      },
+      {
+        "attempt": 842,
+        "detail": "no test added",
+        "gate": "crosscheck",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 842,
+        "detail": "tests/test_csvexport_de.py ae49a9ac34b6c2c6a1575be99b5bc404fc4a1c49260a02d7ea95d87d48f191ee",
+        "gate": "frozen",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "",
+        "gate": "paths",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "tests/test_csvexport_de.py",
+        "gate": "append",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "(none)",
+        "gate": "frozen",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "tests/test_csvexport_de.py",
+        "gate": "parse",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "4 tests appended, each passing on the implementation as it is",
+        "gate": "strengthen",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "21 tests, 0 failed, 0 errors",
+        "gate": "green",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "3 runs end the same",
+        "gate": "flaky",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "4 appended tests, each failing against a surviving mutant",
+        "gate": "mutants",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "21 tests read",
+        "gate": "matrix",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 844,
+        "detail": "tests/test_csvexport_de.py 3f49ea8ad4dec749142ec0a6c787de4c77ec2347a3626729c00feb1baa754095",
+        "gate": "frozen",
+        "passed": true,
+        "position": "3.1"
+      },
+      {
+        "attempt": 845,
+        "detail": "",
+        "gate": "report",
+        "passed": true,
+        "position": "3.2"
+      },
+      {
+        "attempt": 845,
+        "detail": "tests/test_csvexport_de.py 3f49ea8ad4dec749142ec0a6c787de4c77ec2347a3626729c00feb1baa754095",
+        "gate": "frozen",
+        "passed": true,
+        "position": "3.2"
+      },
+      {
+        "attempt": 845,
+        "detail": "tests/test_csvexport_de.py 3f49ea8ad4dec749142ec0a6c787de4c77ec2347a3626729c00feb1baa754095",
+        "gate": "frozen",
+        "passed": true,
+        "position": "3.2"
+      },
+      {
+        "attempt": 845,
+        "detail": "tests/test_csvexport_de.py 3f49ea8ad4dec749142ec0a6c787de4c77ec2347a3626729c00feb1baa754095",
+        "gate": "frozen",
+        "passed": true,
+        "position": "3.2"
+      }
+    ]
+  },
+  "instructions": [
+    {
+      "attempt": 839,
+      "briefing_sha256": "7eec87d06c3a932786661ea3adc3c3366154931fe04e037dfc8d46ed8d78f106",
+      "profile_sha256": "cc0eb697c1a936efb0b93b8612e41e5f21abf71c54e30bf5f4d1b17f874cada2",
+      "prompt_sha256": "45b3e695022e65dd924e49b621cebeac9dbe1d62927afa8d22755810c74cd023",
+      "tool_contract_sha256": "d8cbe7a990fc54298497b496e8144ba73041b02265f8d919b9f885f38d416d81"
+    },
+    {
+      "attempt": 840,
+      "briefing_sha256": "ec68f735914a10737b5e5659a1caad14a25494cef9329ae98641385608ef8251",
+      "profile_sha256": "92df8a3e2d36a2f1e8f758a05696ac0c7e68ce25efff3e7811bf1cf93eec8ed0",
+      "prompt_sha256": "21922ddb95e50445d25a6575ab5a281694ce6766dc7b91a6ac356425d5265606",
+      "tool_contract_sha256": "d8cbe7a990fc54298497b496e8144ba73041b02265f8d919b9f885f38d416d81"
+    },
+    {
+      "attempt": 842,
+      "briefing_sha256": "49b02e21c6ca5cafcd7b4c38014677918295c0b6d0c290e0786933e426e8caa1",
+      "profile_sha256": "4ad23a0fc9145254913415eced0ab7a6aa380de5d15547128ebf6c9e6d3effd4",
+      "prompt_sha256": "7734fd7c3efb1add94b7a82432f76235708071e7c004b9b59e850c19f722861c",
+      "tool_contract_sha256": "d8cbe7a990fc54298497b496e8144ba73041b02265f8d919b9f885f38d416d81"
+    },
+    {
+      "attempt": 844,
+      "briefing_sha256": "a052165fe823fa07ff049b8e2a66f6c57d763f69b9df7e050f95f367b78ee3fa",
+      "profile_sha256": "cc0eb697c1a936efb0b93b8612e41e5f21abf71c54e30bf5f4d1b17f874cada2",
+      "prompt_sha256": "45b3e695022e65dd924e49b621cebeac9dbe1d62927afa8d22755810c74cd023",
+      "tool_contract_sha256": "d8cbe7a990fc54298497b496e8144ba73041b02265f8d919b9f885f38d416d81"
+    },
+    {
+      "attempt": 845,
+      "briefing_sha256": "17a1c8f832cdf434a8cf3bd69611d1aa590adba8c14ec172772c8e42963dbc82",
+      "profile_sha256": "895a3b33d27b3f382fa87bbf2c83aab4993ab161a73fadedacf9bacc5a275eef",
+      "prompt_sha256": "9408bdc67c0eea7c52ef0310ebffb2a5021d517ee1e8e01e69643b5b9e94c7db",
+      "tool_contract_sha256": "d8cbe7a990fc54298497b496e8144ba73041b02265f8d919b9f885f38d416d81"
+    }
+  ],
+  "lost": 0,
+  "models": [
+    {
+      "endpoint_version": "8f5d8a6760efa998658a4b3c94a3b73ad7985e0082b958860f7f98f91aded5af",
+      "model": "claude-sonnet-5-5",
+      "parameters": {
+        "api": "anthropic-messages",
+        "max_tokens": 32000,
+        "model": "claude-sonnet-5-5"
+      },
+      "profile": "testwriter",
+      "provider": "anthropic-native"
+    },
+    {
+      "endpoint_version": "db2b498ac896c837169c0dda267de66ae55877d30a4a75eeda155d9c86269d46",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "parameters": {
+        "api": "openai-chat",
+        "model": "deepseek/deepseek-v4.1-flash-1017",
+        "tool_choice": "auto"
+      },
+      "profile": "implementer-small",
+      "provider": "openrouter"
+    },
+    {
+      "endpoint_version": "bba6856f5b6c56a593e59622f38a058c3d2c732bc9d71ea8d6547284ce3d5d3a",
+      "model": "claude-sonnet-5-5",
+      "parameters": {
+        "api": "anthropic-messages",
+        "max_tokens": 32000,
+        "model": "claude-sonnet-5-5"
+      },
+      "profile": "crosscheck",
+      "provider": "anthropic-native"
+    },
+    {
+      "endpoint_version": "a36b3f13caad8e544b7a260ce92317d3d8d269bb0183ba05f82bdde634e81913",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "parameters": {
+        "api": "openai-chat",
+        "model": "deepseek/deepseek-v4.1-flash-1017",
+        "tool_choice": "auto"
+      },
+      "profile": "reporter",
+      "provider": "openrouter"
+    }
+  ],
+  "outcome": "green",
+  "package": {
+    "epoch": 1,
+    "project": "f1-ledger-fix",
+    "project_id": 336,
+    "task": 249,
+    "title": "CSV-Export im deutschen Dialekt (dialect=\"de\")"
+  },
+  "positions": [
+    {
+      "attempt": 839,
+      "changes": [
+        [
+          "A",
+          "tests/test_csvexport_de.py"
+        ]
+      ],
+      "head": "cafec0d37a2f6a93f7b40dd665bf274b9d139724",
+      "paths": [
+        "tests/test_csvexport_de.py"
+      ],
+      "position": "1.1",
+      "profile": "testwriter",
+      "stage": "test",
+      "start": "f0b6200a0e52ffe9c1e68f00e7e30981f8be5765"
+    },
+    {
+      "attempt": 840,
+      "changes": [
+        [
+          "M",
+          "ledger/csvexport.py"
+        ]
+      ],
+      "head": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "paths": [
+        "ledger/csvexport.py"
+      ],
+      "position": "2.1",
+      "profile": "implementer-small",
+      "stage": "implementation",
+      "start": "cafec0d37a2f6a93f7b40dd665bf274b9d139724"
+    },
+    {
+      "attempt": 842,
+      "changes": [],
+      "head": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "paths": [
+        "tests/test_csvexport_de.py"
+      ],
+      "position": "3.1",
+      "profile": "crosscheck",
+      "stage": "crosscheck",
+      "start": "7eab19f7b5815e49046453be92180997dc54a32d"
+    },
+    {
+      "attempt": 844,
+      "changes": [
+        [
+          "M",
+          "tests/test_csvexport_de.py"
+        ]
+      ],
+      "head": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+      "paths": [
+        "tests/test_csvexport_de.py"
+      ],
+      "position": "3.1",
+      "profile": "testwriter",
+      "stage": "strengthen",
+      "start": "7eab19f7b5815e49046453be92180997dc54a32d"
+    }
+  ],
+  "previous": null,
+  "schema": "tomsquad-evidence/1",
+  "sealed_at": 1797524083.147707,
+  "spec": {
+    "approved": {
+      "at": "2026-12-17T16:13:04.310780+00:00",
+      "by": "panel",
+      "protected_paths": [],
+      "sha256": "f6375be7c2ed952a9f706595eb21687654d3386dfea143fe6af4c08c39454777"
+    },
+    "file": "spec.json",
+    "sha256": "f6375be7c2ed952a9f706595eb21687654d3386dfea143fe6af4c08c39454777",
+    "version": 1,
+    "versions": "spec.versions.json"
+  },
+  "tests": {
+    "coverage": {
+      "covered": 18,
+      "exit_code": 0,
+      "files": {
+        "ledger/csvexport.py": {
+          "covered": 18,
+          "lines": 18,
+          "measured": true,
+          "uncovered": []
+        }
+      },
+      "lines": 18,
+      "percent": 100.0
+    },
+    "criteria": {
+      "criteria": {
+        "K1": {
+          "tests": [
+            "tests.test_csvexport_de::test_k1_default_export_exact_text_with_dialect_none",
+            "tests.test_csvexport_de::test_k1_default_export_is_unchanged_with_dialect_none"
+          ],
+          "text": "export_journal(journal) without a dialect, and with dialect=None, returns exactly the text it returns today (header 'number,day,text,account,cents', amounts as ints, ',' separator, '\\n' line ends)"
+        },
+        "K2": {
+          "tests": [
+            "tests.test_csvexport_de::test_k2_de_header_and_separator"
+          ],
+          "text": "export_journal(journal, dialect=\"de\") separates the columns with ';' and its first line is 'number;day;text;account;amount'"
+        },
+        "K3": {
+          "tests": [
+            "tests.test_csvexport_de::test_k3_de_amount_column_equals_format_de_of_every_line",
+            "tests.test_csvexport_de::test_k3_de_amounts_use_format_de",
+            "tests.test_csvexport_de::test_k3_de_small_negative_amount"
+          ],
+          "text": "in dialect \"de\" the amount column holds ledger.money.format_de of the line's cents, e.g. 500000 is written 5.000,00 and -500000 is written -5.000,00 and -5 is written -0,05"
+        },
+        "K4": {
+          "tests": [
+            "tests.test_csvexport_de::test_k4_de_other_columns_match_default_export"
+          ],
+          "text": "in dialect \"de\" the columns number, day, text and account hold the same values as in the default export"
+        },
+        "K5": {
+          "tests": [
+            "tests.test_csvexport_de::test_k5_de_text_with_semicolon_is_quoted"
+          ],
+          "text": "in dialect \"de\" an entry text that contains ';' is quoted, so that reading the output with csv.reader(delimiter=';') gives every row exactly five columns and the original text"
+        },
+        "K6": {
+          "tests": [
+            "tests.test_csvexport_de::test_k6_de_one_row_per_line_and_newline_endings"
+          ],
+          "text": "in dialect \"de\" the export still has one row per line plus the header, and ends rows with '\\n'"
+        },
+        "K7": {
+          "tests": [
+            "tests.test_csvexport_de::test_k7_de_writes_to_stream_and_returns_text"
+          ],
+          "text": "export_journal(journal, out, dialect=\"de\") writes the same text to the stream out and returns it"
+        },
+        "K8": {
+          "tests": [
+            "tests.test_csvexport_de::test_k8_bad_dialect_writes_nothing_to_the_stream",
+            "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[DE]",
+            "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[]",
+            "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[de ]",
+            "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[en]",
+            "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[german]"
+          ],
+          "text": "any other dialect value (for example 'en', 'DE', '' ) raises ValueError"
+        },
+        "K9": {
+          "tests": [
+            "tests.test_csvexport_de::test_k9_existing_default_export_behaviour_survives_the_new_parameter"
+          ],
+          "text": "all existing tests in tests/ keep passing"
+        }
+      },
+      "mode": "required",
+      "pattern": null,
+      "reports": {
+        "base": {
+          "commit": "f0b6200a0e52ffe9c1e68f00e7e30981f8be5765",
+          "exit_code": 5,
+          "file": "junit/base.xml",
+          "sha256": "71197a8a7e3b03909c0a84308c1894be9c0e3a838c18ffdd4127cebdae30a247",
+          "summary": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 0
+          }
+        },
+        "red": {
+          "attempt": 839,
+          "commit": "cafec0d37a2f6a93f7b40dd665bf274b9d139724",
+          "exit_code": 1,
+          "file": "junit/attempt-839.xml",
+          "sha256": "d419f3c0287712d66b14dae2b10e69e933be9f39a0799021f0e83ecae9cbc8dd",
+          "summary": {
+            "errors": 0,
+            "failures": 17,
+            "skipped": 0,
+            "tests": 17
+          }
+        },
+        "stubbed": {
+          "commit": "cafec0d37a2f6a93f7b40dd665bf274b9d139724",
+          "exit_code": 1,
+          "file": "junit/attempt-839-stubbed.xml",
+          "sha256": "db0072db91a02dcee531d9672a9eb2924008a87db0db16a5d337a3ccbdf6e2d7",
+          "summary": {
+            "errors": 0,
+            "failures": 17,
+            "skipped": 0,
+            "tests": 17
+          }
+        }
+      },
+      "unknown": {},
+      "untraced": []
+    },
+    "crosscheck": {
+      "added": [],
+      "against": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "attempt": 842,
+      "files": [],
+      "problem": ""
+    },
+    "green": {
+      "attempt": 840,
+      "commit": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "exit_code": 0,
+      "file": "junit/attempt-840.xml",
+      "sha256": "70fe3b500aab8d377d5d432b5190582689d2358f5451a132a8a7eb6c95a893cc",
+      "summary": {
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "tests": 17
+      }
+    },
+    "holdout": null,
+    "interface": null,
+    "matrix": {
+      "absent_on_base": [
+        "tests/test_csvexport_de.py"
+      ],
+      "altered": [],
+      "assertion": "^(assert\\b|AssertionError\\b|Failed: )",
+      "base": {
+        "commit": "f0b6200a0e52ffe9c1e68f00e7e30981f8be5765",
+        "exit_code": 5,
+        "file": "junit/base.xml",
+        "sha256": "71197a8a7e3b03909c0a84308c1894be9c0e3a838c18ffdd4127cebdae30a247",
+        "summary": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 0
+        }
+      },
+      "cases": {},
+      "changed": [],
+      "crash_is_red": true,
+      "cross": null,
+      "mode": "required",
+      "per_case": true,
+      "retires": false,
+      "rows": [
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k1_default_export_exact_text_with_dialect_none"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k1_default_export_is_unchanged_with_dialect_none"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k2_de_header_and_separator"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k3_de_amount_column_equals_format_de_of_every_line"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k3_de_amounts_use_format_de"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k3_de_small_negative_amount"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k4_de_other_columns_match_default_export"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k5_de_text_with_semicolon_is_quoted"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k6_de_one_row_per_line_and_newline_endings"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k7_de_writes_to_stream_and_returns_text"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k8_bad_dialect_writes_nothing_to_the_stream"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[DE]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[de ]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[en]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k8_other_dialects_raise_value_error[german]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "crashed",
+          "stubbed": "crashed",
+          "test": "tests.test_csvexport_de::test_k9_existing_default_export_behaviour_survives_the_new_parameter"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "assertion",
+          "stubbed": null,
+          "test": "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[DE]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "assertion",
+          "stubbed": null,
+          "test": "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "assertion",
+          "stubbed": null,
+          "test": "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[en]"
+        },
+        {
+          "base": null,
+          "green": "passed",
+          "kind": "new",
+          "red": "assertion",
+          "stubbed": null,
+          "test": "tests.test_csvexport_de::test_strengthen_check_dialect_returns_the_dialect"
+        }
+      ],
+      "strengthen": {
+        "controls": [
+          {
+            "file": "ledger/csvexport.py",
+            "report": {
+              "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+              "exit_code": 0,
+              "file": "junit/attempt-844-control-1.xml",
+              "sha256": "7e4713657106b826fd424e3231f01eb3633835a527bcb3d787386cf3ee44e113",
+              "summary": {
+                "errors": 0,
+                "failures": 0,
+                "skipped": 0,
+                "tests": 21
+              }
+            }
+          }
+        ],
+        "files": [
+          "ledger/csvexport.py",
+          "ledger/csvexport.py",
+          "ledger/csvexport.py"
+        ],
+        "mutants": [
+          {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 1,
+            "file": "junit/attempt-844-mutant-1.xml",
+            "sha256": "5b3ccbc8fa6e95774c62e6f2c7c6e3bc9e1c8656cc9c086c7470d9fcbf99aaa2",
+            "summary": {
+              "errors": 0,
+              "failures": 3,
+              "skipped": 0,
+              "tests": 21
+            }
+          },
+          {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 1,
+            "file": "junit/attempt-844-mutant-2.xml",
+            "sha256": "ddb001e42a7d623a18852873405e218e445dea5e4ef19f5f385e122fa6ba40a8",
+            "summary": {
+              "errors": 0,
+              "failures": 3,
+              "skipped": 0,
+              "tests": 21
+            }
+          },
+          {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 1,
+            "file": "junit/attempt-844-mutant-3.xml",
+            "sha256": "7370cd21ac8edb7c3ee08d33ab976be191f688aea2066f5ae7c74b769488c65b",
+            "summary": {
+              "errors": 0,
+              "failures": 1,
+              "skipped": 0,
+              "tests": 21
+            }
+          }
+        ],
+        "report": {
+          "attempt": 844,
+          "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+          "exit_code": 0,
+          "file": "junit/attempt-844.xml",
+          "sha256": "27034377984f816f68e5930fbd42c2fa1a117cb1d133482c8636628d26e90099",
+          "summary": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 21
+          }
+        }
+      },
+      "stub_paths": [
+        "ledger/csvexport.py"
+      ],
+      "stubbed": {
+        "commit": "cafec0d37a2f6a93f7b40dd665bf274b9d139724",
+        "exit_code": 1,
+        "file": "junit/attempt-839-stubbed.xml",
+        "sha256": "db0072db91a02dcee531d9672a9eb2924008a87db0db16a5d337a3ccbdf6e2d7",
+        "summary": {
+          "errors": 0,
+          "failures": 17,
+          "skipped": 0,
+          "tests": 17
+        }
+      },
+      "summary": {
+        "changed": 0,
+        "existing": 0,
+        "green": 21,
+        "new": 21,
+        "problems": 0,
+        "red_by_assertion": 4,
+        "red_by_crash": 17,
+        "red_by_stub": 0,
+        "removed": 0
+      }
+    },
+    "mutation": {
+      "generated": 16,
+      "killed": 13,
+      "run": 16,
+      "score": 81.2,
+      "stopped": "",
+      "survived": 3,
+      "survivors": [
+        {
+          "changed": "raise ValueError(f\"{dialect!r} (supported: None, 'de')\")",
+          "file": "ledger/csvexport.py",
+          "line": 19,
+          "mutation": "'unknown dialect: ' \u2192 ''",
+          "original": "raise ValueError(f\"unknown dialect: {dialect!r} (supported: None, 'de')\")"
+        },
+        {
+          "changed": "raise ValueError(f'unknown dialect: {dialect!r}')",
+          "file": "ledger/csvexport.py",
+          "line": 19,
+          "mutation": "\" (supported: None, '\" \u2192 ''",
+          "original": "raise ValueError(f\"unknown dialect: {dialect!r} (supported: None, 'de')\")"
+        },
+        {
+          "changed": "return None",
+          "file": "ledger/csvexport.py",
+          "line": 20,
+          "mutation": "return \u2026 \u2192 return None",
+          "original": "return dialect"
+        }
+      ],
+      "timed_out": 0
+    },
+    "proof_run": null,
+    "protected": null,
+    "red": {
+      "attempt": 839,
+      "commit": "cafec0d37a2f6a93f7b40dd665bf274b9d139724",
+      "exit_code": 1,
+      "file": "junit/attempt-839.xml",
+      "sha256": "d419f3c0287712d66b14dae2b10e69e933be9f39a0799021f0e83ecae9cbc8dd",
+      "summary": {
+        "errors": 0,
+        "failures": 17,
+        "skipped": 0,
+        "tests": 17
+      }
+    },
+    "refactor": null,
+    "regression": {
+      "acceptance": false,
+      "after": {
+        "failed": 0,
+        "passed": 187,
+        "skipped": 0,
+        "tests": 187
+      },
+      "after_report": {
+        "commit": "7eab19f7b5815e49046453be92180997dc54a32d",
+        "exit_code": 0,
+        "file": "junit/regression-840.xml",
+        "sha256": "7b8950ee6e9d688015a5717b4210da0ac1c84a657554dd2ef1dedd7d84de18b1",
+        "summary": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 187
+        }
+      },
+      "already_red": 0,
+      "base_report": {
+        "commit": "f0b6200a0e52ffe9c1e68f00e7e30981f8be5765",
+        "exit_code": 0,
+        "file": "junit/regression-base.xml",
+        "sha256": "130185616fd3516bab2d8500ea8ea85f3c5cd3ad67ac78b8b86abb6ef6446c05",
+        "summary": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 170
+        }
+      },
+      "before": {
+        "failed": 0,
+        "passed": 170,
+        "skipped": 0,
+        "tests": 170
+      },
+      "command": "python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=$TOMSQUAD_JUNIT",
+      "mode": "advisory",
+      "regressions": []
+    },
+    "repeats": {
+      "reports": [
+        {
+          "commit": "7eab19f7b5815e49046453be92180997dc54a32d",
+          "exit_code": 0,
+          "file": "junit/attempt-840-green-2.xml",
+          "sha256": "ac8facd2cd92d3dc6d6ea4f8efe86333d8afe9b665d0750f8270d12b2f4e40c6",
+          "summary": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 17
+          }
+        },
+        {
+          "commit": "7eab19f7b5815e49046453be92180997dc54a32d",
+          "exit_code": 0,
+          "file": "junit/attempt-840-green-3.xml",
+          "sha256": "e8d3f25e36daf45a9648ffdc69302bc9a9f36626914f717ee5811b6050e2f18d",
+          "summary": {
+            "errors": 0,
+            "failures": 0,
+            "skipped": 0,
+            "tests": 17
+          }
+        }
+      ],
+      "runs": 3
+    },
+    "retired": null,
+    "strengthen": {
+      "added": [
+        "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[DE]",
+        "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[]",
+        "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[en]",
+        "tests.test_csvexport_de::test_strengthen_check_dialect_returns_the_dialect"
+      ],
+      "after": {
+        "killed": 16,
+        "run": 16,
+        "score": 100.0,
+        "survived": 0
+      },
+      "against": "7eab19f7b5815e49046453be92180997dc54a32d",
+      "assertion": "^(assert\\b|AssertionError\\b|Failed: )",
+      "attempt": 844,
+      "before": {
+        "killed": 13,
+        "run": 16,
+        "score": 81.2,
+        "survived": 3
+      },
+      "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+      "controls": [
+        {
+          "file": "ledger/csvexport.py",
+          "report": {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 0,
+            "file": "junit/attempt-844-control-1.xml",
+            "sha256": "7e4713657106b826fd424e3231f01eb3633835a527bcb3d787386cf3ee44e113",
+            "summary": {
+              "errors": 0,
+              "failures": 0,
+              "skipped": 0,
+              "tests": 21
+            }
+          }
+        }
+      ],
+      "files": [
+        "tests/test_csvexport_de.py"
+      ],
+      "frozen_before": {
+        "tests/test_csvexport_de.py": "ae49a9ac34b6c2c6a1575be99b5bc404fc4a1c49260a02d7ea95d87d48f191ee"
+      },
+      "killed": [
+        {
+          "changed": "raise ValueError(f\"{dialect!r} (supported: None, 'de')\")",
+          "file": "ledger/csvexport.py",
+          "line": 19,
+          "mutation": "'unknown dialect: ' \u2192 ''",
+          "number": 1,
+          "original": "raise ValueError(f\"unknown dialect: {dialect!r} (supported: None, 'de')\")",
+          "report": {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 1,
+            "file": "junit/attempt-844-mutant-1.xml",
+            "sha256": "5b3ccbc8fa6e95774c62e6f2c7c6e3bc9e1c8656cc9c086c7470d9fcbf99aaa2",
+            "summary": {
+              "errors": 0,
+              "failures": 3,
+              "skipped": 0,
+              "tests": 21
+            }
+          },
+          "tests": [
+            "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[DE]",
+            "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[]",
+            "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[en]"
+          ]
+        },
+        {
+          "changed": "raise ValueError(f'unknown dialect: {dialect!r}')",
+          "file": "ledger/csvexport.py",
+          "line": 19,
+          "mutation": "\" (supported: None, '\" \u2192 ''",
+          "number": 2,
+          "original": "raise ValueError(f\"unknown dialect: {dialect!r} (supported: None, 'de')\")",
+          "report": {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 1,
+            "file": "junit/attempt-844-mutant-2.xml",
+            "sha256": "ddb001e42a7d623a18852873405e218e445dea5e4ef19f5f385e122fa6ba40a8",
+            "summary": {
+              "errors": 0,
+              "failures": 3,
+              "skipped": 0,
+              "tests": 21
+            }
+          },
+          "tests": [
+            "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[DE]",
+            "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[]",
+            "tests.test_csvexport_de::test_strengthen_bad_dialect_message_names_value_and_supported[en]"
+          ]
+        },
+        {
+          "changed": "return None",
+          "file": "ledger/csvexport.py",
+          "line": 20,
+          "mutation": "return \u2026 \u2192 return None",
+          "number": 3,
+          "original": "return dialect",
+          "report": {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 1,
+            "file": "junit/attempt-844-mutant-3.xml",
+            "sha256": "7370cd21ac8edb7c3ee08d33ab976be191f688aea2066f5ae7c74b769488c65b",
+            "summary": {
+              "errors": 0,
+              "failures": 1,
+              "skipped": 0,
+              "tests": 21
+            }
+          },
+          "tests": [
+            "tests.test_csvexport_de::test_strengthen_check_dialect_returns_the_dialect"
+          ]
+        }
+      ],
+      "left": [],
+      "problem": "",
+      "repeats": {
+        "reports": [
+          {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 0,
+            "file": "junit/attempt-844-green-2.xml",
+            "sha256": "07ffab5720c7f167679d30916a351d87f3e88e459d6fe73e13699422f9b03807",
+            "summary": {
+              "errors": 0,
+              "failures": 0,
+              "skipped": 0,
+              "tests": 21
+            }
+          },
+          {
+            "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+            "exit_code": 0,
+            "file": "junit/attempt-844-green-3.xml",
+            "sha256": "d60c0e2ee831cd59f90bb8e3711be73eb3f813a895ec472616f47baa4028dadf",
+            "summary": {
+              "errors": 0,
+              "failures": 0,
+              "skipped": 0,
+              "tests": 21
+            }
+          }
+        ],
+        "runs": 3
+      },
+      "report": {
+        "attempt": 844,
+        "commit": "39beb00d1e11b689ac8fd79823438d72dcf434cd",
+        "exit_code": 0,
+        "file": "junit/attempt-844.xml",
+        "sha256": "27034377984f816f68e5930fbd42c2fa1a117cb1d133482c8636628d26e90099",
+        "summary": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 21
+        }
+      },
+      "stopped": ""
+    },
+    "suite": null
+  }
+}

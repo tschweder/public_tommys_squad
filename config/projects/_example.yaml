@@ -9,23 +9,34 @@ concurrency_limit: 1
 worker_image: null
 protected_paths: []
 
-# Optional: maintained documentation. `enabled: true` opts this
-# project in — every code Task then writes a changelog fragment under
+# Maintained documentation. `enabled: true` opts this project in —
+# every code Task then writes a changelog fragment under
 # `<directory>/changes/` and flags the units its changes made stale, in that
 # Task's own pull request. `directory` is the docs directory in this
 # project's own repository, relative to its root. A project that leaves this
 # section out gets nothing written into its repository.
+#
+# A project made with New project (on the panel, or through the operator's
+# `create_project`) is written with this section and the next one switched on,
+# whatever this template says, and gets one starter pull request that adds the
+# docs directory and an empty model. Until the owner merges it, the project
+# runs as one without documentation and without a model. A file copied from
+# this template by hand keeps both off, as written here, and gets no starter
+# pull request: commit the two yourself before you switch them on. Either
+# switch is in the project's settings.
 docs:
   enabled: false
   directory: docs
 
-# Optional: one C4 model in Structurizr DSL. `enabled: true` opts
+# One C4 model in Structurizr DSL. `enabled: true` opts
 # this project in, and `path` names the single workspace in this project's own
 # repository, relative to its root. The file is a Protected Path for every
-# Worker of every Task — the human writes it, the system only reads it — and at
-# claim the Scheduler records a snapshot of what this project's starting commit
-# held. A snapshot is evidence and decides nothing. A project that leaves this
-# section out, or disables it, keeps no model and sees no change.
+# Worker of every Task but one: the human changes it by a commit, and a code
+# Task whose change the model does not cover runs the Model Worker, which may
+# only add to it inside that Task's pull request. At claim the Scheduler
+# records a snapshot of what this project's starting commit held; a snapshot
+# decides no gate and only whether the Model Worker runs. A project that
+# leaves this section out, or disables it, keeps no model and sees no change.
 architecture:
   enabled: false
   path: docs/architecture/workspace.dsl
@@ -101,6 +112,7 @@ allow_remote_source: false
 #   limits:
 #     acceptance_timeout: 600   # seconds the Acceptance Command may take
 #     task_tokens: 400000       # after this many tokens a refused attempt is not retried
+#     planner_reads: 60         # reads one Planner session may make; one read is at most 16 KiB of one file, and a refused read counts too
 #   sandbox:
 #     cpus: "2"
 #     memory: 2g
@@ -123,5 +135,8 @@ allow_remote_source: false
 #         stage: implementation
 #         command: ruff check .
 #         timeout: 120
+#   proof:
+#     mutation:
+#       strengthen: true                 # surviving mutants go to a Worker that appends tests against them; false spends no tokens on it
 #   messages:
 #     enabled: true                      # Workers' notes to the Workers after them
