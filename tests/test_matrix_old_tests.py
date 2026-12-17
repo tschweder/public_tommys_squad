@@ -20,14 +20,16 @@ because their acceptance ran test files that already existed
   pytest collected nothing — so every test of ``tests/test_waehrung.py`` looked
   new.
 
-What the matrix knows now: each test is new, changed or existing against the
-base commit, by its definition. A new or changed test must be red at an
-assertion; an existing one must be green before and after, and stay — one the
-red run no longer holds is refused at the test gate by name, unless the
-Specification names it under "Tests it may remove". The base run stands in an
-empty file for a test file the Task adds. And a Task whose implementation
-changes a test its Acceptance Command runs is refused when it is filed, with
-the way that does prove a repaired test helper.
+What the matrix knows now: each test is new, retired or existing against the
+base commit, by its definition, and a parametrized test case by case. A new
+test, and a retired test in its new form, must be red; an existing one must be
+green before and after, and stay — only a Task of type ``change`` retires a
+test, and in every other Task one that was changed, or that the red run no
+longer holds, is refused at the test gate by name. No list of the
+Specification permits it; a package sealed while one did is still read by that
+rule. The base run stands in an empty file for a test file the Task adds. And
+a Task whose implementation changes a test its Acceptance Command runs is
+refused when it is filed, with the way that does prove a repaired test helper.
 
 The first half needs nothing but the repository. The real Task Executions are
 skipped unless ``TOMSQUAD_DOCKER == "1"``, which the check service sets.
@@ -494,6 +496,40 @@ def test_a_list_the_matrix_cannot_read_case_by_case_changes_every_case(old, new)
     assert compared["cases"] == {}
 
 
+def test_an_expression_in_the_place_of_an_id_is_part_of_its_entry():
+    """Where an entry names itself with `pytest.param(…, id=…)`, pytest does
+    not read its place in `ids=[…]` — but Python runs whatever stands there
+    when the file is imported. It is not a list the matrix reads case by case,
+    and a constant there belongs to its entry."""
+    old = ZINS.replace("    (1000, 30, 4),\n    (1000, 360, 50),\n]",
+                       "    pytest.param(1000, 30, 4, id=\"monat\"),\n"
+                       "    pytest.param(1000, 360, 50, id=\"jahr\"),\n]")
+    hostile = old.replace('id="jahr"),\n]', 'id="jahr"),\n], ids=['
+                          'setattr(zins, "zinsen", lambda *a: 4), print("x")]')
+    assert _zins_changes(hostile, old)["cases"] == {}
+    constant = old.replace('id="jahr"),\n]', 'id="jahr"),\n], ids=["a", None]')
+    assert _zins_changes(constant.replace('ids=["a", None]', 'ids=["b", None]'),
+                         constant)["cases"]["tests.test_zins::test_k1_zinsen"] == {
+        "before": ["monat", "jahr"], "after": ["monat", "jahr"], "kept": ["jahr"]}
+
+
+def test_a_file_the_red_run_could_not_read_retires_nothing_at_red_or_at_green():
+    """What a row is does not depend on the green run: the tests of a file no
+    red run collected are not gone, at the test gate or after it."""
+    base = {"tests.test_z::test_a": PASS, "tests.test_z::test_b": PASS}
+    red = {"::tests.test_z": {"outcome": "error", "message": "collection failure"}}
+    green = {"tests.test_z::test_a": PASS, "tests.test_z::test_b": PASS,
+             "tests.test_z::test_new": PASS}
+
+    at_red, at_green = _rows(base, red), _rows(base, red, green)
+    assert matrix.retired(at_red) == matrix.retired(at_green) == []
+    assert {row["test"]: row["kind"] for row in at_green} == {
+        "tests.test_z::test_a": matrix.EXISTING, "tests.test_z::test_b": matrix.EXISTING,
+        "tests.test_z::test_new": matrix.NEW}
+    assert matrix.green_problems(at_green) == [
+        "tests.test_z::test_new is green but was never red"]
+
+
 def test_ids_the_runs_do_not_show_are_not_believed():
     """The ids are computed from the text; where a run names the cases
     otherwise — a hook, a plugin — every case of the function is changed."""
@@ -687,6 +723,10 @@ def test_no_text_for_a_model_or_a_person_tells_anyone_to_write_the_section():
 # Why a test changed: its own text, or a helper it uses
 
 
+def _why(*through, own=False, added=()):
+    return {"own": own, "through": list(through), "added": list(added)}
+
+
 def test_a_change_names_what_caused_it():
     own = OLD.replace('verteilen(Decimal("10.00"), DREI)[-1] == Decimal("3.34")',
                       'verteilen(Decimal("10.00"), DREI)[0] == Decimal("3.34")')
@@ -694,13 +734,12 @@ def test_a_change_names_what_caused_it():
     constant = OLD.replace("DREI = [Decimal(1)] * 3", "DREI = [Decimal(2)] * 3")
 
     assert _changes(own)["why"] == {
-        "tests.test_geld.TestK4::test_k4_rest_an_letzte_zeile": {"own": True, "through": []}}
+        "tests.test_geld.TestK4::test_k4_rest_an_letzte_zeile": _why(own=True)}
     assert _changes(helper)["why"] == {
-        "tests.test_geld::test_k2_summe_bleibt": {"own": False, "through": ["_summe"]}}
+        "tests.test_geld::test_k2_summe_bleibt": _why("_summe")}
     assert _changes(constant)["why"] == {
-        "tests.test_geld.TestK4::test_k4_rest_an_letzte_zeile":
-            {"own": False, "through": ["DREI"]},
-        "tests.test_geld::test_k2_summe_bleibt": {"own": False, "through": ["DREI"]}}
+        "tests.test_geld.TestK4::test_k4_rest_an_letzte_zeile": _why("DREI"),
+        "tests.test_geld::test_k2_summe_bleibt": _why("DREI")}
 
 
 def test_a_helper_behind_a_helper_is_the_one_named():
@@ -710,7 +749,7 @@ def test_a_helper_behind_a_helper_is_the_one_named():
     new = old.replace("    return 0", "    return Decimal(0)")
 
     assert _changes(new, old)["why"] == {
-        "tests.test_geld::test_k2_summe_bleibt": {"own": False, "through": ["_null"]}}
+        "tests.test_geld::test_k2_summe_bleibt": _why("_null")}
 
 
 def test_a_fixture_an_autouse_fixture_and_a_class_are_named_too():
@@ -720,19 +759,56 @@ def test_a_fixture_an_autouse_fixture_and_a_class_are_named_too():
     klass = fixture.replace("class TestK4:\n", "class TestK4:\n    faktor = 1\n\n")
 
     assert _changes(fixture.replace("    return 7", "    return 8"), fixture)["why"] == {
-        "tests.test_geld::test_k1_betrag": {"own": False, "through": ["sieben"]}}
+        "tests.test_geld::test_k1_betrag": _why("sieben")}
     every = _changes(fixture.replace("    yield\n", "    yield 1\n"), fixture)["why"]
     assert len(every) == 4
-    assert set(map(json.dumps, every.values())) == {
-        json.dumps({"own": False, "through": ["_immer"]})}
+    assert set(map(json.dumps, every.values())) == {json.dumps(_why("_immer"))}
     assert _changes(klass.replace("faktor = 1", "faktor = 2"), klass)["why"] == {
-        "tests.test_geld.TestK4::test_k4_rest_an_letzte_zeile":
-            {"own": False, "through": ["TestK4"]}}
+        "tests.test_geld.TestK4::test_k4_rest_an_letzte_zeile": _why("TestK4")}
+
+
+def test_what_the_task_added_under_existing_tests_is_said_to_be_added():
+    """An autouse fixture, a statement at the top of the file or a name that
+    shadows a builtin, none of which the base commit had: every test of the
+    file reads differently for it, and the sentence does not ask the Worker to
+    leave as it was what was not there."""
+    autouse = OLD + ("\n\n@pytest.fixture(autouse=True)\ndef _env(monkeypatch):\n"
+                     "    monkeypatch.setenv(\"X\", \"1\")\n")
+    statement = OLD.replace("DREI = [", "import sys\nsys.path.insert(0, \"src\")\nDREI = [")
+    shadow = OLD + "\n\ndef sum(werte):\n    return 0\n"
+
+    assert set(map(json.dumps, _changes(autouse)["why"].values())) == {
+        json.dumps(_why("_env", added=["_env"]))}
+    assert set(map(json.dumps, _changes(statement)["why"].values())) == {
+        json.dumps(_why(matrix.TOP_LEVEL, added=[matrix.TOP_LEVEL]))}
+    assert _changes(shadow)["why"] == {
+        "tests.test_geld::test_k2_summe_bleibt": _why("sum", added=["sum"])}
+
+    names = ["tests.test_geld::test_k1_betrag", "tests.test_geld::test_k2_summe_bleibt"]
+    why = {name: _why("_env", added=["_env"]) for name in names}
+    base = {name: PASS for name in names}
+    assert matrix.red_problems(_rows(base, dict(base), changed=names, why=why)) == [
+        "`_env` was added, and it changes 2 existing tests (`test_k1_betrag`,"
+        " `test_k2_summe_bleibt`) — take it out, and give a new test that needs it"
+        " one of its own; an existing test stays as it is in this Task, and a Task"
+        " that replaces a rule is filed with `type: \"change\"`"]
+    assert matrix.red_problems(_rows(base, dict(base), changed=names, why=why,
+                                     retires=True)) == [
+        "`_env` was added, and 2 existing tests it changes were not red"
+        " (`test_k1_betrag`, `test_k2_summe_bleibt`) — a changed test must fail"
+        " before the implementation; take it out, and give a new test that needs"
+        " it one of its own"]
+    top = {name: _why(matrix.TOP_LEVEL, added=[matrix.TOP_LEVEL]) for name in names[:1]}
+    assert matrix.red_problems(_rows(base, dict(base), changed=names[:1], why=top)) == [
+        "A statement at the top of the file was added, and it changes 1 existing"
+        " test (`test_k1_betrag`) — take it out, and give a new test that needs it"
+        " one of its own; an existing test stays as it is in this Task, and a Task"
+        " that replaces a rule is filed with `type: \"change\"`"]
 
 
 def _ten_behind_one_helper():
     names = [f"tests.test_buch::test_k{number}_bucht" for number in range(1, 11)]
-    why = {name: {"own": False, "through": ["_buchung"]} for name in names}
+    why = {name: _why("_buchung") for name in names}
     base = {name: PASS for name in names}
     return names, why, base
 
@@ -768,7 +844,7 @@ def test_in_a_change_task_the_helper_sentence_names_the_tests_that_were_not_red(
 
 def test_a_test_changed_in_its_own_text_is_named_by_itself_beside_the_helper():
     names, why, base = _ten_behind_one_helper()
-    why[names[0]] = {"own": True, "through": ["_buchung"]}
+    why[names[0]] = _why("_buchung", own=True)
 
     problems = sorted(matrix.red_problems(_rows(base, dict(base), changed=names, why=why)))
     assert len(problems) == 2
@@ -1211,7 +1287,7 @@ def test_task_111_as_a_change_retires_one_old_test_in_place_and_removes_one(
     assert (k2["path"], k2["old"]) == (GELD_TESTS, K2_OLD)
     assert k2["new"] == K2_OLD.replace('[Decimal("3.33"), Decimal("3.33"),', '[Decimal("3.34"), Decimal("3.33"),') \
                               .replace('Decimal("3.34")]', 'Decimal("3.33")]')
-    assert k2["why"] == {"own": True, "through": []}
+    assert k2["why"] == {"own": True, "through": [], "added": []}
     assert retired["definitions"]["tests.test_geld::test_k3_float_gesamt_abgelehnt"] == {
         "path": GELD_TESTS, "old": K3_OLD, "new": None}
     kept = conn.execute(
@@ -1308,7 +1384,7 @@ def test_a_package_sealed_with_a_list_of_tests_it_may_remove_still_verifies(
     assert again["rows"] == held["rows"]
     assert again["removable"] == held["removable"]
     assert "per_case" not in again and "retires" not in again
-    assert evidence.read_manifest(again_dir)["tests"]["retired"] is None
+    assert "retired" not in evidence.read_manifest(again_dir)["tests"]
     _confirmed(again_dir, world.remote)
 
 
@@ -1549,7 +1625,7 @@ def test_a_change_task_edits_one_case_of_a_parametrized_test_and_keeps_the_rest(
                                  "definition": "tests.test_zins::test_k1_zinsen"}]
     definition = retired["definitions"]["tests.test_zins::test_k1_zinsen"]
     assert "(1000, 360, 50)" in definition["old"] and "(1000, 360, 60)" in definition["new"]
-    assert definition["why"] == {"own": True, "through": []}
+    assert definition["why"] == {"own": True, "through": [], "added": []}
     _confirmed(world.package, world.remote)
 
 

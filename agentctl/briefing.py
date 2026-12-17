@@ -160,7 +160,8 @@ CRITERIA_NOTE = ("The acceptance criteria carry ids (K1, K2, …). Put the id of
 # it starts what the gate will say afterwards.
 EXISTING_TESTS_NOTE = ("A test already in a file you change stays as it is: it "
                        "keeps its name — ids in it are an earlier Task's — and "
-                       "its text, and you remove none; add yours beside it. A "
+                       "its text, and you remove none; add yours beside it, a "
+                       "new case of a parametrized test at the end of its list. A "
                        "helper, fixture or constant that existing tests use is "
                        "left as it is too: a new test that needs it differently "
                        "gets its own.")
@@ -173,7 +174,8 @@ EXISTING_TESTS_NOTE_CHANGE = (
     "for the old rule — change it or remove it — and only such a test: every "
     "other test in a file you change stays as it is and keeps its name (ids in "
     "it are an earlier Task's). A test you change must fail now, like one you "
-    "add; in a parametrized test change only the entries the new rule changes. "
+    "add; in a parametrized test change only the entries the new rule changes, "
+    "and put a new entry at the end of the list. "
     "A helper, fixture or constant that existing tests use is left as it is: a "
     "test that needs it differently gets its own.")
 

@@ -2358,8 +2358,9 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         "kind": kind,
         "valid": not problems,
         "problems": problems,
-        # Open Tasks whose `impl_paths` overlap this one's. A warning is not
-        # a problem: the intent is valid and `create_task` would file it.
+        # Open Tasks whose `impl_paths` overlap this one's, and a section of
+        # its body that nothing reads. A warning is not a problem: the intent
+        # is valid and `create_task` would file it.
         "warnings": warnings,
         "title": None,
         "plan": None,

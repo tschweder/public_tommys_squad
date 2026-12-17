@@ -163,7 +163,11 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     rows.renamed = dict(renamed or {})
     rows.why = dict(why or {}) if per_case else {}
     kept = _kept_cases(cases, base, red, stubbed) if per_case else set()
-    unread = {name[2:] for name in names if name.startswith("::")}
+    # The files no red run could collect, read from the red runs alone: what
+    # a row is must not depend on whether the green run has been made yet.
+    before = set(red) | set(stubbed or {})
+    unread = {name[2:] for name in before - _collected_elsewhere(before)
+              if name.startswith("::")}
     for name in sorted(names):
         kind = NEW
         if name in base:
@@ -390,6 +394,9 @@ def _red_findings(rows) -> list:
     # only through it — all of them where no test may be retired, the ones
     # that were not red where one may.
     behind = _behind_helpers(rows, renamed | copies | set(moved)) if per_case else {}
+    why = getattr(rows, "why", {}) or {}
+    new_helpers = {row["test"]: (why.get(definition(row["test"])) or {}).get("added") or ()
+                   for row in rows}
     told: set = set()
     found = []
 
@@ -398,8 +405,9 @@ def _red_findings(rows) -> list:
         for helper in helpers:
             if helper not in told:
                 told.add(helper)
-                found.append((behind[helper],
-                              _helper_sentence(helper, behind[helper], retires)))
+                found.append((behind[helper], _helper_sentence(
+                    helper, behind[helper], retires,
+                    added=helper in new_helpers.get(behind[helper][0], ()))))
         return bool(helpers)
 
     for row in rows:
@@ -491,14 +499,23 @@ def _behind_helpers(rows, skipped) -> dict:
     return behind
 
 
-def _helper_sentence(helper, names, retires) -> str:
-    """One sentence for every test behind one changed helper."""
+def _helper_sentence(helper, names, retires, *, added: bool = False) -> str:
+    """One sentence for every test behind one changed helper — or behind one
+    the Task added, which the base commit's file did not have."""
     short = [name.split("::", 1)[-1] for name in names]
     shown = ", ".join(f"`{name}`" for name in short[:3]) + (
         f" and {len(short) - 3} more" if len(short) > 3 else "")
     what = TOP_LEVEL.capitalize() if helper == TOP_LEVEL else f"`{helper}`"
     one = len(names) == 1
     count = f"{len(names)} existing test{'' if one else 's'}"
+    if added:
+        out = "take it out, and give a new test that needs it one of its own"
+        if retires:
+            return (f"{what} was added, and {count} it changes {'was' if one else 'were'}"
+                    f" not red ({shown}) — a changed test must fail before the"
+                    f" implementation; {out}")
+        return (f"{what} was added, and it changes {count} ({shown}) — {out};"
+                f" {_STAYS_HERE}, and {_FILED}")
     if retires:
         return (f"{what} was changed, and {count} that use{'s' if one else ''} it"
                 f" {'was' if one else 'were'} not red ({shown}) — a changed test must"
@@ -754,8 +771,9 @@ def suite_summary(details) -> dict:
 
 # --- the tests that were there ----------------------------------------------------
 #
-# A Task may extend a test file that exists and change the tests in it that ask
-# for a rule it replaces. Whether a test of the base run is the same test is a
+# A Task may extend a test file that exists, and a Task of type ``change`` may
+# change the tests in it that ask for the rule it replaces. Whether a test of
+# the base run is the same test is a
 # question about its definition, not its name: a test is *changed* when its
 # own text, or a module-level name it uses, reads differently than on the base
 # commit. Read with ``ast`` from both commits — nothing is imported, nothing
@@ -786,7 +804,8 @@ def test_changes(before: dict, after: dict) -> dict:
     - ``why``: for each of them what caused it — ``own``, whether its own text
       differs, and ``through``, the module-level names whose text differs: the
       helper, constant or fixture itself, not what uses it; a class for the
-      rest of its body, and :data:`TOP_LEVEL` for a bare statement;
+      rest of its body, and :data:`TOP_LEVEL` for a bare statement. ``added``
+      names those of ``through`` the file did not have before;
     - ``cases``: for each of them that is a parametrized test and differs in
       nothing but the entries of its parameter list, the ids of its cases
       ``before`` and ``after`` and the ones ``kept`` — on both sides with the
@@ -943,12 +962,15 @@ def _why(old, new) -> dict:
     uses now is its own consequence — and a name bound the same is followed
     into what it uses. So a helper behind a helper is the one named.
     """
-    through = set()
+    through, added = set(), set()
     if old.shell != new.shell and old.klass:
         through.add(old.klass)
     before, after = old.module.labelled(), new.module.labelled()
-    through |= {label for label in set(before) | set(after)
-                if before.get(label) != after.get(label)}
+    for label in set(before) | set(after):
+        if before.get(label) != after.get(label):
+            through.add(label)
+            if label not in before:
+                added.add(label)
     seen, waiting = set(), sorted(old.reads & new.reads)
     while waiting:
         name = waiting.pop()
@@ -960,9 +982,12 @@ def _why(old, new) -> dict:
             continue
         if was != now:
             through.add(name)
+            if was is None:
+                added.add(name)
             continue
         waiting.extend(sorted(old.module.uses(name) - seen))
-    return {"own": old.own != new.own, "through": sorted(through)}
+    return {"own": old.own != new.own, "through": sorted(through),
+            "added": sorted(added)}
 
 
 def _cases(old, new):
@@ -1154,14 +1179,17 @@ def _read_cases(call, module):
         if len(parts) != len(names) \
                 or any(isinstance(node, ast.Starred) for node in parts):
             return None
+        # An id given in the entry wins over its place in `ids=[…]`, but
+        # that place is still code the file runs: it must be a constant too,
+        # and it is part of the entry whether or not pytest reads it.
         case, nodes = None, [entry]
         for node in (given, ids[index] if ids is not None else None):
-            if node is None or case is not None:
+            if node is None:
                 continue
             if not isinstance(node, ast.Constant):
                 return None
             nodes.append(node)
-            if node.value is not None:
+            if case is None and node.value is not None:
                 case = _given_id(node.value)
                 if case is None:
                     return None

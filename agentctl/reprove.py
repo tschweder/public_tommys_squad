@@ -265,14 +265,18 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     def test_changes(start, head):
         return matrix.test_changes(*texts(start, head))
     # The rule the Task was proven by is the rule it is proven by again. A
-    # package whose matrix says `per_case` — and one that holds no matrix —
-    # is read case by case: no list, and an existing test retired only by a
-    # Task of type `change`. A package sealed before that was read per
-    # function and by its Specification's list of tests it might remove: a
-    # Task proven then is not refused now for what the rule of its day let it
-    # do, and its renewed package says the same rule.
-    earlier_matrix = (previous.get("tests") or {}).get("matrix")
-    per_case = earlier_matrix is None or bool(earlier_matrix.get("per_case"))
+    # package whose matrix says `per_case` is read case by case: no list, and
+    # an existing test retired only by a Task of type `change`. A package
+    # sealed before that was read per function and by its Specification's
+    # list of tests it might remove: a Task proven then is not refused now for
+    # what the rule of its day let it do, and its renewed package says the
+    # same rule. A package that holds no matrix — the matrix was off — is
+    # told apart by what every package sealed since holds beside it: the
+    # retired tests, be they none.
+    earlier = previous.get("tests") or {}
+    earlier_matrix = earlier.get("matrix")
+    per_case = (bool(earlier_matrix.get("per_case")) if earlier_matrix
+                else "retired" in earlier)
     told = {"changed": [], "renamed": {}, "per_case": per_case}
     if per_case:
         told["retires"] = previous.get("spec_type") == "change"
@@ -424,7 +428,10 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         proved["protected"] = {"approved": list(permitted), "changed": changed}
     return {"positions": positions,
             "tests": {"red": reports.get("red"), "green": reports.get("green"),
-                      "matrix": held, "retired": retired,
+                      "matrix": held,
+                      # The tests the Task retired — a key only a package read
+                      # case by case holds, like the Scheduler's own.
+                      **({"retired": retired} if per_case else {}),
                       "repeats": repeats, "criteria": traced,
                       "coverage": None, "mutation": None, "holdout": None,
                       # What the cross-check added is what it added: the

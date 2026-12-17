@@ -307,7 +307,7 @@ def test_a_test_the_cross_check_appended_is_never_said_to_fail_alike():
                                   k4_sign="assert '-3' == '3'"))
     facts = SimpleNamespace(matrix={
         "red": red, "stubbed": None, "base": {},
-        "told": {"changed": [], "renamed": {}, "removable": []},
+        "told": {"changed": [], "renamed": {}},
         "cross": {"added": ["tests.test_x::k4_sign"], "details": cross}})
     green = _report(k1="NameError: name 'x' is not defined",
                     k4_sign="assert '-3' == '3'")
@@ -333,7 +333,7 @@ def test_a_hint_that_fails_says_nothing_and_raises_nothing(monkeypatch):
     monkeypatch.setattr(carry.matrix, "failing_alike", broken)
     facts = SimpleNamespace(matrix={
         "red": junit.details(green), "stubbed": None, "base": {},
-        "told": {"changed": [], "renamed": {}, "removable": []}})
+        "told": {"changed": [], "renamed": {}}})
     assert carry._failing_alike(facts, run) == []
 
 

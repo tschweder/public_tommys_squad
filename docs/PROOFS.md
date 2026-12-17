@@ -282,7 +282,9 @@ test behind it unseen. So the rule stays, and the refusal says what caused it,
 in one sentence per helper instead of one per test: `` `_buchung` was changed,
 and 10 existing tests use it (`test_a`, `test_b`, `test_c` and 7 more) — leave
 it as it was and add a new helper beside it``. The helper named is the one
-whose text differs, not one that merely uses it. The test briefing says the
+whose text differs, not one that merely uses it; where the Task added it — an
+autouse fixture, a statement at the top of the file — the sentence says so
+and asks for it to be taken out. The test briefing says the
 same before the Worker starts: a helper, fixture or constant that existing
 tests use is left as it is, and a new test that needs it differently gets its
 own. In a `change` Task such a test is a retired test in a new form: it must

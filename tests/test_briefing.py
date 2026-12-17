@@ -362,7 +362,7 @@ def test_a_test_worker_is_told_to_leave_existing_tests_and_their_helpers_as_they
     note = briefing.EXISTING_TESTS_NOTE
     assert note in text
     for said in ("stays as it is", "keeps its name", "helper, fixture or constant",
-                 "left as it is", "gets its own"):
+                 "left as it is", "gets its own", "at the end of its list"):
         assert said in note, said
     assert "may remove" not in text and "Tests it may remove" not in text
     assert briefing.EXISTING_TESTS_NOTE_CHANGE not in text
@@ -380,7 +380,7 @@ def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
     assert note in text and briefing.EXISTING_TESTS_NOTE not in text
     for said in ("replaces a rule", "retire", "change it or remove it", "must fail now",
                  "helper, fixture or constant", "left as it is", "gets its own",
-                 "only the entries"):
+                 "only the entries", "at the end of the list"):
         assert said in note, said
     assert f"{note} {briefing.EDIT_NOTE}" in text
     for other in ("feature", "protected", None):

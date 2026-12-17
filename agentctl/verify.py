@@ -526,8 +526,8 @@ def _retired(repository, held, manifest) -> Point:
                      "read again from git, the text of the retired tests is not the"
                      " one the package holds")
     return Point(name, CONFIRMED,
-                 f"{len(tests)} existing tests retired, each with the text it had on"
-                 f" the base commit — as git has it")
+                 f"{len(tests)} existing test{'' if len(tests) == 1 else 's'} retired,"
+                 f" each with the text it had on the base commit — as git has it")
 
 
 def _interface(repository, held, manifest) -> Point:
