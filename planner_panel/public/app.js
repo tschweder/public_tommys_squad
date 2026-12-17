@@ -639,8 +639,15 @@
       h('div', { class: 'row-wrap' },
         h('b', { text: stage.type }),
         h('span', { class: 'mono', text: stage.workers.map((w) => (w.paths || []).join(', ')).filter(Boolean).join(' · ') || '—' })));
+    // The Task a Replacement replaces is part of its Specification and its
+    // hash: the owner reads what the release will end before approving it.
+    const replaces = data.task.replaces;
     const body = h('div', { class: 'stack-s' },
       h('p', {}, h('b', { text: data.task.title }), ' ', TS.ui.chip(data.task.type || 'feature')),
+      replaces ? h('div', { class: 'row-wrap' },
+        h('span', { class: 'muted', text: 'Replaces' }), TS.ui.taskLink(replaces.id),
+        h('span', { text: replaces.title }), TS.ui.stateBadge(replaces.state, true)) : null,
+      replaces ? h('p', { class: 'muted', text: `Its release ends #${replaces.id} \u2014 cancelled, or stopped while it runs \u2014 and the Tasks waiting on #${replaces.id} wait on #${task.id} instead.` }) : null,
       data.task.body ? h('pre', { class: 'code', text: data.task.body }) : null,
       h('div', { class: 'stack-s' }, workers),
       h('p', {}, 'Acceptance: ', h('span', { class: 'mono', text: (data.plan && data.plan.acceptance) || '' })),

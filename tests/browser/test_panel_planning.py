@@ -578,6 +578,47 @@ def test_a_replacement_on_the_rail_names_what_its_go_ends(
 
 
 @requires_browser
+def test_the_approval_of_a_replacement_shows_what_its_release_ends(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
+    """The name of the Task a Replacement replaces is part of its
+    Specification: the owner sees it in the approval dialog, beside the hash
+    that covers it."""
+    from agentctl import spec
+    from test_edit_parked import OTHER_SESSION, make_task
+
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+    session = page.evaluate("location.hash").rsplit("/", 1)[1]
+    project = conn.execute("SELECT id FROM projects WHERE slug = %s",
+                           (test_journey.SLUG,)).fetchone()[0]
+    old = make_task(conn, project, state="failed", session=OTHER_SESSION,
+                    title="the cut that failed")
+    recut = make_task(conn, project, session=session, title="the re-cut")
+    conn.execute("UPDATE tasks SET replaces = %s WHERE id = %s", (old, recut))
+    conn.commit()
+    rail = page.get_by_role("complementary", name="Tasks this session filed")
+    rail.get_by_role("button", name="Refresh", exact=True).click()
+
+    with walked("planning-approve-replacement", control="Approve"):
+        card = rail.get_by_role("article", name=f"Task {recut}: the re-cut", exact=True)
+        card.get_by_role("button", name="Approve", exact=True).click()
+        dialog = page.get_by_role("dialog",
+                                  name=f"Approve the specification of Task #{recut}?",
+                                  exact=True)
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_text("Replaces", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("the cut that failed", exact=True)).to_be_visible()
+        expect(dialog.get_by_text(f"Its release ends #{old}", exact=False)
+               ).to_be_visible()
+        dialog.get_by_role("button", name="Approve this specification",
+                           exact=True).click()
+        expect(page.get_by_text(f"Task #{recut} approved", exact=False)).to_be_visible()
+        assert spec.state(conn, recut)["approved"]
+        assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
 def test_a_plan_is_cancelled_with_one_action_and_its_pull_requests_are_left(
         page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
     """The owner gives a plan up with one click: every Task of it that waits is
