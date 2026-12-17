@@ -129,40 +129,54 @@ Then:
 
 ### One real Task, and how to check it
 
-[`docs/example/`](docs/example/README.md) holds what one real green Task left behind: Task 249 of a benchmark project, which added a German dialect to a bookkeeping package's CSV export on 2026-12-17. [Its pull request body](docs/example/t249-pull-request.md) is shown as the Scheduler assembled it: who wrote the tests and who the implementation, the frozen test file, each acceptance criterion with its tests, the red/green matrix, the coverage and mutation score of the changed lines before and after the Mutation Worker, and the whole suite against the base commit. [Its Evidence Package](docs/example/t249-e1/) is the sealed record, as it was sealed. Check it from the root of a clone, once the application image is built (`docker build -f docker/app/Dockerfile -t tomsquad-app .`):
+[`docs/example/`](docs/example/README.md) holds what one real green Task left behind: Task 249 of a benchmark project, which added a German dialect to a bookkeeping package's CSV export on 2026-12-17. [Its pull request body](docs/example/t249-pull-request.md) is shown as the Scheduler assembled it: who wrote the tests and who the implementation, the frozen test file, each acceptance criterion with its tests, the red/green matrix, the coverage and mutation score of the changed lines before and after the Mutation Worker, and the whole suite against the base commit. [Its Evidence Package](docs/example/t249-e1/) is the sealed record, as it was sealed. Check it from the root of a clone, once the application image is built (`docker build -f docker/app/Dockerfile -t tomsquad-app .`). [The project's repository](docs/example/f1-ledger-fix.bundle) is beside it as a git bundle; `verify.sh` takes a directory, so clone it first:
 
 ```bash
-scripts/verify.sh docs/example/t249-e1 --root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
+git clone docs/example/f1-ledger-fix.bundle ../f1-ledger-fix
+scripts/verify.sh docs/example/t249-e1 --repo ../f1-ledger-fix --root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
 ```
 
 ```
 Evidence package /package
 Task 249 execution 1 of f1-ledger-fix — recorded outcome: green
 
-  CONFIRMED    chain         503 entries, each linked to the last
-  CONFIRMED    blobs         183 blobs match their hashes
-  CONFIRMED    files         30 files match the log
-  CONFIRMED    manifest      root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
-  CONFIRMED    complete      nothing was lost while recording
-  CONFIRMED    anchor        the root is the one given
-  NOT CHECKED  signature     the package is unsigned
-  CONFIRMED    verdicts      30 gate verdicts, as the log recorded them
-  CONFIRMED    spec          the stored specification hashes to f6375be7c2ed952a9f706595eb21687654d3386dfea143fe6af4c08c39454777
-  CONFIRMED    approval      version 1, approved by panel at 2026-12-17T16:13:04.310780+00:00
-  CONFIRMED    green report  junit/attempt-840.xml holds 17 tests, 0 failed, 0 errors
-  CONFIRMED    red report    junit/attempt-839.xml holds 17 tests, 17 failed, 0 errors
-  CONFIRMED    matrix        21 tests, each as the stored reports say
-  CONFIRMED    strengthen    4 appended tests, each passes on the implementation and fails against a surviving mutant; 3 mutants now killed, 0 left
-  CONFIRMED    criteria      9 criteria, each traced to its tests
-  CONFIRMED    regression    170 tests on the base commit, 187 on the implementation: every test that passed before passes now
-  NOT CHECKED  commits       bundle: error: Repository lacks these prerequisite commits:
-error: f0b6200a0e52ffe9c1e68f00e7e30981f8be5765
-  NOT CHECKED  gates         the commits could not be read, so no gate was judged
+  CONFIRMED    chain                     503 entries, each linked to the last
+  CONFIRMED    blobs                     183 blobs match their hashes
+  CONFIRMED    files                     30 files match the log
+  CONFIRMED    manifest                  root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
+  CONFIRMED    complete                  nothing was lost while recording
+  CONFIRMED    anchor                    the root is the one given
+  NOT CHECKED  signature                 the package is unsigned
+  CONFIRMED    verdicts                  30 gate verdicts, as the log recorded them
+  CONFIRMED    spec                      the stored specification hashes to f6375be7c2ed952a9f706595eb21687654d3386dfea143fe6af4c08c39454777
+  CONFIRMED    approval                  version 1, approved by panel at 2026-12-17T16:13:04.310780+00:00
+  CONFIRMED    green report              junit/attempt-840.xml holds 17 tests, 0 failed, 0 errors
+  CONFIRMED    red report                junit/attempt-839.xml holds 17 tests, 17 failed, 0 errors
+  CONFIRMED    matrix                    21 tests, each as the stored reports say
+  CONFIRMED    strengthen                4 appended tests, each passes on the implementation and fails against a surviving mutant; 3 mutants now killed, 0 left
+  CONFIRMED    criteria                  9 criteria, each traced to its tests
+  CONFIRMED    regression                170 tests on the base commit, 187 on the implementation: every test that passed before passes now
+  CONFIRMED    commits                   base f0b6200a0e52, test cafec0d37a2f, implementation 7eab19f7b581, head 39beb00d1e11 — the head is in the given repository
+  CONFIRMED    diff test 1.1             1 changed paths, as recorded
+  CONFIRMED    diff implementation 2.1   1 changed paths, as recorded
+  CONFIRMED    diff crosscheck 3.1       0 changed paths, as recorded
+  CONFIRMED    diff strengthen 3.1       1 changed paths, as recorded
+  CONFIRMED    paths test 1.1            every changed path is the Worker's own, none protected
+  CONFIRMED    paths implementation 2.1  every changed path is the Worker's own, none protected
+  CONFIRMED    paths crosscheck 3.1      every changed path is the Worker's own, none protected
+  CONFIRMED    paths strengthen 3.1      every changed path is the Worker's own, none protected
+  CONFIRMED    append strengthen 3.1     every changed file holds what it held before, and more after it
+  CONFIRMED    test changes              0 existing tests changed in the test Stage, 0 after it — as the package says
+  CONFIRMED    retired tests             the Task retired no existing test
+  CONFIRMED    frozen at implementation  1 frozen files hold their hashes
+  CONFIRMED    frozen at head            1 frozen files hold their hashes
+  NOT CHECKED  red run                   this Docker daemon does not hold the image sha256:57d9d555f2cb58a313287e0760fcc6a8d288dd5fd68d090922b27d9cd3526954
+  NOT CHECKED  green run                 this Docker daemon does not hold the image sha256:57d9d555f2cb58a313287e0760fcc6a8d288dd5fd68d090922b27d9cd3526954
 
 NOT CONFIRMED — nothing was refuted, but not every point could be checked.
 ```
 
-Nothing was refuted, and the command does not yet confirm the whole package: it exits with 2 because two points could not be checked. The commits and the gates need the project's own repository, and running the gates again also needs the Worker image the Task ran in; neither is published yet. The two lines with `error` are git saying that the project's history before the Task is missing. The signature is reported because the package is unsigned and does not count against it. [`docs/example/README.md`](docs/example/README.md) says what each missing point needs.
+Nothing was refuted, and the command does not yet confirm the whole package: it exits with 2 because the red run and the green run could not be made again. They need the Worker image the Task ran in, by its id; only the machine the Task ran on holds it, and it is not published yet. A full confirmation needs that image. Every other point is confirmed, the commits and the gates judged on git's own diffs included; the signature is reported because the package is unsigned and does not count against it. [`docs/example/README.md`](docs/example/README.md) has the details.
 
 ### A plan of several Tasks
 
