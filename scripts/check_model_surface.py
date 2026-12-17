@@ -146,12 +146,16 @@ SURFACES: dict[str, dict] = {
         # it to 13,308 on its own line of changes. The line on the tests that were
         # there was shortened to what no tool tells the Planner when it files
         # (13,085 on its own line of changes); the two lines of changes, made
-        # side by side, taken together give 13,252. Both
+        # side by side, taken together give 13,252. The owner's re-plan of a
+        # failed Task raised it to 13,305: after it the Planner may file the
+        # re-cut with no yes asked first, and still asks when it cannot tell
+        # what the owner wants; seven sentences were said in fewer words, with
+        # no rule dropped, to keep the prompt under its size limit. Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13252 + HEADROOM,
-        "recorded": 13252,
+        "ceiling": 13305 + HEADROOM,
+        "recorded": 13305,
     },
 }
 

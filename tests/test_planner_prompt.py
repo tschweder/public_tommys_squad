@@ -112,6 +112,20 @@ def test_settings_says_what_to_do_when_a_gate_refuses_a_task_again_and_again():
     assert "No setting switches off a gate the engine runs" in section
 
 
+def test_helping_review_says_what_the_planner_may_do_after_the_owners_re_plan():
+    """The owner's re-plan hands a failed Task to the Planner: in that turn the
+    re-cut may be filed at once as drafts naming what they replace, because a
+    draft does nothing before the owner's go, and the Planner still asks when it
+    cannot tell what the owner wants."""
+    body = prompt_text()
+    section = body[body.index("## Helping review"):body.index("## Limits")]
+    assert "`replaces`" in section
+    assert "re-plan of a failed Task you may file its re-cut at once" in section
+    assert "with no yes asked first" in section
+    assert "a draft does nothing before the owner's go" in section
+    assert "Ask if you cannot tell what they want." in section
+
+
 def test_it_never_names_the_retired_persona_or_calls_itself_a_card():
     lowered = prompt_text().lower()
     for phrase in FORBIDDEN_PHRASES:
