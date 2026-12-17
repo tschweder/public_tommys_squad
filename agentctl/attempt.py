@@ -365,10 +365,12 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
                 tree_out.mkdir(parents=True, exist_ok=True)
         finally:
             _disarm(hooks, correlation)
-            # What the Sandbox's shell said it did not find, read before the
-            # Sandbox is gone: a fact of the Sandbox, never of the model.
-            missing = tuple(getattr(sandbox, "missing_programs", None) or ())
-            sandbox.destroy()
+            try:
+                # What the Sandbox's shell said it did not find, read before
+                # the Sandbox is gone: a fact of the Sandbox, never of the model.
+                missing = _missing_programs(sandbox)
+            finally:
+                sandbox.destroy()
         # The Worker's own output, read while the tree still exists: its note is
         # the one piece of free text a model contributes.
         if hooks.output is not None:
@@ -394,6 +396,19 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
     result = _result(worker, changed=changed, gate=gate, missing=missing)
     _finished(request, correlation, result)
     return result
+
+
+def _missing_programs(sandbox) -> tuple:
+    """The Sandbox's record of the programs it did not have, or none.
+
+    A record is an instrument, so reading it never changes the attempt: a
+    Sandbox that holds no list, or one that cannot be read, records nothing.
+    """
+    try:
+        return tuple(str(name) for name in
+                     (getattr(sandbox, "missing_programs", None) or ()))
+    except Exception:  # noqa: BLE001 — an instrument never raises into its caller
+        return ()
 
 
 def _result(worker, *, changed, gate: AttemptGate, missing=()) -> AttemptResult:

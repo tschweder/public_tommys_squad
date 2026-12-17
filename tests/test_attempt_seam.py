@@ -194,6 +194,33 @@ def test_a_stop_is_recorded_under_the_loop_s_own_gate():
     assert attempt.stop_gate("deadline") == "budget"
 
 
+def test_reading_the_missing_programs_never_raises_and_never_skips_the_destroy(
+        monkeypatch):
+    """The record is an instrument: a Sandbox whose list cannot be read records
+    nothing, and the Sandbox is destroyed whatever the read did."""
+
+    class Unreadable:
+        @property
+        def missing_programs(self):
+            raise RuntimeError("the record cannot be read")
+
+    class Plain:
+        missing_programs = ["rg", "jq"]
+
+    assert attempt._missing_programs(Unreadable()) == ()
+    assert attempt._missing_programs(object()) == ()
+    assert attempt._missing_programs(Plain()) == ("rg", "jq")
+
+    # In the seam, the read sits in a try whose finally destroys the Sandbox.
+    tree = ast.parse(Path(attempt.__file__).read_text(encoding="utf-8"))
+    guarded = [node for node in ast.walk(tree) if isinstance(node, ast.Try)
+               and any("_missing_programs" in ast.unparse(statement)
+                       for statement in node.body)]
+    assert len(guarded) == 1
+    assert [ast.unparse(statement) for statement in guarded[0].finalbody] == [
+        "sandbox.destroy()"]
+
+
 # --- the two paths, over one repository -----------------------------------------
 
 
