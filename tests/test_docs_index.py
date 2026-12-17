@@ -12,9 +12,11 @@ Three properties are the whole point, and this module is where they are proved:
 * the recording rules are **pure functions of the unit's own text** — no file, no
   database, no network, no model — so the same unit always records the same bytes
   and the pass that already parsed the unit needs no second read of the tree;
-* the recording **decides nothing**: it moves no stamp, no status and no front
-  matter, and a unit the pass did not flag keeps the status, the stamp and the
-  stale-since Task its own front matter declares;
+* the recording **writes nothing into a unit**: it moves no stamp and no front
+  matter. Each row carries the stamp and the stale-since Task the unit's own
+  front matter declares, and its status is the front matter's, except that a
+  unit whose stamp no longer matches the head it was read from is recorded
+  ``stale`` — the default branch's truth, which the Docs view shows;
 * the record is read from the default branch's head, **every unit it holds**,
   so a project's whole documentation is readable, and it follows that branch:
   no Task's branch writes a row (``outline_refresh.record_docs``).
