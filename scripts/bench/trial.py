@@ -27,7 +27,8 @@ builder to be restarted first.
 carried by the benchmark's own run (`run.py`): filed through the Planner's
 door, released as the human's command does — two at once under `gpu` — and
 graded with their hidden checks. The project's default branch gets the seed
-first, as `setup` does. `--suite standing --run <run>` selects the Standing
+first, as `setup` does, and a project that is neither new nor the seed is
+refused there, before the preset touches its file. `--suite standing --run <run>` selects the Standing
 Suite instead, which is driven by Orders to the Planner and an owner and has
 no second driver here: before the run has a Task the command writes the preset
 into the run's project files; the tester then drives the Waves with `drive`
@@ -957,17 +958,23 @@ def run_shop(deps: Deps, *, preset: Preset, run_id: str, profiles=None,
         raise Refused(str(error)) from None
     roles = worker_profiles()
     known = known_before(deps, run_id, profiles)
-    changed = apply_preset(deps.projects, [project], preset, roles)
-    if changed:
-        _sync(deps)
-        _restart(deps, changed)
-        return None, 2
+    # The project is shown to be the trial's before its settings are touched:
+    # it is in the queue, and its default branch is the suite's seed or a new
+    # repository that takes it. Another project is refused here, unchanged.
     conn = deps.bench.human()
     try:
         row = run.project_row(conn, project)
     finally:
         conn.close()
-    _say(deps, f"trial: {run.setup(deps.bench, suite, row)}")
+    try:
+        _say(deps, f"trial: {run.setup(deps.bench, suite, row)}")
+    except run.Refused as refusal:
+        raise Refused(f"{refusal}. The trial runs only on its own project") from None
+    changed = apply_preset(deps.projects, [project], preset, roles)
+    if changed:
+        _sync(deps)
+        _restart(deps, changed)
+        return None, 2
     started = deps.bench.clock()
     doc = run.run(deps.bench, suite, project, budget=budget, run_id=run_id, keep=keep,
                   timeout=timeout, until=until, at_once=preset.tasks_at_once)

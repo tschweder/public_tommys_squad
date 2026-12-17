@@ -159,12 +159,13 @@ evidence mounted, and runs `python3 -m scripts.bench.trial` there. It
 
 1. reads the saved Endpoint Settings of every Worker profile (or of those
    `--profiles a,b,c` names) and refuses one without a passed probe;
-2. writes the preset into `bench-shop`'s project file. A preset that changes
+2. puts the seed of the suite `shop` on the project's default branch, as the
+   benchmark's `setup` does, and refuses a project whose default branch is
+   neither new nor that seed, before its settings are touched;
+3. writes the preset into `bench-shop`'s project file. A preset that changes
    how many Tasks run at once stops here and asks you to run
    `docker compose restart builder`, because the builder reads that number when
    it starts; start the trial again with the same preset;
-3. puts the seed of the suite `shop` on the project's default branch, as the
-   benchmark's `setup` does;
 4. runs `vat-rounding`, `inventory-rules` and `order-quantity` — the night
    trial's three small Tasks — through the benchmark's own run: filed through
    the Planner's door, approved and released as the owner's command does,

@@ -579,6 +579,23 @@ def test_a_preset_that_changes_the_concurrency_asks_for_the_builder_first(
     assert max(world.queued_seen) == 2
 
 
+def test_a_project_that_is_not_the_trials_is_refused_with_no_file_changed(
+        tester, world, conn):
+    """`--project` names another project — a repository with a history that is
+    not the seed: it is refused before its settings are touched."""
+    world.main = {"README.md": b"another project"}
+    world.commit_count = 5
+    path = tester["folder"] / "bench-shop.yaml"
+    before = path.read_text(encoding="utf-8")
+
+    with pytest.raises((trial.Refused, bench.Refused)) as refusal:
+        a_trial(tester, preset="gpu")
+
+    assert "seed" in str(refusal.value)
+    assert path.read_text(encoding="utf-8") == before
+    assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+
+
 def test_an_endpoint_without_a_passed_probe_refuses_the_trial(tester, conn, world):
     conn.execute("UPDATE endpoint_probes SET state = 'failed'"
                  " WHERE profile = 'implementer-small'")
