@@ -1912,7 +1912,8 @@ def old_tests_section(retired, proof=None) -> str:
               "|---|---|---|---|"]
     for entry in tests[:OLD_TESTS_ROWS]:
         found = ended.get(entry["test"])
-        lines.append(f"| `{entry['test']}` | {_HOW.get(entry['how'], entry['how'])} |"
+        lines.append(f"| {_code(entry['test'], cell=True)} |"
+                     f" {_HOW.get(entry['how'], entry['how'])} |"
                      f" {_ON_BASE.get(found['base'], found['base']) if found else '—'} |"
                      f" {proof_phrase(found) if found else '—'} |")
     if len(tests) > OLD_TESTS_ROWS:
@@ -1921,7 +1922,7 @@ def old_tests_section(retired, proof=None) -> str:
                   if entry["base"] in ("failure", "error") and entry["end"] != NO_TEST]
     if red_before:
         lines += ["", f"{len(red_before)} of them did not pass on the base commit"
-                      f" either ({', '.join(f'`{name}`' for name in red_before[:5])}"
+                      f" either ({', '.join(_code(name) for name in red_before[:5])}"
                       f"{' and more' if len(red_before) > 5 else ''}): that such a"
                       f" test fails in the proof run says nothing about the change."]
     definitions = retired.get("definitions") or {}
@@ -1942,13 +1943,14 @@ def old_tests_section(retired, proof=None) -> str:
 
 def _definition_lines(name: str, held: dict) -> list:
     """One retired definition as the section shows it: before, and now."""
-    lines = ["", f"`{name}` in `{held.get('path')}` — as it was on the base commit:", "",
+    lines = ["", f"{_code(name)} in {_code(held.get('path') or '')} — as it was on the"
+                 f" base commit:", "",
              *_fenced(held.get("old") or "")]
     through = (held.get("why") or {}).get("through") or []
     if held.get("new") is None:
         lines += ["", "As it is now: removed."]
     elif held["new"] == held.get("old"):
-        cause = ", ".join(f"`{helper}`" if helper != TOP_LEVEL else helper
+        cause = ", ".join(_code(helper) if helper != TOP_LEVEL else helper
                           for helper in through)
         lines += ["", "As it is now: the same text"
                       + (f"; it reads differently through {cause}, which the test"
@@ -1958,10 +1960,30 @@ def _definition_lines(name: str, held: dict) -> list:
     return lines
 
 
+def _longest_backticks(text: str) -> int:
+    """The longest run of backticks in a text."""
+    return max((len(run) for run in re.findall(r"`+", text)), default=0)
+
+
+def _code(text, *, cell: bool = False) -> str:
+    """A text that is not the Scheduler's — a test's id, a file's path — as
+    one Markdown code span: on one line, fenced by more backticks than its
+    longest run of them, so that it cannot end the span; and in a table's
+    cell with each ``|`` escaped, so that it cannot end the cell."""
+    text = " ".join(str(text).splitlines())
+    fence = "`" * (_longest_backticks(text) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    if cell:
+        text = text.replace("|", "\\|")
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def _fenced(text: str) -> list:
-    """A text as a Markdown code block, cut to :data:`OLD_TEST_LINES` lines."""
+    """A text as a Markdown code block, cut to :data:`OLD_TEST_LINES` lines,
+    fenced by more backticks than its longest run of them, so that no line of
+    it can close the block."""
     body = text.splitlines()
     more = len(body) - OLD_TEST_LINES
-    fence = "````" if "```" in text else "```"
+    fence = "`" * max(3, _longest_backticks(text) + 1)
     return [f"{fence}python", *body[:OLD_TEST_LINES],
             *([f"# … {more} more lines"] if more > 0 else []), fence]

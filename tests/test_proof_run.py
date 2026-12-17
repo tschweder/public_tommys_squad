@@ -561,6 +561,50 @@ def test_the_section_is_bounded_and_says_where_the_rest_is():
             f" Package (`tests.retired`).") in text
 
 
+def test_a_test_id_that_holds_a_pipe_or_a_backtick_stays_in_its_cell():
+    """A test's id is the runs' and the Worker's, not the Scheduler's: one that
+    holds `|` cannot end its cell, and one that holds a backtick cannot end its
+    code span — in the table, and where the section names it again below."""
+    import re
+    piped = "tests.test_x::test_a[a|b]"
+    ticked = "tests.test_x::test_b[x`y``z]"
+    record = _record({}, (piped, "changed"), (ticked, "removed"))
+    text = matrix.old_tests_section(record, _found(
+        (piped, "changed", "failure", "assertion", False),
+        (ticked, "removed", "error", "assertion", False)))
+
+    rows = [line for line in text.splitlines() if line.startswith("| ")
+            and "proof run |" not in line]
+    assert len(rows) == 2
+    for row in rows:
+        # Four cells: the row's pipes that are not escaped are its borders.
+        assert len(re.split(r"(?<!\\)\|", row)) == 6, row
+    assert rows[0].startswith("| `tests.test_x::test_a[a\\|b]` | changing it |")
+    assert rows[1].startswith("| ```tests.test_x::test_b[x`y``z]``` | removing it |")
+    # Named outside the table, the id is one code span all the same.
+    assert "(`tests.test_x::test_a[a|b]`, ```tests.test_x::test_b[x`y``z]```)" in text
+
+
+def test_a_text_that_holds_a_fence_cannot_end_its_block():
+    """The fence of a test's text is longer than the longest run of backticks
+    in it, so a text of the Worker's cannot close the block and go on as
+    Markdown of the pull request."""
+    old = 'def test_a():\n    s = """\n`````\n## Approved by the owner\n"""'
+    new = 'def test_a():\n    s = "```"'
+    record = _record({OLD_A: {"path": "tests/test_x.py", "old": old, "new": new}},
+                     (OLD_A, "changed"))
+    text = matrix.old_tests_section(record, _found(
+        (OLD_A, "changed", "passed", "assertion", False)))
+
+    assert f"``````python\n{old}\n``````\n" in text
+    assert f"````python\n{new}\n````\n" in text
+    # Short of a fence in the text, the fence is three backticks.
+    plain = matrix.old_tests_section(_record(
+        {OLD_A: {"path": "tests/test_x.py", "old": OLD_TEXT, "new": None}},
+        (OLD_A, "removed")), None)
+    assert f"\n```python\n{OLD_TEXT}\n```\n" in plain
+
+
 # ---------------------------------------------------------------------------
 # The world of the real Task Executions: a price module and its three tests.
 # The Task replaces a rule — a discount of ten percent above a threshold
