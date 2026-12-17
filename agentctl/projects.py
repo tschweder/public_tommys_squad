@@ -68,6 +68,10 @@ DEFAULT_DOCS_DIR = "docs"
 # root; an enabled project's path is a Protected Path for every Worker but the
 # Model Worker, which may only add to it.
 ARCHITECTURE_KEYS = ("enabled", "path")
+#: Where a project keeps its Architecture Model when its file names no other
+#: place: the path a new project is created with, and the one switching the
+#: model on writes when the file holds none.
+DEFAULT_ARCHITECTURE_PATH = "docs/architecture/workspace.dsl"
 
 # The `decisions` section's own keys. `path` is the one
 # Markdown file in the project's own repository that holds its decisions, each
@@ -782,8 +786,21 @@ FILE_SETTINGS = (
      "help": "The most files one implementation attempt may change; empty means no cap."},
     {"key": "protected_paths", "kind": "paths", "default": [], "nullable": False,
      "help": "Globs no Worker of this project may change, beside the engine's own."},
+    {"key": "docs.enabled", "kind": "bool", "default": False, "nullable": False,
+     "help": "Whether this project keeps documentation: a changelog fragment per"
+             " Task and the Docs Worker for the units a Task made stale. Switched"
+             " on here, its docs directory is yours to commit."},
+    {"key": "architecture.enabled", "kind": "bool", "default": False, "nullable": False,
+     "help": "Whether this project keeps an Architecture Model: a snapshot at each"
+             " claim, its excerpt in every briefing and the Model Worker. Switched"
+             " on here, the model's file is yours to commit; until it is there each"
+             " Task reports it missing."},
 )
 _FILE_KEYS = tuple(item["key"] for item in FILE_SETTINGS)
+#: The file keys of :data:`FILE_SETTINGS` that switch one section of the file:
+#: ``<section>.enabled``. The rest of the section — the docs directory, the
+#: model's path — is changed by hand.
+_SECTION_SWITCHES = {"docs.enabled": "docs", "architecture.enabled": "architecture"}
 SETTINGS_GROUP_PROJECT = "project"
 _REMOVE = object()
 
@@ -828,16 +845,25 @@ def describe_defaults(slug, *, deployment=None, roles=()) -> dict:
     ``revision`` are ``None``: there is nothing to save into until the project
     has a file.
     """
-    project = {item["key"]: item["default"] for item in FILE_SETTINGS}
+    project = {item["key"]: item["default"] for item in FILE_SETTINGS
+               if item["key"] not in _SECTION_SWITCHES}
     project["settings"] = {}
     return {"slug": slug, "file": None, "revision": None,
             "settings": _setting_rows(project, deployment, roles)}
 
 
+def _file_value(project: dict, item: dict):
+    """One file setting's value in a loaded project; a section's switch is nested."""
+    section = _SECTION_SWITCHES.get(item["key"])
+    if section is None:
+        return project.get(item["key"], item["default"])
+    return bool((project.get(section) or {}).get("enabled", item["default"]))
+
+
 def _setting_rows(project: dict, deployment, roles) -> list:
     rows = []
     for item in FILE_SETTINGS:
-        value = project[item["key"]]
+        value = _file_value(project, item)
         rows.append({
             "key": item["key"], "group": SETTINGS_GROUP_PROJECT, "kind": item["kind"],
             "help": item["help"], "value": value, "default": item["default"],
@@ -943,6 +969,8 @@ def _planned(project: dict, changes: dict) -> tuple:
             item = FILE_SETTINGS[_FILE_KEYS.index(key)]
             if value is None and not item["nullable"]:
                 problems.append(f"{key} may not be empty")
+            elif key in _SECTION_SWITCHES and not isinstance(value, bool):
+                problems.append(f"{key} must be true or false, got {value!r}")
             else:
                 file_keys[key] = _REMOVE if value is None else value
             continue
@@ -965,8 +993,35 @@ def _expected(project: dict, file_keys: dict, block: dict) -> dict:
     wanted["settings"] = block
     for key, value in file_keys.items():
         item = FILE_SETTINGS[_FILE_KEYS.index(key)]
+        if key in _SECTION_SWITCHES:
+            continue
         wanted[key] = item["default"] if value is _REMOVE else value
     return wanted
+
+
+def _switched_sections(text: str, file_keys: dict) -> dict:
+    """``{section: the section as it is written after the switch}``.
+
+    A switch rewrites the whole section, and only its ``enabled``: the docs
+    directory and the model's path the file names stay as they are — the model's
+    path is kept while the model is off, so switching it on again finds it — and
+    a model switched on in a file that names no path gets
+    :data:`DEFAULT_ARCHITECTURE_PATH`.
+    """
+    raw = yaml.safe_load(text) or {}
+    sections = {}
+    for key, section in _SECTION_SWITCHES.items():
+        if key not in file_keys:
+            continue
+        written = raw.get(section) if isinstance(raw.get(section), dict) else {}
+        written = dict(written)
+        written["enabled"] = file_keys[key]
+        if section == "docs":
+            written.setdefault("directory", DEFAULT_DOCS_DIR)
+        elif written["enabled"] and not written.get("path"):
+            written["path"] = DEFAULT_ARCHITECTURE_PATH
+        sections[section] = written
+    return sections
 
 
 def update_project_file(directory, slug, changes, *, revision=None) -> dict:
@@ -1001,18 +1056,31 @@ def update_project_file(directory, slug, changes, *, revision=None) -> dict:
     except ValueError as error:
         raise ProjectFileError(_named(str(error), path)) from None
     file_keys, block = _planned(project, changes)
+    sections = _switched_sections(text, file_keys)
     wanted = _expected(project, file_keys, block)
+    for section, written in sections.items():
+        try:
+            wanted[section] = (_docs if section == "docs" else _architecture)(
+                written, path)
+        except ValueError as error:
+            raise ProjectFileError(_named(str(error), path),
+                                   problems=sorted(changes)) from None
+    plain = {key: value for key, value in file_keys.items()
+             if key not in _SECTION_SWITCHES}
 
     def edited() -> str:
         new_text = text
-        for key, value in file_keys.items():
+        for key, value in plain.items():
             new_text = _set_top_level(new_text, key, value)
+        for section, written in sections.items():
+            new_text = _set_top_level(new_text, section, written)
         return _set_top_level(new_text, "settings",
                               settings.nested(block) if block else _REMOVE)
 
     def dumped() -> str:
         document = yaml.safe_load(text) or {}
-        for key, value in file_keys.items():
+        document.update(sections)
+        for key, value in plain.items():
             if value is _REMOVE:
                 document.pop(key, None)
             else:
@@ -1058,10 +1126,12 @@ def writable_project(raw) -> dict:
     """The four keys a created project file carries, from a form's body.
 
     A form supplies the four a person knows — slug, owner, repo, default
-    branch. Everything else (concurrency, protected paths, docs, architecture,
-    acceptance) comes from the committed template beside it and is refused if
-    the body carries it, so those defaults are exactly the template's and a
-    change to the template is a change to every project created afterwards.
+    branch. Everything else (concurrency, protected paths, acceptance) comes
+    from the committed template beside it and is refused if the body carries
+    it, so those defaults are exactly the template's and a change to the
+    template is a change to every project created afterwards. The docs and
+    architecture sections are the exception: :func:`new_project_sections`
+    switches both on for every new project.
     """
     if not isinstance(raw, dict):
         raise ProjectFileError("the body must be a JSON object")
@@ -1130,6 +1200,27 @@ def _document(directory: Path, body: dict, shipped: Path | None = None) -> dict:
             status=503)
     document = dict(loaded)
     document.update(body)
+    return new_project_sections(document)
+
+
+def new_project_sections(document: dict) -> dict:
+    """``document`` with documentation and the Architecture Model switched on.
+
+    The one function every creation writes the two sections with: a project
+    created from now on keeps documentation and a model, whatever the template
+    it was made from says. A directory or a path the template names is kept,
+    and one it does not name is :data:`DEFAULT_DOCS_DIR` and
+    :data:`DEFAULT_ARCHITECTURE_PATH`. An existing file is never passed here:
+    its absent section keeps meaning "not opted in".
+    """
+    document = dict(document)
+    docs = document.get("docs") if isinstance(document.get("docs"), dict) else {}
+    architecture = (document.get("architecture")
+                    if isinstance(document.get("architecture"), dict) else {})
+    document["docs"] = {"enabled": True,
+                        "directory": docs.get("directory") or DEFAULT_DOCS_DIR}
+    document["architecture"] = {
+        "enabled": True, "path": architecture.get("path") or DEFAULT_ARCHITECTURE_PATH}
     return document
 
 

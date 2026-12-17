@@ -893,6 +893,11 @@ relationship for (the facts behind the Findings `architecture-unmapped` and
 runs one Worker outside the plan on the `modelwriter` profile. A Task whose
 change the model already describes and that states nothing, a project without
 a model or with a snapshot that is not valid, and a protected Task run none.
+Neither does a Task of a new project whose starter pull request is not merged:
+until the default branch holds the empty workspace that pull request adds, the
+claim takes no snapshot, so the Task has no excerpt, no Model Worker and no
+architecture Finding — and, for the docs directory it adds, no changelog
+fragment and no docs Worker.
 
 - It is never the Worker that wrote the implementation: another attempt, with
   a Sandbox of its own and a conversation that begins with its own briefing,

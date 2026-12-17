@@ -650,6 +650,17 @@
       }
       const stopNote = stopNotice(task, data.stop || {});
       if (stopNote) body.appendChild(stopNote);
+      // The project's starter pull request, while its files are not on the
+      // default branch: this Task runs without the model and the documentation.
+      const starter = data.starter;
+      if (starter) {
+        const note = TS.ui.notice(starter.state === 'closed' ? 'warning' : 'info', starter.title, starter.text);
+        note.id = 'task-starter';
+        if (starter.pr_url) {
+          note.appendChild(h('div', { class: 'row-wrap' }, TS.ui.prLink(starter.pr_number, starter.pr_url)));
+        }
+        body.appendChild(note);
+      }
 
       const blockers = task.blockers || [];
       const blocking = task.blocking || [];

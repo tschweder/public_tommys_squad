@@ -138,6 +138,25 @@ def project_row(conn, slug: str) -> dict:
             "default_branch": row[4], "worker_image": row[5]}
 
 
+def _without_docs_and_model(conn, slug: str) -> None:
+    """Refuse a project that keeps documentation or an Architecture Model.
+
+    The suite's reference values were measured without both, and a project made
+    with New project starts with both on. A run does not depend on that
+    default: the project's own settings must say off, or nothing is filed.
+    """
+    row = conn.execute(
+        "SELECT docs_enabled, architecture_enabled FROM projects WHERE slug = %s",
+        (slug,)).fetchone()
+    conn.commit()
+    if row is not None and (row[0] or row[1]):
+        raise Refused(
+            f"{slug} keeps documentation or an Architecture Model, and the suite's"
+            f" reference ran without both: switch `docs.enabled` and"
+            f" `architecture.enabled` off in its Project settings (and close its"
+            f" starter pull request), then start the run again (docs/BENCH.md)")
+
+
 def _files_of(tree: Path) -> dict:
     return {path.relative_to(tree).as_posix(): path.read_bytes()
             for path in sorted(Path(tree).rglob("*")) if path.is_file()}
@@ -392,6 +411,7 @@ def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
     work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
     try:
         project = project_row(conn, slug)
+        _without_docs_and_model(conn, slug)
         if not is_seeded(deps.clone(work / "seed", branch="bench/check"), suite, work):
             raise Refused(
                 f"{project['default_branch']} of {slug} is not the seed of suite"

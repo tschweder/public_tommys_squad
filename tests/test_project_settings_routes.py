@@ -169,6 +169,58 @@ def test_a_save_writes_the_file_and_answers_with_the_new_state(root, deps):
     assert "next Task" in data["applies"]
 
 
+# --- documentation and the Architecture Model are switches ------------------------
+
+
+@pytest.mark.parametrize("key, section, column", [
+    ("docs.enabled", "docs", "docs_enabled"),
+    ("architecture.enabled", "architecture", "architecture_enabled")])
+def test_each_section_is_switched_off_and_on_again_from_the_panel(
+        root, deps, conn, monkeypatch, key, section, column):
+    """The switch is a file key of the settings view: the save writes the file
+    through the loader and refreshes the queue's copy, which the Scheduler reads
+    the two sections from at the next claim."""
+    synced = []
+
+    def sync():
+        projects.sync_projects(conn, projects.load_all(_file(root).parent))
+        synced.append(key)
+        return ""
+
+    monkeypatch.setattr(project_settings, "_sync_queue", sync)
+
+    def switch(value):
+        _, before = call(deps, "GET", "/api/projects/demo/settings")
+        rows = {row["key"]: row for row in before["settings"]}
+        assert rows[key]["kind"] == "bool"
+        status, data = call(deps, "PUT", "/api/projects/demo/settings",
+                            {"revision": before["revision"], "changes": {key: value}})
+        assert status == 200, data
+        assert data["changed"] == [key]
+        assert projects.load_project(_file(root))[section]["enabled"] is value
+        assert {row["key"]: row for row in data["settings"]}[key]["value"] is value
+        stored = conn.execute(f"SELECT {column} FROM projects WHERE slug = 'demo'"
+                              ).fetchone()[0]
+        conn.commit()
+        assert stored is value
+
+    switch(True)
+    switch(False)
+    switch(True)
+    assert synced == [key, key, key]
+    assert _file(root).read_text(encoding="utf-8").startswith("# kept\n")
+
+
+def test_a_switch_that_is_not_true_or_false_is_refused_by_name(root, deps):
+    _, before = call(deps, "GET", "/api/projects/demo/settings")
+    status, data = call(deps, "PUT", "/api/projects/demo/settings",
+                        {"revision": before["revision"],
+                         "changes": {"architecture.enabled": "yes"}})
+    assert status == 400
+    assert "architecture.enabled must be true or false" in data["error"]
+    assert projects.load_project(_file(root))["architecture"]["enabled"] is False
+
+
 # --- a role's model id is probed like an endpoint's ------------------------------
 #
 # `roles.<profile>.model` changes which model the profile's endpoint is asked

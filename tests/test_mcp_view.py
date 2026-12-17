@@ -269,6 +269,8 @@ CONNECTION_CALLS = {
     "conflicts.for_paths": "read",
     "conflicts.for_task": "read",
     "status.stalled": "read",
+    # Whether a section waits for the project's starter pull request.
+    "starter.waiting_for": "read",
     "planner_requests.wait": "read",
     "planner_requests.reads_left": "read",
     "planner_requests.request_read": "request",

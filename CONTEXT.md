@@ -225,8 +225,12 @@ The Worker a code Task of a project with documentation runs once its implementat
 _Avoid_: doc writer (that is the profile), docs Stage (that is a Docs Task's), refresh run
 
 **Architecture Model**:
-The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. It holds only what was merged, and it is written in two ways: by the owner's own commit, and by the owner's merge of a Task's pull request in which the Model Worker added to it. A Protected Path for every Worker but the Model Worker, which may only add; changing or removing what exists is the owner's own commit.
+The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. It holds only what was merged, and it is written in three ways: by the owner's own commit, by the owner's merge of a Task's pull request in which the Model Worker added to it, and — empty — by the owner's merge of the project's Starter Pull Request. A Protected Path for every Worker but the Model Worker, which may only add; changing or removing what exists is the owner's own commit.
 _Avoid_: architecture doc, diagram, C4 file
+
+**Starter Pull Request**:
+The one pull request the builder opens with the Bot Account in a project created with documentation and an Architecture Model switched on — every project created from the panel's New project or the operator's `create_project` — adding the docs directory and an empty Structurizr workspace at the model's path. The owner merges it or closes it. Until a section's files are on the default branch, the project runs as one without that section: no Architecture Snapshot, so no excerpt, no Model Worker and no architecture Finding; no changelog fragment and no Docs Worker. The Task view says that it is waiting, or that it was closed unmerged. Whether it was merged is read from the files at each new default-branch head and at each Task's starting commit, never kept as a flag. A project that never asked for one — every project created before, every file written by hand — is unchanged.
+_Avoid_: bootstrap PR, init PR, setup pull request
 
 **Architecture Snapshot**:
 The Scheduler's parse of the Architecture Model at a Task's starting commit, or the builder's at a new default-branch head (a row of no Task, so the Planner sees the model before the first claim), recorded in the Queue with a status. Evidence: it decides no gate, retry or state; a valid snapshot decides only whether a code Task runs the Model Worker.
