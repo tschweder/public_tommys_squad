@@ -114,7 +114,7 @@ module runs directly.
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
 | `approval` | the approval the package names is of exactly the specification it stores | the package |
-| `matrix` | the matrix, built again from the stored reports and the tests the stored specification may remove, is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
+| `matrix` | the matrix, built again from the stored reports and the tests the stored specification may remove, by the red rule the package names (`crash_is_red`; a package that names none was sealed when only an assertion was red, and is read by that rule), is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
 | `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit, and after the red run between the test and the implementation commit | git |
 | `criteria` | the criteria trace, made again from the stored specification and the reports the trace names (the red run, its stubbed run, the base run), is the one the manifest holds — in a refused package too | the package |
 | `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |

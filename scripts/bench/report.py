@@ -672,7 +672,9 @@ def _proof_sections(doc) -> list[str]:
               if arm["kind"] != "claude-code"]
     baseline = doc["baseline"]
     lines = ["", "## Attempts refused for a crash", "",
-             "Attempts the Red/Green Matrix refused because a test failed, but"
+             "Attempts the Red/Green Matrix refused because a new or changed"
+             " test did not end red in a collected run: a test file no run could"
+             " collect, and before a crash was red, every test that failed, but"
              " not at an assertion. Baseline:"
              f" {baseline.get('test_attempts_refused_for_a_crash', '?')}.", ""]
     lines += [f"- {label}: {arm['totals']['crashes']['attempts']} attempts,"

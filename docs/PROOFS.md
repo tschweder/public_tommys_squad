@@ -50,7 +50,7 @@ A Task's `type` is part of its specification and decides its plan.
 
 | Type | Plan | Must prove |
 |---|---|---|
-| `feature` (default) | test, implementation, report | everything below this section: new tests red at an assertion, then green |
+| `feature` (default) | test, implementation, report | everything below this section: new tests red — at an assertion or by a crash — then green |
 | `refactor` | implementation, report | no test file changes; the whole suite is green before and after; the public interface of the changed files stays the same; the mutation score does not fall |
 | `protected` | implementation, report — with a test Stage first when it names `test_paths` | the owner allowed exactly the Protected Paths it names; the whole suite is green before and after; the pull request shows their diff on its own |
 
@@ -165,16 +165,22 @@ names. It is one row per test:
 |---|---|
 | `kind` | `new` when the base commit's run did not have the test; `changed` when it did and the Task changed its definition; else `existing` |
 | `base` | how it ended on the base commit |
-| `red` | how it ended in the red run: `assertion`, `error`, `passed`, `skipped`, `missing` |
+| `red` | how it ended in the red run: `assertion`, `crashed` (any other failure or error), `passed`, `skipped`, `missing` |
 | `stubbed` | the same for the stubbed red run, when one was made |
 | `green` | how it ended in the green run |
 
 and it is read by four rules:
 
-1. **A new or changed test must be red at an assertion.** A test that passed
-   before the implementation exists asserts nothing about it. A test that only
-   failed to import, or was skipped, never ran. JUnit's `<error>` is never an
-   assertion.
+1. **A new or changed test must be red.** It is red when the plain red run
+   or the stubbed one collected it and it ended there in a failure or an
+   error. The matrix keeps the kind: `assertion` when the failure's message
+   matches the assertion pattern (`gates.matrix.assertion`), else `crashed`;
+   a test that crashed in the plain run and fails an assertion under the stub
+   is `assertion`. Still refused, each in its own sentence: a test that passed
+   before the implementation exists; one that passes in the stubbed run,
+   whatever the plain run said — it asserts nothing the implementation has to
+   provide; one that was skipped; and a file no run collected, one that still
+   does not import under the stub.
 2. **A new or changed test must be green** after the implementation — and it
    is changed in the test Stage only: a test whose definition moved after its
    red run was never red as it now stands, and is refused.
@@ -185,9 +191,26 @@ and it is read by four rules:
    run or the stubbed one — is refused at the test gate by name, unless the
    Specification names it under `## Tests it may remove`.
 
-**What a refusal says, and how the stubbed run names a test.** A failure
-that is not an assertion — a collection error above all — is quoted by the
-last line of the exception its report ends in (`AttributeError: __file__`),
+**Why a crash is red.** In the benchmark runs read on 2026-12-16, 12 of the
+46 test attempts the matrix refused were tests that crashed instead of failing an
+assertion, and about ten of them were ordinary tests: the stub used as a value
+before the assertion (`AttributeError: __name__`), existing code without the
+new parameter yet (`Journal.balance() got an unexpected keyword argument
+'currency'`), a file the implementation was to write. The briefing answered
+with advice to catch the error and call `pytest.fail`, which the blind review
+of 2026-12-09 marked down. Whether a crash comes from the code under test or
+from the test itself cannot be decided — a wrong argument raises at the test's
+own line — so it is not asked. The price is that a broken test now passes the
+test gate and is found at the green gate.
+
+A package sealed before a crash was red holds `error` where `crashed` stands
+now, and no word of its rule; `verify` rebuilds and reads its matrix by the
+rule it was judged by. A package sealed since says so (`crash_is_red`), and is
+read by the rule it names.
+
+**What a refusal says, and how the stubbed run names a test.** A file no run
+could collect is quoted by the last line of the exception its report ends in
+(`AttributeError: __file__`),
 not by the report's one-word `message`, so the next attempt of the test Worker
 reads the reason it can fix. In the stubbed red run every stand-in carries the
 name it was asked for (`__name__`, `__qualname__`, `__module__`), a name a
@@ -252,9 +275,9 @@ tests, and the plain red run then reports an import error for every test. Two
 ways out were on the table: check each test again after green against the base
 commit — which only repeats the import error, because the base has no
 implementation either — or run red with the implementation stubbed. The second
-one answers the question that matters: *would this test fail at its assertion
-if the implementation were there and did nothing?* So when the plain red run
-leaves a new test at `error`, the Scheduler runs the Acceptance Command once
+one answers the question that matters: *would this test fail if the
+implementation were there and did nothing?* So when the plain red run leaves a
+new test uncollected or `crashed`, the Scheduler runs the Acceptance Command once
 more on the test commit with an import hook (`agentctl/redstub.py`): a module
 an implementation path could hold becomes importable as a stub, and a missing
 name of an existing module under those paths resolves to one. The stub absorbs
@@ -265,19 +288,20 @@ name in class spelling (`Rules`, `LineItem`) is a class nothing is an instance
 of, a dataclass with no fields, so `isinstance(load(path), Rules)` and
 `dataclasses.fields(Record)` fail at the assertion too. A test that
 still passes on the stub asserts nothing the implementation has to provide —
-`assert not is_valid("")` is the usual one — and is refused.
+`assert not is_valid("")` is the usual one — and is refused, whatever the
+plain run said.
 
-**What a refusal says.** A new test that ended the stubbed run in an error is
-refused in that run's words: `<test> failed in the stubbed run, but not at an
-assertion (<its first line>)`. The plain run's "could not import" is not the
-reason once the stubbed run reached the test, and "is not in the red run" is
+**What a refusal says.** A test file the stubbed run could not collect either
+is refused in that run's words: `<file> failed in the stubbed run, but not at
+an assertion (<its first line>)`. The plain run's "could not import" is not the
+reason once the stubbed run reached the file, and "is not in the red run" is
 kept for a test neither run held. In the bmd comparison of 2026-12-09 five of
-fifteen test attempts were refused with that sentence while the stubbed run
-held the cause — a `TypeError` from `isinstance` and `dataclasses.fields`
-against a class that did not exist yet, a `FileNotFoundError` for a data file
-the implementation was to write — and one Task needed a diagnosis from
-outside. A file is not stubbed: a test that opens one the implementation will
-write asserts that it exists first.
+fifteen test attempts were refused while the stubbed run held the cause — a
+`TypeError` from `isinstance` and `dataclasses.fields` against a class that did
+not exist yet, a `FileNotFoundError` for a data file the implementation was to
+write — and one Task needed a diagnosis from outside. Such a test is red by a
+crash now. A file is not stubbed: a test that opens one the implementation will
+write crashes there, which is red.
 
 The stubbed run proves red and never green: the red verdict is the plain
 run's, and the green run has no hook.
@@ -289,18 +313,19 @@ pytest reports the file as one pseudo-test, `::tests.test_x`. When another run
 pseudo-test is no row of the matrix: those tests are read one by one there. A
 file no run could collect keeps its row and is refused.
 
-**What the test Worker is told.** With `gates.matrix.stub: python` and a
-pytest Acceptance Command, the test Worker's briefing says what the gate
-accepts: plain pytest, imports at the top of the file, `pytest.raises` for an
-error case, and that a collection error in its own run before the
-implementation is expected — no `importlib` wrappers around an import. Where
-code that already exists raises before the fix, an error is still no red: the
-Worker catches it and calls `pytest.fail(...)`, which is an assertion
-("Failed: …"). The criteria trace reads the stubbed run's tests too, so a file
-only that run could collect still names its criteria. Told only "fail at an assertion", 12 of 21 test
-Workers in the comparison of 2026-12-09 built exactly those
-(`bench-results/compare-2026-12-09/REPORT.md`). Without the stub the briefing
-keeps the plain rule, since there a test must reach its assertion on its own.
+**What the test Worker is told.** Write each test as for finished code: it
+must fail now, and one that passes or is skipped now is refused. With
+`gates.matrix.stub: python` and a pytest Acceptance Command, the briefing adds
+what the gate accepts: plain pytest, imports at the top of the file,
+`pytest.raises` for an error case, and that a collection error in its own run
+before the implementation is expected — no `importlib` wrappers around an
+import. Told only "fail at an assertion", 12 of 21 test Workers in the
+comparison of 2026-12-09 built exactly those wrappers
+(`bench-results/compare-2026-12-09/REPORT.md`). Nothing tells a Worker to catch
+an error and call `pytest.fail` any more: a crash is red. The criteria trace
+reads the stubbed run's tests too, so a file only that run could collect still
+names its criteria. Without the stub a test file must be collected by the plain
+run on its own.
 
 It costs two more Sandbox runs per Task: the base commit's (once per
 execution) and the stubbed one (only when needed).
@@ -313,9 +338,9 @@ execution) and the stubbed one (only when needed).
 
 What the stub cannot do: it knows Python imports only; a directory pattern
 such as `src/` tells it nothing about the package names beneath it (name the
-files, or the package directory); and a test that fails on the stub with a
-`TypeError` — `isinstance(x, NewClass)` — is not proven. The refusal names the
-test and what it said, and the next attempt reads it.
+files, or the package directory); and a test file that does not import even
+under the stub is not proven. The refusal names the file and what it said, and
+the next attempt reads it.
 
 ## Flaky tests — `gates.green.repeat`
 
@@ -441,9 +466,11 @@ A Task that asks for a cross-check gets one more Worker (`profiles/crosscheck.ya
   Python — the appended part defines no name the file already held (a later
   `def test_x` would replace the earlier one);
 - the Acceptance Command runs on that commit, and the gate `crosscheck` reads
-  the run test by test: it added a test; every test it added **fails at an
-  assertion** on the implementation as it is — one that passes shows nothing —
-  and every test that was green before is still there and green. Each added
+  the run test by test: it added a test; every test it added **fails** on the
+  implementation as it is, at an assertion or by a crash — a crash on an input
+  the specification allows is exactly what a cross-check is for, and one that
+  passes or is skipped shows nothing — and every test that was green before is
+  still there and green. Each added
   test names the criterion it rests on (`criteria`);
 - the files **freeze as they stand** (a second record beside the test gate's;
   every reader takes the newer one), and the implementation Stage's Workers run

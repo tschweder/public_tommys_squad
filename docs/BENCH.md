@@ -586,7 +586,7 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them | `attempts` (outcome, reason, tokens_in, duration_ms) |
 | Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
 | Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
-| Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a test that failed, but not at an assertion | `attempts.reason` |
+| Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |
 | The mutation score of the changed lines | `gate.mutation` events |
 | Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |

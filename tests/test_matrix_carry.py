@@ -2,12 +2,13 @@
 
 ``carry()`` as in ``tests/test_carry.py`` — a scripted model, an in-memory forge,
 everything else real — and what is asserted is what the Scheduler read test by
-test: which tests the Task added, whether each was red *at an assertion*, and
-what a test costs that was not.
+test: which tests the Task added, whether each was red — at an assertion or by
+a crash — and what a test costs that was not.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -85,17 +86,20 @@ def test_a_test_that_cannot_import_is_proven_red_by_the_stubbed_run(
     assert outcome == "reviewing"
     held = evidence.read_manifest(package)["tests"]["matrix"]
     assert held["rows"] == [{"test": "tests.test_add::test_add", "kind": "new",
-                             "base": None, "red": "error", "stubbed": "assertion",
+                             "base": None, "red": "crashed", "stubbed": "assertion",
                              "green": "passed"}]
     assert held["summary"] == {"new": 1, "changed": 0, "existing": 0, "removed": 0,
-                               "red_by_assertion": 1, "red_by_stub": 1, "green": 1,
-                               "problems": 0}
+                               "red_by_assertion": 1, "red_by_stub": 1,
+                               "red_by_crash": 0, "green": 1, "problems": 0}
+    assert held["crash_is_red"] is True
     assert held["stub_paths"] == [IMPL_PATH]
     assert held["stubbed"]["file"].endswith("-stubbed.xml")
     # The pull request shows it.
     body = forge.created[0]["body"]
-    assert "Red/green matrix — 1 new tests, 0 changed, 1 red at an assertion" in body
-    assert "| `tests.test_add::test_add` | new | — | error → assertion (stubbed) | passed |" in body
+    assert ("Red/green matrix — 1 new tests, 0 changed, 1 red at an assertion (1 of"
+            " them with the implementation stubbed) and 0 red by a crash") in body
+    assert ("| `tests.test_add::test_add` | new | — | crashed → assertion (stubbed) |"
+            " passed |") in body
 
 
 IDIOMATIC = ("import pytest\n"
@@ -192,6 +196,60 @@ def test_verify_rebuilds_the_matrix_and_runs_the_base_again(
     assert "1 tests" in points["matrix"].detail
     assert points["stubbed run"].verdict == verify.CONFIRMED
     assert verify.overall(points.values()) == verify.CONFIRMED
+
+
+def _as_sealed_before_the_red_rule(held) -> None:
+    """A matrix as a package sealed while only an assertion was red holds it:
+    no word of its rule, and `error` where a crash is."""
+    del held["crash_is_red"]
+    for row in held["rows"]:
+        for run in ("red", "stubbed"):
+            if row[run] == "crashed":
+                row[run] = "error"
+
+
+def test_verify_reads_a_package_sealed_under_the_rule_before_by_that_rule(
+        conn, forge_root, tmp_path, image, model_server):
+    """A recorded verdict stays verifiable: the package of a Task judged when
+    only an assertion was red is rebuilt and read by that rule."""
+    from test_evidence_carry import _reseal
+
+    _, package, _, _ = _run(conn, forge_root, tmp_path, model_server, _files(PROVEN))
+    manifest = evidence.read_manifest(package)
+    _as_sealed_before_the_red_rule(manifest["tests"]["matrix"])
+    assert manifest["tests"]["matrix"]["rows"][0]["red"] == "error"
+    _reseal(package, manifest)
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+
+    points = {point.name: point for point in verify.verify(
+        package, repo=remote, rerun=False)}
+
+    assert points["matrix"].verdict == verify.CONFIRMED, points["matrix"].detail
+
+
+def test_a_package_cannot_claim_the_rule_it_was_not_read_by(
+        conn, forge_root, tmp_path, image, model_server):
+    """Rows of the red rule without its word, and the word without its rows,
+    are not the matrix the stored reports give."""
+    from test_evidence_carry import _reseal
+
+    _, package, _, _ = _run(conn, forge_root, tmp_path, model_server, _files(PROVEN))
+    remote = forge_root / OWNER / f"{REPO_NAME}.git"
+    manifest = evidence.read_manifest(package)
+    for forge in ("drop the word", "keep the word"):
+        forged = json.loads(json.dumps(manifest))
+        held = forged["tests"]["matrix"]
+        if forge == "drop the word":
+            del held["crash_is_red"]
+        else:
+            _as_sealed_before_the_red_rule(held)
+            held["crash_is_red"] = True
+        _reseal(package, forged)
+
+        points = {point.name: point for point in verify.verify(
+            package, repo=remote, rerun=False)}
+
+        assert points["matrix"].verdict == verify.REFUTED, forge
 
 
 def test_a_forged_matrix_row_is_refuted(conn, forge_root, tmp_path, image,

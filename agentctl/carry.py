@@ -2898,10 +2898,13 @@ def _implementation_paths(facts: _Facts) -> list:
 def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict) -> None:
     """Read the red run test by test, stubbing the implementation when needed.
 
-    Called after the red verdict passed. A new test whose failure was not an
-    assertion gets a second chance in the stubbed run (``agentctl/redstub.py``)
-    — made only then, in a Sandbox of its own, on the same tree. What the two
-    runs said is kept for the green matrix only when this attempt passes.
+    Called after the red verdict passed. When a new test was left uncollected
+    or crashed, the stubbed run (``agentctl/redstub.py``) is made — only then,
+    in a Sandbox of its own, on the same tree: it collects a file that could
+    not import, tells a test that passes on an implementation that does
+    nothing, and reads a crash that fails an assertion under the stub as an
+    assertion. What the two runs said is kept for the green matrix only when
+    this attempt passes.
     """
     mode = _settings_of(facts).get("gates.matrix.mode")
     if mode == "off":
@@ -2917,7 +2920,8 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
             "removable": matrix.removable(facts.task.get("body"))}
     rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
-    unreached = any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)
+    unreached = any(row["kind"] == matrix.NEW and row["red"] == matrix.CRASHED
+                    for row in rows)
     if unreached and paths and _settings_of(facts).get("gates.matrix.stub") == "python":
         redstub.write(tree)
         again = gates.run_acceptance(
@@ -3152,8 +3156,9 @@ def _proofs_section(facts: _Facts) -> str:
 # implementation gets wrong it appends, as tests, to the Task's test files.
 #
 # Its tests are held to what a test Worker's are, read against real code
-# instead of a stub: each fails at an assertion on the implementation as it is,
-# and nothing that was green is disturbed. The files then freeze as they stand
+# instead of a stub: each fails on the implementation as it is — at an assertion
+# or by a crash, as at the test gate — and nothing that was green is
+# disturbed. The files then freeze as they stand
 # — the bytes that were frozen stay a prefix of them — and the implementation
 # Stage's Workers run once more. One round: what a second look would find is
 # the next Task's.
@@ -3260,7 +3265,8 @@ def _judge_crosscheck(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGa
                  matrix.cross_added(before, None, now))
         _advise(facts, run, CROSSCHECK,
                 matrix.cross_problems(before, now, added, pattern=_assertion(facts)),
-                "required", detail=f"{len(added)} tests added, each red at an assertion")
+                "required", detail=f"{len(added)} tests added, each red on the"
+                                   f" implementation as it is")
         known = criteria.of_body(facts.task.get("body"))
         mode = _settings_of(facts).get("gates.criteria.mode")
         if known and mode != "off":
@@ -3371,7 +3377,8 @@ def _crosscheck_section(facts: _Facts) -> str:
         return head + "- no test added: the cross-check found nothing.\n"
     rests = cross.get("rests_on") or {}
     lines = [f"- {len(added)} tests appended to {', '.join(cross.get('files') or [])};"
-             f" each was red at an assertion and is green now. What each rests on"
+             f" each was red on the implementation before it and is green now. What"
+             f" each rests on"
              f" is the cross-check's own words — read them against the"
              f" specification:"]
     for test in added[:40]:
@@ -3656,6 +3663,10 @@ def _matrix_fact(facts: _Facts):
     reports = proof.reports if proof is not None else {}
     return {"rows": rows, "summary": matrix.summary(facts.matrix.get("rows_read") or rows),
             "assertion": _assertion(facts),
+            # The red rule the rows were read by: a crash of a collected test
+            # is red. A package without the key was sealed when only an
+            # assertion was, and `verify` reads it by that rule.
+            "crash_is_red": True,
             "mode": _settings_of(facts).get("gates.matrix.mode"),
             "stub_paths": facts.matrix.get("stub_paths"),
             "base": reports.get("base"),
@@ -3704,7 +3715,8 @@ def _matrix_section(facts: _Facts) -> str:
     line = (f"{counted['new']} new tests, {counted['changed']} changed,"
             f" {counted['red_by_assertion']} red at an"
             f" assertion ({counted['red_by_stub']} of them with the implementation"
-            f" stubbed); {counted['existing']} existing tests,"
+            f" stubbed) and {counted['red_by_crash']} red by a crash;"
+            f" {counted['existing']} existing tests,"
             f" {counted['removed']} of them removed;"
             f" {counted['green']} of {len(rows)} green")
     return (f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
@@ -3714,14 +3726,14 @@ def _matrix_section(facts: _Facts) -> str:
 def _old_tests_section(rows) -> str:
     """The tests that were there and are not as they were: the ones the Task
     removed — each named by its Specification — and the ones it changed, each
-    red at an assertion before the implementation. Apart from the table, where
+    red before the implementation. Apart from the table, where
     a reader would have to find them."""
     old = matrix.old_tests(rows)
     parts = []
     for key, heading in (("removed", "Existing tests removed — the Specification"
                                      " names each under \"Tests it may remove\""),
-                         ("changed", "Existing tests changed — each red at an"
-                                     " assertion, then green")):
+                         ("changed", "Existing tests changed — each red, then"
+                                     " green")):
         names = old[key]
         if not names:
             continue
