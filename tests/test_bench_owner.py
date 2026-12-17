@@ -56,7 +56,8 @@ def test_every_kind_is_a_decision_or_overhead_as_the_decision_lists_them():
     assert all(actions.group_of(kind) == "decision" for kind in actions.DECISIONS)
     assert all(actions.group_of(kind) == "overhead" for kind in actions.OVERHEADS)
     assert {"continue", "carry-failure", "cancel", "stop", "reorder",
-            "approve-protected"} <= set(actions.OVERHEADS)
+            "approve-protected", "archive"} <= set(actions.OVERHEADS)
+    assert "archive" not in actions.SPENDING
     # What the harness does that is no owner action is in neither sum.
     assert actions.group_of("seed") == "setup" and actions.group_of("halt") == "guard"
 
@@ -180,6 +181,20 @@ def test_the_shipped_policy_says_what_the_decision_asks_of_the_owner():
     assert "nobody answers questions" in text and "no turn limit" in text
 
 
+def test_the_shipped_policy_says_what_the_owner_does_with_a_planner_that_cannot_file():
+    """Two owners of the first paid checkpoint had to decide this on their own."""
+    text = " ".join(record.POLICY.read_text(encoding="utf-8").split())
+    for sentence in (
+            "ends at its step limit after repeating one refused call",
+            "one message that quotes the refusal word for word",
+            "archives the session and gives the Order once more in a new one",
+            "gives the Wave up, naming the cause",
+            "does not start a later Wave that builds on it",
+            "a project the Order does not name",
+            "answers from the Order which repository is meant"):
+        assert sentence in text, sentence
+
+
 def test_a_policy_changed_after_the_start_refuses_the_run(tmp_path):
     run = a_run(tmp_path)
     run.check_policy()
@@ -215,6 +230,7 @@ class FakePanel:
         self.sessions: dict = {}
         self.tasks: dict = {}
         self.refuse_approve = ""
+        self.refuse_archive = ""
         self.control: dict = {}
 
     def task(self, task_id, session, state="parked", **fields):
@@ -234,12 +250,19 @@ class FakePanel:
             self.sessions[session] = {"project": body["project"],
                                       "title": body["title"], "events": []}
             return 200, {"id": session}
-        found = re.fullmatch(r"/tph/sessions/([^/]+)/(messages|answers|stop)", path)
+        found = re.fullmatch(r"/tph/sessions/([^/]+)/(messages|answers|stop|archive)",
+                             path)
         if found and method == "POST":
             session, what = found.groups()
             events = self.sessions[session]["events"]
             if what == "stop":
                 return 409, {"error": "no turn is running"}
+            if what == "archive":
+                if self.refuse_archive:
+                    return 404, {"error": self.refuse_archive}
+                self.sessions[session]["archived_at"] = "2026-12-17T10:00:00Z"
+                return 200, {"id": session,
+                             "archived_at": self.sessions[session]["archived_at"]}
             kind = "user" if what == "messages" else "answer"
             events.append({"seq": len(events) + 1, "kind": kind, "payload": body})
             return 200, {"ok": True}
@@ -793,6 +816,47 @@ def test_an_archived_session_is_dead_too_and_a_wave_never_ordered_has_none(world
         owner.reorder("abgleich", 1)
 
 
+def test_a_live_session_that_loops_is_archived_by_its_own_command_and_that_is_overhead(
+        world):
+    """A Planner that repeats one refused call turn after turn neither ends
+    in an error nor gets archived by itself: the owner archives it through
+    the panel's own route, and the Order can then be given again."""
+    owner, session = ordered(world)
+    with pytest.raises(owners.Refused, match="`archive` ends it"):
+        owner.reorder("zins", 1)
+    line = owner.archive("zins", 1)
+    assert (line["kind"], line["group"], line["ok"]) == ("archive", "overhead", True)
+    assert line["session"] == session and line["via"] == owners.VIA_ARCHIVE
+    assert line["via"].startswith("product:")
+    assert world.panel.posts()[-1] == (f"/tph/sessions/{session}/archive", {})
+    assert "archive" not in world.allowed, "archiving spends nothing"
+    # Archived, the session is dead, and the Order is given once more.
+    again = owner.reorder("zins", 1)
+    assert again["ok"] and again["detail"] == {"after": session}
+    assert [line["kind"] for line in world.log()] == ["order", "archive", "reorder"]
+
+
+def test_a_session_is_archived_once_and_only_one_that_holds_a_conversation(world):
+    owner, session = ordered(world)
+    owner.archive("zins", 1)
+    with pytest.raises(owners.Refused, match="archived already"):
+        owner.archive("zins", 1)
+    task_wave = world.owner()
+    task_wave.order("ledger-refactor", 2)
+    with pytest.raises(owners.Refused, match="pre-written Task"):
+        task_wave.archive("ledger-refactor", 2)
+    with pytest.raises(owners.Refused, match="give the order first"):
+        owner.archive("abgleich", 1)
+    assert [line["kind"] for line in world.log()] == ["order", "archive", "order"]
+
+
+def test_an_archive_the_product_refuses_is_logged_as_refused(world):
+    owner, session = ordered(world)
+    world.panel.refuse_archive = "no such session"
+    line = owner.archive("zins", 1)
+    assert line["ok"] is False and line["detail"] == {"error": "no such session"}
+
+
 # --- the merge ---------------------------------------------------------------------------------
 
 
@@ -1099,7 +1163,7 @@ def test_the_owner_has_no_command_that_changes_a_setting_a_limit_or_a_proposal()
                   "/revise", "/prove", "/note"):
         assert route not in source, f"owner.py names {route}"
     commands = {name for name in vars(owners.Owner) if not name.startswith("_")}
-    assert commands == {"order", "reorder", "commit", "say", "answer", "go",
+    assert commands == {"order", "reorder", "archive", "commit", "say", "answer", "go",
                         "approve_protected", "merge", "requeue", "replan",
                         "cancel_plan", "give_up", "cancel", "stop", "seed", "halt",
                         "events", "plan"}

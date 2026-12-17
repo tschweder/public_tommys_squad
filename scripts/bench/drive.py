@@ -19,6 +19,7 @@ counted (`docs/BENCH.md` has the whole walk-through):
     commit          the owner's own commit that begins a wave
     order           the wave's order: one Planner session and its first message
     reorder         the same order in a new session, after the first one died
+    archive         end the plan's live Planner session, when it loops or went quiet
     approve-protected
                     approve one `protected` Task by itself, naming its Protected Paths
     yes, answer, continue, say
@@ -74,7 +75,8 @@ TOKEN_ENV = "FORGEJO_USER_TOKEN"
 OWNER_USER_ENV = "BENCH_OWNER_USER"
 
 #: Commands that are one action of the owner on one plan.
-_PLAN = ("commit", "order", "reorder", "go", "cancel-plan", "events", "plan")
+_PLAN = ("commit", "order", "reorder", "archive", "go", "cancel-plan", "events",
+         "plan")
 OWNER_NAME_ENV, OWNER_EMAIL_ENV = "BENCH_OWNER_NAME", "BENCH_OWNER_EMAIL"
 _MESSAGE = {"yes": "yes", "continue": "continue"}
 

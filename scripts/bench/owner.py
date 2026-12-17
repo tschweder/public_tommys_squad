@@ -73,6 +73,7 @@ _INITIAL_FILES = {"README.md", "LICENSE", ".gitignore"}
 VIA_ORDER = "product: a Planner session and its first message"
 VIA_REORDER = ("product: a new Planner session with the same Order, after the"
                " first one died")
+VIA_ARCHIVE = "product: the panel's archive of a Planner session"
 VIA_APPROVE = "product: the single approval of a `protected` Task"
 VIA_TASK = "harness: a pre-written Task filed through the Planner's door"
 VIA_MESSAGE = "product: a message to the Planner"
@@ -374,7 +375,8 @@ class Owner:
         if not dead:
             raise Refused(f"the Planner session of {project}, wave {wave} is alive:"
                           f" it neither ended in an error nor was archived —"
-                          f" `continue` goes on in it")
+                          f" `continue` goes on in it, and `archive` ends it when"
+                          f" it loops or has gone quiet")
         panel = self.deps.panel
         status, body = panel.call("POST", "/tph/sessions", {
             "project": place["slug"], "title": f"{project}: {its_wave.title}"})
@@ -386,6 +388,40 @@ class Owner:
                                  repository=f"{place['owner']}/{place['repo']}")
         return self._send("reorder", project, wave, body["id"], text,
                           via=VIA_REORDER, detail={"after": session})
+
+    def archive(self, project: str, wave: int) -> dict:
+        """Archive the plan's live Planner session, through the panel's own
+        route, so that `reorder` can give the Order again in a new one.
+
+        A Planner that repeats one refused call turn after turn, or a turn
+        that went quiet, neither ends in an error nor archives itself. The
+        product's archive stops a turn that still runs. The Tasks the session
+        filed stay the plan's. This is overhead with a kind of its own, and
+        it spends nothing.
+        """
+        _found, its_wave, _place = self._plan_of(project, wave)
+        session = self._session(project, wave)
+        if its_wave.kind != "order":
+            raise Refused(f"{project}, wave {wave} is a pre-written Task: it has"
+                          f" no Planner conversation to end")
+        self._begin("archive", project, wave)
+        status, body = self.deps.panel.call(
+            "GET", f"/api/planning/sessions/{session}/tasks")
+        if _ok(status) and body.get("archived_at"):
+            raise Refused(f"the Planner session of {project}, wave {wave} was"
+                          f" archived already, at {body['archived_at']}: `reorder`"
+                          f" gives the Order again")
+        status, body = self.deps.panel.call(
+            "POST", f"/tph/sessions/{session}/archive", {})
+        if _absent(status, body):
+            # No step of the harness can stand in for ending a session.
+            return self._line("archive", project, wave, session=session, ok=False,
+                              via=VIA_ARCHIVE,
+                              detail={"error": "the product has no route that"
+                                               " archives a Planner session"})
+        return self._line("archive", project, wave, session=session, via=VIA_ARCHIVE,
+                          ok=_ok(status),
+                          detail={} if _ok(status) else {"error": _error(status, body)})
 
     def say(self, project: str, wave: int, text: str, *, kind: str) -> dict:
         """A message to the Planner, logged with the kind the owner names:

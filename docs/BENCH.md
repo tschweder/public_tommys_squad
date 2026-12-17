@@ -369,6 +369,7 @@ drive go     --run cp1 --project zins --wave 1
 drive merge  --run cp1 --project zins --wave 1 --pull 3
 drive requeue --run cp1 --project zins --wave 1 --task 12
 drive replan  --run cp1 --project zins --wave 1 --task 12
+drive archive --run cp1 --project zins --wave 1     # end a live session that loops or went quiet
 drive reorder --run cp1 --project zins --wave 1     # only after a Planner session that died
 drive cancel-plan --run cp1 --project zins --wave 1
 drive give-up --run cp1 --project zins --wave 1 --cause "matrix, three times at the same test"
@@ -430,7 +431,14 @@ decision in the sense of the targets is Thomas' to say.
 
 `reorder` gives the Wave's Order once more in a new session when the first
 session ended in an error or was archived. It is overhead — starting a tool
-again — and the report lists it.
+again — and the report lists it. A session that is alive but useless — a
+Planner that repeats one refused call turn after turn, or a turn that went
+quiet — is ended first with `archive`: the panel's own route
+(`POST /tph/sessions/<id>/archive`, with the panel's login), which also stops
+a turn that still runs. It is overhead with a kind of its own, `archive`,
+spends nothing, and is refused for a session archived already and for a Wave
+that is a pre-written Task. The Owner Policy (rule 8) says when the owner
+does it.
 
 **Exit codes** of every command: 0 done; 1 the product refused the action,
 and the logged line says why; 2 the harness refused before acting, and
@@ -457,7 +465,7 @@ its group:
 | Group | Kinds |
 |---|---|
 | decision | `order` (the session and its first message are one), `yes`, `answer`, `go`, `merge`, `requeue`, `replan`, `go-replacement`, `cancel-plan`, `commit` |
-| overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop`, `reorder`, `approve-protected` |
+| overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop`, `reorder`, `archive`, `approve-protected` |
 | setup, guard (in neither sum) | `seed`, `arm`; `halt`, `resume` |
 
 The targets the report holds a run to: overhead 0, each overhead action being
@@ -501,7 +509,9 @@ merges a plan, and the product has none either.
 
 **The Owner Policy** (`scripts/bench/OWNER-POLICY.md`) is copied into the
 run's directory by `create`, and its sha256 is in `run.json` and in the
-report. Every action first checks that the stored copy is unchanged. The
+report. Every action first checks that the stored copy is unchanged. A change
+to the policy's text between two runs changes its hash; that is expected, and
+the report names the hash each run was held to. The
 policy's countable rules are enforced: a second requeue of a Task is refused.
 What it forbids outright — weakening a gate, writing a test, raising a limit,
 approving a proposal — the harness has no command for.

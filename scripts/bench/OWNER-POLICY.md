@@ -33,16 +33,27 @@ during one.
    `give-up`, which cancels the plan and records the cause.
 7. **It stops when the Money Guard stops or halts the step.** It takes no action that
    can spend until a new go with a new cap is recorded.
+8. **It answers a Planner that cannot file a plan in three steps, and no
+   more.** When a Planner turn ends at its step limit after repeating one
+   refused call (`watch` and `events` say so), the owner sends one message
+   that quotes the refusal word for word, and nothing else. If the next turn
+   does the same, the owner archives the session and gives the Order once
+   more in a new one (`archive`, then `reorder`). If that session does the
+   same, the owner gives the Wave up, naming the cause, and does not start a
+   later Wave that builds on it.
+9. **It names the repository when the Planner works in another one.** When
+   the Planner works in a project the Order does not name, the owner answers
+   from the Order which repository is meant, and says nothing more.
 
 ## What the owner never does
 
-8. **It does not weaken a gate.** It changes no setting of a project and
-   approves no Settings Proposal, whoever proposes it.
-9. **It does not write a test, and it writes no code.** Its only commits are
-   the suite's own: the seed, and the change that begins a Wave.
-10. **It does not raise a limit.** Turn limits, time limits and token ceilings
+10. **It does not weaken a gate.** It changes no setting of a project and
+    approves no Settings Proposal, whoever proposes it.
+11. **It does not write a test, and it writes no code.** Its only commits are
+    the suite's own: the seed, and the change that begins a Wave.
+12. **It does not raise a limit.** Turn limits, time limits and token ceilings
     stay as the configuration under test has them.
-11. **It does not approve a skill, a Worker or a Decision Record entry** that
+13. **It does not approve a skill, a Worker or a Decision Record entry** that
     an agent proposes during the run.
 
 ## What is recorded
@@ -50,9 +61,9 @@ during one.
 Every action is one line of the run's Action Log with its kind and its group
 (`docs/BENCH.md`). An action the product lacks a route for is carried out by a
 step of the harness, and the line says so. Rules 5 and 7 are enforced by the
-harness; rules 8 to 11 hold because the harness offers no command that could
-break them; rules 1 to 4 and 6 are the owner's discipline, and the log is how
-a reader checks them.
+harness; rules 10 to 13 hold because the harness offers no command that could
+break them; rules 1 to 4, 6, 8 and 9 are the owner's discipline, and the log is
+how a reader checks them.
 
 ## Known unequal conditions
 

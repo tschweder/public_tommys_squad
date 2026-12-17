@@ -985,7 +985,7 @@ def test_every_command_the_owner_needs_is_one_command():
         "create", "seed", "arm", "step-open", "step-close", "guard", "resume",
         "commit", "order", "reorder", "approve-protected", "yes", "answer",
         "continue", "say", "go", "merge",
-        "requeue", "replan", "cancel-plan", "give-up", "cancel", "stop",
+        "requeue", "replan", "cancel-plan", "give-up", "cancel", "stop", "archive",
         "events", "plan", "watch", "grade", "claude-code", "review-prepare",
         "review-session", "review-score", "report"}
     for forbidden in ("approve-setting", "set", "edit", "raise-limit", "release"):
