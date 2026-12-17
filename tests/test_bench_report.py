@@ -525,8 +525,48 @@ def test_the_mutation_score_is_read_where_the_scheduler_records_it(conn):
     found = facts.mutation(conn, [seeded.a, seeded.b, other])
     assert found["scored_tasks"] == 2, "a Task's last measurement counts"
     assert found["median"] == 85.0 and found["lowest"] == 70.0 and found["below_80"] == 1
-    assert found["mutation_worker"] == facts.NOT_RECORDED
+    # The Mutation Worker ran in none of these Tasks.
+    assert found["mutation_worker"] == {
+        "tasks": 0, "appended_in": 0, "median_before": None, "median_after": None,
+        "tokens_in_per_task": None, "tokens_out_per_task": None}
     assert facts.mutation(conn, [])["scored_tasks"] == 0
+
+
+def test_the_mutation_worker_is_read_from_its_attempts(conn):
+    """The score before and after it, and its tokens per Task, from the
+    evidence the Scheduler writes on its attempts — a refused one included."""
+    seeded = Seeded(conn)
+    third = make_task(conn, seeded.project, seeded.session)
+    before = {"run": 10, "killed": 6, "survived": 4, "score": 60.0}
+    make_attempt(conn, seeded.a, None, start=900, seconds=30, tokens_in=4_000,
+                 tokens_out=400, attempt_no=1, evidence=json.dumps({"strengthen": {
+                     "before": before, "added": ["tests.t::a"], "files": ["tests/t.py"],
+                     "after": {"run": 10, "killed": 9, "survived": 1, "score": 90.0},
+                     "killed": 3, "left": 1}}))
+    # Refused: nothing appended, its score after is the one before.
+    make_attempt(conn, seeded.b, None, start=900, seconds=30, tokens_in=2_000,
+                 tokens_out=200, outcome="fail", reason="mutants: tests.t::b passes",
+                 attempt_no=1, evidence=json.dumps({"strengthen": {
+                     "before": {"run": 4, "killed": 3, "survived": 1, "score": 75.0}}}))
+    make_attempt(conn, third, None, start=900, seconds=30, tokens_in=6_000,
+                 tokens_out=600, attempt_no=1, evidence=json.dumps({"strengthen": {
+                     "before": {"run": 5, "killed": 4, "survived": 1, "score": 80.0},
+                     "added": []}}))
+
+    found = facts.mutation_worker(conn, [seeded.a, seeded.b, third])
+
+    assert found == {"tasks": 3, "appended_in": 1, "median_before": 75.0,
+                     "median_after": 80.0, "tokens_in_per_task": 4_000,
+                     "tokens_out_per_task": 400}
+    assert facts.mutation(conn, [seeded.a, seeded.b, third])["mutation_worker"] == found
+    words = facts.later([], found)["mutation_worker"]["value"]
+    assert words == ("it ran in 3 Tasks and appended tests in 1; the median score was"
+                     " 75 % before it and 80 % after it; it spent 4000 input and 400"
+                     " output tokens per Task")
+    assert facts.later([], facts.mutation_worker(conn, []))["mutation_worker"][
+        "value"] == "it ran in no Task"
+    # The Worker's attempt names no Stage: it is not counted as the Holdout's.
+    assert all(not row["holdout"] for row in facts.attempts_of(conn, [third]))
 
 
 def test_the_holdout_suite_is_read_from_its_attempts(conn):
@@ -629,8 +669,9 @@ def test_the_measures_documentation_counts_the_proof_runs_refusals_as_recorded()
                   if entry["value"] == facts.NOT_RECORDED]
     assert len(unrecorded) == 5
     # Of those five places, the hints' place is filled from the Tasks' stored
-    # hints whenever a run is reported, so the document names four.
-    assert "Four measures" in paragraph
+    # hints and the mutation Worker's from its attempts whenever a run is
+    # reported, so the document names three.
+    assert "Three measures" in paragraph
     assert "proof-run" not in paragraph
     assert "| Proof-run refusals:" in text
 
