@@ -15,7 +15,14 @@ and the queue's readers do.
 
 One row is one Task that reached ``reviewing``, ``done``, ``failed`` or
 ``cancelled`` — the states in which the question about how it went has an
-answer. The rows carry exactly the keys the panel's Metrics view reads;
+answer.
+
+A failed Task has a class, the budget its last failed attempt spent — a model
+failure or an infrastructure failure — and :func:`failures` counts the failed
+Tasks by it. Beside the two it counts the failed Tasks that carry the hint
+"possible Specification problem" (``agentctl/spec_hint.py``) as their own group;
+such a Task keeps its class and is counted there too, because the hint is a
+possibility and not a class. The rows carry exactly the keys the panel's Metrics view reads;
 ``cost`` and ``unpriced`` join them, and ``models`` names every model
 an attempt's own ``model_usage`` recorded, falling back to the
 ``model_id`` of a row that has none.
@@ -131,6 +138,29 @@ ORDER BY a.task_id, a.id DESC
 """
 
 
+# Each listed Task's class and hint: the outcome of its newest failed attempt —
+# a model attempt's ``fail`` or an infrastructure attempt's ``infra_error`` —
+# and the pattern of the hint its last failure carried.
+_CLASSES = """
+SELECT DISTINCT ON (a.task_id) a.task_id, a.outcome
+FROM attempts a
+WHERE a.task_id = ANY(%s) AND a.outcome IN ('fail', 'infra_error')
+ORDER BY a.task_id, a.id DESC
+"""
+
+_HINTS = """
+SELECT t.id, t.specification_hint->>'pattern'
+FROM tasks t
+WHERE t.id = ANY(%s) AND t.specification_hint IS NOT NULL
+"""
+
+#: The groups :func:`failures` counts failed Tasks in, by their names.
+FAILURE_GROUPS = {"model": "model", "infrastructure": "infrastructure",
+                  "possible_specification_problem": "possible Specification problem"}
+
+_CLASS_OF = {"fail": "model", "infra_error": "infrastructure"}
+
+
 def _bounded(limit) -> int:
     """``limit`` inside the contract's 1…500; anything unreadable is the default."""
     try:
@@ -206,6 +236,20 @@ def _gates_by_task(conn, task_ids) -> dict:
             conn.execute(_LAST_FAILURE, (list(task_ids),)).fetchall()}
 
 
+def _classes_by_task(conn, task_ids) -> dict:
+    if not task_ids:
+        return {}
+    return {row[0]: _CLASS_OF.get(row[1]) for row in
+            conn.execute(_CLASSES, (list(task_ids),)).fetchall()}
+
+
+def _hints_by_task(conn, task_ids) -> dict:
+    if not task_ids:
+        return {}
+    return {row[0]: row[1] for row in
+            conn.execute(_HINTS, (list(task_ids),)).fetchall()}
+
+
 def task_metrics(conn, *, project=None, limit=LIMIT_DEFAULT) -> list[dict]:
     """The last ``limit`` Tasks that reached a listed state, newest first.
 
@@ -219,7 +263,11 @@ def task_metrics(conn, *, project=None, limit=LIMIT_DEFAULT) -> list[dict]:
     and ``tests_green`` runs as ``{"total", "failed", "errors"}`` or ``None``
     when no run of that kind was accepted (the queue's own reading of a run,
     ``queue.red_tests``); the ``models`` its attempts recorded; and the
-    ``last_failure_gate`` its last failed attempt named.
+    ``last_failure_gate`` its last failed attempt named. A failed Task also
+    carries its ``failure_class`` — ``model`` or ``infrastructure``, the kind of
+    its last failed attempt — and the pattern of its ``specification_hint``, or
+    None; every other Task carries None for both, whatever an earlier execution
+    of it left.
 
     Every number comes from ``tasks`` and ``attempts`` rows, never from events,
     logs or blobs.
@@ -235,6 +283,8 @@ def task_metrics(conn, *, project=None, limit=LIMIT_DEFAULT) -> list[dict]:
     models = _models_by_task(conn, task_ids)
     runs = _runs_by_task(conn, task_ids)
     gates = _gates_by_task(conn, task_ids)
+    classes = _classes_by_task(conn, task_ids)
+    hints = _hints_by_task(conn, task_ids)
     conn.commit()
 
     rows = []
@@ -258,8 +308,28 @@ def task_metrics(conn, *, project=None, limit=LIMIT_DEFAULT) -> list[dict]:
             "tests_green": runs.get(task_id, {}).get("implementation"),
             "models": models.get(task_id, []),
             "last_failure_gate": gates.get(task_id),
+            "failure_class": classes.get(task_id) if state == "failed" else None,
+            "specification_hint": hints.get(task_id) if state == "failed" else None,
         })
     return rows
+
+
+def failures(rows) -> dict:
+    """The failed Tasks of ``task_metrics`` rows, by group.
+
+    ``model`` and ``infrastructure`` are the classes, and together they are
+    every failed Task. ``possible_specification_problem`` counts the failed
+    Tasks that carry the hint as a group of its own, beside them and taken out
+    of neither. ``names`` says each group's name as the product says it.
+    """
+    failed = [row for row in rows if row["state"] == "failed"]
+    return {"failed": len(failed),
+            "model": sum(1 for row in failed if row.get("failure_class") == "model"),
+            "infrastructure": sum(1 for row in failed
+                                  if row.get("failure_class") == "infrastructure"),
+            "possible_specification_problem": sum(
+                1 for row in failed if row.get("specification_hint")),
+            "names": FAILURE_GROUPS}
 
 
 def summary(rows) -> str:

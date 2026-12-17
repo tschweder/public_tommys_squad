@@ -3,7 +3,10 @@ is kept and read.
 
 The Scheduler stores it on the failed Task, with what it rests on, in the same
 fenced way it writes the rest of the Task's build state. Everything else reads
-it from there: the Planner's function (``spec_hint.of_task``) among them.
+it from there: the Planner's function (``spec_hint.of_task``), the answer to
+"why did it fail", and the metrics, which count failed Tasks with the hint as
+their own group beside model and infrastructure failures — without taking them
+out of either.
 """
 
 from __future__ import annotations
@@ -17,8 +20,15 @@ from psycopg.types.json import Jsonb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import queue, spec_hint  # noqa: E402
-from test_task_metrics import make_project, make_task  # noqa: E402
+from agentctl import history, metrics, queue, spec_hint  # noqa: E402
+from test_task_metrics import (  # noqa: E402
+    at,
+    make_attempt,
+    make_project,
+    make_stage,
+    make_task,
+    make_worker,
+)
 
 HINT = {"name": spec_hint.NAME, "pattern": spec_hint.EXISTING_RED,
         "tests": ["tests.test_pricing::test_gross_adds_the_tax"], "criteria": {},
@@ -101,3 +111,68 @@ def test_the_planner_s_function_answers_the_hint_s_text_and_facts(conn):
         conn.rollback()
         conn.execute("RESET ROLE")
         conn.commit()
+
+
+def test_why_a_task_failed_names_its_hint(conn):
+    project_id = make_project(conn, "hint-why")
+    task_id = make_task(conn, project_id, state="failed",
+                        failure_reason="green: 1 failures, 0 errors",
+                        specification_hint=Jsonb(HINT))
+    make_attempt(conn, task_id, outcome="fail", reason="green: 1 failures, 0 errors",
+                 finished=at(30))
+    plain = make_task(conn, project_id, state="failed", failure_reason="red: x")
+    make_attempt(conn, plain, outcome="fail", reason="red: x", finished=at(30))
+
+    assert history.why_failed(conn, task_id)["specification_hint"] == HINT
+    assert history.why_failed(conn, plain)["specification_hint"] is None
+
+
+# --- the metrics ------------------------------------------------------------------
+
+
+def _failed(conn, project_id, outcome, *, hint=None) -> int:
+    fields = {"specification_hint": Jsonb(hint)} if hint else {}
+    task_id = make_task(conn, project_id, state="failed", claimed_at=at(0), **fields)
+    stage = make_stage(conn, task_id, stage_type="test")
+    worker = make_worker(conn, stage)
+    make_attempt(conn, task_id, stage_id=stage, worker_id=worker, outcome=outcome,
+                 reason="matrix: x" if outcome == "fail" else "infra: y",
+                 started=at(0), finished=at(10))
+    return task_id
+
+
+def test_failed_tasks_with_the_hint_are_counted_as_their_own_group(conn):
+    project_id = make_project(conn, "hint-metrics")
+    model = _failed(conn, project_id, "fail")
+    hinted = _failed(conn, project_id, "fail", hint=HINT)
+    infra = _failed(conn, project_id, "infra_error")
+    done = make_task(conn, project_id, state="done", claimed_at=at(0),
+                     specification_hint=Jsonb(HINT))
+
+    rows = {row["id"]: row for row in metrics.task_metrics(conn, project="hint-metrics")}
+
+    assert rows[model]["failure_class"] == "model"
+    assert rows[hinted]["failure_class"] == "model"
+    assert rows[infra]["failure_class"] == "infrastructure"
+    assert rows[done]["failure_class"] is None
+    assert rows[hinted]["specification_hint"] == spec_hint.EXISTING_RED
+    assert rows[model]["specification_hint"] is None
+    # A hint an earlier execution left on a Task that ended otherwise since is
+    # no failure of it.
+    assert rows[done]["specification_hint"] is None
+
+    groups = metrics.failures(list(rows.values()))
+    assert groups == {"failed": 3, "model": 2, "infrastructure": 1,
+                      "possible_specification_problem": 1,
+                      "names": metrics.FAILURE_GROUPS}
+    assert metrics.FAILURE_GROUPS["possible_specification_problem"] == (
+        "possible Specification problem")
+    # The group is shown beside the classes and taken from neither: a failed
+    # Task keeps the class it has.
+    assert groups["model"] + groups["infrastructure"] == groups["failed"]
+
+
+def test_no_failed_task_is_a_group_of_zeroes():
+    assert metrics.failures([]) == {"failed": 0, "model": 0, "infrastructure": 0,
+                                    "possible_specification_problem": 0,
+                                    "names": metrics.FAILURE_GROUPS}

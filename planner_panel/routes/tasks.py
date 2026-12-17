@@ -199,6 +199,9 @@ def _task(row, slug) -> dict:
         "pr_url": row["pr_url"],
         "failure_reason": row["failure_reason"],
         "skills": list(row.get("skills") or ()),
+        # The hint "possible Specification problem" the Task's last failure
+        # carried — its words and what it rests on — or None.
+        "specification_hint": row.get("specification_hint"),
     }
 
 

@@ -6,7 +6,10 @@ Task, computed by ``agentctl/metrics.py`` from the queue's own ``tasks`` and
 ``attempts`` columns — never from a log, a blob or a model's text.
 The row shape is exactly the one the *Panel views* contract gives
 and the built view (``planner_panel/public/view-metrics.js``) renders: a table
-with the summary above it, and deliberately no chart.
+with the summary above it, and deliberately no chart. ``failures`` counts the
+failed Tasks among the rows by group (``metrics.failures``): model and
+infrastructure failures, and beside them the failed Tasks that carry the hint
+"possible Specification problem", which stay in their own class too.
 
 Then the money. Each Task row carries ``cost`` — ``{currency: decimal
 string}`` over the tokens its own attempts recorded — and ``unpriced``, true
@@ -180,7 +183,8 @@ def _metrics_handler(deps):
                                             limit=_limit(request))
                 _add_costs(connection, rows, prices)
                 response = Response.json({"summary": metrics.summary(rows),
-                                          "tasks": rows})
+                                          "tasks": rows,
+                                          "failures": metrics.failures(rows)})
         debuglog.emit(COMPONENT, "panel.metrics", project=project_id,
                       tasks=len(rows), ok=response.status == 200,
                       priced=sum(1 for row in rows if row["cost"]),
