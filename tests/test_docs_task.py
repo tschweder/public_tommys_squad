@@ -606,8 +606,9 @@ def test_a_run_leaves_the_unit_fresh_with_the_stamp_of_its_covered_files(
     # the file it covered before
     assert _remote_file(remote, branch, "src/a.py") == SEED_A
 
-    # the queue's row mirrors the unit
-    assert _doc_rows(conn, project_id) == {UNIT_A: ("fresh", None, unit.stamp)}
+    # the queue's record follows the default branch: the unit reaches it only
+    # through the owner's merge, so the Task's end writes no row
+    assert _doc_rows(conn, project_id) == {}
 
     # the unit nobody asked about is byte for byte the unit the Task started from
     assert _remote_file(remote, branch, UNIT_B) == remote["units"][UNIT_B]
@@ -643,7 +644,7 @@ def test_front_matter_the_worker_wrote_is_replaced(
     assert unit.stale_since is None
     assert unit.stamp != "deadbeef"
     assert unit.body == REWRITTEN_A
-    assert _doc_rows(conn, project_id) == {UNIT_A: ("fresh", None, unit.stamp)}
+    assert _doc_rows(conn, project_id) == {}       # recorded after the merge
 
 
 def test_a_new_unit_gets_the_covers_its_task_declared(
@@ -666,7 +667,7 @@ def test_a_new_unit_gets_the_covers_its_task_declared(
     assert unit.body == body
     assert unit.stamp == pdocs.stamp(
         _branch_tree(remote, branch, tmp_path, ["src/b.py"]), ["src/b.py"])
-    assert _doc_rows(conn, project_id) == {NEW_UNIT: ("fresh", None, unit.stamp)}
+    assert _doc_rows(conn, project_id) == {}       # recorded after the merge
     # the units the Task did not name are untouched
     assert _remote_file(remote, branch, UNIT_A) == remote["units"][UNIT_A]
     assert _remote_file(remote, branch, UNIT_B) == remote["units"][UNIT_B]
@@ -741,10 +742,7 @@ def test_the_docs_task_ends_in_exactly_one_pull_request(
     branch = _branch(task_id)
     assert pdocs.load_unit(_remote_file(remote, branch, UNIT_A)).body == REWRITTEN_A
     assert pdocs.load_unit(_remote_file(remote, branch, UNIT_B)).body == REWRITTEN_B
-    assert _doc_rows(conn, project_id) == {
-        UNIT_A: ("fresh", None, pdocs.load_unit(_remote_file(remote, branch, UNIT_A)).stamp),
-        UNIT_B: ("fresh", None, pdocs.load_unit(_remote_file(remote, branch, UNIT_B)).stamp),
-    }
+    assert _doc_rows(conn, project_id) == {}       # recorded after the merge
 
     assert len(forge.created) == 1
     pull = forge.created[0]
