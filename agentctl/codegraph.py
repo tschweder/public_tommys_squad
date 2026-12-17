@@ -89,7 +89,7 @@ COMPONENT = "codegraph"
 #: asserts these three values against it, and this module never imports a test.
 MAX_FILES = 4000
 #: A path's byte cap: the POSIX ``PATH_MAX``, so the pre-screen refuses a path
-#: the platform would refuse. The longest tracked path here is 102 bytes.
+#: the platform would refuse. The longest tracked path here is 103 bytes.
 MAX_PATH_BYTES = 4096
 #: How far :func:`neighbourhood` may walk: one hop, the briefing's own depth.
 MAX_DEPTH = 1
