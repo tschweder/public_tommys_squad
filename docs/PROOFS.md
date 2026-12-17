@@ -778,7 +778,10 @@ all mean no attempt.
   never the Worker that wrote the implementation: where a project's test and
   implementation profiles are one profile it is still another attempt, with a
   Sandbox of its own and a conversation that begins with its own briefing and
-  holds no message of the implementation attempt's.
+  holds no message of the implementation attempt's. The notes Workers pass on
+  reach it as they reach the Cross-check, except the implementation Workers'
+  notes: it judges the tests against the implementation, and hears nothing from
+  who wrote it.
 - It starts from the green commit and reads what a cross-check reads: the
   whole tree, the implementation included. Its briefing lists at most 15
   survivors, each with its file, its line, the change, and the statement as
@@ -789,25 +792,39 @@ all mean no attempt.
 - Its gate uses no model, and it is the cross-check's where the two agree:
   the path gate, the gate `append` (every changed file is a frozen test file,
   what was frozen is a prefix of it, and no name is defined again), the frozen
-  hashes of every other file and the parse gate. Then three parts:
+  hashes of every other file and the parse gate; the project's own checks of
+  the test Stage (`gates.checks` with `stage: test`) run on its commit, and its
+  briefing names them. Then three parts:
   1. **what was green is still green** (`strengthen`, `green`): the Acceptance
      Command runs on the new commit; every test that passed in the
      implementation's green run is still there and passes, and the green
-     verdict is drawn as on every implementation;
+     verdict is drawn as on every implementation. The run is made
+     `gates.green.repeat` times in all, as the implementation's is, and a test
+     that does not end the same every time is refused (`flaky`);
   2. **every appended test passes on the implementation as it is**
      (`strengthen`): an appended test is one the new run holds and the
-     implementation's green run did not — the cross-check tells its own tests
-     apart the same way. One that fails, crashes or is skipped is refused;
+     implementation's green run did not. (A cross-check reads its own tests
+     apart that way only where the matrix is not read; where it is, they are
+     the tests no earlier run of the Task held — the base, red and stubbed
+     runs.) One that fails, crashes or is skipped is refused;
   3. **every appended test fails against at least one surviving mutant**
      (`mutants`): the Acceptance Command runs again against each survivor —
      the same mutant generated again from the commit, its file put in place,
-     in a fresh Sandbox of its own as the green run had — with the new tests, and the report is read test by test by the red rule:
+     in a fresh Sandbox of its own as the green run had — with the new tests,
+     and the report is read test by test by the red rule:
      a collected test that ended in a failure or an error, at an assertion or
      by a crash, noticed the mutant; one that passed, was skipped, or sits in a
      file the run could not collect did not, and a run that timed out or wrote
-     no report noticed nothing. At most one run per survivor, each under
+     no report noticed nothing. A mutant's file is written from its syntax
+     tree, so comments go and lines move: first, once per file the survivors
+     change, a **control run** is made with the file only rewritten that way,
+     unmutated, and a test counts as noticing a mutant only where it passed the
+     control run of the mutant's file — one that fails there notices how the
+     file is written, not what it does, and is refused as noticing nothing. At
+     most one run per such file and one per survivor, each under
      `proof.mutation.timeout`, all inside `proof.mutation.budget`; a survivor
-     the budget left unrun is one no test failed against.
+     the budget left unrun is one no test failed against. A test that reads the
+     file's own bytes is beyond what a gate with no model can tell apart.
 - The matrix reads each appended test as new: its red run is the run against
   the first mutant it fails on, its green run the run on the new commit,
   which is from then on every test's green run.
@@ -827,25 +844,34 @@ holds the score before, and where tests were appended the score after, the
 tests, the files and how many mutants were killed and left; it counts in the
 Task's cost like any attempt. The Evidence Package holds the same
 (`tests.strengthen`), each run against a killed mutant
-(`junit/attempt-<id>-mutant-<n>.xml`) and the commit (`commits.strengthen`).
-The score after counts the measurement's own mutants: no mutant is added.
+(`junit/attempt-<id>-mutant-<n>.xml`), each control run
+(`junit/attempt-<id>-control-<n>.xml`), the repeated green runs and the commit
+(`commits.strengthen`). The mutants now killed and the score after count only
+tests that passed the control run. The score after counts the measurement's
+own mutants: no mutant is added.
 
 `verify` reads all three parts again from the stored reports — the green run
-against the run on the new commit, and each killed mutant's run — and holds
+against the run on the new commit, each killed mutant's run and the control run
+of its file — and holds
 the numbers to them: the score before and the survivors are the measurement's
 in the same package (a package that holds none is refuted, unless the merge
-queue renewed it), the mutants killed are the ones whose runs show it, and
+queue renewed it, and then they must be the ones of the package it renews,
+which must lie beside it under the root it names), the mutants killed are the ones whose runs show it, and
 the score after follows from them. It checks the append and the frozen hashes
 against git (at the implementation commit the earlier record, at the head the
-newer one), and it makes the run on the new commit and the run against every
-killed mutant again in a Sandbox, the mutant generated again from the commit.
+newer one), and it makes the run on the new commit, the run against every
+killed mutant and the control run of each of their files again in a Sandbox,
+the mutant and the rewritten file generated again from the commit. It does not
+make the repeated green runs again, for this Worker as for the implementation.
 The mutants left are not run again: no appended test needs them. The mutation
 measurement itself is not made again, as for every package.
 
-The merge queue makes all three parts again on the replayed commits: the gate
-`append` and the frozen hashes, the run on the replayed commit, and the run
-against every survivor the proven package records, each generated again from
-the replayed implementation. The survivors and the score before are the proven
+The merge queue makes the three parts again on the replayed commits: the path
+gate and the frozen hashes (the replayed commits are the same changes, so the
+hashes hold what the gate `append` held), the run on the replayed commit and
+its repetitions, the control runs, and the run against every survivor the
+proven package records, each generated again from the replayed implementation.
+The project's own checks are not made again there, for any Stage. The survivors and the score before are the proven
 package's — the measurement is not made again — and which of them the tests
 kill on today's default branch is what the new package says. The proof run is
 made on the implementation commit, which holds no appended test, so what is

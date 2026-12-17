@@ -4311,6 +4311,9 @@ def _strengthen_lines(found) -> list:
 # makes — these run, each once and in this order, before the report Stage's own
 # Workers (the reviewer, then the Reporter). The order is written down here and
 # nowhere else: a Worker that follows the implementation is added to this tuple.
+# The Holdout Suite runs just before them: it is no Worker of this order — it
+# commits nothing and changes no implementation, so it reads the same commit
+# whether it runs before or after them.
 
 #: Each is called with ``(conn, claim, project, deps, checkout, facts)``, decides
 #: by itself whether it has anything to do, and leaves the checkout on a commit
