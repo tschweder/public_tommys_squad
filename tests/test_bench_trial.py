@@ -459,6 +459,22 @@ class TrialWorld(test_bench.World):
                             "INSERT INTO events (component, kind, task_id, attempt_id,"
                             " payload) VALUES ('agent', 'agent.stalled', %s, %s, %s)",
                             (task_id, attempt, json.dumps({"stall_kind": "re-read"})))
+                if outcome == "strengthened":
+                    # The Mutation Worker: no Stage or Worker of the plan, so
+                    # its row names neither; its start event names both.
+                    attempt = owner.execute(
+                        "INSERT INTO attempts (task_id, epoch, stage_id, worker_id,"
+                        " attempt_no, outcome, reason, duration_ms, turns, tokens_in,"
+                        " tokens_out, model_id) VALUES (%s, 1, NULL, NULL, 1, 'fail',"
+                        " 'strengthen: no test the Worker appended fails on a mutant',"
+                        " 30000, 3, 1500, 80, %s) RETURNING id",
+                        (task_id, self.model)).fetchone()[0]
+                    owner.execute(
+                        "INSERT INTO events (component, kind, task_id, attempt_id,"
+                        " payload) VALUES ('scheduler.attempt', 'attempt.start', %s,"
+                        " %s, %s)", (task_id, attempt, json.dumps(
+                            {"stage": "strengthen", "worker": 1, "profile": profile,
+                             "start": "0" * 40})))
                 owner.execute(
                     "INSERT INTO events (component, kind, task_id, payload) VALUES"
                     " ('evidence', 'evidence.sealed', %s, %s)",
@@ -587,6 +603,26 @@ def test_the_command_runs_the_three_tasks_and_writes_a_result_file_to_share(
         lines = [("result", number, line)
                  for number, line in enumerate(text.splitlines(), 1)]
         assert check_no_secrets.findings(lines, ["result.json"]) == []
+
+
+def test_an_attempt_outside_the_plan_names_the_stage_and_profile_it_ran(
+        tester, world, conn):
+    """The Mutation Worker runs on the first test writer's profile with no
+    Stage or Worker of the plan; its row in the result file says so all the same."""
+    world.outcome = {"vat-rounding": "strengthened"}
+
+    directory, code = a_trial(tester)
+
+    assert code == 0
+    doc = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+    assert trial.validate(doc) == []
+    tested, strengthened = [row for row in doc["attempts"]
+                            if row["task"] == "vat-rounding"]
+    assert tested["stage"] == "test" and tested["profile"] in SAVED
+    assert strengthened["stage"] == "strengthen"
+    assert strengthened["profile"] == tested["profile"]
+    assert strengthened["ended_by"] == "strengthen"
+    assert strengthened["failure_kind"] == "model"
 
 
 def test_the_command_writes_the_preset_into_the_trials_project(tester, world):
