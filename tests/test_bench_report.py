@@ -658,6 +658,46 @@ def test_proof_run_refusals_are_counted_from_the_reasons_the_queue_records():
                for key, entry in facts.later(rows).items() if key != "proof_run_refusals")
 
 
+def _planned_lists(planned_and_built=((), ()), built_not_planned=((), ()),
+                   planned_not_built=((), ())) -> dict:
+    def one(pair):
+        return {"elements": list(pair[0]), "relationships": list(pair[1])}
+    return {"planned_and_built": one(planned_and_built),
+            "built_not_planned": one(built_not_planned),
+            "planned_not_built": one(planned_not_built)}
+
+
+def test_planned_against_built_is_read_from_the_model_workers_attempts(conn):
+    """Each Task's last Model Worker attempt keeps the three lists; the report
+    counts the Tasks and what each list holds, elements and relationships
+    together."""
+    seeded = Seeded(conn)
+    third = make_task(conn, seeded.project, seeded.session)
+    # Refused first, then passed: the Task's last lists count.
+    make_attempt(conn, seeded.a, None, start=900, seconds=30, outcome="fail",
+                 reason="model-additive: x", attempt_no=1, evidence=json.dumps({
+                     "model": {"updated": False, "planned": _planned_lists(
+                         planned_not_built=(["Calc"], ["Web -> Calc"]))}}))
+    make_attempt(conn, seeded.a, None, start=960, seconds=30, attempt_no=2,
+                 evidence=json.dumps({"model": {"updated": True, "planned": _planned_lists(
+                     planned_and_built=(["Calc"], ["Web -> Calc"]),
+                     built_not_planned=(["Cache"], []))}}))
+    make_attempt(conn, third, None, start=900, seconds=30, attempt_no=1,
+                 evidence=json.dumps({"model": {"updated": False, "planned": _planned_lists(
+                     planned_not_built=(["Audit"], []))}}))
+
+    found = facts.planned_against_built(conn, [seeded.a, seeded.b, third])
+
+    assert found == {"tasks": 2, "planned_and_built": 2, "built_not_planned": 1,
+                     "planned_not_built": 1}
+    words = facts.later([], None, found)["planned_against_built"]["value"]
+    assert words == ("the Model Worker kept the lists in 2 Tasks: 2 planned and built,"
+                     " 1 built but not planned, 1 planned but not built, elements and"
+                     " relationships together")
+    assert facts.later([], None, facts.planned_against_built(conn, []))[
+        "planned_against_built"]["value"] == "the Model Worker kept no lists"
+
+
 def test_the_measures_documentation_counts_the_proof_runs_refusals_as_recorded():
     """`docs/BENCH.md` names what the report says "not recorded by this
     version" of: the measures a run's attempts leave unrecorded, and not the
@@ -669,9 +709,11 @@ def test_the_measures_documentation_counts_the_proof_runs_refusals_as_recorded()
                   if entry["value"] == facts.NOT_RECORDED]
     assert len(unrecorded) == 5
     # Of those five places, the hints' place is filled from the Tasks' stored
-    # hints and the mutation Worker's from its attempts whenever a run is
-    # reported, so the document names three.
-    assert "Three measures" in paragraph
+    # hints, and the mutation Worker's and planned against built from the
+    # attempts whenever a run is reported, so the document names two.
+    assert "Two measures" in paragraph
+    assert "planned against built" not in paragraph.split("(`facts.later`)")[1].split(
+        ".")[0]
     assert "proof-run" not in paragraph
     assert "| Proof-run refusals:" in text
 
@@ -827,9 +869,10 @@ def test_the_report_names_every_measure_beside_the_baseline(conn, tmp_path):
     assert "| `testwriter` | `cheap` | 4 | 1 |" in text
     assert "carry-failure" in text and "filed as a defect" in text
     assert "Thomas" in text and "cap 8 USD" in text
-    # The proof run's refusals, the hints and the Mutation Worker are recorded;
-    # three places a later version fills are not.
-    assert text.count("not recorded by this version") >= 3
+    # The proof run's refusals, the hints, the Mutation Worker and planned
+    # against built are recorded; two places a later version fills are not.
+    assert text.count("not recorded by this version") >= 2
+    assert ": the Model Worker kept no lists." in text
     assert ("- the mutation score before and after the mutation Worker, and its"
             " tokens: it ran in no Task." in text)
     # The proof run's refusals are recorded by this version, per run.

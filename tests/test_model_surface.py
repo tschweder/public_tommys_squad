@@ -241,7 +241,10 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: → 49,628: the three filing tools and `preview_task` take `new_doc_units`,
 #: the new Documentation Units a code Task's docs Worker writes, by path and
 #: the globs each covers.
-BOARD_TOOLS_RECORDED = 49628
+#: → 52,624: the three filing tools and `preview_task` take
+#: `intended_architecture`, the elements and relationships a code Task is meant
+#: to add to the project's Architecture Model, which the owner approves with it.
+BOARD_TOOLS_RECORDED = 52624
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

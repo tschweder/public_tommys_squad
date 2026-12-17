@@ -382,7 +382,7 @@ def static_points(manifest, repository, package=None) -> list:
     for position in manifest.get("positions") or []:
         if position["stage"] in ("crosscheck", "strengthen") and position.get("changes"):
             points.append(_appended(position, repository))
-    points += _model_points(manifest, repository)
+    points += _model_points(manifest, repository, package)
     points += _docs_points(manifest, repository, package)
 
     held = (manifest.get("tests") or {}).get("matrix") or {}
@@ -424,7 +424,7 @@ def static_points(manifest, repository, package=None) -> list:
 MODEL_KIND = "architecture"
 
 
-def _model_points(manifest, repository) -> list:
+def _model_points(manifest, repository, package=None) -> list:
     """The Model Worker changed the model's file and nothing else, and only
     added to it.
 
@@ -437,7 +437,9 @@ def _model_points(manifest, repository) -> list:
     of the model before and after, which needs the sealed parser this command
     does not run — each bound to the text git holds by its sha256. Compared
     again: every element, relationship and path glob of the first is in the
-    second unchanged.
+    second unchanged. Planned against built is computed again from the
+    statement in the Specification the package stores and the same two graphs
+    — the model before, and after where the Worker updated it.
     """
     held = manifest.get("model")
     positions = [position for position in manifest.get("positions") or []
@@ -466,6 +468,8 @@ def _model_points(manifest, repository) -> list:
                              "removed: " + ", ".join(removed) if removed else
                              f"{path} is not the model the gates protect"))
     commits = manifest.get("commits") or {}
+    if "planned" in held:
+        points.append(_planned(held, manifest, package))
     if not held.get("updated"):
         changed = [position for position in positions
                    if repository.changes(position["start"], position["head"])]
@@ -487,6 +491,45 @@ def _model_points(manifest, repository) -> list:
                          f"{str(model)[:12]} does not stand between the implementation"
                          f" commit and the head"))
     return points
+
+
+#: The three lists of planned against built, as a refusal names them.
+PLANNED_WORDS = {"planned_and_built": "planned and built",
+                 "built_not_planned": "built but not planned",
+                 "planned_not_built": "planned but not built"}
+
+
+def _planned(held, manifest, package=None) -> Point:
+    """Planned against built, made again with no model: the statement of the
+    Specification the package stores — none without one — against the model
+    before and after the Model Worker, the two graphs the ``model`` point binds
+    to git's texts by their sha256 (the model before alone where it was not
+    updated)."""
+    body = None
+    if package is not None:
+        try:
+            body = _spec(package, manifest).get("body")
+        except (OSError, ValueError):
+            return Point("planned against built", REFUTED,
+                         "the Specification the package stores cannot be read, so"
+                         " what the Task planned cannot be read either")
+    base = architecture.Graph.from_json((held.get("base") or {}).get("graph"))
+    head = (architecture.Graph.from_json((held.get("head") or {}).get("graph"))
+            if held.get("updated") else base)
+    again = architecture.planned_against_built(stages.intended_of(body), base, head)
+    stored = held.get("planned") or {}
+    differ = [PLANNED_WORDS[name] for name in architecture.PLANNED_LISTS
+              if stored.get(name) != again[name]]
+    if differ:
+        return Point("planned against built", REFUTED,
+                     "the lists the package holds are not the ones the"
+                     " Specification's statement and the two graphs give: "
+                     + ", ".join(differ) + " differ")
+    counts = ", ".join(f"{PLANNED_WORDS[name]} "
+                       f"{sum(len(items) for items in again[name].values())}"
+                       for name in architecture.PLANNED_LISTS)
+    return Point("planned against built", CONFIRMED,
+                 f"made again from the Specification and the two graphs: {counts}")
 
 
 def _text_sha256(data: bytes):

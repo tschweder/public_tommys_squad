@@ -10,11 +10,12 @@ records.
 It is the same shape as the skill detector, deliberately: fixed rules, no
 tokens, a signature, and a record that decides nothing. Its facts are
 the pass's own rows of ``pass_records`` joined to ``tasks`` and
-``attempts`` — never an evidence file, never model-written text. Every fact it
+``attempts`` — and, for the model that answered the Planner, ``planner_events``
+— never an evidence file, never model-written text. Every fact it
 reads is a fact the Scheduler recorded, and a model's own words are cited as
 evidence and never used as a trigger.
 
-**Five rules, and no more**:
+**Seven rules, and no more**:
 
 - ``gate`` — an attempt that failed a named gate: ``paths``, ``protected``,
   ``frozen``, ``red``, ``green``, ``report``, ``size``.
@@ -28,6 +29,12 @@ evidence and never used as a trigger.
 - ``unknown`` — a failure whose reason matches no rule. That is a lesson about
   the software, not a gap to hide, so it is recorded with the reason it could
   not classify.
+- ``built-not-planned`` and ``planned-not-built`` — planned against built, as
+  the Task's last Model Worker attempt kept it in its ``evidence``: elements or
+  relationships the Task added to the Architecture Model that its statement did
+  not name, or that it named and did not add. A plan that was unrealistic, or a
+  Task the Workers misread. Each is recorded with the Task, the model that
+  answered the Planner who filed it and the model of the Model Worker.
 
 One lesson is produced per ``(case, gate, signature)`` and never per attempt, so
 a retry does not inflate the count. The detector is deterministic: the same
@@ -45,16 +52,32 @@ from __future__ import annotations
 
 from statistics import median
 
-from . import debuglog, lessons
+from . import debuglog, lessons, textscan
 
 COMPONENT = "lesson.detector"
 
-#: The five rules' own gate names, for the three that are not a gate the
-#: Scheduler itself recorded: the ``gate`` rule keeps the named gate it read.
+#: The rules' own gate names, for the rules that are not a gate the Scheduler
+#: itself recorded: the ``gate`` rule keeps the named gate it read.
 STALLED = "stalled"
 GRADE = "grade"
 COST = "cost"
 UNKNOWN = "unknown"
+BUILT_NOT_PLANNED = "built-not-planned"
+PLANNED_NOT_BUILT = "planned-not-built"
+
+#: The two lists of planned against built a lesson is drawn from, by the key an
+#: attempt's ``evidence`` keeps them under, with the rule and its fixed reason:
+#: the reason is the failure's shape, so the same shape on two cases is one
+#: signature, and what was built or planned is its evidence.
+PLANNED_RULES = (("built_not_planned", BUILT_NOT_PLANNED, "built but not planned"),
+                 ("planned_not_built", PLANNED_NOT_BUILT, "planned but not built"))
+
+#: What the evidence says of a model the queue did not record.
+NO_MODEL = "unknown"
+
+#: The Stage type the Scheduler gives the Model Worker's position; its attempt
+#: names no Stage of the plan, so a lesson drawn from it names this one.
+MODEL_STAGE = "architecture"
 
 #: The stop reasons the ``stalled`` rule names, exactly. Every other
 #: stop — ``deadline`` included — falls to ``unknown``, because the rule is fixed
@@ -111,6 +134,7 @@ def detect(conn, pass_id) -> list[dict]:
         found.extend(_stalled_lessons(case))
         found.extend(_grade_lessons(case))
         found.extend(_unknown_lessons(case))
+        found.extend(_planned_lessons(case))
     found.extend(_cost_lessons(cases))
 
     unique = _one_per_key(found)
@@ -144,7 +168,8 @@ def _cases(conn, pass_id: str) -> dict:
         "SELECT pr.case_slug, pr.task_id, pr.grade, pr.head_sha,"
         " a.id, a.epoch, a.attempt_no, a.outcome, a.reason, s.type,"
         " a.tests_total, a.tests_failed, a.tests_errors,"
-        " a.tokens_in, a.tokens_out, a.duration_ms"
+        " a.tokens_in, a.tokens_out, a.duration_ms,"
+        " a.model_id, a.evidence -> 'model' -> 'planned', " + PLANNER_MODEL +
         " FROM pass_records pr"
         " JOIN tasks t ON t.id = pr.task_id"
         " LEFT JOIN attempts a ON a.task_id = pr.task_id"
@@ -156,11 +181,12 @@ def _cases(conn, pass_id: str) -> dict:
     cases: dict = {}
     for (case_slug, task_id, grade, head_sha, attempt_id, epoch, attempt_no,
          outcome, reason, stage, tests_total, tests_failed, tests_errors,
-         tokens_in, tokens_out, duration_ms) in rows:
+         tokens_in, tokens_out, duration_ms, model, planned, planner) in rows:
         case = cases.setdefault(case_slug, {"case_slug": case_slug,
                                             "records": {}, "attempts": []})
         case["records"].setdefault(task_id, {"task_id": task_id, "grade": grade,
-                                             "head_sha": head_sha})
+                                             "head_sha": head_sha,
+                                             "planner_model": planner})
         if attempt_id is not None:
             case["attempts"].append({
                 "id": attempt_id, "task_id": task_id, "epoch": epoch,
@@ -170,11 +196,25 @@ def _cases(conn, pass_id: str) -> dict:
                 "tests_errors": tests_errors,
                 "tokens_in": tokens_in, "tokens_out": tokens_out,
                 "duration_ms": duration_ms,
+                "model": model, "planned": planned,
             })
     return cases
 
 
-# --- the five rules ------------------------------------------------------------
+#: The model that answered the Planner session which filed the Task: the last
+#: one that session recorded before the Task was filed, or its last one at all.
+#: ``NULL`` for a Task no Planner session filed.
+PLANNER_MODEL = (
+    "COALESCE("
+    "(SELECT e.model_id FROM planner_events e"
+    " WHERE e.session::text = t.planner_session AND e.model_id IS NOT NULL"
+    " AND e.created_at <= t.created_at ORDER BY e.id DESC LIMIT 1),"
+    " (SELECT e.model_id FROM planner_events e"
+    " WHERE e.session::text = t.planner_session AND e.model_id IS NOT NULL"
+    " ORDER BY e.id DESC LIMIT 1))")
+
+
+# --- the rules -----------------------------------------------------------------
 
 
 def _gate_lessons(case: dict) -> list[dict]:
@@ -303,6 +343,45 @@ def _cost_lessons(cases: dict) -> list[dict]:
     return found
 
 
+def _planned_lessons(case: dict) -> list[dict]:
+    """``built-not-planned`` and ``planned-not-built``: planned against built,
+    read from the Task's last attempt that kept it — a Model Worker's, which
+    holds no Stage. An attempt that kept no lists is no Model Worker's and
+    teaches nothing here; a list that is empty is no lesson."""
+    found: list[dict] = []
+    for record in case["records"].values():
+        kept = [attempt for attempt in case["attempts"]
+                if attempt["task_id"] == record["task_id"]
+                and isinstance(attempt.get("planned"), dict)]
+        if not kept:
+            continue
+        last = max(kept, key=lambda attempt: attempt["id"])
+        for key, gate, reason in PLANNED_RULES:
+            listed = last["planned"].get(key) or {}
+            # The names come from the model a Worker wrote: scanned, and each
+            # one code span on one line.
+            named = "; ".join(
+                f"{kind} " + ", ".join(f"`{_scanned(item)}`"
+                                       for item in listed.get(kind) or ())
+                for kind in ("elements", "relationships") if listed.get(kind))
+            if not named:
+                continue
+            evidence = (f"Task {record['task_id']}; the Planner's model"
+                        f" {record.get('planner_model') or NO_MODEL}; the Worker's"
+                        f" model {last.get('model') or NO_MODEL}; {reason}: {named}")
+            found.append({
+                "case_slug": case["case_slug"],
+                "task_id": record["task_id"],
+                "epoch": last["epoch"],
+                "stage": last["stage"] or MODEL_STAGE,
+                "gate": gate,
+                "reason": reason,
+                "signature": lessons.signature(gate, reason),
+                "evidence": _excerpt(evidence),
+            })
+    return found
+
+
 # --- the lesson's shape --------------------------------------------------------
 
 
@@ -416,6 +495,11 @@ def _counts(attempt: dict) -> str:
         return "no JUnit counts recorded"
     return (f"{attempt['tests_total']} tests/{attempt['tests_failed'] or 0}"
             f" failures/{attempt['tests_errors'] or 0} errors")
+
+
+def _scanned(name) -> str:
+    """One name a model wrote, its invisible characters removed, on one line."""
+    return " ".join(textscan.scan(str(name))[0].split()).replace("`", "'")
 
 
 def _excerpt(text: str, *, limit: int = EVIDENCE_CHARS) -> str:

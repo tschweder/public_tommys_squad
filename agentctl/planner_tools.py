@@ -1223,6 +1223,136 @@ def _existing_paths(conn, project_id) -> set:
     return paths
 
 
+#: The argument a code Task states its intended architecture with: the elements
+#: and relationships it is meant to add to the project's Architecture Model.
+#: Optional in every filing call, so it is not in :data:`REQUIREMENTS`.
+INTENDED = "intended_architecture"
+
+INTENDED_SCHEMA = {
+    "type": "object",
+    "description": "what the code Task is meant to add to the project's"
+                   " architecture model: elements by identifier (the name in"
+                   " the model), the element each stands in (one the model"
+                   " holds or one of these; omit it at the top level) and the"
+                   " path globs each maps; relationships by their two ends",
+    "properties": {
+        "elements": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"identifier": {"type": "string"},
+                               "parent": {"type": "string"},
+                               "paths": {"type": "array", "items": {"type": "string"}}},
+                "required": ["identifier", "paths"],
+            },
+        },
+        "relationships": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"from": {"type": "string"}, "to": {"type": "string"}},
+                "required": ["from", "to"],
+            },
+        },
+    },
+}
+
+#: How many identifiers of the latest Architecture Snapshot a refusal names.
+INTENDED_NAMES_SHOWN = 50
+
+
+def _intended_architecture(conn, args: dict, problems: list, *, project,
+                           known: bool = True) -> dict:
+    """The intended architecture a code Task states, validated; an empty
+    statement for none.
+
+    Its shape is :func:`agentctl.stages.validate_intended`'s. A project that has
+    not opted into the architecture model is refused: no Model Worker runs for
+    it, so nothing it states would be added. Every existing element it names —
+    a parent, or an end of a relationship, that is not an element of the
+    statement itself — must be an element of the project's latest Architecture
+    Snapshot; one that is not is refused with the identifiers that snapshot
+    holds. An element that already stands where the statement puts it is
+    refused: a statement names what the Task adds. Every sentence names the
+    argument.
+    """
+    empty = {"elements": [], "relationships": []}
+    value = args.get(INTENDED)
+    if value is None:
+        return empty
+    statement = _collected(problems, _named_intended, value)
+    if statement is None or not stages.states_intended(statement):
+        return empty
+    if not known or conn is None or project is None:
+        return empty        # what exists is the project's to say
+    row = conn.execute(
+        "SELECT id, architecture_enabled FROM projects"
+        " WHERE slug = %s AND retired_at IS NULL", (project,)).fetchone()
+    if row is None:
+        return empty
+    project_id, enabled = row
+    if not enabled:
+        problems.append(f"`{INTENDED}`: project {project!r} has not opted into the"
+                        f" architecture model, so no Model Worker would add what it"
+                        f" states")
+        return empty
+    latest = conn.execute(
+        "SELECT status, graph FROM architecture_snapshots WHERE project_id = %s"
+        " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+    graph = (architecture.Graph.from_json(latest[1])
+             if latest is not None and latest[0] == "valid" else None)
+    names = sorted({element.name for element in graph.elements}) if graph else []
+    if graph is not None:
+        held = ", ".join(names[:INTENDED_NAMES_SHOWN]) or "none"
+        if len(names) > INTENDED_NAMES_SHOWN:
+            held += f" and {len(names) - INTENDED_NAMES_SHOWN} more"
+        exist = f"the elements it holds are: {held}"
+    elif latest is None:
+        exist = "the project has no Architecture Snapshot yet, so it holds no element"
+    else:
+        exist = (f"the latest Architecture Snapshot is {latest[0]} and holds no"
+                 f" element")
+    own = set(stages.intended_identifiers(statement))
+    known_names = set(names)
+    found: list[str] = []
+
+    def unknown(where: str, what: str, name: str) -> None:
+        found.append(f"`{INTENDED}`: {where}: {what} `{name}` is neither an element"
+                     f" of this statement nor one the latest Architecture Snapshot"
+                     f" holds; {exist}")
+    by_id = {str(element.id): element for element in graph.elements} if graph else {}
+    for number, element in enumerate(statement["elements"], 1):
+        where = f"element {number} ({element['identifier']})"
+        parent = element.get("parent")
+        if parent is not None and parent not in own and parent not in known_names:
+            unknown(where, "its parent", parent)
+        for other in (graph.elements if graph else ()):
+            container = by_id.get(str(other.parent)) if other.parent is not None else None
+            if other.name == element["identifier"] \
+                    and (container.name if container else None) == parent:
+                place = f"stands in `{parent}`" if parent else "stands at the top level"
+                found.append(f"`{INTENDED}`: {where} {place} in the latest Architecture"
+                             f" Snapshot already — a statement names what the Task"
+                             f" adds")
+                break
+    for number, relationship in enumerate(statement["relationships"], 1):
+        for end in (relationship["from"], relationship["to"]):
+            if end not in own and end not in known_names:
+                unknown(f"relationship {number}", "its end", end)
+    problems.extend(found)
+    return empty if found else statement
+
+
+def _named_intended(value) -> dict:
+    """``stages.validate_intended`` with every sentence naming the argument."""
+    try:
+        return stages.validate_intended(value)
+    except stages.StagesError as error:
+        raise stages.StagesError(
+            "\n".join(f"`{INTENDED}`: {problem}" for problem in error.problems),
+            [f"`{INTENDED}`: {problem}" for problem in error.problems]) from None
+
+
 def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
     """The arguments one Task's intent carries.
 
@@ -1333,6 +1463,7 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         "priority": {"type": "integer", "default": 0},
         "replaces": dict(REPLACES_SCHEMA),
         NEW_UNITS: dict(NEW_UNITS_SCHEMA),
+        INTENDED: dict(INTENDED_SCHEMA),
         # A short name this call gives the Task. Calling again with the
         # same one in the same project returns the Task already filed instead of
         # filing a second (the duplicate guard).
@@ -1442,6 +1573,7 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         },
         "replaces": dict(REPLACES_SCHEMA),
         NEW_UNITS: dict(NEW_UNITS_SCHEMA),
+        INTENDED: dict(INTENDED_SCHEMA),
     }
     arguments["size"]["description"] = (
         "\"normal\" (the default) or \"small\": which profile each Stage runs"
@@ -2659,6 +2791,8 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
     planner_key = _collected(problems, _optional_string, args, "planner_key")
     replaced = _replaces(conn, args, problems, project=project, known=known)
     new_units = _new_doc_units(conn, args, problems, project=project, known=known)
+    intended = _intended_architecture(conn, args, problems, project=project,
+                                      known=known)
     intent = {
         "type": args.get("type"),
         "test_paths": args.get("test_paths"),
@@ -2696,8 +2830,11 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
         "type": stages.intent_type(intent),
         "project": project,
         "title": title,
-        # The new units are part of the body, and so of what the owner approves.
-        "body": stages.with_new_units(stages.render_body(goal, criteria), new_units),
+        # The new units and the intended architecture are part of the body,
+        # and so of what the owner approves.
+        "body": stages.with_new_units(
+            stages.with_intended(stages.render_body(goal, criteria), intended),
+            new_units),
         "acceptance": acceptance,
         "plan": plan,
         "priority": priority,
@@ -2782,6 +2919,9 @@ def _docs_task(args: dict, conn, *, project, known: bool = True) -> dict:
     if args.get(NEW_UNITS):
         problems.append(f"`{NEW_UNITS}` is a code Task's: a docs Task names every"
                         f" unit it writes, new or not, in `units`")
+    if args.get(INTENDED):
+        problems.append(f"`{INTENDED}` is a code Task's: a docs Task changes no code"
+                        f" and adds nothing to the architecture model")
     if problems:
         raise FilingRefused(problems)
     return {
@@ -3172,7 +3312,7 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 UPDATE_FIELDS = ("title", "type", "goal", "acceptance_criteria", "test_paths",
                  "impl_paths", "size", "review", "crosscheck", "acceptance",
                  "selector", "profiles", "skills", "priority", "replaces",
-                 NEW_UNITS)
+                 NEW_UNITS, INTENDED)
 
 
 def _given(args: dict, name: str, current):
@@ -3314,6 +3454,21 @@ def _units_for_update(conn, args: dict, problems: list, current: dict,
     return stages.with_new_units(body, units)
 
 
+def _intended_for_update(conn, args: dict, problems: list, current: dict,
+                         body: str) -> str:
+    """The body an update writes, with the intended architecture it states or
+    the Task's own.
+
+    A call that names ``intended_architecture`` replaces the section (an empty
+    statement removes it); one that does not keeps what the Task's body already
+    states, also where the goal and the criteria were rendered again.
+    """
+    if args.get(INTENDED) is None:
+        return stages.with_intended(body, stages.intended_of(current["body"]))
+    statement = _intended_architecture(conn, args, problems, project=current["slug"])
+    return stages.with_intended(body, statement)
+
+
 def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     """One parked Task the Planner filed itself, rewritten and re-validated.
 
@@ -3338,8 +3493,8 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     if not named:
         raise ToolError(
             "`update_parked_task` needs at least one of `title`, the intent's"
-            " fields, `priority`, `replaces` or `new_doc_units`: there is nothing"
-            " to change")
+            " fields, `priority`, `replaces`, `new_doc_units` or"
+            " `intended_architecture`: there is nothing to change")
 
     # Everything past this point is collected, so one refusal names every
     # problem of the call and nothing is written.
@@ -3407,6 +3562,10 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     body = _collected(problems, _body_for_update, args, current["body"])
     replaced = _replaces(conn, args, problems, project=current["slug"], own=task)
     if body is not None:
+        # In the order a create writes them: the intended architecture, then
+        # the new units, so an update that changes neither leaves the body as
+        # it was.
+        body = _intended_for_update(conn, args, problems, current, body)
         body = _units_for_update(conn, args, problems, current, body)
     if problems:
         problems.extend(_profile_hints(pinned, current["slug"], conn))
