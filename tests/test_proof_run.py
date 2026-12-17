@@ -187,6 +187,21 @@ def test_a_test_missing_from_a_file_that_was_collected_and_a_run_without_a_repor
         f" and fail there"]
     assert "(the run reported no test)" in matrix.proof_problems(
         matrix.proof_entries(_retired(OLD_A), {}), {})[0]
+    # A report with tests of other files only: the run never ran this one.
+    elsewhere = {"tests.test_y::test_c": PASS}
+    assert matrix.proof_problems(
+        matrix.proof_entries(_retired(OLD_A), elsewhere), elsewhere) == [
+        f"{OLD_A} was not collected in the proof run (the run did not run its file) —"
+        f" a retired test must run unchanged on the new implementation and fail there"]
+    # A test of a class in the same file names the file as collected, and so
+    # does a retired test in a class whose file the run collected.
+    in_class = {"tests.test_x.TestRabatt::test_c": PASS}
+    assert "(its file was collected and does not hold it)" in matrix.proof_problems(
+        matrix.proof_entries(_retired(OLD_A), in_class), in_class)[0]
+    assert "(its file was collected and does not hold it)" in matrix.proof_problems(
+        matrix.proof_entries(_retired("tests.test_x.TestAlt::test_d"), held), held)[0]
+    assert "(the run did not run its file)" in matrix.proof_problems(
+        matrix.proof_entries(_retired("tests.test_y.TestAlt::test_d"), held), held)[0]
 
 
 def test_how_a_retired_test_ended_on_the_base_commit_is_kept_beside_it():

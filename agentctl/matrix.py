@@ -1804,15 +1804,31 @@ def _unread_proof_sentence(target: str, entries, unread: dict) -> str:
             f" entry in its place and add a new one at the end")
 
 
+def _file_of(name: str) -> str:
+    """The dotted name of a test's file: what its id names before ``::``,
+    without the classes the test stands in (a part that begins with a capital
+    letter)."""
+    parts = name.split("::", 1)[0].split(".")
+    while len(parts) > 1 and parts[-1][:1].isupper():
+        parts.pop()
+    return ".".join(parts)
+
+
 def _why_uncollected(name: str, details) -> str:
-    """What a run said of the file of a test it did not collect, in brackets."""
+    """Why a run did not collect a test, in brackets: the run reported no test
+    at all; or it reported the test's file as one pseudo-test, and then what
+    it said of the file; or it collected other tests of the file, and the test
+    is not among them; or it never ran the file."""
     details = details or {}
     if not details:
         return " (the run reported no test)"
     for found, detail in sorted(details.items()):
         if found.startswith("::") and _under(name, [found[2:]]):
             return _quoted(_said(detail)) or " (its file could not be collected)"
-    return " (its file was collected and does not hold it)"
+    if any(not found.startswith("::") and _file_of(found) == _file_of(name)
+           for found in details):
+        return " (its file was collected and does not hold it)"
+    return " (the run did not run its file)"
 
 
 def proof_phrase(entry) -> str:
