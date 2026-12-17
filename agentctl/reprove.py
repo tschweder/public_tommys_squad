@@ -61,10 +61,20 @@ longer matches on the replayed head, and the new package names the unit
 (``docs.moved``) and an advisory event says so. That refuses nothing: once the
 pull request is merged, the record read from the default branch's head says
 the unit is stale, and the owner's Refresh asks for a docs Task.
+
+The Model Worker's commit is carried the same way, and its gate is made again
+on the replayed commits: its position's diff holds the model's file and nothing
+else; both versions of the model pass the pre-screen and parse again through
+the sealed service; the second holds every element, relationship and path glob
+of the first — today's default branch's model — unchanged; and every file the
+Task added on top of today's default branch is covered. A refusal is a refusal
+of the proof like any other gate's; a service that cannot be reached judges
+nothing, and the proof ends in an error with the Task as it was.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import tempfile
@@ -72,8 +82,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import (criteria, debuglog, evidence, gates, interface, junit, matrix,
-               pdocs, projects, proofs, queue, redstub)
+from . import (architecture, criteria, debuglog, evidence, gates, interface, junit,
+               matrix, pdocs, projects, proofs, queue, redstub)
 from .forgejo import ApiError
 from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity,
                       pinned_image)
@@ -265,6 +275,9 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     # The docs Worker's units, carried as they were written: their gate again,
     # and the stamps today's default branch moved.
     docs = _docs_again(judged, checkout, previous, positions, head)
+    # The Model Worker's commit, carried as it was written: its gate again, on
+    # the model as today's default branch holds it.
+    model = _model_again(judged, checkout, previous, positions, base=mapping[old["base"]])
 
     # What a Mutation Worker appended, in the package being renewed: its
     # commit comes after the implementation commit, which holds the files it
@@ -643,7 +656,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             if any(gates.matches(path, pattern)
                    for pattern in config.get("protected") or ()))
         proved["protected"] = {"approved": list(permitted), "changed": changed}
-    return {"positions": positions, **docs,
+    return {"positions": positions, **docs, **model,
             "tests": {"red": reports.get("red"), "green": reports.get("green"),
                       "matrix": held,
                       # The tests the Task retired — a key only a package read
@@ -665,7 +678,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                         "head": head, "test": test, "implementation": implementation,
                         **{role: mapping[old[role]]
                            for role in ("crosscheck", "crosschecked", "strengthen",
-                                        "docs")
+                                        "model", "docs")
                            if old.get(role)}}}
 
 
@@ -724,6 +737,98 @@ def _docs_again(judged, checkout, previous: dict, positions: list, head: str) ->
                       detail="the default branch moved files these units cover: "
                              + ", ".join(moved), problems=moved)
     return {"docs": {**held, "moved": moved}}
+
+
+#: The Model Worker's Stage type, as the Scheduler records its position.
+MODEL_KIND = "architecture"
+
+
+def _model_again(judged, checkout, previous: dict, positions: list, *, base=None,
+                 added=None) -> dict:
+    """The Model Worker's commit, replayed: its gate made again, never written
+    again.
+
+    Its change reaches the new branch as the cherry-pick carries it — no model
+    runs here. Its position's new diff must still hold the model's file and
+    nothing else, rewritten and never removed; both versions of the model on
+    the replayed commits must pass the pre-screen and parse through the sealed
+    service; the second must hold every element, relationship and path glob of
+    the first unchanged — the first is today's default branch's model, so an
+    owner's commit that changed it is judged against — and every file the Task
+    added on top of today's default branch (``added``, read from the replay
+    when not given) must be covered. A service that cannot be reached is no
+    refusal: the proof ends in an error and the Task stays as it was. The
+    renewed package keeps what the proven one said under ``model``, with the
+    texts' hashes, the graphs and what was added as the replay has them.
+    """
+    held = previous.get("model")
+    if not held:
+        return {}
+    path = held.get("path") or ""
+    renewed = dict(held)
+    for position in positions:
+        if position["stage"] != MODEL_KIND:
+            continue
+        changes = [tuple(pair) for pair in position["changes"]]
+
+        def paths(changes=changes):
+            gates.check_named(changes, [path])
+            removed = [f"{status} {changed}" for status, changed in changes
+                       if status != "M"]
+            if removed:
+                raise gates.StageFailure(", ".join(removed), {
+                    "gate": "model", "detail": f"{', '.join(removed)}: the Model Worker"
+                                               f" never removes the model"})
+        judged.check("paths", paths, detail=f"{position['stage']} {position['position']}")
+        if not changes:
+            continue
+        files = added if added is not None else sorted(
+            changed for status, changed in _name_status(checkout, base, position["start"])
+            if status == "A" and changed != path)
+        texts, graphs = {}, {}
+        for side in ("start", "head"):
+            with tempfile.TemporaryDirectory(prefix="tsq-proof-model-") as tree:
+                checkout.export_tree(tree, position[side])
+                try:
+                    texts[side] = (Path(tree) / path).read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    texts[side] = ""
+
+        def parse():
+            for side in ("start", "head"):
+                try:
+                    graphs[side] = architecture.parse(texts[side], architecture.Client())
+                except (architecture.ArchitectureRefused,
+                        architecture.ArchitectureInvalid) as error:
+                    said = f"the model at the replayed {side} does not parse: {error}"
+                    raise gates.StageFailure(said, {"gate": "model-parse",
+                                                    "detail": said}) from None
+        judged.check("model-parse", parse, detail=path)
+
+        def additive():
+            lost = architecture.missing(graphs["start"], graphs["head"])
+            if lost:
+                said = "the change does not only add: " + "; ".join(lost)
+                raise gates.StageFailure(said, {"gate": "model-additive", "detail": said})
+        judged.check("model-additive", additive, detail=path)
+
+        def covers():
+            still = architecture.uncovered(graphs["head"], files)
+            if still:
+                said = "no element covers " + ", ".join(still)
+                raise gates.StageFailure(said, {"gate": "model-covers", "detail": said})
+        judged.check("model-covers", covers, detail=f"{len(files)} added files")
+        renewed.update(
+            added_files=files,
+            base={"sha256": _sha256_text(texts["start"]),
+                  "graph": graphs["start"].to_json()},
+            head={"sha256": _sha256_text(texts["head"]), "graph": graphs["head"].to_json()},
+            added=architecture.added(graphs["start"], graphs["head"]))
+    return {"model": renewed}
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class SimpleRun:
