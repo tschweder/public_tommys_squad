@@ -318,7 +318,7 @@ def silent(tasks, turn: dict, *, quiet: float, since: float, now: float) -> list
     if gone < quiet:
         return []
     return [{"what": "silent", "how": "silent",
-             "say": f"the Planner's turn has produced no event for {gone:g} s (the"
+             "say": f"the Planner's turn has produced no event for {gone:.0f} s (the"
                     f" last is session event {turn.get('last_seq')}) and nothing else"
                     f" of the plan runs: no end was recorded and nothing is running —"
                     f" read it with `events`; a turn that died is ended with"
