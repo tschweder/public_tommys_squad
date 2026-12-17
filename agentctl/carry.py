@@ -478,6 +478,9 @@ class _Run:
     # once its gate passed — the tests it appended, the mutants they kill and
     # the ones left. None for every other attempt.
     strengthen: dict | None = None
+    # What the docs Worker's gate stamped: the stale units it brought up to
+    # date and the new units it wrote. None for every other attempt.
+    refresh: dict | None = None
 
     @property
     def position(self) -> str:
@@ -549,6 +552,11 @@ class _Facts:
     # reason — or empty when it passed or the plan holds none. The pull
     # request says the review failed, and why, where it would say `(none)`.
     review_failure: str = ""
+    # What the docs Worker of a code Task was given and what became of it:
+    # the stale units, the new ones, which it refreshed or wrote, which it left
+    # and why, and the files the Task added that no unit covers. None where no
+    # such Worker was considered (a project without documentation, a docs Task).
+    docs_worker: dict | None = None
 
 
 @dataclass
@@ -962,6 +970,7 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # implementation commit stays the one the green run was made on: the
         # implementation Stage does not run again.
         manifest["commits"]["strengthen"] = strengthened.get("commit")
+    _docs_manifest(manifest, facts)
     # A position is a Worker whose commit reached the branch; the report Stage
     # commits nothing and has none.
     manifest["positions"] = [
@@ -1662,7 +1671,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                     run.detail = attempt.stop_detail(
                         result.stop_reason, getattr(result, "stall_kind", ""))
             else:
-                if stage_type in ("test", "implementation", CROSSCHECK, STRENGTHEN):
+                if stage_type in ("test", "implementation", CROSSCHECK, STRENGTHEN,
+                                  DOCS_REFRESH):
                     # The commit about to be pushed, on the queue's record as it
                     # stands now.
                     _frozen_now(checkout, facts, run)
@@ -1720,7 +1730,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                 # and the Reporter that follows is the Stage's other Worker.
                 _review_event(run, correlation)
             elif stage_type in ("test", "implementation", DOCS_KIND, CROSSCHECK,
-                                STRENGTHEN):
+                                STRENGTHEN, DOCS_REFRESH):
                 # A Stage whose commit is part of the Task's product reaches the
                 # branch as soon as its gate passes; the report Stage commits
                 # nothing, and a docs Stage's unit is the whole product.
@@ -2317,6 +2327,8 @@ def _attempt_hooks(run: _Run, facts: _Facts, checkout, deps) -> attempt.AttemptH
     brief = None
     if stage_type == DOCS_KIND:
         brief = partial(_docs_renderer, run, facts)
+    if stage_type == DOCS_REFRESH:
+        brief = partial(_refresh_renderer, run, facts)
     return attempt.AttemptHooks(
         checkout=checkout, client=deps.model,
         endpoint_for=_endpoint_for(
@@ -2447,6 +2459,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
 
     if stage_type == CROSSCHECK:
         return _judge_crosscheck(conn, view, facts, run)
+
+    if stage_type == DOCS_REFRESH:
+        return _judge_refresh(conn, checkout, facts, run)
 
     if stage_type == STRENGTHEN:
         return _judge_strengthen(conn, view, facts, run)
@@ -4308,6 +4323,312 @@ def _strengthen_lines(found) -> list:
     return lines
 
 
+# --- the docs Worker of a code Task ---------------------------------------------------
+#
+# In a project with documentation, a code Task whose change moved the stamp of a
+# Documentation Unit, or that names a new unit in its body, gets one more Worker
+# on the `docwriter` profile once the implementation is green: the same Worker a
+# docs Task runs, in another place. Its path gate admits exactly the stale
+# units' files and the named new ones, and nothing else; the Scheduler then
+# stamps each unit it changed and writes the front matter itself, discarding any
+# the Worker wrote. A unit file is text a model wrote: nothing reads it as an
+# instruction. Its failure, or an exhausted budget, never fails the Task: the
+# checkout goes back to where it was, the units are marked stale as before, and
+# the pull request says at its top which were not refreshed and why. A Task that
+# makes no unit stale and names none runs no such Worker and costs nothing more.
+# It writes no `doc_units` row: that record follows the default branch.
+
+#: The docs Worker's position, as the Scheduler runs it inside a code Task. It is
+#: no Worker of the plan: it stands where the report Stage does, with this Stage
+#: type, and its attempt row names no Stage and no Worker.
+DOCS_REFRESH = "docs-refresh"
+#: The profile it runs on: the one a docs Task's Workers run on.
+DOCS_PROFILE = "docwriter"
+
+
+def _docs_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Bring the units this Task made stale up to date, and write the new ones."""
+    if not facts.docs.get("enabled") or facts.task.get("kind") == DOCS_KIND:
+        return
+    if _last_passed(facts, "implementation") is None:
+        return
+    stale = _stale_units(checkout, facts)
+    named, left = _named_units(checkout, facts)
+    found = {"stale": sorted(stale), "new": sorted(named), "refreshed": [],
+             "written": [], "left": dict(left), "covers": {**stale, **named},
+             "attempt": None, "uncovered": []}
+    facts.docs_worker = found
+    if stale or named:
+        stage, position = _docs_position(facts.plan, [*found["stale"], *found["new"]])
+        against = checkout.head()
+        try:
+            _position(conn, claim, project, deps, checkout, facts, stage, position)
+        except _Refused as refused:
+            # Its own failure: the units stay as the implementation left them,
+            # and the pass after the report Stage marks them stale.
+            checkout.reset_to(against)
+            run = refused.run
+            problem = " ".join(f"{run.gate}: {run.detail}".strip(": ").split()) \
+                or "did not finish"
+            found["attempt"] = run.attempt_id
+            for path in [*found["stale"], *found["new"]]:
+                found["left"].setdefault(path, f"the docs Worker failed ({problem})")
+            debuglog.emit(COMPONENT, "docs.worker_unfinished", **facts.correlation,
+                          attempt=run.attempt_id, reason=problem)
+        else:
+            run = facts.runs[-1]
+            done = run.refresh or {}
+            found.update(attempt=run.attempt_id,
+                         refreshed=sorted(done.get("refreshed") or ()),
+                         written=sorted(done.get("written") or ()))
+            for path in found["stale"]:
+                if path not in found["refreshed"]:
+                    found["left"].setdefault(path, "the docs Worker left it unchanged")
+            for path in found["new"]:
+                if path not in found["written"]:
+                    found["left"].setdefault(path, "the docs Worker did not write it")
+            debuglog.emit(COMPONENT, "docs.worker_finished", **facts.correlation,
+                          attempt=run.attempt_id, refreshed=found["refreshed"],
+                          written=found["written"], left=sorted(found["left"]))
+    found["uncovered"] = _uncovered(checkout, facts)
+
+
+def _stale_units(checkout, facts: _Facts) -> dict:
+    """The units this Task's change made stale, each with the globs it covers.
+
+    A unit whose covered paths the Task changed against its base commit and
+    whose stamp, recomputed on the commit in hand, differs from the one its
+    front matter carries — the rule the pass after the report Stage applies.
+    The globs are the unit's own, read from the Scheduler's export and never
+    from anything a Worker wrote.
+    """
+    changed = checkout.changes(facts.base)
+    stale = {}
+    with _tree(checkout, checkout.head()) as tree:
+        for path, unit in sorted(pdocs.units(tree, facts.docs["directory"]).items()):
+            if _covers_any(unit.covers, changed) \
+                    and pdocs.stamp(tree, unit.covers) != unit.stamp:
+                stale[path] = tuple(unit.covers)
+    return stale
+
+
+def _named_units(checkout, facts: _Facts) -> tuple:
+    """The new units the Task's body names, and the ones it cannot write.
+
+    Read from the body the owner approved. A path that is not a unit path of
+    this project's docs directory, or a file the commit in hand already holds, is
+    not written: a docs Worker creates a unit, never overwrites one.
+    """
+    try:
+        named = stages.validate_new_units(stages.new_units_of(facts.task.get("body")),
+                                          docs_dir=facts.docs["directory"])
+    except stages.StagesError as error:
+        return {}, {"(the Task's new units)": "; ".join(error.problems)}
+    units, left = {}, {}
+    with _tree(checkout, checkout.head()) as tree:
+        for unit in named:
+            if (Path(tree) / unit["path"]).exists():
+                left[unit["path"]] = "it exists already on the Task's branch"
+            else:
+                units[unit["path"]] = tuple(unit["covers"])
+    return units, left
+
+
+def _docs_position(plan, paths) -> tuple:
+    """The docs Worker's Stage and Worker, as the Scheduler runs them.
+
+    Neither is a row of the plan: the Stage stands where the report Stage
+    does, with this Stage type, and the Worker owns exactly the unit files.
+    """
+    reported = next(entry for entry in plan["stages"] if entry["type"] == "report")
+    worker = {"id": None, "ordinal": 1, "profile": DOCS_PROFILE, "paths": list(paths)}
+    return {**reported, "id": None, "type": DOCS_REFRESH, "workers": [worker]}, worker
+
+
+def _uncovered(checkout, facts: _Facts) -> list:
+    """Every file the Task added that no unit covers, on the commit in hand.
+
+    Files under the docs directory are documentation themselves and are not
+    listed. Advisory: the pull request names them, and nothing refuses.
+    """
+    prefix = facts.docs["directory"].rstrip("/") + "/"
+    added = [path for status, path in checkout.changes(facts.base)
+             if status == "A" and not path.startswith(prefix)]
+    if not added:
+        return []
+    with _tree(checkout, checkout.head()) as tree:
+        covers = [cover for unit in pdocs.units(tree, facts.docs["directory"]).values()
+                  for cover in unit.covers]
+    return sorted(path for path in added
+                  if not any(gates.matches(path, cover) for cover in covers))
+
+
+#: The one briefing the docs Worker of a code Task receives.
+DOCS_REFRESH_BRIEFING = """# Task {task_id} — {task_title}
+
+## The documentation of this Task's change — docs Worker
+
+This Task's change is green. Bring each documentation unit listed under "Units
+to bring up to date" in line with the files it covers as they are now, and write
+each new unit listed under "New units to write" so that it describes the files
+it covers. Write only the units' bodies: the Scheduler writes their front
+matter — `covers`, `stamp`, `status` — itself, and discards any front matter
+you write. A unit you leave unchanged stays marked stale. You have no
+Acceptance Command; your only gate is that you changed the units below and
+nothing else.
+
+## Units to bring up to date
+
+{stale}
+
+## New units to write
+
+{new}
+
+## What the Task is for
+
+{goal}
+
+## You may change
+
+{may_change}
+
+## You may not change
+
+- every other path: the code, the tests, every other unit and the changelog
+  fragments
+
+## Rules
+
+{rules}{skills}{previous_attempt}
+"""
+
+
+def _refresh_briefing(task, found: dict, *, failure=None, skills=(),
+                      record=None) -> str:
+    """The briefing the docs Worker of a code Task receives."""
+    def listed(paths) -> str:
+        return "\n".join(
+            f"- {path} — covers " + ", ".join(f"`{cover}`"
+                                              for cover in found["covers"][path])
+            for path in paths) or "(none)"
+    previous = f"\n## Previous attempt\n\n{failure}\n" if failure else ""
+    return DOCS_REFRESH_BRIEFING.format(
+        task_id=task["id"], task_title=task["title"],
+        stale=listed(found["stale"]), new=listed(found["new"]), goal=task["body"],
+        may_change="\n".join(f"- {path}" for path in [*found["stale"], *found["new"]]),
+        rules="\n".join(f"- {rule}" for rule in briefing.BINDING_RULES),
+        skills=briefing._decisions_section(record) + briefing._skills_section(skills),
+        previous_attempt=previous)
+
+
+def _refresh_renderer(run: _Run, facts: _Facts, request) -> str:
+    """The briefing for the docs Worker, from the request's own inputs."""
+    return _refresh_briefing(
+        facts.task, facts.docs_worker,
+        failure=request.briefing_inputs.get("failure"), skills=request.skills,
+        record=getattr(facts, "decisions", None))
+
+
+def _judge_refresh(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The docs Worker's gate, and the front matter only the Scheduler writes.
+
+    The path gate admits exactly the unit files the Worker was given; a unit is
+    rewritten or written, never removed. Every unit it changed is committed as
+    it left it, then stamped on that commit — the globs the unit had, or the
+    ones the Task named for a new unit — and its front matter is written by the
+    Scheduler, ``status: fresh``, whatever the Worker wrote there.
+    """
+    found = facts.docs_worker
+    task_id = facts.task["id"]
+    _check(facts, run, "paths",
+           lambda: gates.check_paths(run.changes, run.worker["paths"]))
+    removed = [f"{status} {path}" for status, path in run.changes
+               if status not in ("A", "M")]
+    if removed:
+        def refuse():
+            raise gates.StageFailure(
+                f"{removed[0]}: a unit is rewritten, never removed",
+                {"gate": DOCS_KIND, "detail": f"{', '.join(removed)}: the docs"
+                                              f" Worker rewrites or writes a unit,"
+                                              f" and removes none"})
+        _check(facts, run, DOCS_KIND, refuse)
+    run.refresh = {"refreshed": [], "written": []}
+    if not run.changes:
+        return attempt.AttemptGate()
+    texts = {path: _checkout_text(checkout, path) or "" for _status, path in run.changes}
+    run.head_sha = checkout.commit(f"Task {task_id}: documentation")
+    with _tree(checkout, run.head_sha) as tree:
+        stamps = {path: pdocs.stamp(tree, found["covers"][path]) for path in texts}
+    for path, text in texts.items():
+        _write_text(checkout, path, pdocs.mark_fresh(text, found["covers"][path],
+                                                     stamps[path]))
+    run.head_sha = checkout.commit(f"Task {task_id}: documentation front matter")
+    run.refresh = {"refreshed": [path for path in texts if path in found["stale"]],
+                   "written": [path for path in texts if path in found["new"]]}
+    debuglog.emit(COMPONENT, "docs.stamped", **{**facts.correlation,
+                                                "attempt": run.attempt_id},
+                  paths=sorted(texts), stamps=stamps)
+    return attempt.AttemptGate()
+
+
+def _docs_manifest(manifest: dict, facts: _Facts) -> None:
+    """What the Evidence Package holds of the docs Worker, when it was considered.
+
+    The commit its stamped units reached the branch in, as the role ``docs`` —
+    after the implementation commit, which stays the one the green run was made
+    on — and what it was given and did, under ``docs``.
+    """
+    found = getattr(facts, "docs_worker", None)
+    if not found:
+        return
+    done = next((run for run in reversed(facts.runs)
+                 if run.stage["type"] == DOCS_REFRESH and run.changes), None)
+    if done is not None:
+        manifest["commits"]["docs"] = done.head_sha
+    manifest["docs"] = {key: found[key] for key in
+                        ("stale", "new", "refreshed", "written", "left", "uncovered",
+                         "attempt")}
+    manifest["docs"]["covers"] = {path: list(covers)
+                                  for path, covers in found["covers"].items()}
+
+
+def _docs_top(facts: _Facts) -> list:
+    """What the top of a green Task's pull request says of its documentation.
+
+    The units the docs Worker did not bring up to date, each with why, and the
+    files the Task added that no unit covers — advisory, it refuses nothing.
+    """
+    found = getattr(facts, "docs_worker", None)
+    if not found:
+        return []
+    lines = []
+    if found["left"]:
+        reasons = "; ".join(f"`{path}` — {textscan.scan(reason)[0]}"
+                            for path, reason in sorted(found["left"].items()))
+        lines.append(f"**Documentation not refreshed:** these units were not brought"
+                     f" up to date by this Task and are marked stale where they"
+                     f" exist: {reasons}.")
+    if found["uncovered"]:
+        lines.append("**Files no documentation unit covers:** this Task added "
+                     + ", ".join(f"`{path}`" for path in found["uncovered"])
+                     + ", and no unit covers them. This list is advisory.")
+    return lines
+
+
+def _docs_worker_section(facts: _Facts) -> str:
+    """The pull request's list of the units the docs Worker refreshed or wrote."""
+    found = getattr(facts, "docs_worker", None)
+    if not found or not (found["stale"] or found["new"]):
+        return ""
+    lines = ["", "Documentation units the docs Worker brought up to date:"]
+    lines += [f"- {path}" for path in found["refreshed"]] or ["none"]
+    if found["new"]:
+        lines += ["", "New documentation units the docs Worker wrote:"]
+        lines += [f"- {path}" for path in found["written"]] or ["none"]
+    return "\n".join(lines) + "\n"
+
+
 # --- the Workers that follow the implementation ---------------------------------------
 #
 # Once the implementation is green — after the cross-check and its extra round,
@@ -4321,8 +4642,9 @@ def _strengthen_lines(found) -> list:
 
 #: Each is called with ``(conn, claim, project, deps, checkout, facts)``, decides
 #: by itself whether it has anything to do, and leaves the checkout on a commit
-#: every gate accepted.
-AFTER_IMPLEMENTATION = (_strengthen,)
+#: every gate accepted. The Worker for the Architecture Model takes its place
+#: between the Mutation Worker and the docs Worker.
+AFTER_IMPLEMENTATION = (_strengthen, _docs_worker)
 
 
 def _after_implementation(conn, claim, project, deps, checkout, facts: _Facts) -> None:
@@ -5086,7 +5408,8 @@ def _left_a_note(run: _Run) -> bool:
     return bool(run.review_note.strip())
 
 
-def _top_of_body(facts: _Facts, *, findings, regressions: int = 0) -> str:
+def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
+                 green: bool = False) -> str:
     """The lines a Task's pull request body opens with, above the report.
 
     What the owner reads before anything else, assembled from the Scheduler's
@@ -5095,7 +5418,10 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0) -> str:
     advisory Finding, an Independent Review with a note, a regression of the
     whole suite — which decides nothing by itself and is easy to merge past.
     ``findings`` are the Findings the body lists, ``regressions`` how many
-    regressions it names. A later first line of the body joins the list here,
+    regressions it names. A green Task (``green``) adds what its documentation
+    left undone: the units the docs Worker did not bring up to date, and the
+    files it added that no unit covers. A later first line of the body joins
+    the list here,
     so the body has one top. ``""`` when there is nothing to say, and the body
     opens as it always did.
     """
@@ -5107,6 +5433,10 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0) -> str:
         lines.append(f"**Read this first:** before you merge, read what this pull"
                      f" request carries in its sections below: {carried}."
                      f" No gate's verdict depends on any of it.")
+    if green:
+        # A green Task's documentation: the units the docs Worker did not
+        # bring up to date, and the files no unit covers.
+        lines.extend(_docs_top(facts))
     return "".join(f"{line}\n\n" for line in lines)
 
 
@@ -5662,10 +5992,11 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     report = _success_facts(facts)
     held = facts.matrix.get("regression") or {}
     body = _top_of_body(facts, findings=report["findings"],
-                        regressions=len(held.get("regressions") or ()))
+                        regressions=len(held.get("regressions") or ()), green=True)
     body += reports.success_report(report)
     if stale is not None:
         body += _stale_section(stale)
+        body += _docs_worker_section(facts)
     body += _decisions_pull_section(facts)
     body += _criteria_section(facts)
     body += _matrix_section(facts)

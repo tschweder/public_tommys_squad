@@ -412,10 +412,13 @@ def test_an_opted_in_project_gets_its_fragment_and_flags_the_unit_it_made_stale(
         UNIT_A: ("stale", task_id, seed.stamp),
         UNIT_B: ("fresh", None, unit_b.stamp)}
 
-    # 6. every Worker of the Task was told the units and the fragment are off
-    #    limits
-    assert len(briefings) == 3
-    for briefing in briefings:
+    # 6. every code Worker of the Task was told the units and the fragment are
+    #    off limits; the one more Worker a stale unit brings — the docs Worker,
+    #    which this scripted model leaves doing nothing — was given that unit
+    code = [text for text in briefings if "## Units to bring up to date" not in text]
+    assert len(briefings) == 4 and len(code) == 3
+    assert f"- {UNIT_A} — covers `src/a.py`" in briefings[2]
+    for briefing in code:
         assert f"- {UNIT_A}" in briefing
         assert f"- {UNIT_B}" in briefing
         assert "- docs/changes/**" in briefing
