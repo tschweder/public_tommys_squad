@@ -135,8 +135,13 @@ def _attempt(number, fact, outcome="fail"):
     return {"id": number, "outcome": outcome, "fact": fact}
 
 
-def _decide(*attempts):
-    return spec_hint.decide(list(attempts), position="1.1", stage="test", epoch=1)
+def _decide(*attempts, ending=None):
+    """The series as the Scheduler reads it; by default the attempt that ended
+    the Task is the last one of it."""
+    if ending is None and attempts:
+        ending = attempts[-1]["id"]
+    return spec_hint.decide(list(attempts), ending=ending, position="1.1",
+                            stage="test", epoch=1, spec_version=4)
 
 
 def test_the_first_pattern_in_every_failed_attempt_is_a_hint_naming_the_tests():
@@ -147,6 +152,8 @@ def test_the_first_pattern_in_every_failed_attempt_is_a_hint_naming_the_tests():
     assert hint["tests"] == [OLD]
     assert hint["attempts"] == [11, 12]
     assert (hint["position"], hint["stage"], hint["epoch"]) == ("1.1", "test", 1)
+    # The Specification version the hint was computed on.
+    assert hint["spec_version"] == 4
     assert hint["name"] == "possible Specification problem"
     assert OLD in hint["text"]
     assert "type `change`" in hint["text"]
@@ -196,6 +203,15 @@ def test_an_infrastructure_failure_in_the_series_is_no_hint():
                    _attempt(13, fact)) is None
 
 
+def test_a_task_ended_by_a_run_that_is_not_the_last_of_the_series_has_no_hint():
+    """Two refusals of the same pattern, and then the Task ended elsewhere — at
+    a run of its own that a gate this module does not know made: no hint."""
+    fact = {"pattern": spec_hint.RETIRED, "tests": [OLD]}
+    assert _decide(_attempt(11, fact), _attempt(12, fact), ending=13) is None
+    assert _decide(_attempt(11, fact), _attempt(12, fact), ending=11) is None
+    assert _decide(_attempt(11, fact), _attempt(12, fact), ending=12) is not None
+
+
 def test_one_failed_attempt_alone_is_no_hint():
     """A pattern is repeated or it is not one."""
     fact = {"pattern": spec_hint.RETIRED, "tests": [OLD]}
@@ -233,6 +249,21 @@ def test_a_long_list_of_tests_is_cut_and_counted():
     text = _decide(_attempt(1, fact), _attempt(2, fact))["text"]
     assert "tests.test_x::test_4" in text and "tests.test_x::test_5" not in text
     assert "and 4 more" in text
+
+
+def test_a_long_list_of_criteria_is_cut_and_counted():
+    criteria = {f"K{number}": "x" * 500 for number in range(1, 8)}
+    fact = {"pattern": spec_hint.UNTESTED, "criteria": criteria}
+    hint = _decide(_attempt(1, fact), _attempt(2, fact))
+    text = hint["text"]
+    shown = spec_hint.SHOWN_CRITERIA
+    assert all(f"K{number} (" in text for number in range(1, shown + 1))
+    assert f"K{shown + 1} (" not in text
+    assert f"and {7 - shown} more" in text
+    assert "x" * (spec_hint.CRITERION_CHARS + 1) not in text
+    assert len(text) < 1000
+    # The facts keep every criterion whole; only the words are cut.
+    assert hint["criteria"] == criteria
 
 
 # --- where it appears ----------------------------------------------------------------
@@ -281,6 +312,16 @@ def test_a_requeued_task_s_briefing_carries_the_hint_of_its_earlier_execution():
             assert briefing.EARLIER_HEADING in text
             assert briefing.EARLIER_NOTE in text
             assert hint["text"] in text
+
+
+def test_the_compact_briefing_cuts_the_earlier_hint_to_its_bound():
+    long = "Possibly " + "y" * 5000
+    text = _briefing(0, earlier=long, compact=True)
+    assert briefing.EARLIER_HEADING in text
+    assert "y" * (briefing.COMPACT_EARLIER_CHARS + 1) not in text
+    assert "chars elided" in text
+    # The full form carries it whole.
+    assert long in _briefing(0, earlier=long)
 
 
 def test_a_briefing_with_no_earlier_hint_is_byte_for_byte_the_one_it_was():
