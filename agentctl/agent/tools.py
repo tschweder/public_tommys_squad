@@ -161,10 +161,10 @@ def _read_paths(sandbox) -> set | None:
 
 
 def _licence(sandbox, path: str) -> None:
-    """Record that this attempt has read ``path`` — it found the file.
+    """Record that this attempt has read ``path`` — it was shown its content.
 
-    Only a read that found the file licenses a later overwrite: a Worker that
-    saw "no such file" has read no content.
+    Only a read that showed the file licenses a later overwrite: a Worker that
+    saw "no such file", or a line past the file's end, has read no content.
     """
     paths = _read_paths(sandbox)
     if paths is not None:
@@ -290,10 +290,14 @@ def _read(sandbox, path: str, args: dict, cap: int | None) -> str:
     # number is not a regular file's answer, and is passed on as it came.
     if header and not header.isdigit():
         return f"exit {result.exit_code}\n{result.output}"
-    _licence(sandbox, path)
+    total = int(header or 0)
+    # A piece shows content and licenses an overwrite; a line past the end
+    # shows none, and a Worker that saw no content has read none.
+    if first <= total:
+        _licence(sandbox, path)
     if result.truncated:
         text = _whole_lines(text)
-    return _piece(path, text, first, int(header or 0), budget)
+    return _piece(path, text, first, total, budget)
 
 
 def _occurrences(data: bytes, passage: bytes) -> int:

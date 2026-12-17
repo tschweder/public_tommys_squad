@@ -585,3 +585,13 @@ def test_a_long_line_on_a_range_read_states_no_length_it_does_not_know(box, cap)
                       " start is shown; the file has 3 lines. Read on with"
                       " first_line 3.]")
     assert str(4 * budget + 4) not in answer
+
+
+def test_a_read_past_the_end_shows_no_content_and_licenses_no_overwrite(box):
+    """A Worker that saw no content has read none: "past its end" is not a
+    read of the file, so a blind overwrite after it is still refused."""
+    (box.root / "ten.txt").write_text(TEN)
+    assert _piece(box, "ten.txt", first_line=11).endswith("is past its end.")
+    assert _write(box, "ten.txt", "blind\n") == \
+        "refused: read ten.txt before overwriting it"
+    assert (box.root / "ten.txt").read_text() == TEN
