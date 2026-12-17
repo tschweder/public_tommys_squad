@@ -753,6 +753,47 @@ def test_the_merge_queue_replays_the_model_commit_and_its_gate(
         if point.verdict != verify.CONFIRMED]
 
 
+def test_the_merge_queue_ends_in_an_error_when_the_parser_cannot_be_reached(
+        conn, fresh_db, remote, tmp_path, image, model_server, service, monkeypatch):
+    """No refusal: the gate could not be judged, so the proof is an error, nothing
+    is pushed and the Task stays as it was."""
+    import socket
+
+    import psycopg
+
+    from agentctl import reprove
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_c(model=[(WORKSPACE, EXTENDED_DSL)]))
+    assert ran["outcome"] == "reviewing"
+    before = _git("rev-parse", _branch(ran["task"]), cwd=remote["path"]).stdout.strip()
+
+    clone = tmp_path / "elsewhere"
+    _git("clone", str(remote["path"]), str(clone))
+    (clone / "CHANGES.md").write_text("another change\n", encoding="utf-8")
+    _git("add", "-A", cwd=clone)
+    _git("-c", "user.email=owner@localhost", "-c", "user.name=owner",
+         "commit", "-m", "another change", cwd=clone)
+    _git("push", "origin", "HEAD:main", cwd=clone)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = probe.getsockname()[1]
+    monkeypatch.setenv("STRUCTURIZR_URL", f"http://127.0.0.1:{closed}/mcp")
+
+    assert queue.request_proof(conn, ran["task"], "panel") is not None
+    prover = reprove.Prover(lambda: psycopg.connect(fresh_db),
+                            _deps(remote, tmp_path / "prover", "http://unused",
+                                  ran["forge"]))
+    assert prover.run_once() == 1
+    answer = queue.proofs(conn, ran["task"])[-1]
+
+    assert answer["result"] == reprove.ERROR, answer
+    assert "ArchitectureUnavailable" in (answer.get("detail") or "")
+    assert queue.task(conn, ran["task"])["state"] == "reviewing"
+    assert _git("rev-parse", _branch(ran["task"]),
+                cwd=remote["path"]).stdout.strip() == before
+    assert "Not proven" not in ran["forge"].pulls[0]["body"]
+
+
 def test_the_merge_queue_refuses_a_model_commit_that_no_longer_only_adds(
         tmp_path, service):
     """The default branch's own model changed under the replayed commit: the
