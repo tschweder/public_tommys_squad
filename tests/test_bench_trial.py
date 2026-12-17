@@ -305,6 +305,7 @@ def test_a_file_of_an_earlier_version_is_read_by_its_own_schema():
     ('"cpu": "see http://192.168.1.20:8080/v1"', "address"),
     ('"cpu": "model.lan:8080"', "address"),
     ('"cpu": "10.0.0.7"', "address"),
+    ('"model": "box:8080"', "address"),
     ('"cpu": "tester@example.org"', "address"),
     ('"cpu": "secret-scan: allow"', "marker"),  # secret-scan: allow
 ])
@@ -357,6 +358,7 @@ class TrialWorld(test_bench.World):
     def __init__(self, dsn):
         super().__init__(dsn)
         self.queued_seen: list = []
+        self.model = "made-up-7b"
 
     def sleep(self, seconds):
         self.now += seconds
@@ -384,8 +386,9 @@ class TrialWorld(test_bench.World):
                         "INSERT INTO attempts (task_id, epoch, stage_id, worker_id,"
                         " attempt_no, outcome, reason, duration_ms, turns, tokens_in,"
                         " tokens_out, model_id) VALUES (%s, 1, %s, %s, %s, %s, %s,"
-                        " 60000, 4, 2000, 100, 'made-up-7b') RETURNING id",
-                        (task_id, stage, worker, number, result, reason)).fetchone()[0]
+                        " 60000, 4, 2000, 100, %s) RETURNING id",
+                        (task_id, stage, worker, number, result, reason,
+                         self.model)).fetchone()[0]
                     for _turn in range(2):
                         owner.execute(
                             "INSERT INTO events (component, kind, task_id, attempt_id,"
@@ -586,6 +589,46 @@ def test_settings_changed_after_their_probe_are_not_the_probed_ones(tester, conn
     with pytest.raises(trial.Refused) as refusal:
         a_trial(tester)
     assert "reporter-small" in str(refusal.value)
+
+
+def test_a_model_saved_as_a_path_is_published_by_its_last_name_alone(
+        tester, world, conn):
+    """A server started on a model file serves it under that path, and the
+    tester saves it so; the file names the model and not the machine's paths."""
+    root = tester["deps"].root / "profiles" / "endpoints"
+    for profile in SAVED:
+        path = root / f"{profile}.yaml"
+        saved = yaml.safe_load(path.read_text())
+        saved["model"] = "/home/alice/models/made-up-7b-Q4_K_M.gguf"
+        path.write_text(yaml.safe_dump(saved), encoding="utf-8")
+        conn.execute("UPDATE endpoint_probes SET settings = %s WHERE profile = %s",
+                     (Jsonb(saved), profile))
+    conn.commit()
+    world.model = "/home/alice/models/made-up-7b-Q4_K_M.gguf"
+
+    directory, code = a_trial(tester)
+
+    assert code == 0
+    raw = (directory / "result.json").read_text() + (directory / "result.md").read_text()
+    assert "/home/alice" not in raw and "alice" not in raw
+    doc = json.loads((directory / "result.json").read_text())
+    assert {e["model"] for e in doc["endpoints"]} == {"made-up-7b-Q4_K_M.gguf"}
+    assert {a["model"] for a in doc["attempts"]} == {"made-up-7b-Q4_K_M.gguf"}
+
+
+def test_the_model_name_keeps_its_last_component_only():
+    assert trial.model_name("/home/alice/models/x.gguf") == "x.gguf"
+    assert trial.model_name("C:\\models\\x.gguf") == "x.gguf"
+    assert trial.model_name("made-up:7b") == "made-up:7b"
+    assert trial.model_name(None) is None
+
+
+@pytest.mark.parametrize("name", ["box:8080", "../x", "a/b", "with space", ""])
+def test_a_trials_name_is_one_plain_word(tester, world, conn, name):
+    with pytest.raises(trial.Refused) as refusal:
+        trial.run_shop(tester["deps"], preset=trial.PRESETS["cpu"], run_id=name)
+    assert "name" in str(refusal.value)
+    assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
 
 
 def test_named_profiles_are_the_ones_tested(tester, world):

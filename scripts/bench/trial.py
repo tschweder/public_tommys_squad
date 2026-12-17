@@ -336,7 +336,7 @@ def endpoint_facts(profile: str, settings: dict, capabilities: dict, ask) -> dic
     seconds = capabilities.get("seconds")
     return {"profile": profile, "provider": _text(settings.get("provider")),
             "locality": _text(settings.get("locality")),
-            "model": _text(settings.get("model")), **server_facts(settings, ask),
+            "model": model_name(settings.get("model")), **server_facts(settings, ask),
             "context_window": window, "context_source": _text(source),
             "briefing": _text(settings.get("briefing")) or "full",
             "probe_tool_call": _text(capabilities.get("tool_call")),
@@ -346,6 +346,29 @@ def endpoint_facts(profile: str, settings: dict, capabilities: dict, ask) -> dic
 
 def _text(value, limit: int = 200):
     return str(value)[:limit] if value is not None else None
+
+
+def model_name(value):
+    """A model's name as the result file carries it: the last component alone.
+
+    A server started on a model file serves the model under that file's path,
+    and the tester saves the path as the model; the file names the model and
+    never a directory of the tester's machine.
+    """
+    if value is None:
+        return None
+    return _text(re.split(r"[\\/]", str(value).strip())[-1]) or None
+
+
+#: What a trial's name may be: one plain word, as a `drive` run's is.
+RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+
+def _plain_name(name) -> str:
+    if not isinstance(name, str) or not RUN_NAME.match(name):
+        raise Refused(f"a trial's name is one plain word — letters, digits, dots,"
+                      f" hyphens and underscores — and {name!r} is not")
+    return name
 
 
 # --- the machine ------------------------------------------------------------------------
@@ -462,7 +485,7 @@ def attempts(conn, keys: dict) -> list:
         tokens_out = int(row["tokens_out"] or 0)
         found.append({
             "task": keys[row["task"]], "stage": row["stage"], "profile": row["profile"],
-            "model": _text(row.get("model")), "execution": int(row["epoch"]),
+            "model": model_name(row.get("model")), "execution": int(row["epoch"]),
             "attempt": int(row["attempt_no"]), "outcome": row["outcome"],
             "ended_by": (cause if cause is None or _CAUSE.match(cause) else "unclear"),
             "failure_kind": night.classify(row["outcome"], row.get("reason")),
@@ -622,8 +645,12 @@ def validate(doc) -> list:
 ADDRESS_RULES = (
     ("an address (URL)", re.compile(r"\b[a-z][a-z0-9+.\-]*://", re.IGNORECASE)),
     ("an address (IP)", re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")),
+    # A host — with dots or without, `box:8080` too — and a port. The host
+    # starts with a letter and stands on its own, so a time of day
+    # (`2026-12-17T12:00:00Z`) is none.
     ("an address (host and port)",
-     re.compile(r"\b(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d{2,5}\b", re.IGNORECASE)),
+     re.compile(r"(?<![\w:.-])[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*:\d{2,5}(?![\w:.])",
+                re.IGNORECASE)),
     ("an address (mail)", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
 )
 
@@ -853,6 +880,7 @@ def run_shop(deps: Deps, *, preset: Preset, run_id: str, profiles=None,
              timeout: float = DEFAULT_TIMEOUT_S, until: float | None = None,
              keep: bool = False) -> tuple:
     """A trial of pre-written Tasks: ``(the result's directory or None, exit code)``."""
+    _plain_name(run_id)
     try:
         suite = suites.subset(suites.load(suite_name), list(keys))
     except suites.SuiteError as error:
@@ -907,6 +935,7 @@ def run_standing(deps: Deps, *, preset: Preset, run: str, profiles=None) -> tupl
     Tasks the result file is written over them, and only under the preset the
     run's projects hold: a preset is never written over a run that has started.
     """
+    _plain_name(run)
     try:
         loaded = record.load(deps.records, run)
     except record.Refused as error:
