@@ -246,6 +246,8 @@ def _earlier_section(earlier) -> str:
 # to its own, head and tail kept.
 COMPACT_FAILURE_CHARS = 1500
 COMPACT_MESSAGE_CHARS = 600
+# The hint of the execution before, in the compact form.
+COMPACT_EARLIER_CHARS = 800
 
 
 def _cut(text: str, limit: int) -> str:
@@ -826,8 +828,9 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     ``earlier`` is the words of the hint "possible Specification problem" the
     execution before this one ended with, when it ended with one — what a
     requeued Task's Workers are told about the earlier failure. It stands
-    before the previous attempt's report, in both forms, and without it the
-    briefing is byte for byte the one without the section.
+    before the previous attempt's report, in both forms — cut to
+    ``COMPACT_EARLIER_CHARS`` in the compact one — and without it the briefing
+    is byte for byte the one without the section.
 
     ``compact`` is the form for a model with a small context window: the
     binding rules, the position, the goal and its criteria, the paths, the
@@ -884,6 +887,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
             failure = _cut(compact_report(failure, failure_stat),
                            COMPACT_FAILURE_CHARS)
             note = COMPACT_PREVIOUS_NOTE
+        if earlier:
+            earlier = _cut(earlier, COMPACT_EARLIER_CHARS)
         if messages:
             messages = {**messages, "incoming": [
                 {**item, "text": _cut(item["text"], COMPACT_MESSAGE_CHARS)}

@@ -63,7 +63,7 @@ import re
 from psycopg.types.json import Jsonb
 
 from agentctl import (conflicts, debuglog, evidence, history, projects, queue, replan,
-                      spec, stages, status)
+                      spec, spec_hint, stages, status)
 
 from ..app import Response
 
@@ -212,9 +212,12 @@ def _task(row, slug) -> dict:
         "pr_url": row["pr_url"],
         "failure_reason": row["failure_reason"],
         "skills": list(row.get("skills") or ()),
-        # The hint "possible Specification problem" the Task's last failure
-        # carried — its words and what it rests on — or None.
-        "specification_hint": row.get("specification_hint"),
+        # The hint "possible Specification problem" the failure that ended
+        # the Task carried — its words and what it rests on — or None: never
+        # one an earlier execution left.
+        "specification_hint": spec_hint.current(row.get("specification_hint"),
+                                                state=row["state"],
+                                                claim_epoch=row.get("claim_epoch")),
     }
 
 

@@ -274,18 +274,21 @@
     },
   };
 
-  /* The failed Tasks by group: the two classes, which together are every
-   * failed Task, and beside them the ones that carry the hint "possible
-   * Specification problem" — counted in their class too. */
+  /* The failed Tasks by group: the classes and the Tasks whose ending
+   * execution has no failed attempt, which together are every failed Task,
+   * and beside them the ones that carry the hint "possible Specification
+   * problem" — counted in their own group too. */
   function failuresLine(failures) {
     if (!failures || !failures.failed) return null;
     const names = failures.names || {};
+    const bare = failures.no_attempt
+      ? `, ${failures.no_attempt} with ${names.no_attempt || 'no failed attempt'}` : '';
     return h('p', { class: 'muted', text:
       `Failed Tasks: ${failures.failed} — ${failures.model} ${names.model || 'model'},`
-      + ` ${failures.infrastructure} ${names.infrastructure || 'infrastructure'}.`
+      + ` ${failures.infrastructure} ${names.infrastructure || 'infrastructure'}${bare}.`
       + ` ${failures.possible_specification_problem} of them carry the hint`
       + ` “${names.possible_specification_problem || 'possible Specification problem'}”,`
-      + ' a possibility counted beside the two and taken out of neither.' });
+      + ' a possibility counted beside these groups and taken out of none.' });
   }
 
   function testsCell(r) {

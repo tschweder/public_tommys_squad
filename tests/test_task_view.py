@@ -272,16 +272,25 @@ def test_the_task_view_names_the_hint_with_what_it_rests_on(panel, conn):
                     " It may also be a mistake the Worker repeated."}
     project_id = make_project(conn)
     hinted = make_task(conn, project_id, state="failed", failure_reason="criteria: x",
-                       specification_hint=Jsonb(hint))
+                       claim_epoch=1, specification_hint=Jsonb(hint))
     plain = make_task(conn, project_id, state="failed", failure_reason="red: x")
+    # Failed again in a later execution, which carried no hint (the lease
+    # reaper's end, for one): the hint of execution 1 is not this failure's.
+    later = make_task(conn, project_id, state="failed", claim_epoch=2,
+                      failure_reason="reclaimed 4 times: lease expired",
+                      specification_hint=Jsonb(hint))
+    # Requeued after the hinted failure: no failure ended it yet.
+    queued = make_task(conn, project_id, state="queued", claim_epoch=1,
+                       specification_hint=Jsonb(hint))
     cookie = _login(panel.server_address[1])
 
     status, data = _task_view(panel.server_address[1], cookie, hinted)
     assert status == 200
     assert data["task"]["specification_hint"] == hint
-    status, data = _task_view(panel.server_address[1], cookie, plain)
-    assert status == 200
-    assert data["task"]["specification_hint"] is None
+    for other in (plain, later, queued):
+        status, data = _task_view(panel.server_address[1], cookie, other)
+        assert status == 200
+        assert data["task"]["specification_hint"] is None, other
 
 
 def test_a_task_with_no_execution_answers_an_empty_list(panel, conn):

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 # debug: exempt — read-only queries
 
+from . import spec_hint
+
 # One execution, newest first: the project's slug, the Task, the epoch, the
 # first and last event time, the event count, the components that reported,
 # and the Task's current state. `created_at` is the database's own clock and
@@ -250,8 +252,8 @@ def timeline(conn, task) -> list[dict]:
 WHY_ACTIONS = 3
 WHY_TAIL_LINES = 40
 
-_WHY_TASK = ("SELECT id, state, failure_reason, specification_hint FROM tasks"
-             " WHERE id = %s")
+_WHY_TASK = ("SELECT id, state, failure_reason, specification_hint, claim_epoch"
+             " FROM tasks WHERE id = %s")
 
 # One attempt of a Task with everything the answer names: where it ran, how it
 # ended, what it spent and what it left. `{which}` is either the attempt asked
@@ -304,17 +306,20 @@ def why_failed(conn, task, *, attempt=None) -> dict | None:
       ``model.response`` events, so a row that disagrees with them shows.
 
     Whatever the attempt, ``specification_hint`` is the hint "possible
-    Specification problem" the Task's last failure carried (the Task's own
-    column, ``agentctl/spec_hint.py``), or None — a possibility, worded as one.
+    Specification problem" the failure that ended the Task carried (the Task's
+    own column, read through ``spec_hint.current``), or None — a possibility,
+    worded as one.
     """
     row = conn.execute(_WHY_TASK, (task,)).fetchone()
     if row is None:
         conn.commit()
         return None
     answer = {"task": {"id": row[0], "state": row[1], "failure_reason": row[2]},
-              # The hint "possible Specification problem" the Task's last
-              # failure carried, with what it rests on, or None.
-              "specification_hint": row[3],
+              # The hint "possible Specification problem" the failure that
+              # ended the Task carried, with what it rests on, or None — never
+              # one an earlier execution left.
+              "specification_hint": spec_hint.current(row[3], state=row[1],
+                                                      claim_epoch=row[4]),
               "attempt": None}
     which, params = ((_WHY_NAMED, (task, attempt)) if attempt is not None
                      else (_WHY_LAST_FAILED, (task,)))
