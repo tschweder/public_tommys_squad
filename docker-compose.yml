@@ -360,6 +360,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
       PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
       FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      # `replan` asks TPH to start the owner's re-plan turn, as the panel's
+      # route does: over the `tomsquad` network, with the one credential TPH
+      # and the panel share.
+      TPH_PANEL_TOKEN: ${TPH_PANEL_TOKEN:?set TPH_PANEL_TOKEN in .env}
     volumes:
       - ./config:/srv/config:ro
       # This deployment's own project files, mounted
