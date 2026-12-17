@@ -680,7 +680,7 @@
       return;
     }
     const ids = (states) => filed.filter((task) => states.includes(task.state))
-      .map((task) => `#${task.id}`).join(', ');
+      .sort((a, b) => a.id - b.id).map((task) => `#${task.id}`).join(', ');
     const cancelled = ids(PLAN_CANCELLED);
     const stopped = ids(PLAN_STOPPED);
     const left = ids(PLAN_LEFT);
