@@ -75,7 +75,12 @@ AFTER_CREATE = (
 AFTER_CREATE_UNLEARNED = (
     "the project file was written, but the queue and the repository were not:"
     " {problem}. The file is kept — run `bootstrap` (or the next `up`) when"
-    " that is fixed, and the project appears then.")
+    " that is fixed, and the project appears then. Its starter pull request was"
+    " not asked for, and `bootstrap` does not ask for one: the file has"
+    " documentation and the Architecture Model switched on, so commit the docs"
+    " directory and the model's workspace yourself, or switch docs.enabled and"
+    " architecture.enabled off in the project's settings. Until then every Task"
+    " of the project reports the model missing.")
 AFTER_DELETE = (
     "Removed. Stop the project's loop on the Builder view (Stop), then run"
     " `docker compose run --rm bootstrap`: that press takes the project off the"
