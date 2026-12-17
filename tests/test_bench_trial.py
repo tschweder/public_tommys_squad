@@ -40,7 +40,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from agentctl import debuglog, profiles, projects, settings  # noqa: E402
+from agentctl import attempt as attempt_seam, debuglog, matrix, profiles, projects  # noqa: E402
+from agentctl import settings  # noqa: E402
+from agentctl.agent.loop import STALL_KINDS  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
 from scripts import check_no_secrets  # noqa: E402
 from scripts.bench import host, record, run as bench, suite as suites, trial  # noqa: E402
@@ -364,6 +366,31 @@ def test_the_markdown_carries_the_row_for_the_table_of_reported_runs():
     assert "| Made-up CPU, 8 threads, 31.2 GiB RAM, no GPU found | made-up-7b (Q4_K_M)," \
            " llama.cpp b9999-madeup | 0 of 1 | stalled (re-read) |" in text
     assert "`re-read`" in text
+
+
+@pytest.mark.parametrize("kind", list(STALL_KINDS))
+def test_a_stall_is_read_as_ended_by_the_stall_with_its_kind_beside_it(kind):
+    reason = f"{attempt_seam.stop_gate('stalled')}: {attempt_seam.stop_detail('stalled', kind)}"
+
+    assert trial.how_it_ended("fail", reason) == ("stalled", kind)
+
+
+@pytest.mark.parametrize("reason, ended_by", [
+    (f"{attempt_seam.stop_gate('stalled')}: {attempt_seam.stop_detail('stalled')}",
+     "stalled"),
+    (f"{attempt_seam.stop_gate('max_turns')}: {attempt_seam.stop_detail('max_turns')}",
+     "budget: max_turns"),
+    (f"{attempt_seam.stop_gate('deadline')}: {attempt_seam.stop_detail('deadline')}",
+     "budget: deadline"),
+    (f"{matrix.PROOF_GATE}: the retired tests still pass", matrix.PROOF_GATE),
+    ("holdout: the Worker stopped: max_turns", "holdout"),
+])
+def test_every_other_end_the_scheduler_writes_is_read_by_its_gate(reason, ended_by):
+    assert trial.how_it_ended("fail", reason) == (ended_by, None)
+
+
+def test_a_passing_attempt_was_ended_by_nothing():
+    assert trial.how_it_ended("pass", None) == (None, None)
 
 
 # --- the command, end to end against a stub endpoint ---------------------------------------
