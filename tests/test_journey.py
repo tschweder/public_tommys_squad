@@ -87,10 +87,12 @@ def _tph_endpoint(base_url: str) -> endpoint_spec.Endpoint:
 
 
 def _tph_responder(request: dict) -> dict:
-    """The Planner's one scripted reply: plain text, no tool call, so the
-    turn ends ``answered`` at once and the journey's stream has one event to
-    read."""
-    return {"content": "Hello — what would you like to plan?", "tool_calls": []}
+    """The Planner's one scripted reply: its message handed over with
+    ``reply``, so the turn ends ``answered`` at once and the journey's stream
+    has the events of one step to read."""
+    return {"content": None, "tool_calls": [{
+        "name": "reply",
+        "arguments": {"message": "Hello — what would you like to plan?"}}]}
 
 
 class TrackedConnections:
@@ -400,6 +402,15 @@ def make_status(conn, project_id) -> None:
 #: The Planner session whose Tasks are the seeded plan.
 PLAN_SESSION = "33333333-3333-4333-8333-333333333333"
 
+#: The Planner session whose Tasks are the plan the owner's go approves and
+#: releases in one action. Created before ``PLAN_SESSION``, so the sessions list
+#: (newest first) names it second.
+GO_SESSION = "44444444-4444-4444-8444-444444444444"
+
+#: The Planner session whose plan the owner ends with one action. Created
+#: before ``GO_SESSION``, so the sessions list names it third.
+CANCEL_SESSION = "55555555-5555-4555-8555-555555555555"
+
 
 def seed(conn) -> dict:
     """One project's queue with what every surface has to offer.
@@ -483,6 +494,26 @@ def seed(conn) -> dict:
                  " VALUES (%s, %s)", tuple(plan))
     conn.commit()
     ids["plan"] = plan
+    # A second plan, for the owner's go: two drafts, the second waiting on the
+    # first, approved and released by one action.
+    conn.execute("INSERT INTO planner_sessions (id, project_id, title, created_at)"
+                 " VALUES (%s, %s, 'a seeded plan to go', now() - interval '1 minute')",
+                 (GO_SESSION, project_id))
+    go_plan = [make_task(conn, project_id, title=title, planner_session=GO_SESSION)
+               for title in ("a go plan's first task", "a go plan's second task")]
+    conn.execute("INSERT INTO task_dependencies (blocker_id, blocked_id)"
+                 " VALUES (%s, %s)", tuple(go_plan))
+    conn.commit()
+    ids["go_plan"] = go_plan
+    # A third plan, for the owner's end of a plan: two drafts the one action
+    # cancels.
+    conn.execute("INSERT INTO planner_sessions (id, project_id, title, created_at)"
+                 " VALUES (%s, %s, 'a seeded plan to give up',"
+                 " now() - interval '2 minutes')", (CANCEL_SESSION, project_id))
+    ids["cancel_plan"] = [
+        make_task(conn, project_id, title=title, planner_session=CANCEL_SESSION)
+        for title in ("a given-up plan's first task", "a given-up plan's second task")]
+    conn.commit()
 
     # Review → skills: one suggestion per proposal, so a rejection
     # suppresses its own signature and never another's, and one suggestion no
@@ -1201,13 +1232,18 @@ def test_nothing_outside_the_throwaway_database_changed(panel, conn):
     for task_id, (_state, branch, pr_number) in before.items():
         assert after[task_id][1:] == (branch, pr_number)
     # The Tasks the human acted on moved, and only those: the three, the
-    # queued one that was revised back to parked, and the plan's two, which one
-    # approval and one release queued.
+    # queued one that was revised back to parked, the plan's two, which one
+    # approval and one release queued, the second plan's two, which one go
+    # approved and queued, and the third plan's two, which the owner's end of
+    # that plan cancelled.
     moved = {task_id for task_id, (_state, _b, _p) in before.items()
              if after[task_id][0] != _state}
     assert moved == {ids["release"], ids["failed"], ids["cancel"], ids["live"],
-                     *ids["plan"]}
+                     *ids["plan"], *ids["go_plan"], *ids["cancel_plan"]}
     assert [state_of(conn, task_id) for task_id in ids["plan"]] == ["queued"] * 2
+    assert [state_of(conn, task_id) for task_id in ids["go_plan"]] == ["queued"] * 2
+    assert [state_of(conn, task_id) for task_id in ids["cancel_plan"]] == [
+        "cancelled"] * 2
     assert state_of(conn, ids["live"]) == "parked"
     # The new Task is parked, which is what a human's Task is.
     assert state_of(conn, driver.vars["docs_task"]) == "parked"
@@ -1340,9 +1376,10 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # merge queue about a Task is a forty-fourth write, the approval of a
     # specification and the revision of a queued Task are two more, a
     # plan's one approval and one release are the forty-seventh and -eighth,
-    # the unlink of a Blocking Relation is the forty-ninth, and the stop of a
-    # building Task is the fiftieth.
-    assert len(skipped) == 50
+    # the unlink of a Blocking Relation is the forty-ninth, the stop of a
+    # building Task is the fiftieth, the owner's go for a plan is the
+    # fifty-first, and the owner's end of a plan is the fifty-second.
+    assert len(skipped) == 52
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New

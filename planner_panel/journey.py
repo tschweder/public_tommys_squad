@@ -1087,20 +1087,38 @@ def _learn_endpoints(answer: dict) -> dict:
 
 
 def _learn_plan(answer: dict) -> dict:
-    """A plan a person can open: a session the list already holds, before the
-    walk starts one of its own. Its Tasks are what the rail's two plan actions
-    approve and release."""
-    return {"plan_session": _first(answer.get("sessions"), "id")}
+    """Two plans a person can open: sessions the list already holds, before the
+    walk starts one of its own. The first one's Tasks are what the rail's
+    approval and release act on, one action each; the second one's are what
+    the owner's go approves and releases in one. Absent when the list holds
+    no second session."""
+    rows = answer.get("sessions") or []
+    learned = {"plan_session": _first(rows, "id")}
+    if len(rows) > 1:
+        learned["go_session"] = rows[1].get("id")
+    if len(rows) > 2:
+        # A third plan, which the owner ends with one action.
+        learned["cancel_session"] = rows[2].get("id")
+    return learned
+
+
+def _drafts(answer: dict) -> dict:
+    """The hash of every draft a plan's rail showed, by Task id."""
+    return {str(task["id"]): task["spec"]["sha256"]
+            for task in answer.get("tasks") or []
+            if task.get("state") == "parked" and task.get("spec")
+            and not task["spec"].get("approved")}
 
 
 def _learn_plan_drafts(answer: dict) -> dict:
     """The hash of every draft the plan's rail showed — what the plan's one
     approval names back, Task by Task. Absent when the plan holds no draft."""
-    drafts = {str(task["id"]): task["spec"]["sha256"]
-              for task in answer.get("tasks") or []
-              if task.get("state") == "parked" and task.get("spec")
-              and not task["spec"].get("approved")}
-    return {"plan_specs": drafts or None}
+    return {"plan_specs": _drafts(answer) or None}
+
+
+def _learn_go_drafts(answer: dict) -> dict:
+    """The same for the plan the go acts on: what the go names back."""
+    return {"go_specs": _drafts(answer) or None}
 
 
 def _learn_planning_session(answer: dict) -> dict:
@@ -1260,6 +1278,7 @@ LEARNS = {
     # A plan that is already there, and the hashes of its drafts.
     ("GET", "/tph/sessions"): _learn_plan,
     ("GET", "/api/planning/sessions/<plan_session>/tasks"): _learn_plan_drafts,
+    ("GET", "/api/planning/sessions/<go_session>/tasks"): _learn_go_drafts,
     ("GET", "/api/board"): _learn_board,
     # The hash of the specification the Task view showed, which the approval
     # names back.
@@ -1449,6 +1468,16 @@ STEPS = (
     Step("Release a plan", "POST", "/api/planning/sessions/<plan_session>/release",
          expect=expects.all_of(expects.true("ok"), expects.has_keys("released")),
          writes=True, needs="plan_specs"),
+    # The owner's go: a second plan's drafts approved and all of its Tasks
+    # released with one action, all or nothing. It merges nothing.
+    Step("A plan to go", "GET", "/api/planning/sessions/<go_session>/tasks",
+         expect=expects.has_keys("session", "project", "tasks"),
+         needs="go_session"),
+    Step("Go for a plan", "POST", "/api/planning/sessions/<go_session>/go",
+         body={"specs": "<go_specs>"},
+         expect=expects.all_of(expects.true("ok"),
+                               expects.has_keys("approved", "released")),
+         writes=True, needs="go_specs"),
     # A Blocking Relation unlinked from the Task view: the plan's second Task
     # no longer waits on its first. After the plan's own two actions, which
     # read the plan's order.
@@ -1456,6 +1485,13 @@ STEPS = (
          body={"blocker": "<unlink_blocker>"},
          expect=expects.all_of(expects.true("ok"), expects.has_keys("workable")),
          writes=True, needs="unlink_task"),
+    # The owner's end of a plan: a third plan's Tasks cancelled in one action,
+    # a Task with a pull request named and left. A plan of its own, so the go's
+    # plan above stays what its go made it.
+    Step("Cancel a plan", "POST", "/api/planning/sessions/<cancel_session>/cancel",
+         expect=expects.all_of(expects.true("ok"),
+                               expects.has_keys("cancelled", "stopped", "left")),
+         writes=True, needs="cancel_session"),
 
     # builder
     Step("The builder", "GET", "/api/builder",

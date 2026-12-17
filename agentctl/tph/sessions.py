@@ -17,7 +17,8 @@ their grants are ``agentctl/migrations/0028_planner_sessions.sql``.
 **Event payloads, the shape :func:`transcript` folds:**
 
 - ``user``, ``notice``, ``attachment``, ``error`` — ``{"content": str}``: one
-  user-role message.
+  user-role message. A notice TPH writes for its own reason also carries
+  ``"cause"`` (``agentctl/tph/loop.py``), which the fold does not read.
 - ``assistant`` — ``{"content": str | None}``: starts a new assistant turn
   that a following ``tool_call`` or ``question`` event attaches to.
 - ``tool_call``, ``question`` — ``{"id": str, "name": str, "arguments": dict}``:

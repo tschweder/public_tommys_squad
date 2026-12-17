@@ -46,7 +46,9 @@ TASK_KEYS = {"id", "project", "title", "body", "state", "kind", "priority",
              "pr_number", "pr_url", "failure_reason", "blockers", "blocking",
              "skills", "conflicts",
              # What the Task must prove: feature, change, refactor or protected.
-             "type"}
+             "type",
+             # The Task it replaces, and the Tasks that replace it.
+             "replaces", "replaced_by"}
 
 # One execution: its epoch, its bounds, its attempts and its transitions.
 EXECUTION_KEYS = {"epoch", "started_at", "finished_at", "attempts", "transitions"}

@@ -6,8 +6,10 @@ Scheduler's own facts and the Task's diff, changes no tracked file, and writes
 its findings to ``.tomsquad/note.md``. The Scheduler places that note in the
 pull request body under *Independent review — untrusted model text*, below the
 Findings and above the Reporter's note. Nothing it says gates anything: a
-reviewer that fails leaves the section as ``(none)``, and the Task's verdict,
-state, retry budget and draft status are untouched.
+reviewer that fails leaves the section saying so — ``Independent review: failed
+(<reason>)`` — and the Task's verdict, state, retry budget and draft status are
+untouched. A pull request whose reviewer left a note says so in its first line,
+so an owner who merges by hand knows to read it.
 
 The plan, profile and report tests need nothing but the repository. The tests
 that drive the real ``carry`` through real Sandboxes are skipped unless
@@ -494,6 +496,29 @@ def test_the_reviewers_note_reaches_the_body_below_the_findings(
 
 
 @DOCKER_ONLY
+def test_a_reviewed_pull_request_says_so_in_its_first_line(
+        conn, forge_root, tmp_path, image, model_server):
+    """What the owner reads first stands at the top of the body, in the
+    Scheduler's own words: the reviewer's note stays in its own section."""
+    project_id = _project(conn)
+    _task(conn, stages=REVIEWER_STAGES)
+    project = _project_row(conn, project_id)
+    _, url = model_server(_script(REVIEW_NOTE))
+    forge = FakeForgejo()
+    claim = queue.claim(conn, project_id, "tester-1", 300, 1)
+
+    assert carry.carry(conn, claim, project,
+                       _deps(forge_root, tmp_path, url, forge)) == "reviewing"
+
+    body = forge.created[0]["body"]
+    first, _rest = body.split("\n", 1)
+    assert first.startswith("**Read this first:**")
+    assert reports.read_first(findings=0, review=True, regressions=0) in first
+    assert REVIEW_NOTE not in first
+    assert body.index(first) < body.index("# Task ")
+
+
+@DOCKER_ONLY
 def test_a_reviewer_that_writes_nothing_leaves_the_section_none(
         conn, forge_root, tmp_path, image, model_server):
     project_id = _project(conn)
@@ -554,9 +579,13 @@ def test_a_reviewer_that_touches_a_tracked_file_fails_alone(
     remote = forge_root / OWNER / f"{REPO_NAME}.git"
     assert _remote_file(remote, _branch(task_id), IMPL_PATH) == IMPL_SOURCE
 
+    # the section says the review failed, and why, where it said `(none)`
     body = forge.created[0]["body"]
     _before, _heading, tail = body.partition(REVIEW_HEADING)
-    assert tail.strip().startswith("(none)")
+    assert tail.strip().startswith(f"Independent review: failed ({reviewer['reason']})")
+    assert not tail.strip().startswith("(none)")
+    # a failed review is no note to read first
+    assert body.startswith("# Task ")
 
     emitted = [fields for _component, kind, fields in events if kind == "gates.review"]
     assert len(emitted) == 1
@@ -568,7 +597,8 @@ def test_a_reviewer_that_touches_a_tracked_file_fails_alone(
 def test_a_reviewer_that_runs_out_of_budget_leaves_the_task_alone(
         conn, forge_root, tmp_path, image, model_server, monkeypatch):
     """The reviewer's own budget failure is the reviewer's: the note is empty,
-    the section reads (none) and the Task still reaches `reviewing`."""
+    the section says the review failed and why, and the Task still reaches
+    `reviewing`."""
     project_id = _project(conn)
     task_id = _task(conn, stages=REVIEWER_STAGES)
     project = _project_row(conn, project_id)
@@ -596,7 +626,7 @@ def test_a_reviewer_that_runs_out_of_budget_leaves_the_task_alone(
     assert reviewer["reason"].startswith("budget: ")
     body = forge.created[0]["body"]
     _before, _heading, tail = body.partition(REVIEW_HEADING)
-    assert tail.strip().startswith("(none)")
+    assert tail.strip().startswith(f"Independent review: failed ({reviewer['reason']})")
     assert not forge.created[0]["title"].startswith("WIP: ")
     assert _status(conn, task_id)["state"] == "reviewing"
 

@@ -530,6 +530,34 @@ def _cost_section(doc) -> list[str]:
     return lines
 
 
+def _planner_section(doc) -> list[str]:
+    """What the Planner's harness and the board counted about the Planner."""
+    lines = ["", "## The Planner", "",
+             "Plain-reply notices are the nudges TPH wrote after the Planner"
+             " answered without a tool call; retried replies are the requests"
+             " sent once more after a reply TPH could not read. A refused filing"
+             " call is a `create_task`, `create_plan` or `update_parked_task`"
+             " the board refused, and its share is of every such call.", "",
+             "| Arm | Project | Wave | Plain-reply notices | Retried replies |"
+             " Filing calls | Refused | Refused share |", "|---|---|---|---|---|---|---|---|"]
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        if arm["kind"] == "claude-code":
+            continue
+        rows = [(plan["project"], plan["wave"], plan["planner"])
+                for plan in arm["plans"] if plan["ordered"] and "planner" in plan]
+        total = (arm.get("totals") or {}).get("planner")
+        if total is not None:
+            rows.append(("**all**", "", total))
+        for project, wave, numbers in rows:
+            share = numbers["refused_share"]
+            lines.append(
+                f"| {label} | {project} | {wave} | {numbers['plain_reply_notices']} |"
+                f" {numbers['retried_replies']} | {numbers['filing_calls']} |"
+                f" {numbers['refused_filing_calls']} |"
+                f" {'—' if share is None else f'{share:.0%}'} |")
+    return lines
+
+
 def _time_section(doc) -> list[str]:
     lines = ["", "## Time", "",
              "Worker time is the sum of attempt durations. Wall time runs from"
@@ -805,7 +833,7 @@ def run_markdown(doc: dict) -> str:
               " between two runs is not yet a finding. Where an Arm was run"
               " twice, both runs stand in every table.", ""]
     for section in (_hidden_section, _refusal_section, _owner_section,
-                    _cost_section, _time_section, _waste_section,
+                    _planner_section, _cost_section, _time_section, _waste_section,
                     _delivered_section, _limits_section, _proof_sections,
                     _review_section, _money_section):
         lines += section(doc)

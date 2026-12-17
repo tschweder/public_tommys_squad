@@ -455,12 +455,16 @@ with `harness:` when a step of the harness stood in:
 | `replan` | the product's action; a decision | the failure is carried to the Task's Planner session as a message, logged as `carry-failure`, overhead |
 | `cancel-plan` | one request | every parked, queued or failed Task cancelled, a Stop Request for every running one; Tasks with a pull request are left and named |
 
-The go after a granted go on the same plan is logged as `go-replacement`.
+A go on a plan that holds a Replacement — a parked Task that names the Task
+it replaces — is logged as `go-replacement`: the product's release ends the
+replaced Task and moves its dependents in the same action.
 `give-up` is `cancel-plan` with its cause recorded.
 
 The routes are looked for at the paths in `ROUTES` of
-`scripts/bench/owner.py`; a path the panel's router does not know answers 404
-and the harness's step is used. A package that adds one of these actions to
+`scripts/bench/owner.py`: go (`POST /api/planning/sessions/<id>/go`) and
+cancel-plan (`POST /api/planning/sessions/<id>/cancel`, whose answer names the
+Tasks it cancelled, stopped and left) are the panel's own; a path the panel's
+router does not know answers 404 and the harness's step is used. A package that adds one of these actions to
 the product under another path changes `ROUTES`, or a run names the path in
 its `run.json` under `routes`.
 
@@ -468,7 +472,7 @@ its `run.json` under `routes`.
 calls the human's own merge tool, `agentctl.merge.merge`, behind its guard,
 with the owner's token. A forge that is busy right after another merge is
 asked again a few times for the same pull request. There is no command that
-merges a plan, and the follow-merge is never used.
+merges a plan, and the product has none either.
 
 **The Owner Policy** (`scripts/bench/OWNER-POLICY.md`) is copied into the
 run's directory by `create`, and its sha256 is in `run.json` and in the
@@ -581,6 +585,7 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 |---|---|
 | Hidden checks, and whether an Expected Refusal was met | the grades; `tasks`, `attempts`, `planner_events` for who named the contradicted test |
 | Owner actions by kind, decisions and overhead apart, per plan, beside the target | the Action Log |
+| The Planner: its plain-reply notices, its retried replies, its filing calls and the share of them the board refused | `planner_events` (notices by `cause`, `tool_call` rows), `planner.tool_refused` events |
 | Cost and tokens per model, the Planner apart | `model.response` events and `planner_events`, priced; the provider's own figure from the Money Guard's readings |
 | Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
 | Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them | `attempts` (outcome, reason, tokens_in, duration_ms) |

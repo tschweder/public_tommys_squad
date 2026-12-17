@@ -158,13 +158,13 @@ Command's business.
 
 | `gates.regression.mode` | |
 |---|---|
-| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes. The follow-merge stops at a Task that reported one, as at a Finding |
+| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*, and counted in its first line, *Read this first*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes |
 | `required` | the implementation attempt is refused by the gate `regression`, with the names; the next attempt is told them |
 | `off` | the suite is not run; the execution is the one it was before |
 
 Advisory is the default because a suite can be red for reasons that are not
 the Task's (a test that reads the clock, a host it cannot reach): the human
-reads the names before merging, and the follow-merge makes sure they are read.
+reads the names before merging.
 `required` is for a project whose suite is known to be stable.
 
 The merge queue does not run the suite again: the regression a proof

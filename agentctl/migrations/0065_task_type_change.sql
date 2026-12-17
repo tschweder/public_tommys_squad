@@ -1,4 +1,4 @@
--- 0070_task_type_change.sql — a fourth Task type: `change`.
+-- 0065_task_type_change.sql — a fourth Task type: `change`.
 --
 -- A rule the owner replaces makes existing tests wrong. Until now any Task
 -- could change an existing test that was red first, and remove one its

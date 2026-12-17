@@ -796,7 +796,9 @@ def test_preview_task_and_create_task_refuse_with_the_same_words(conn, tmp_path,
                     profiles={"test": "officer"}, **_ACCEPTANCE_ARGS)
     refusal = created["content"][0]["text"]
     assert preview["valid"] is False
-    assert preview["problems"] == refusal.splitlines()
+    # The refusal is the preview's problems, numbered on the one line a door
+    # renders.
+    assert refusal == str(planner_tools.FilingRefused(preview["problems"]))
     assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
 
 

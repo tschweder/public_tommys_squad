@@ -18,6 +18,10 @@ reviewer's note, marked as untrusted model text.
   Worker, the frozen files, the advisory Findings, the independent review and
   the Reporter's note.
 
+``read_first(findings=…, review=…, regressions=…)`` says in words what a pull
+request carries for its reader to read first; the Scheduler puts it at the top
+of the body and the panel's list of pull requests to merge shows it.
+
 ``findings`` are the advisory Findings of the Task's implementation
 attempts, one line each — rule, path and line — or ``(none)``. They decide
 nothing, so the section says so in its own heading.
@@ -25,7 +29,8 @@ nothing, so the section says so in its own heading.
 ``review`` is the independent reviewer's note, under *Independent
 review — untrusted model text*, below the Findings and above the Reporter's
 note. It is one model's text about the diff, graded by nothing; a plan with no
-reviewer, or a reviewer that failed, reads ``(none)``. Only the human merges.
+reviewer reads ``(none)``, and a reviewer that failed reads the Scheduler's own
+line ``Independent review: failed (<reason>)``. Only the human merges.
 
 A fact that is missing reads `—`; a missing note reads `(none)`, so a Reporter
 that produced nothing still leaves a complete form.
@@ -45,6 +50,29 @@ WORKER_ROW = ("| {stage} | {worker} | {profile} | {attempts} | {tests} | "
 
 
 # --- the reports ----------------------------------------
+
+
+def _counted(number: int, word: str) -> str:
+    return f"{number} {word}" + ("" if number == 1 else "s")
+
+
+def read_first(*, findings: int, review: bool, regressions: int) -> str:
+    """What a pull request carries for its reader to read first, in words.
+
+    ``2 advisory Findings, an Independent Review with a note and 1 reported
+    regression``; ``""`` when it carries none of them. The pull request's first
+    line and the panel's list of pull requests to merge say it in these words.
+    """
+    parts = []
+    if findings:
+        parts.append(_counted(findings, "advisory Finding"))
+    if review:
+        parts.append("an Independent Review with a note")
+    if regressions:
+        parts.append(_counted(regressions, "reported regression"))
+    if len(parts) > 1:
+        return ", ".join(parts[:-1]) + " and " + parts[-1]
+    return "".join(parts)
 
 
 def _text(facts: dict, key: str, default: str = DASH) -> str:

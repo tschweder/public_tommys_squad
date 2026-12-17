@@ -3,8 +3,8 @@
 The Project Outline shows where things
 are and never how a project's existing tests are written, so the Planner's test
 paths and its Acceptance Command stayed a guess. The human chose **capped reads**
-(2026-10-21): one file at a time, at most 16 KiB of text, at most 20 per Planner
-session, refused for ``.git/``, the exchange directory, the project's Protected
+(2026-10-21): one file at a time, at most 16 KiB of text, at most a project's
+``limits.planner_reads`` per Planner session (60 unless the project sets it), refused for ``.git/``, the exchange directory, the project's Protected
 Paths and every path ``.gitignore`` or ``.plannerignore`` matches.
 
 The Planner holds no repository, so a read is a **queue row**:
@@ -25,8 +25,10 @@ What this file asserts, and why each one is here:
   matches, one with ``..``, an absolute one, a symlink, a binary file, one over
   the cap (the answer names the size and the cap) and one the commit does not
   hold are each refused with their reason and **no text at all**.
-- **The cap is the Planner's own.** The 21st read in one session is refused
-  *before a row is inserted*, and another session is unaffected.
+- **The cap is the Planner's own.** The read past the cap in one session is
+  refused *before a row is inserted*, and another session is unaffected. The cap
+  is the project's setting ``limits.planner_reads``, and every answer says how
+  many reads the session has left.
 - **The text is data.** A credential-shaped string in the file is redacted in
   the answer, and every answer is the one fixed untrusted-text header.
 - **An unanswered read times out plainly.** A read no builder answered within
@@ -331,7 +333,9 @@ def test_the_limits_are_the_contracts_own():
     """Every cap the contract fixes, read from the module rather than restated."""
     assert planner_requests.READ_LIMIT_BYTES == 16384
     assert planner_requests.READ_TOTAL_LIMIT_BYTES == 4 * 16384
-    assert planner_requests.READS_PER_SESSION == 20
+    # The default of the project setting ``limits.planner_reads``: what a
+    # session of a project that sets nothing may read.
+    assert planner_requests.READS_PER_SESSION == 60
     assert planner_requests.WAIT_S == 60
     assert planner_requests.PROBES_PER_SESSION == 5
     assert planner_requests.PROBE_DEADLINE_S == 600
@@ -642,9 +646,10 @@ def _fill(conn, project_id: int, session, count: int) -> None:
     conn.commit()
 
 
-def test_the_twenty_first_read_in_one_session_is_refused_before_inserting(
+def test_the_read_past_the_cap_in_one_session_is_refused_before_inserting(
         conn, roles, tmp_path, monkeypatch):
-    """At most 20 per session: the 21st writes no row, and the answer says the cap."""
+    """At most the cap per session: the next read writes no row, and the answer
+    says the cap."""
     project_id = make_project(conn, "trivia-game")
     _fill(conn, project_id, SESSION, planner_requests.READS_PER_SESSION)
     assert len(rows_of(conn, SESSION)) == planner_requests.READS_PER_SESSION
@@ -668,6 +673,92 @@ def test_the_twenty_first_read_in_one_session_is_refused_before_inserting(
     assert answered_other == [1], answered_other
     assert other["isError"] is False, other
     assert len(rows_of(conn, OTHER_SESSION)) == 1
+
+
+#: A project file the loader accepts, for the tests that set the cap.
+PROJECT_FILE = ("slug: trivia-game\nowner: tommy\nrepo: trivia-game-repo\n"
+                "default_branch: main\nconcurrency_limit: 1\n")
+
+
+@pytest.fixture
+def project_files(tmp_path, monkeypatch):
+    """Where the project files are read from, and a writer for the fixture's."""
+    from agentctl import projects
+
+    directory = tmp_path / "projects"
+    directory.mkdir()
+    monkeypatch.setattr(projects, "PROJECTS_DIR", directory)
+
+    def write(block: str = "") -> None:
+        (directory / "trivia-game.yaml").write_text(PROJECT_FILE + block,
+                                                    encoding="utf-8")
+
+    return write
+
+
+def test_the_cap_is_the_projects_setting(conn, roles, tmp_path, monkeypatch,
+                                         project_files):
+    """``limits.planner_reads`` is the cap: three reads, and the fourth is refused."""
+    project_files("settings:\n  limits:\n    planner_reads: 3\n")
+    project_id = make_project(conn, "trivia-game")
+    _fill(conn, project_id, SESSION, 3)
+
+    result, answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game", path="src/thing.py",
+        builder=False)
+
+    assert answered == [], answered
+    assert result["isError"] is True, result
+    text = result["content"][0]["text"]
+    assert "the cap is 3 reads per session" in text, text
+    assert len(rows_of(conn, SESSION)) == 3
+
+
+def test_a_project_that_sets_no_cap_has_the_default(conn, roles, tmp_path,
+                                                    monkeypatch, project_files):
+    """A project file without the setting reads under the catalog's sixty."""
+    project_files()
+    project_id = make_project(conn, "trivia-game")
+    _fill(conn, project_id, SESSION, 20)
+
+    result, answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game", path="src/thing.py")
+
+    assert answered == [1], answered
+    assert result["isError"] is False, result
+    assert "reads left: 39 of 60" in result["content"][0]["text"].splitlines()[1]
+
+
+def test_every_read_file_answer_says_how_many_reads_are_left(
+        conn, roles, tmp_path, monkeypatch, project_files):
+    """The answer, a refusal the builder gave and a later piece each say it:
+    an answer on its first line beside the commit, a refusal in its one line.
+
+    How one read is counted is as it was: a piece served from an answer the
+    session already holds costs no read, so it names the same number.
+    """
+    project_files("settings:\n  limits:\n    planner_reads: 5\n")
+    make_project(conn, "trivia-game")
+    long_text = "a" * 7000 + "\n"
+
+    first, _answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game", path="src/long.py",
+        files={**FILES, "src/long.py": long_text})
+    assert first["isError"] is False, first
+    assert "reads left: 4 of 5" in first["content"][0]["text"].splitlines()[1]
+
+    later, _answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game", path="src/long.py",
+        files={**FILES, "src/long.py": long_text}, offset=6000, builder=False)
+    assert later["isError"] is False, later
+    assert "reads left: 4 of 5" in later["content"][0]["text"].splitlines()[1]
+
+    refused, _answered = read_with_a_builder(
+        roles, monkeypatch, tmp_path, project="trivia-game", path=".git/config")
+    assert refused["isError"] is True, refused
+    text = refused["content"][0]["text"]
+    assert "\n" not in text, text
+    assert "This session has 3 of its 5 reads left." in text, text
 
 
 def test_a_refused_read_counts_against_the_session(conn, roles, tmp_path, monkeypatch):
@@ -963,8 +1054,8 @@ def test_the_migration_declares_the_table_and_the_grants():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 70
-    assert db.schema_version(conn) == 70
+    assert db.EXPECTED_SCHEMA_VERSION == 67
+    assert db.schema_version(conn) == 67
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

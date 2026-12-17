@@ -21,6 +21,7 @@ forge and no panel, that
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import http.server
 import json
@@ -260,7 +261,11 @@ class FakePanel:
                     {"id": task["id"], "title": task["title"], "state": task["state"],
                      "type": task.get("type", "feature"),
                      "spec": {"sha256": task["sha256"], "approved": task["approved"]},
-                     "blockers": []} for task in plan]}
+                     "blockers": [],
+                     "replaces": ({"id": task["replaces"], "title": "",
+                                   "state": "failed"}
+                                  if task.get("replaces") else None)}
+                    for task in plan]}
             if what in ("go", "cancel") and what not in self.routes:
                 return 404, {"error": "not found"}
             approved = []
@@ -289,12 +294,33 @@ class FakePanel:
                     if task["id"] in released:
                         task["state"] = "queued"
                 answer = {"ok": True, "released": released}
+                if what == "go":
+                    # The product's go ends what each released Task replaces.
+                    answer["replaced"] = []
+                    for task in plan:
+                        if task["id"] in released and task.get("replaces"):
+                            self.tasks[task["replaces"]]["state"] = "cancelled"
+                            answer["replaced"].append(
+                                {"task": task["id"], "replaced": task["replaces"],
+                                 "state": "failed", "outcome": "cancelled",
+                                 "request": None, "moved": []})
                 return 200, {**answer, "approved": approved} if what == "go" else answer
             if what == "cancel":
+                # The product's answer: what was cancelled, stopped and left.
+                answer = {"ok": True, "cancelled": [], "stopped": [], "left": []}
                 for task in plan:
                     if task["state"] in ("parked", "queued", "failed"):
                         task["state"] = "cancelled"
-                return 200, {"ok": True}
+                        answer["cancelled"].append(task["id"])
+                    elif task["state"] in ("claimed", "building"):
+                        task["stop_requested"] = task["epoch"]
+                        answer["stopped"].append({"task": task["id"],
+                                                  "epoch": task["epoch"],
+                                                  "request": 7})
+                    elif task["state"] in ("reviewing", "needs_rebase"):
+                        answer["left"].append({"task": task["id"],
+                                               "state": task["state"]})
+                return 200, answer
         found = re.fullmatch(r"/api/tasks/(\d+)(?:/(requeue|cancel|stop|replan|approve))?",
                              path)
         if found:
@@ -653,7 +679,7 @@ def test_the_products_go_releases_drafts_that_are_approved_already_and_refuses_w
     world.panel.task(13, session)
     world.panel.refuse_approve = "the Planner has an open question"
     refused = owner.go("zins", 1)
-    assert not refused["ok"] and refused["kind"] == "go-replacement"
+    assert not refused["ok"] and refused["kind"] == "go"
     assert refused["detail"] == {"error": "the Planner has an open question",
                                  "problems": ["the Planner has an open question"]}
     assert world.panel.tasks[13]["state"] == "parked", "nothing was changed"
@@ -668,12 +694,32 @@ def test_a_refused_go_releases_nothing_and_is_logged_as_refused(world):
     assert not any(path.endswith("/release") for path, _body in world.panel.posts())
 
 
-def test_the_go_after_a_granted_go_is_the_go_on_a_replacement(world):
+def test_the_go_on_a_plan_that_holds_a_replacement_is_the_go_on_a_replacement(world):
+    """A plan whose parked Tasks name the Task they replace: the go ends that
+    Task too, and is logged as the go on a replacement. A second go on a plan
+    that holds none is a go."""
     owner, session = ordered(world)
     owner.go("zins", 1)
     world.panel.task(13, session)
+    assert owner.go("zins", 1)["kind"] == "go"
+    world.panel.tasks[11]["state"] = "failed"
+    world.panel.task(14, session, replaces=11)
     assert owner.go("zins", 1)["kind"] == "go-replacement"
     assert actions.group_of("go-replacement") == "decision"
+
+
+def test_the_products_go_on_a_replacement_logs_what_it_ended(tmp_path):
+    world = World(tmp_path, routes={"go"})
+    owner, session = ordered(world)
+    owner.go("zins", 1)
+    world.panel.tasks[11]["state"] = "failed"
+    world.panel.task(13, session, replaces=11)
+    line = owner.go("zins", 1)
+    assert (line["kind"], line["via"], line["ok"]) == (
+        "go-replacement", "product: go", True)
+    assert line["detail"]["replaced"] == [
+        {"task": 13, "replaced": 11, "outcome": "cancelled"}]
+    assert world.panel.tasks[11]["state"] == "cancelled"
 
 
 def test_go_with_nothing_to_approve_is_refused_before_anything_is_sent(world):
@@ -884,12 +930,180 @@ def test_the_merge_step_goes_through_the_humans_own_merge_tool():
 BENCH = ROOT / "scripts" / "bench"
 
 
+#: The names through which the harness merges: the step, the owner's action
+#: that calls it, the human's own tool and the owner's dependency for it.
+_MERGING = {"merge_one", "default_merge", "merge"}
+
+#: Everything that runs a body once per item.
+_LOOPS = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
+          ast.DictComp, ast.GeneratorExp)
+
+#: The calls that apply a function they are handed to every item.
+_ITERATORS = {"map", "filter", "starmap"}
+
+#: The one function of the harness whose loop may send a merge: the step's
+#: retry of the one pull request it was given.
+_RETRY = ("merge_step.py", "merge_one")
+
+
+def _name_of(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _bound_to(value, names) -> bool:
+    """Whether ``value`` is a merging function: one of ``names``, either side of
+    an ``or`` or an ``if`` expression, or what a factory among them returns
+    (``default_merge()``)."""
+    if value is None:
+        return False
+    if _name_of(value) in names:
+        return True
+    if isinstance(value, ast.BoolOp):
+        return any(_bound_to(operand, names) for operand in value.values)
+    if isinstance(value, ast.IfExp):
+        return _bound_to(value.body, names) or _bound_to(value.orelse, names)
+    return (isinstance(value, ast.Call) and _name_of(value.func) in names
+            and not value.args and not value.keywords)
+
+
+def _is_merging_call(node, names) -> bool:
+    return isinstance(node, ast.Call) and (
+        _name_of(node.func) in names
+        or (_name_of(node.func) in _ITERATORS and bool(node.args)
+            and _bound_to(node.args[0], names)))
+
+
+def _merging_names(modules) -> set:
+    """The merging names, and every name bound to one or naming a function of
+    the harness that makes a merging call — to a fixed point, across modules."""
+    names = set(_MERGING)
+    while True:
+        before = len(names)
+        for _path, tree in modules:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and _bound_to(node.value, names):
+                    names.update(_name_of(target) for target in node.targets)
+                elif isinstance(node, ast.AnnAssign) and _bound_to(node.value, names):
+                    names.add(_name_of(node.target))
+                elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                      and any(_is_merging_call(inner, names)
+                              for inner in ast.walk(node))):
+                    names.add(node.name)
+        names.discard(None)
+        if len(names) == before:
+            return names
+
+
+def _merges_in_a_loop(modules) -> list:
+    """``(module, line)`` of every loop, comprehension or ``map`` that reaches a
+    merging call — directly, through a name bound to one, or through a function
+    of the harness that makes one — outside the step's own retry."""
+    names = _merging_names(modules)
+    found = []
+
+    def visit(path, node, looped, function):
+        if function != _RETRY and isinstance(node, ast.Call):
+            through = (_name_of(node.func) in _ITERATORS and bool(node.args)
+                       and _bound_to(node.args[0], names))
+            if through or (looped and _name_of(node.func) in names):
+                found.append((path, node.lineno))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # a definition calls nothing; its body runs where it is called
+            function, looped = (path, node.name), False
+        inner = looped or isinstance(node, _LOOPS)
+        for child in ast.iter_child_nodes(node):
+            visit(path, child, inner, function)
+
+    for path, tree in modules:
+        visit(path, tree, False, None)
+    return found
+
+
+def _retry_problems(modules) -> list:
+    """Inside the step's retry, every merging call sends the pull request the
+    step was given: its ``number`` parameter, never bound to anything else."""
+    names = _merging_names(modules)
+    problems = []
+    for path, tree in modules:
+        for function in ast.walk(tree):
+            if not (isinstance(function, ast.FunctionDef)
+                    and (path, function.name) == _RETRY):
+                continue
+            for node in ast.walk(function):
+                rebound = (isinstance(node, (ast.Name, ast.arg))
+                           and getattr(node, "id", getattr(node, "arg", None)) == "number"
+                           and isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del)))
+                if rebound:   # `number = …`, `number += …`, a loop over it
+                    problems.append((path, node.lineno, "number is bound again"))
+                if _is_merging_call(node, names) and (node.args or node.keywords):
+                    # (a call with no argument is the factory, default_merge())
+                    sent = node.args[3] if len(node.args) > 3 else None
+                    if _name_of(node.func) in _ITERATORS or not (
+                            isinstance(sent, ast.Name) and sent.id == "number"):
+                        problems.append((path, node.lineno,
+                                         "sends another pull request than its number"))
+    return problems
+
+
+def _modules(sources: dict) -> list:
+    return [(name, ast.parse(text)) for name, text in sorted(sources.items())]
+
+
+def test_the_loop_check_finds_a_walk_over_a_plans_pull_requests():
+    direct = ("def merge_plan(owner, pulls):\n"
+              "    for pull in pulls:\n"
+              "        owner.merge('zins', 1, pull)\n")
+    assert _merges_in_a_loop(_modules({"a.py": direct})) == [("a.py", 3)]
+    listed = "[merge_step.merge_one(c, f, p, n, token=t) for n in numbers]\n"
+    assert _merges_in_a_loop(_modules({"a.py": listed})) == [("a.py", 1)]
+    alias = ("def walk(owner, pulls):\n"
+             "    send = owner.merge\n"
+             "    while pulls:\n"
+             "        send('zins', 1, pulls.pop())\n")
+    assert _merges_in_a_loop(_modules({"a.py": alias})) == [("a.py", 4)]
+    mapped = "def walk(owner, pulls):\n    return list(map(owner.merge, pulls))\n"
+    assert _merges_in_a_loop(_modules({"a.py": mapped})) == [("a.py", 2)]
+    # through a helper of another module of the harness
+    helper = {"one.py": "def one(owner, pull):\n    return owner.merge('z', 1, pull)\n",
+              "walk.py": "def walk(owner, pulls):\n"
+                         "    for pull in pulls:\n"
+                         "        one(owner, pull)\n"}
+    assert _merges_in_a_loop(_modules(helper)) == [("walk.py", 3)]
+    # a loop that never reaches a merge is none
+    quiet = "def walk(pulls):\n    for pull in pulls:\n        print(pull)\n"
+    assert _merges_in_a_loop(_modules({"a.py": quiet})) == []
+
+
+def test_the_retry_check_finds_a_step_that_sends_another_pull_request():
+    walking = ("def merge_one(conn, forge, project, number, *, token, merge=None):\n"
+               "    send = merge\n"
+               "    for other in (number, number + 1):\n"
+               "        send(conn, forge, project, other, token=token)\n")
+    assert _retry_problems(_modules({"merge_step.py": walking})) == [
+        ("merge_step.py", 4, "sends another pull request than its number")]
+    counting = ("def merge_one(conn, forge, project, number, *, token, merge=None):\n"
+                "    while True:\n"
+                "        merge(conn, forge, project, number, token=token)\n"
+                "        number += 1\n")
+    assert _retry_problems(_modules({"merge_step.py": counting})) == [
+        ("merge_step.py", 4, "number is bound again")]
+
+
 def test_nothing_in_the_harness_merges_a_plan_or_sends_its_own_merge_request():
-    for path in sorted(BENCH.glob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        for needle in ("merge.follow", "plan_order", "--follow", "/pulls/"):
-            assert needle not in text, f"{path.name} names {needle}"
-    step = (BENCH / "merge_step.py").read_text(encoding="utf-8")
+    sources = {path.name: path.read_text(encoding="utf-8")
+               for path in sorted(BENCH.glob("*.py"))}
+    for name, text in sources.items():
+        assert "/pulls/" not in text, f"{name} names /pulls/"
+    modules = _modules(sources)
+    assert _merges_in_a_loop(modules) == [], (
+        "a loop of the harness reaches a merge: one pull request per command")
+    assert _retry_problems(modules) == [], (
+        "the step's retry sends one pull request, the one it was given")
+    step = sources["merge_step.py"]
     assert re.findall(r"^\s*def (\w+)\(", step, flags=re.M) == [
         "default_merge", "merge_one"], (
         "the step and the tool it calls, and no third function")
@@ -969,9 +1183,13 @@ def test_cancelling_a_plan_is_one_decision_whatever_the_product_offers(world):
 def test_cancelling_a_plan_uses_the_products_one_action_when_it_has_it(tmp_path):
     world = World(tmp_path, routes={"cancel"})
     owner, session = ordered(world)
+    world.panel.task(13, session, state="building", epoch=3)
+    world.panel.task(14, session, state="reviewing")
     line = owner.cancel_plan("zins", 1)
-    assert world.panel.posts()[-1][0] == f"/api/planning/sessions/{session}/cancel"
-    assert line["via"] == "product: cancel-plan"
+    assert world.panel.posts()[-1] == (f"/api/planning/sessions/{session}/cancel", {})
+    assert line["via"] == "product: cancel-plan" and line["ok"]
+    # The product's answer, in the shape the harness's own step logs.
+    assert line["detail"] == {"cancelled": [11, 12], "stopped": [13], "left": [14]}
 
 
 def test_giving_up_a_wave_cancels_its_plan_and_records_the_cause(world):
