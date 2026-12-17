@@ -214,6 +214,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: → 44,054: the filing tools take the fourth `type`, `change` — a feature that
 #: replaces a rule and may change or remove existing tests — and say that a
 #: feature leaves existing tests as they are.
+#: → 48,328: Replacement and cancel-plan beside the harness repairs, the guard rails
+#: and the fourth type.
+BOARD_TOOLS_RECORDED = 48328
 #: → 44,080: `unlink_blocking` says a queued Task is refused and what to do
 #: instead, `propose_setting` that a `gates.` or `proof.` key is the owner's
 #: (but `gates.checks` may add), and `board_status` names its
@@ -231,7 +234,15 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: `body` and `units` for a docs Task — with the sentence its refusal uses and
 #: the case it holds in, and `required` keeps only what every call needs.
 #: → 47,580: the harness repairs above beside the fourth type and the guard rails.
-BOARD_TOOLS_RECORDED = 47580
+#: → 47,180: the two lines of changes above, made side by side, taken together.
+#: → 47,924: the three filing tools and `preview_task` take `replaces`, the id
+#: of the Task a re-cut replaces, which the owner's release then ends — the
+#: argument a refusal for a queued Task's unlink points the Planner at.
+#: → 47,928: its description says "when you re-cut a Task" rather than calling
+#: the new Task a re-cut, as the glossary's Replacement entry has it.
+#: → 48,328: Replacement and cancel-plan beside the harness repairs, the guard rails
+#: and the fourth type.
+BOARD_TOOLS_RECORDED = 48328
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

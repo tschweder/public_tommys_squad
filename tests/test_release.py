@@ -230,7 +230,17 @@ def test_cancel_is_refused_with_409_from_a_state_the_human_may_not_cancel(panel,
                            cookie=_login(panel.server_address[1]))
 
     assert status == 409
-    assert body == {"ok": False, "error": f"Task {task_id} is {state}"}
+    if state in ("building", "claimed"):
+        # A running Task is stopped, not cancelled: the answer offers the Stop
+        # Request for the epoch the queue holds, not a bare refusal.
+        epoch = conn.execute("SELECT claim_epoch FROM tasks WHERE id = %s",
+                             (task_id,)).fetchone()[0]
+        conn.commit()
+        assert body["ok"] is False and body["stop"] == {"epoch": epoch}
+        assert body["error"].startswith(f"Task {task_id} is {state} — a running"
+                                        f" Task is stopped, not cancelled")
+    else:
+        assert body == {"ok": False, "error": f"Task {task_id} is {state}"}
     assert row_of(conn, task_id)["state"] == state
 
 

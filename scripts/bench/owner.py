@@ -21,8 +21,11 @@ stands in and `via` begins with `harness:`:
   plan and files a Stop Request for every running one. Tasks whose pull
   request waits for the owner are left and named.
 
-The routes a later version adds are looked for at the paths in :data:`ROUTES`;
-a run may name other paths in its `run.json` under `routes`.
+The product's routes are looked for at the paths in :data:`ROUTES` — go and
+cancelling a plan are the panel's own, re-plan a later version's; a run may
+name other paths in its `run.json` under `routes`. A go on a plan that holds a
+Replacement — a parked Task naming the Task it replaces — is logged as
+`go-replacement`.
 
 **The merge** is one pull request per call, through `merge_step.merge_one`,
 which calls the human's own merge tool behind its guard with the owner's
@@ -50,9 +53,10 @@ from typing import Any, Callable
 
 from scripts.bench import actions, merge_step, money, orders
 
-#: Where a later version of the product is expected to offer an action of its
-#: own. A path the router does not know answers 404 "not found", and the
-#: harness's own step is used instead.
+#: Where the product offers an action of its own: the go for a plan and the
+#: end of a plan are the panel's routes; re-plan is where a later version is
+#: expected to offer it. A path the router does not know answers 404 "not
+#: found", and the harness's own step is used instead.
 ROUTES = {
     "go": "/api/planning/sessions/{session}/go",
     "cancel-plan": "/api/planning/sessions/{session}/cancel",
@@ -446,11 +450,16 @@ class Owner:
 
     def go(self, project: str, wave: int) -> dict:
         """Give go to the plan as proposed: every draft approved by its hash
-        and released. The go after a granted go is the go on a replacement."""
-        kind = "go-replacement" if self._granted("go", project, wave) else "go"
+        and released. A go on a plan that holds a parked Task naming the Task
+        it replaces is the go on a replacement: the product's release ends the
+        replaced Task in the same action."""
         session = self._session(project, wave)
-        self._begin(kind, project, wave)
+        # The policy and the guard first, before the panel is asked anything:
+        # both kinds can spend, and which one it is shows only in the plan.
+        self._begin("go", project, wave)
         parked = [task for task in self.plan(project, wave) if task["state"] == "parked"]
+        kind = ("go-replacement" if any(task.get("replaces") for task in parked)
+                else "go")
         if not parked:
             raise Refused(f"{project}, wave {wave}: the plan holds no draft to"
                           f" give go to")
@@ -466,6 +475,12 @@ class Owner:
                        "released": body.get("released") or []} if granted
                       else {"error": _error(status, body),
                             "problems": body.get("problems") or []})
+            if granted and body.get("replaced"):
+                # What the go ended: each replaced Task and how.
+                detail["replaced"] = [{"task": entry.get("task"),
+                                       "replaced": entry.get("replaced"),
+                                       "outcome": entry.get("outcome")}
+                                      for entry in body["replaced"]]
             return self._line(kind, project, wave, session=session, via=VIA_GO,
                               ok=granted, detail=detail)
         base = f"/api/planning/sessions/{session}"
@@ -602,12 +617,19 @@ class Owner:
         session = self._session(project, wave)
         self._begin("cancel-plan", project, wave)
         panel = self.deps.panel
-        status, body = panel.call("POST", self._route("cancel-plan", session=session))
+        status, body = panel.call("POST", self._route("cancel-plan", session=session),
+                                  {})
         if not _absent(status, body):
+            # The product's answer, in the shape the harness's own step logs:
+            # the Tasks cancelled, stopped and left, by id.
+            detail = ({"cancelled": list(body.get("cancelled") or []),
+                       "stopped": [entry["task"] if isinstance(entry, dict) else entry
+                                   for entry in body.get("stopped") or []],
+                       "left": [entry["task"] if isinstance(entry, dict) else entry
+                                for entry in body.get("left") or []], **extra}
+                      if _ok(status) else {**extra, "error": _error(status, body)})
             return self._line("cancel-plan", project, wave, session=session,
-                              via=VIA_CANCEL_PLAN, ok=_ok(status),
-                              detail={**extra} if _ok(status)
-                              else {**extra, "error": _error(status, body)})
+                              via=VIA_CANCEL_PLAN, ok=_ok(status), detail=detail)
         cancelled, stopped, left, errors = [], [], [], []
         for task in self.plan(project, wave):
             state, task_id = task["state"], task["id"]

@@ -471,6 +471,15 @@
       ...paths.map((path) => TS.ui.chip(path, 'mono')));
   }
 
+  /** What a Replacement ends when it is released: one line, or nothing. */
+  function replacesLine(task) {
+    const r = task.replaces;
+    if (!r) return null;
+    return h('div', { class: 'planning-rail-line planning-rail-replaces' },
+      h('span', { class: 'planning-rail-key', text: 'Replaces' }),
+      TS.ui.taskLink(r.id), h('span', { text: r.title }), TS.ui.stateBadge(r.state, true));
+  }
+
   /** The drafts of a plan: parked, and not approved as they stand now. */
   function planDrafts(filed) {
     return (filed || []).filter((task) =>
@@ -522,6 +531,8 @@
           : null),
       TS.ui.changeNotice(task.type),
       task.body ? h('pre', { class: 'code', text: task.body }) : null,
+      replacesLine(task),
+      task.replaces ? h('p', { class: 'muted', text: `Its release ends #${task.replaces.id} \u2014 cancelled, or stopped while it runs \u2014 and the Tasks waiting on #${task.replaces.id} wait on #${task.id} instead. A Task with a pull request refuses it.` }) : null,
       pathsLine('Tests', task.test_paths),
       pathsLine('Implementation', task.impl_paths),
       h('div', { class: 'planning-rail-line' },
@@ -602,6 +613,7 @@
     const earlier = n - d;
     const specsWord = (k) => `${k} specification${k === 1 ? '' : 's'}`;
     const tasksWord = (k) => `${k} Task${k === 1 ? '' : 's'}`;
+    const replacing = parked.filter((task) => task.replaces);
     const ok = await TS.ui.confirm({
       title: d ? `Approve ${specsWord(d)} and release ${tasksWord(n)}?` : `Release ${tasksWord(n)}?`,
       icon: 'send',
@@ -610,6 +622,7 @@
           ? `One action for the whole plan: the ${specsWord(d)} below ${d === 1 ? 'is' : 'are'} approved with the hash of the text shown here, and every parked Task of the plan is released \u2014 ${tasksWord(n)}${earlier ? `, ${earlier} of them approved earlier` : ''}. If one part is refused, nothing is approved or released.`
           : `Every specification of this plan is approved already: the go releases its ${tasksWord(n)} and approves nothing.` }),
         h('p', { class: 'muted', text: 'Nothing is merged. Each Task ends in its own pull request, which waits for you to read and merge it; a Task that waits on another starts when that one is merged.' }),
+        replacing.length ? h('p', { class: 'muted', text: `${tasksWord(replacing.length)} of the plan replace${replacing.length === 1 ? 's' : ''} another: the go ends ${replacing.map((task) => `#${task.replaces.id}`).join(', ')} \u2014 cancelled, or stopped while running \u2014 and moves the Tasks waiting on ${replacing.length === 1 ? 'it' : 'them'} to the replacement.` }) : null,
         ...drafts.map(draftSheet)),
       confirm: { label: d ? `Approve ${d} and release ${n}` : `Release ${tasksWord(n)}` },
       cancel: 'Not yet',
@@ -622,6 +635,10 @@
       const a = answer.approved.length;
       const r = answer.released.length;
       TS.ui.toast('success', `${a ? `${specsWord(a)} approved and ` : ''}${tasksWord(r)} released \u2014 each pull request waits for your merge.`);
+      const ended = (answer.replaced || []);
+      if (ended.length) {
+        TS.ui.toast('info', `Replaced: ${ended.map((e) => `#${e.replaced} ${e.outcome === 'stopped' ? 'stops at its next Worker boundary' : e.outcome === 'cancelled' ? 'cancelled' : 'had ended'}`).join(', ')}; the Tasks that waited on ${ended.length === 1 ? 'it' : 'them'} wait on the replacement.`);
+      }
     } catch (err) {
       const problems = (err.data && err.data.problems) || [err.message];
       TS.ui.toast('error', problems.join(' \u00b7 '));
@@ -638,6 +655,65 @@
       TS.ui.toast('error', err.message);
     }
     TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'release' } }));
+  }
+
+  /** The Tasks a plan's cancel ends, and the ones it leaves to the owner. */
+  const PLAN_CANCELLED = ['parked', 'queued', 'failed'];
+  const PLAN_STOPPED = ['claimed', 'building'];
+  const PLAN_LEFT = ['reviewing', 'needs_rebase'];
+
+  function planOpen(filed) {
+    return (filed || []).filter((task) =>
+      PLAN_CANCELLED.includes(task.state) || PLAN_STOPPED.includes(task.state));
+  }
+
+  /**
+   * The owner's end of a plan: one action that cancels every parked, queued or
+   * failed Task of it and stops every running one. A Task with a pull request
+   * is named and left: it is the owner's to merge or close. The rail is read
+   * again first, so the dialog lists what the queue holds now.
+   */
+  async function cancelPlan(session) {
+    let filed;
+    try {
+      filed = (await TS.api.planningTasks(session)).tasks || [];
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+      return;
+    }
+    const ids = (states) => filed.filter((task) => states.includes(task.state))
+      .sort((a, b) => a.id - b.id).map((task) => `#${task.id}`).join(', ');
+    const cancelled = ids(PLAN_CANCELLED);
+    const stopped = ids(PLAN_STOPPED);
+    const left = ids(PLAN_LEFT);
+    if (!cancelled && !stopped) {
+      TS.ui.toast('error', 'No Task of this plan runs or waits: there is nothing to end.');
+      return;
+    }
+    // A template literal: a single-quoted `title:` line is what names a view's
+    // own heading, and the browser pass reads the first one in the file.
+    const ok = await TS.ui.confirm({
+      title: `Cancel this plan?`,
+      icon: 'ban',
+      tone: 'danger',
+      body: h('div', { class: 'stack-s' },
+        cancelled ? h('p', { text: `Cancelled: ${cancelled}.` }) : null,
+        stopped ? h('p', { text: `Stopped at the next Worker boundary: ${stopped}.` }) : null,
+        left ? h('p', { class: 'muted', text: `Left to you, with a pull request: ${left}.` }) : null,
+        h('p', { class: 'muted', text: 'Done Tasks stay done. Nothing is merged and no pull request is closed.' })),
+      confirm: { label: 'Cancel plan', tone: 'danger-solid' },
+      cancel: 'Keep it',
+    });
+    if (!ok) return;
+    try {
+      const answer = await TS.api.planCancel(session);
+      const c = answer.cancelled.length;
+      const st = answer.stopped.length;
+      TS.ui.toast('success', `Plan cancelled: ${c} Task${c === 1 ? '' : 's'} cancelled, ${st} stopping.${answer.left.length ? ` Left to you: ${answer.left.map((e) => `#${e.task}`).join(', ')}.` : ''}`);
+    } catch (err) {
+      TS.ui.toast('error', err.message);
+    }
+    TS.bus.dispatchEvent(new CustomEvent('task-changed', { detail: { action: 'cancel' } }));
   }
 
   /**
@@ -681,6 +757,7 @@
         task.state === 'parked' && task.spec
           ? TS.ui.chip(task.spec.approved ? 'approved' : 'draft') : null,
         h('span', { class: 'planning-rail-title', text: task.title })),
+      replacesLine(task),
       pathsLine('Tests', task.test_paths),
       pathsLine('Implementation', task.impl_paths),
       h('div', { class: 'planning-rail-line' },
@@ -1022,6 +1099,12 @@
       const session = this.sessionId;
       const reload = () => this.loadFiled(session);
       let planBar = null;
+      // The plan's end: offered while a Task of it runs or waits.
+      const open = planOpen(this.filed);
+      const cancelBtn = open.length ? TS.ui.button(`Cancel plan (${open.length})`, {
+        small: true, kind: 'danger', icon: 'ban',
+        onClick: async () => { await TS.ui.busy(cancelBtn, () => cancelPlan(session)); reload(); },
+      }) : null;
       if (drafts.length || releasable.length) {
         const parked = drafts.length + releasable.length;
         const goBtn = TS.ui.button(`Go (${parked})`, {
@@ -1039,8 +1122,12 @@
         const width = planWidth(this.filed);
         planBar = h('div', { class: 'planning-rail-plan' },
           h('span', { class: 'planning-rail-key', text: 'Plan' }), goBtn, approveBtn, releaseBtn,
+          cancelBtn,
           width > 1 ? h('span', { class: 'muted planning-rail-width',
             text: `Up to ${width} of these Tasks do not wait on each other \u2014 the project's concurrency limit decides how many run at once.` }) : null);
+      } else if (cancelBtn) {
+        planBar = h('div', { class: 'planning-rail-plan' },
+          h('span', { class: 'planning-rail-key', text: 'Plan' }), cancelBtn);
       }
       let body;
       if (this.filedError) {

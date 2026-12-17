@@ -462,6 +462,51 @@ def test_a_planner_turn_runs_from_the_owners_message_to_the_planners_last_word(c
         "the nine minutes the question waited for the owner are in no turn")
 
 
+def _refused(conn, session, tool) -> None:
+    conn.execute(
+        "INSERT INTO events (component, kind, payload) VALUES ('planner.tools',"
+        " 'planner.tool_refused', %s::jsonb)",
+        (json.dumps({"tool": tool, "session": session, "problems": ["x"]}),))
+    conn.commit()
+
+
+def test_the_planners_notices_retries_and_refused_filing_calls_are_counted(conn):
+    """The two counts the Planner's harness makes countable — the nudge after a
+    plain reply and the request sent once more — and the share of its filing
+    calls the board refused, read from the session's rows and the refusal
+    events, of these sessions only."""
+    project = make_project(conn, "bd-numbers")
+    session = make_session(conn, project)
+    other = make_session(conn, project, "another plan")
+    planner_event(conn, session, 1, "user", {"content": "the order"}, at(0))
+    planner_event(conn, session, 2, "assistant", {"content": "done?"}, at(1))
+    planner_event(conn, session, 3, "notice", {"content": "You ended without a tool"
+                                                          " call.",
+                                                "cause": "no_tool_call"}, at(2))
+    planner_event(conn, session, 4, "notice", {"content": "the model's reply could"
+                                                          " not be read",
+                                                "cause": "retried"}, at(3))
+    planner_event(conn, session, 5, "notice", {"content": "12 steps ended this turn"},
+                  at(4))
+    for seq, name in enumerate(("create_plan", "create_task", "create_task",
+                                "update_parked_task", "board_status"), 6):
+        planner_event(conn, session, seq, "tool_call",
+                      {"id": f"call_{seq}_0", "name": name, "arguments": {}}, at(seq))
+    planner_event(conn, other, 1, "tool_call",
+                  {"id": "call_1_0", "name": "create_task", "arguments": {}}, at(1))
+    _refused(conn, session, "create_task")
+    _refused(conn, session, "create_plan")
+    _refused(conn, session, "read_file")
+    _refused(conn, other, "create_task")
+
+    assert facts.planner_numbers(conn, [session]) == {
+        "plain_reply_notices": 1, "retried_replies": 1, "filing_calls": 4,
+        "refused_filing_calls": 2, "refused_share": 0.5}
+    assert facts.planner_numbers(conn, []) == {
+        "plain_reply_notices": 0, "retried_replies": 0, "filing_calls": 0,
+        "refused_filing_calls": 0, "refused_share": None}
+
+
 def test_the_mutation_score_is_read_where_the_scheduler_records_it(conn):
     seeded = Seeded(conn)
     other = make_task(conn, seeded.project, seeded.session)
@@ -649,6 +694,11 @@ def test_one_arms_document_holds_every_measure_of_the_plan(conn, tmp_path):
     assert [row["cause"] for row in plan["failures"]] == ["budget: max_turns", "matrix"]
     assert plan["cost"]["tasks"]["usd"] == 0.201 and plan["cost"]["planner"]["usd"] == 0.56
     assert plan["cost"]["usd"] == 0.761
+    # The Planner's own numbers: this plan's Planner filed nothing through a
+    # door that counts and was never nudged or retried.
+    assert plan["planner"] == {"plain_reply_notices": 0, "retried_replies": 0,
+                               "filing_calls": 0, "refused_filing_calls": 0,
+                               "refused_share": None}
     time = plan["time"]
     assert time["worker_seconds"] == 1000.0
     # Two Planner turns of 60 s; one execution from 1000 to 1400 with another
@@ -671,6 +721,7 @@ def test_one_arms_document_holds_every_measure_of_the_plan(conn, tmp_path):
     assert totals["time"] == {"worker_seconds": 1000.0, "wall_seconds": 5500.0,
                               "wall_seconds_without_owner": 820.0}
     assert totals["owner"]["decisions"] == 7 and totals["owner"]["overhead"] == 1
+    assert totals["planner"]["refused_share"] is None
     assert totals["tasks"]["merged"] == 1
     assert totals["crashes"] == {"attempts": 1, "tokens_in": 40_000}
     assert totals["limits_totals"]["ended_max_turns"] == 2
@@ -698,7 +749,7 @@ def test_the_report_names_every_measure_beside_the_baseline(conn, tmp_path):
             "## Proof-run refusals", "## Mutation score",
             "## Documentation and the Architecture Model", "## Planned against built",
             '## "Possible Specification problem" hints', "## Holdout Suite",
-            "## Blind review", "## Money", "## Samples"):
+            "## Blind review", "## Money", "## Samples", "## The Planner"):
         assert heading in text, heading
     lines = text.splitlines()
     # The policy, by name and hash.

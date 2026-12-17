@@ -640,6 +640,19 @@
         body.appendChild(TS.ui.notice('danger', 'Waits on a Task that will not be done',
           `${dead.map((b) => `#${b.id} is ${STATE_LABEL[b.state] || b.state}`).join(', ')}: this Task is never workable as it stands. Unlink the relation below if it can run without it, or cancel it.`));
       }
+      // A Replacement: what its release ends, and the Tasks that replace this
+      // one. The Planner names it; the owner's release carries it out.
+      const replaces = task.replaces;
+      const replacedBy = task.replaced_by || [];
+      if (replaces || replacedBy.length) {
+        const line = (label, t) => h('div', { class: 'row-wrap' },
+          h('span', { class: 'muted', text: label }), TS.ui.taskLink(t.id),
+          h('span', { text: t.title }), TS.ui.stateBadge(t.state, true));
+        body.appendChild(section('Replacement', h('div', { class: 'stack-s' },
+          replaces ? line('Replaces', replaces) : null,
+          replaces && task.state === 'parked' ? h('p', { class: 'muted', text: `Its release ends #${replaces.id} — cancelled, or stopped while it runs — and the Tasks waiting on #${replaces.id} wait on this one instead. A Task with a pull request refuses the release.` }) : null,
+          ...replacedBy.map((t) => line('Replaced by', t)))));
+      }
       if (blockers.length || blocking.length) {
         // Every relation can be unlinked here: "Blocked by" unlinks this Task
         // from its blocker, "Blocks" unlinks the other Task from this one.

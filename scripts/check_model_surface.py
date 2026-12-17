@@ -139,12 +139,17 @@ SURFACES: dict[str, dict] = {
         # remove an existing test. What to do when a gate refuses a Task again
         # and again raised it once more (→ 13,214): on 2026-12-16 the Planner
         # answered such a gate by proposing it advisory.
+        # The `replaces` sentence raised it again: a re-cut that does not name
+        # the Task it replaces leaves the owner to cancel that Task and move its
+        # dependents by hand, which five of the owner's 25 failure actions on
+        # 2026-12-16 were; said in the glossary's terms — the Planner re-cuts,
+        # the new Task is the Replacement (→ 13,252).
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13214 + HEADROOM,
-        "recorded": 13214,
+        "ceiling": 13252 + HEADROOM,
+        "recorded": 13252,
     },
 }
 

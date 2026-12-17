@@ -637,7 +637,8 @@ def test_the_migration_declares_the_function_and_its_grants():
                      "0063_decision_proposals.sql",
                      "0064_stop_requests.sql",
                      "0065_task_type_change.sql",
-                     "0066_planner_unlinks_parked.sql"]
+                     "0066_planner_unlinks_parked.sql",
+                     "0067_replace_and_cancel_plan.sql"]
 
 
 def test_the_schema_version_is_thirty_seven(conn):

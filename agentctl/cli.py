@@ -7,7 +7,12 @@ protection. `release`, `requeue` and `cancel <task-id>` are the human's Task
 actions: only the human performs them, and these three
 commands are the CLI's half of them. `approve <task-id>` approves a parked
 Task's specification — the step a release needs first — and `revise <task-id>`
-brings a Task that is not running back to `parked`, as a draft. `status [--project <slug>]` is the
+brings a Task that is not running back to `parked`, as a draft. A running Task
+is not cancelled but stopped: `stop <task-id> --epoch <n>` files the Stop
+Request for the execution named, and `cancel` on such a Task names that
+command. `cancel-plan <session>` ends every Task of one Planner session that
+runs or waits, in one action; the release of a Task that replaces another ends
+the replaced one in the same transaction. `status [--project <slug>]` is the
 pull channel: it prints what is waiting on the human, read from the
 queue and nothing else. `history [--project <slug>] [--task <id>]`
 prints the run history from the `events` table: the executions,
@@ -221,13 +226,27 @@ def _human(args: argparse.Namespace, connect, action: str) -> int:
         if task is None:
             print(f"Task {args.task} is unknown")
             return 1
-        if not HUMAN_ACTIONS[action](connection, args.task, "cli"):
+        try:
+            granted = HUMAN_ACTIONS[action](connection, args.task, "cli")
+        except queue.ReleaseRefused as refused:
+            # The queue's own sentence: a replaced Task that has a pull request.
+            print(str(refused))
+            return 1
+        if not granted:
             current = queue.task(connection, args.task)
             state = "unknown" if current is None else current["state"]
             if (action == "release" and state == "parked"
                     and not spec.state(connection, args.task)["approved"]):
                 print(f"Task {args.task}'s specification is not approved —"
                       f" `agentctl approve {args.task}` first")
+            elif action == "cancel" and state in ("claimed", "building"):
+                # A running Task is stopped, not cancelled: name the command
+                # that files the Stop Request for the execution it runs now.
+                epoch = current["claim_epoch"]
+                print(f"Task {args.task} is {state} — a running Task is stopped,"
+                      f" not cancelled: `agentctl stop {args.task} --epoch {epoch}`"
+                      f" files a Stop Request for execution e{epoch}, which ends it"
+                      f" at its next Worker boundary")
             else:
                 print(f"Task {args.task} is {state}")
             return 1
@@ -235,13 +254,81 @@ def _human(args: argparse.Namespace, connect, action: str) -> int:
         # never workable until a relation is unlinked, so the answer names them.
         waiting = (status.stalled(connection, blocker_ids=[args.task])
                    if action == "cancel" else [])
+        replaced = (queue.replaced_now(connection, args.task)
+                    if action == "release" else None)
         connection.commit()
     finally:
         connection.close()
     print(f"{HUMAN_DONE[action]} Task {args.task}")
+    if replaced is not None:
+        if replaced["stopping"]:
+            print(f"  it replaces Task {replaced['task']}, which is"
+                  f" {replaced['state']}: a Stop Request for execution"
+                  f" e{replaced['epoch']} ends it at its next Worker boundary; the"
+                  f" Tasks that waited on it wait on Task {args.task}")
+        else:
+            print(f"  it replaces Task {replaced['task']}, which is"
+                  f" {replaced['state']} now; the Tasks that waited on it wait on"
+                  f" Task {args.task}")
     for entry in waiting:
         print(f"  Task {entry['id']} ({entry['state']}) now waits on cancelled"
               f" Task {args.task} — unlink it in the Task view, or cancel it")
+    return 0
+
+
+def _stop(args: argparse.Namespace, connect) -> int:
+    """`agentctl stop <task-id> --epoch <n>` — the human stops a running Task.
+
+    The Stop Request is bound to the execution the human names; a request for
+    an epoch the Task no longer runs does nothing, and says why. The Scheduler
+    ends the execution at its next Worker boundary.
+    """
+    connection = connect() if connect is not None else _db_connection()
+    try:
+        if queue.task(connection, args.task) is None:
+            print(f"Task {args.task} is unknown")
+            return 1
+        request = queue.request_stop(connection, args.task, args.epoch, "cli")
+        if request is None:
+            filed = queue.stop_requests(connection, args.task)
+            print(filed[-1]["reason"] if filed else
+                  f"Task {args.task} cannot be stopped")
+            return 1
+    finally:
+        connection.close()
+    print(f"stop requested for Task {args.task}, execution e{args.epoch}"
+          f" (request {request}): it ends at its next Worker boundary")
+    return 0
+
+
+def _cancel_plan(args: argparse.Namespace, connect) -> int:
+    """`agentctl cancel-plan <session>` — the owner ends a plan in one action.
+
+    Every Task the Planner session filed that is parked, queued or failed is
+    cancelled, every claimed or building one gets a Stop Request, and the ones
+    waiting with a pull request are named and left alone.
+    """
+    connection = connect() if connect is not None else _db_connection()
+    try:
+        known = connection.execute(
+            "SELECT 1 FROM planner_sessions WHERE id::text = %s",
+            (args.session,)).fetchone()
+        connection.commit()
+        if known is None:
+            print(f"Session {args.session} is unknown")
+            return 1
+        answer = queue.cancel_plan(connection, args.session, "cli")
+    finally:
+        connection.close()
+    for task_id in answer["cancelled"]:
+        print(f"cancelled Task {task_id}")
+    for entry in answer["stopped"]:
+        print(f"stop requested for Task {entry['task']}, execution e{entry['epoch']}")
+    for entry in answer["left"]:
+        print(f"left Task {entry['task']} ({entry['state']}): its pull request is"
+              f" yours to merge or close")
+    if not (answer["cancelled"] or answer["stopped"] or answer["left"]):
+        print("nothing to end: every Task of this plan is done or cancelled")
     return 0
 
 
@@ -564,6 +651,18 @@ def main(argv: list | None = None, *, connect=None) -> int:
     approve_p.add_argument("task", type=int, help="Task id.")
     approve_p.add_argument("--allow-protected", action="store_true",
                            help="Allow the protected paths a `protected` Task names.")
+    stop_p = sub.add_parser(
+        "stop",
+        help="Stop a claimed or building Task at its next Worker boundary, as the"
+             " human: a Stop Request for the execution you name.")
+    stop_p.add_argument("task", type=int, help="Task id.")
+    stop_p.add_argument("--epoch", type=int, required=True,
+                        help="The execution to stop, as the Task shows it.")
+    cancel_plan_p = sub.add_parser(
+        "cancel-plan",
+        help="End every Task one Planner session filed that runs or waits, as the"
+             " human; Tasks with a pull request are named and left.")
+    cancel_plan_p.add_argument("session", help="The Planner session's id.")
     status_p = sub.add_parser(
         "status",
         help="What is waiting on you — the pull channel.",
@@ -592,6 +691,10 @@ def main(argv: list | None = None, *, connect=None) -> int:
         return _human(args, connect, args.command)
     if args.command == "approve":
         return _approve(args, connect)
+    if args.command == "stop":
+        return _stop(args, connect)
+    if args.command == "cancel-plan":
+        return _cancel_plan(args, connect)
     if args.command == "status":
         return _status(args, connect)
     if args.command == "history":

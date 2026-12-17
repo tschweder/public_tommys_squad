@@ -27,7 +27,7 @@
     /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/tasks\/\d+\/unlink$/,
-    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release|go)$/,
+    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release|go|cancel)$/,
     /^\/api\/builder(\/|$)/,
     /^\/api\/projects$/,
     /^\/api\/board$/,
@@ -368,6 +368,9 @@
     // parked Task of the plan released, as one action, all or nothing. It
     // merges nothing.
     planGo: (session, specs) => call('POST', `/api/planning/sessions/${enc(session)}/go`, null, { specs }),
+    // The owner's end of a plan: every Task of it that runs or waits is
+    // cancelled or stopped, at once; the ones with a pull request are left.
+    planCancel: (session) => call('POST', `/api/planning/sessions/${enc(session)}/cancel`, null, {}),
     editTask: (id, fields) => call('POST', `/api/tasks/${enc(id)}/edit`, null, fields),
 
     // Builder control
