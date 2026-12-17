@@ -420,6 +420,8 @@ def test_the_tool_refuses_a_call_that_names_nothing(conn):
 
     assert result["isError"] is True
     assert "nothing to change" in text_of(result), text_of(result)
+    # The refusal names every kind of field a call may give, the new units too.
+    assert "`new_doc_units`" in text_of(result), text_of(result)
     assert "\n" not in text_of(result)
     as_owner(conn)
     assert row_of(conn, task) == before
