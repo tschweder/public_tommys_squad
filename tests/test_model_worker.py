@@ -860,8 +860,9 @@ STATED = {"elements": [{"identifier": "Calc", "parent": "Shop", "paths": ["src/c
 
 def _stated_body(statement=STATED) -> str:
     from agentctl import stages
-    return stages.with_intended(stages.render_body("Triple a number.", ["it triples"]),
-                                stages.validate_intended(statement))
+    # The goal alone, as the other Tasks here have it: a criterion would ask
+    # the tests' names for its id.
+    return stages.with_intended("a goal\n", stages.validate_intended(statement))
 
 
 def _planned_block(body: str) -> str:
