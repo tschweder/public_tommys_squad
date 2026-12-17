@@ -343,7 +343,7 @@ def test_the_planner_is_told_to_carry_how_the_work_is_accepted():
     from pathlib import Path
     prompt = (Path(__file__).resolve().parent.parent / "prompts"
               / "planner.md").read_text(encoding="utf-8")
-    good_task = prompt.partition("## A good Task")[2].partition("## Specialists")[0]
+    good_task = prompt.partition("## A good Task")[2].partition("## When to ask")[0]
     assert "## How it is accepted" in good_task
     assert "in their words" in good_task
     asks = prompt.partition("## When to ask")[2].partition("## Helping review")[0]
