@@ -709,3 +709,29 @@ def test_the_merge_queue_refuses_a_model_commit_that_no_longer_only_adds(
         reprove._model_again(Judged(), Checkout(), previous, [position], added=[C_PATH])
     assert refused.value.gate == "model-additive"
     assert "Shop / Website" in refused.value.detail
+
+
+def test_an_unexpected_error_in_its_gate_refuses_the_attempt_and_never_the_task(
+        monkeypatch):
+    """The model text the gate reads is a model's: whatever goes wrong while it
+    is judged refuses the attempt, as a gate does, and the Task goes on."""
+    from types import SimpleNamespace
+
+    from agentctl import gates
+
+    def broken(*args):
+        raise ValueError("an unexpected shape")
+    monkeypatch.setattr(carry, "_model_gate", broken)
+    facts = SimpleNamespace(correlation={"project": 1, "task": 1, "epoch": 1})
+    run = SimpleNamespace(attempt_id=1, position=f"{carry.MODEL_KIND} 1")
+
+    with pytest.raises(gates.StageFailure) as refused:
+        carry._judge_model(None, None, facts, run)
+    assert refused.value.facts["gate"] == carry.MODEL_KIND
+    assert "ValueError: an unexpected shape" in refused.value.facts["detail"]
+
+    def unreachable(*args):
+        raise carry.InfraError("the architecture service could not judge the model")
+    monkeypatch.setattr(carry, "_model_gate", unreachable)
+    with pytest.raises(carry.InfraError):
+        carry._judge_model(None, None, facts, run)
