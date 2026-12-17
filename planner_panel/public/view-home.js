@@ -124,7 +124,7 @@
         h('div', { class: 'list-item-meta' },
           TS.ui.prLink(item.pr_number, item.pr_url), ' · waiting ', fmt.ago(item.since),
           (item.waits_on || []).length
-            ? [' · merge after ', ...item.waits_on.map((id, i) => [i ? ', ' : '', TS.ui.taskLink(id)])]
+            ? [' · merge after ', ...item.waits_on.map((id, i) => [i ? ', ' : '', 'Task ', TS.ui.taskLink(id)])]
             : null)),
         'No pull request is waiting for a merge.'),
       group('Failed', needs.failed, (item) => taskRow(item,

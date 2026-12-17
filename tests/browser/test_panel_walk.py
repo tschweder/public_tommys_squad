@@ -1242,7 +1242,7 @@ def test_the_pull_requests_to_merge_come_blocker_first_with_what_to_read_first(
         expect(rows).to_have_count(2)
         assert rows.all_inner_texts() == ["Set up the ledger", "Post the invoices"]
         expect(home.get_by_text("Read first: 1 advisory Finding")).to_be_visible()
-        expect(home.get_by_text(re.compile(rf"merge after #{base}\b")).first
+        expect(home.get_by_text(re.compile(rf"merge after Task #{base}\b")).first
                ).to_be_visible()
         expect(home.get_by_role("button", name=re.compile("merge", re.I))
                ).to_have_count(0)

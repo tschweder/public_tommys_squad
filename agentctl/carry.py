@@ -4223,9 +4223,9 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0) -> str:
     carried = reports.read_first(findings=len(findings), review=reviewed,
                                  regressions=regressions)
     if carried:
-        lines.append(f"**Read this first:** this pull request carries {carried}."
-                     f" Each has its own section below and changes no verdict:"
-                     f" it is written for the person who merges.")
+        lines.append(f"**Read this first:** before you merge, read what this pull"
+                     f" request carries in its sections below: {carried}."
+                     f" No gate's verdict depends on any of it.")
     return "".join(f"{line}\n\n" for line in lines)
 
 

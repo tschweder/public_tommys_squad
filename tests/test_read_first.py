@@ -97,6 +97,21 @@ def test_a_finding_a_review_and_a_regression_are_named_in_the_first_line():
     assert rest == "\n"
 
 
+def test_the_first_line_reads_right_for_one_thing_and_for_several():
+    implementer = _run("implementer")
+    implementer.findings = (_finding(),)
+    one = carry._top_of_body(_facts(implementer), findings=[{}])
+    assert one == ("**Read this first:** before you merge, read what this pull"
+                   " request carries in its sections below: 1 advisory Finding."
+                   " No gate's verdict depends on any of it.\n\n")
+    several = carry._top_of_body(_facts(implementer), findings=[{}, {}],
+                                 regressions=3)
+    assert several == ("**Read this first:** before you merge, read what this pull"
+                       " request carries in its sections below: 2 advisory Findings"
+                       " and 3 reported regressions. No gate's verdict depends on"
+                       " any of it.\n\n")
+
+
 def test_a_reviewer_with_no_note_is_nothing_to_read_first():
     for note in ("", "  \n"):
         facts = _facts(_run(stages.REVIEWER_PROFILE, review_note=note))
