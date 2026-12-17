@@ -357,7 +357,7 @@ Command in a fresh Sandbox and reads the JUnit report. The files are the ones
 the base run's report names its tests by, and the files the test Stage changed
 or removed that the base commit holds. A file the test Stage added is not the
 base commit's and stays as the Task has it — a new `conftest.py` or helper
-module among them: an old test that fails only because of such a file counts
+module among them: a Retired Test that fails only because of such a file counts
 as contradicted, and the commit the pull request names shows every file the
 test Stage added. Each retired test is then read from that report:
 
@@ -370,13 +370,13 @@ test Stage added. Each retired test is then read from that report:
    `<test> still passes unchanged on the new implementation — keep it as it
    was`.
 3. **It was not collected** — its file is one pseudo-test, or the test is not
-   in the report. No proof yet: the old file may import a name the new
+   in the report. No proof yet: the test's file, as it was, may import a name the new
    implementation no longer has. When `gates.matrix.stub` is `python`, the
    proof run is made once more with the stub hook, the way the stubbed red run
    is made, and a retired test that run collects is read by rules 1 and 2 —
    the plain run's reading stands for every test the plain run did collect.
    One that is in neither run is refused in a sentence that quotes the
-   collection error. Files and data the old tests read are not stubbed.
+   collection error. Files and data the retired tests read are not stubbed.
 
 Where a retired test that still passes is a case of a parametrized test the
 gate could not read case by case, it was retired with the cases beside it, and
@@ -391,7 +391,8 @@ files are frozen, no implementation can mend a test that was retired without
 need, and there is no way back to the test Stage inside one execution. So no
 further implementation attempt is made — one implementation is lost, and no
 more. The Task ends `failed` in its draft pull request; the Failure Report
-names every such test, and the section for the old tests shows how each
+names every such test, and the pull request's section for the tests that
+were there shows how each
 retired test ended, with the gate's sentences, one per test, however many. The
 owner requeues, which is a human action as always, and the test Workers of the
 next execution read those sentences under *The execution before this one*, in
@@ -476,7 +477,7 @@ the renewed one names, and accepts only where that package, too, lists no
 retired test and holds no proof run.
 
 It costs one more Sandbox run per implementation gate that passed, and a
-second one only when an old test file no longer imports.
+second one only when the file of a retired test no longer imports.
 
 **No list permits removing a test.** Until a Task had to be of type `change`
 to retire a test, any Task could change an existing test that was red first,

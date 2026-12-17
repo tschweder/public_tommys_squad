@@ -1863,7 +1863,7 @@ def proof_phrase(entry) -> str:
             f" — the change does not contradict it")
 
 
-#: How much of the old tests a pull request shows: so many rows of the list,
+#: How much of the retired tests a pull request shows: so many rows of the list,
 #: so many definitions with their texts, so many lines of one text. The
 #: Evidence Package holds all of it (``tests.retired``, ``tests.proof_run``).
 OLD_TESTS_ROWS, OLD_TESTS_TEXTS, OLD_TEST_LINES = 40, 12, 40

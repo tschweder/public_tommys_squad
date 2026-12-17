@@ -377,6 +377,33 @@ def test_the_base_commits_files_put_over_the_green_commit_are_the_tests_it_ran()
                               ["test/price.test.js"]) == ["test/price.test.js"]
 
 
+def _avoided(term: str) -> list:
+    """The words the glossary says to avoid for one term, each without what
+    its brackets say of it; a single word is left out, being part of many a
+    phrase that is right."""
+    import re
+    text = (Path(__file__).resolve().parent.parent / "CONTEXT.md").read_text(
+        encoding="utf-8")
+    entry = text[text.index(f"**{term}**:"):]
+    line = entry[entry.index("_Avoid_:") + len("_Avoid_:"):].split("\n", 1)[0]
+    line = re.sub(r"\([^)]*\)", "", line)
+    return [word.strip() for word in line.split(",") if " " in word.strip()
+            or "-" in word.strip()]
+
+
+def test_the_proof_runs_description_uses_the_glossarys_terms():
+    """`docs/PROOFS.md` speaks of a Retired Test and of the Proof Run with the
+    glossary's words: none of those it says to avoid for either."""
+    text = (Path(__file__).resolve().parent.parent / "docs" / "PROOFS.md").read_text(
+        encoding="utf-8")
+    section = text[text.index("**The proof run —"):
+                   text.index("**No list permits removing a test.**")].lower()
+    section = " ".join(section.split())
+    avoided = _avoided("Retired Test") + _avoided("Proof Run")
+    assert "old test" in avoided and "old-tests run" in avoided
+    assert [word for word in avoided if word.lower() in section] == []
+
+
 def test_putting_files_over_an_export_writes_them_where_the_commit_has_them(tmp_path):
     from agentctl import gates
     (tmp_path / "tests").mkdir()
@@ -394,7 +421,7 @@ def test_putting_files_over_an_export_writes_them_where_the_commit_has_them(tmp_
 
 
 # ---------------------------------------------------------------------------
-# The pull request's section for the old tests
+# The pull request's section for the tests that were there
 
 
 OLD_TEXT = "def test_a():\n    assert rabatt(2000) == 200"
@@ -798,7 +825,7 @@ def test_retired_tests_the_change_contradicts_let_the_task_through(
         " AND s.type = 'implementation'", (world.task, world.epoch)).fetchone()[0]
     conn.commit()
     assert kept == {"tests": held["tests"], "problems": [], "told": []}
-    # The pull request's section for the old tests.
+    # The pull request's section for the tests that were there.
     body = world.forge.created[0]["body"]
     section = body[body.index("Existing tests retired — 2 existing tests"):]
     assert (f"The tests as the test Stage left them: commit"
@@ -813,7 +840,7 @@ def test_retired_tests_the_change_contradicts_let_the_task_through(
             "    assert rabatt(500) == 0\n```\n\nAs it is now: removed.") in section
 
 
-# The new rule under a new signature: the old tests call the function as it
+# The new rule under a new signature: the retired tests call the function as it
 # was, and crash.
 CODE_KUNDE = CODE_NEW.replace("def rabatt(netto):", "def rabatt(netto, *, kunde):")
 TESTS_KUNDE = (TESTS.replace("assert rabatt(2000) == 200",
@@ -832,7 +859,7 @@ def test_a_retired_test_that_crashes_on_the_new_implementation_is_proven_and_the
                             (K3, "removed", "crashed", False)]
 
 
-# The rule under a new name: the old test file imports a name the new
+# The rule under a new name: the retired tests' file imports a name the new
 # implementation no longer has, and cannot be collected without the stub.
 CODE_NACHLASS = CODE_NEW.replace("def rabatt(netto):", "def nachlass(netto):")
 TESTS_NACHLASS = (TESTS.replace("from preis import brutto, rabatt",
@@ -845,8 +872,8 @@ TESTS_NACHLASS = (TESTS.replace("from preis import brutto, rabatt",
 @requires_docker
 def test_a_file_the_proof_run_cannot_collect_is_read_from_the_stubbed_proof_run(
         conn, forge_root, tmp_path, image):
-    """The plain proof run reports the old file as one pseudo-test. The run is
-    made once more with the stub hook, as the red run does it: the old tests
+    """The plain proof run reports the retired tests' file as one pseudo-test.
+    The run is made once more with the stub hook, as the red run does it: they
     are collected there, reach their assertions and fail them — and the
     record says that this was read from the stubbed run."""
     world = _run(conn, forge_root, tmp_path, _script(TESTS_NACHLASS, CODE_NACHLASS))
