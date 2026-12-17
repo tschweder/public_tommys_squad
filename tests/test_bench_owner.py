@@ -864,6 +864,44 @@ def test_a_live_session_that_loops_is_archived_by_its_own_command_and_that_is_ov
     assert [line["kind"] for line in world.log()] == ["order", "archive", "reorder"]
 
 
+def _restarted(world):
+    """A plan whose first session filed 11 and 12 and was archived, and whose
+    second session, after `reorder`, filed the draft 21."""
+    owner, first = ordered(world)
+    world.panel.tasks[11].update(state="reviewing", pr_number=5)
+    world.panel.tasks[12].update(state="queued")
+    owner.archive("zins", 1)
+    second = owner.reorder("zins", 1)["session"]
+    world.panel.task(21, second)
+    return owner, first, second
+
+
+def test_after_a_reorder_the_plan_is_every_session_the_run_started_for_it(world):
+    owner, first, second = _restarted(world)
+    assert [task["id"] for task in owner.plan("zins", 1)] == [11, 12, 21]
+    # The first session's pull request is the plan's, and is merged.
+    line = owner.merge("zins", 1, 5)
+    assert line["ok"] and line["task"] == 11
+    # The go stays the last session's: its drafts alone are approved.
+    go = owner.go("zins", 1)
+    assert go["ok"] and go["detail"]["approved"] == [21]
+    assert world.panel.tasks[12]["state"] == "queued"
+
+
+@pytest.mark.parametrize("routes", [(), ("cancel",)])
+def test_giving_up_after_a_reorder_ends_the_tasks_of_every_session(tmp_path, routes):
+    world = World(tmp_path, routes=routes)
+    owner, first, second = _restarted(world)
+    line = owner.give_up("zins", 1, "the Planner looped twice on create_task")
+    assert line["ok"] and line["kind"] == "cancel-plan"
+    assert sorted(line["detail"]["cancelled"]) == [12, 21]
+    assert line["detail"]["left"] == [11]
+    assert line["detail"]["sessions"] == [first, second]
+    assert world.panel.tasks[12]["state"] == "cancelled"
+    assert world.panel.tasks[21]["state"] == "cancelled"
+    assert [entry["kind"] for entry in world.log()].count("cancel-plan") == 1
+
+
 def test_a_session_is_archived_once_and_only_one_that_holds_a_conversation(world):
     owner, session = ordered(world)
     owner.archive("zins", 1)

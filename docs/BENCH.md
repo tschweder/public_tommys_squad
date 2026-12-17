@@ -517,6 +517,14 @@ spends nothing, and is refused for a session archived already and for a Wave
 that is a pre-written Task. The Owner Policy (rule 8) says when the owner
 does it.
 
+After `archive` and `reorder` the plan is every session the run started for
+it, and the Tasks the first session filed stay the plan's: `plan` lists them,
+`merge` takes their pull requests, and `cancel-plan` and `give-up` end them —
+the product's cancel of a plan is asked once per session, the archived one
+included, and the harness's own step stands in per session where the product
+has none; it is still one line. `go`, the messages and `answer` are the last
+session's. `watch` and the report read every session too.
+
 **Exit codes** of every command: 0 done; 1 the product refused the action,
 and the logged line says why; 2 the harness refused before acting, and
 nothing was logged; 3 the Money Guard stopped or halted the step; 4 the

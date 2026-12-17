@@ -21,6 +21,13 @@ stands in and `via` begins with `harness:`:
   plan and files a Stop Request for every running one. Tasks whose pull
   request waits for the owner are left and named.
 
+**A plan is every session the run started for it.** After `archive` and
+`reorder` the plan goes on in a new Planner session, and the Tasks the
+earlier ones filed stay the plan's: `plan`, the membership check of `merge`,
+`cancel-plan` and `give-up` read every session the Action Log names for the
+project and Wave — the product's cancel of a plan is asked once per session,
+an archived one included. `go` and the messages are the last session's.
+
 The product's routes are looked for at the paths in :data:`ROUTES` — go and
 cancelling a plan are the panel's own, re-plan a later version's; a run may
 name other paths in its `run.json` under `routes`. A go on a plan that holds a
@@ -244,14 +251,28 @@ class Owner:
             raise Refused(f"session {session}: {_error(status, body)}")
         return list(body.get("events") or [])
 
-    def plan(self, project: str, wave: int) -> list[dict]:
-        """The Tasks the plan's session filed. Reading is no action."""
-        session = self._session(project, wave)
+    def _sessions(self, project: str, wave: int) -> list[str]:
+        """Every Planner session the run started for the plan, oldest first:
+        a `reorder` adds one, and the Tasks the earlier ones filed stay the
+        plan's."""
+        self._session(project, wave)
+        return actions.sessions(self._log(), project, wave)
+
+    def _filed(self, session: str) -> list[dict]:
+        """The Tasks one session filed, each with its session."""
         status, body = self.deps.panel.call(
             "GET", f"/api/planning/sessions/{session}/tasks")
         if not _ok(status):
             raise Refused(f"session {session}: {_error(status, body)}")
-        return sorted(body.get("tasks") or [], key=lambda task: task["id"])
+        return [{**task, "session": session} for task in body.get("tasks") or []]
+
+    def plan(self, project: str, wave: int) -> list[dict]:
+        """The Tasks every session of the plan filed. Reading is no action."""
+        found: dict = {}
+        for session in self._sessions(project, wave):
+            for task in self._filed(session):
+                found[task["id"]] = task
+        return [found[task_id] for task_id in sorted(found)]
 
     # --- the repository's own files ------------------------------------------------------
 
@@ -511,7 +532,9 @@ class Owner:
         # The policy and the guard first, before the panel is asked anything:
         # both kinds can spend, and which one it is shows only in the plan.
         self._begin("go", project, wave)
-        parked = [task for task in self.plan(project, wave) if task["state"] == "parked"]
+        # The go is the last session's: an earlier session's drafts were never
+        # proposed to the owner in the conversation that goes on.
+        parked = [task for task in self._filed(session) if task["state"] == "parked"]
         kind = ("go-replacement" if any(task.get("replaces") for task in parked)
                 else "go")
         if not parked:
@@ -677,41 +700,63 @@ class Owner:
         Tasks left as they are because a ready pull request of theirs waits
         for the owner's merge. An empty ``left`` says that no such pull
         request was there, not that no draft pull request was."""
-        session = self._session(project, wave)
+        sessions = self._sessions(project, wave)
         self._begin("cancel-plan", project, wave)
         panel = self.deps.panel
-        status, body = panel.call("POST", self._route("cancel-plan", session=session),
-                                  {})
-        if not _absent(status, body):
+        cancelled, stopped, left, errors, vias = [], [], [], [], []
+        for session in sessions:
+            # The product's one action per session, an archived one included;
+            # where the product has none, the harness's own step.
+            status, body = panel.call(
+                "POST", self._route("cancel-plan", session=session), {})
+            if _absent(status, body):
+                vias.append(VIA_CANCEL_STEP)
+                ended = self._end_one_by_one(self._filed(session))
+                cancelled += ended["cancelled"]
+                stopped += ended["stopped"]
+                left += ended["left"]
+                errors += ended["errors"]
+                continue
+            vias.append(VIA_CANCEL_PLAN)
+            if not _ok(status):
+                errors.append(f"session {session}: {_error(status, body)}")
+                continue
             # The product's answer, in the shape the harness's own step logs:
             # the Tasks cancelled, stopped and left, by id.
-            detail = ({"cancelled": list(body.get("cancelled") or []),
-                       "stopped": [entry["task"] if isinstance(entry, dict) else entry
-                                   for entry in body.get("stopped") or []],
-                       "left": [entry["task"] if isinstance(entry, dict) else entry
-                                for entry in body.get("left") or []], **extra}
-                      if _ok(status) else {**extra, "error": _error(status, body)})
-            return self._line("cancel-plan", project, wave, session=session,
-                              via=VIA_CANCEL_PLAN, ok=_ok(status), detail=detail)
-        cancelled, stopped, left, errors = [], [], [], []
-        for task in self.plan(project, wave):
+            cancelled += list(body.get("cancelled") or [])
+            stopped += [entry["task"] if isinstance(entry, dict) else entry
+                        for entry in body.get("stopped") or []]
+            left += [entry["task"] if isinstance(entry, dict) else entry
+                     for entry in body.get("left") or []]
+        detail = {"cancelled": cancelled, "stopped": stopped, "left": left, **extra}
+        if len(sessions) > 1:
+            detail["sessions"] = list(sessions)
+        if errors:
+            detail["error"] = "not ended: " + ", ".join(errors)
+        via = VIA_CANCEL_PLAN if set(vias) == {VIA_CANCEL_PLAN} else VIA_CANCEL_STEP
+        return self._line("cancel-plan", project, wave, session=sessions[-1],
+                          via=via, ok=not errors, detail=detail)
+
+    def _end_one_by_one(self, tasks) -> dict:
+        """The harness's step for a session's Tasks: cancel what waits, a Stop
+        Request for what runs, and leave what has a pull request for the merge."""
+        panel = self.deps.panel
+        ended = {"cancelled": [], "stopped": [], "left": [], "errors": []}
+        for task in tasks:
             state, task_id = task["state"], task["id"]
             if state in ("parked", "queued", "failed"):
-                status, body = panel.call("POST", f"/api/tasks/{task_id}/cancel")
-                (cancelled if _ok(status) else errors).append(task_id)
+                status, _body = panel.call("POST", f"/api/tasks/{task_id}/cancel")
+                ended["cancelled" if _ok(status) else "errors"].append(
+                    task_id if _ok(status) else f"Task {task_id}")
             elif state in ("claimed", "building"):
                 epoch = (self._task(task_id).get("stop") or {}).get("epoch")
-                status, body = panel.call("POST", f"/api/tasks/{task_id}/stop",
-                                          {"epoch": epoch})
-                (stopped if _ok(status) else errors).append(task_id)
+                status, _body = panel.call("POST", f"/api/tasks/{task_id}/stop",
+                                           {"epoch": epoch})
+                ended["stopped" if _ok(status) else "errors"].append(
+                    task_id if _ok(status) else f"Task {task_id}")
             elif state in ("reviewing", "needs_rebase"):
-                left.append(task_id)
-        detail = {"cancelled": cancelled, "stopped": stopped, "left": left, **extra}
-        if errors:
-            detail["error"] = ("not ended: " + ", ".join(f"Task {task_id}"
-                                                         for task_id in errors))
-        return self._line("cancel-plan", project, wave, session=session,
-                          via=VIA_CANCEL_STEP, ok=not errors, detail=detail)
+                ended["left"].append(task_id)
+        return ended
 
     def cancel(self, project: str, wave: int, task: int) -> dict:
         """Cancel one Task. This only tidies the board, and is overhead."""
