@@ -151,8 +151,24 @@ def _document(*, extended=False, renamed=False) -> dict:
                 "relationships": [], "containers": containers}]}}
 
 
+#: The base with the relationship an import from the store to the web app
+#: needs.
+RELATED_DSL = BASE_DSL.replace('      web -> store "Reads and writes"\n',
+                               '      web -> store "Reads and writes"\n'
+                               '      store -> web "Adds with"\n')
+
+
+def _related_document() -> dict:
+    document = _document()
+    containers = document["model"]["softwareSystems"][0]["containers"]
+    containers[1]["relationships"] = [{"id": "5", "sourceId": "3", "destinationId": "2",
+                                       "description": "Adds with"}]
+    return document
+
+
 DOCUMENTS = {BASE_DSL: _document(), EXTENDED_DSL: _document(extended=True),
-             ALTERED_DSL: _document(extended=True, renamed=True)}
+             ALTERED_DSL: _document(extended=True, renamed=True),
+             RELATED_DSL: _related_document()}
 
 
 def _reply(text) -> dict:
@@ -479,6 +495,63 @@ def test_a_project_without_a_model_runs_no_model_worker(
     assert "Architecture Model" not in ran["forge"].created[0]["body"]
 
 
+# --- an import the model has no relationship for ------------------------------------------
+
+#: The store now imports the web app: both are covered, and the model has a
+#: relationship only the other way.
+B_IMPORTING = ("from src.a import add\n\n\ndef sub(a, b):\n    return a - b\n\n\n"
+               "def plus(a, b):\n    return add(a, b)\n")
+TEST_B_PATH = "tests/test_b.py"
+TEST_B = ("import sys\n"
+          "sys.path.insert(0, '.')\n"
+          "\n"
+          "def test_sub():\n"
+          "    from src.b import plus, sub\n"
+          "    assert sub(3, 1) == 2 and plus(1, 2) == -1\n")
+STAGES_B = [
+    {"type": "test", "workers": [{"profile": "testwriter", "paths": ["tests/"]}]},
+    {"type": "implementation",
+     "workers": [{"profile": "implementer-small", "paths": ["src/b.py"]}]},
+    {"type": "report", "workers": [{"profile": "reporter", "paths": []}]},
+]
+
+
+def _green_b(model):
+    return {"test": [(TEST_B_PATH, TEST_B)], "implementation": [("src/b.py", B_IMPORTING)],
+            "report": [(".tomsquad/note.md", NOTE)], "model": model}
+
+
+def test_an_import_the_model_has_no_relationship_for_runs_the_model_worker(
+        conn, remote, tmp_path, image, model_server, service):
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_b([(WORKSPACE, RELATED_DSL)]), stages_=STAGES_B)
+
+    assert ran["outcome"] == "reviewing", conn.execute(
+        "SELECT failure_reason FROM tasks WHERE id = %s", (ran["task"],)).fetchone()
+    assert [row[0] for row in _modelwriter_attempts(conn, ran["task"])] == ["pass"]
+    # Its briefing names the import, and no file: every added file is covered.
+    briefed = ran["briefings"][0].split(MODEL_BRIEFED)[1]
+    assert "(none)" in briefed.split("## Imports the model")[0]
+    assert "`src/b.py` line 1" in briefed
+    assert _remote_file(remote, _branch(ran["task"]), WORKSPACE) == RELATED_DSL
+    body = ran["forge"].created[0]["body"]
+    assert "`Shop / Store -> Shop / Web: Adds with`" in body
+    assert "Architecture Model not updated" not in body
+
+
+def test_a_model_worker_that_adds_no_relationship_leaves_the_model_and_says_so(
+        conn, remote, tmp_path, image, model_server, service):
+    ran = _run(conn, remote, tmp_path, model_server, _green_b([]), stages_=STAGES_B)
+
+    assert ran["outcome"] == "reviewing"
+    # Nothing was uncovered, so an unchanged model passes its gate.
+    assert [row[0] for row in _modelwriter_attempts(conn, ran["task"])] == ["pass"]
+    assert _remote_file(remote, _branch(ran["task"]), WORKSPACE) == BASE_DSL
+    top = _top(ran["forge"].created[0]["body"])
+    assert "**Architecture Model not updated:**" in top
+    assert "`the Model Worker left the model unchanged`" in top
+
+
 # --- a refused change: the Task stays green --------------------------------------------
 
 
@@ -575,7 +648,9 @@ def test_verify_accepts_a_package_that_holds_the_model_commit(
         (point.name, point.detail) for point in points
         if point.verdict != verify.CONFIRMED]
     named = {point.name: point for point in points}
-    assert named[f"paths {carry.MODEL_KIND} 1"].verdict == verify.CONFIRMED
+    model_paths = [name for name in named if name.startswith(f"paths {carry.MODEL_KIND} ")]
+    assert model_paths and all(named[name].verdict == verify.CONFIRMED
+                               for name in model_paths)
     assert named["model"].verdict == verify.CONFIRMED
     assert named["model commit"].verdict == verify.CONFIRMED
 
@@ -606,7 +681,8 @@ def test_verify_refutes_a_model_commit_that_does_more_than_add(
                 position["start"] = _git(
                     "rev-parse", f"{m['commits']['implementation']}~1",
                     cwd=remote["path"]).stdout.strip()
-    point = judged(other_file)[f"paths {carry.MODEL_KIND} 1"]
+    point = next(point for name, point in judged(other_file).items()
+                 if name.startswith(f"paths {carry.MODEL_KIND} "))
     assert point.verdict == verify.REFUTED and C_PATH in point.detail
 
     # A new graph that lost an element of the old one.
@@ -735,3 +811,37 @@ def test_an_unexpected_error_in_its_gate_refuses_the_attempt_and_never_the_task(
     monkeypatch.setattr(carry, "_model_gate", unreachable)
     with pytest.raises(carry.InfraError):
         carry._judge_model(None, None, facts, run)
+
+
+def test_the_lists_the_pull_request_names_are_bounded_and_data():
+    from types import SimpleNamespace
+
+    names = [f"Shop / C{number} `x` (container)" for number in range(carry.MODEL_LISTED + 7)]
+    facts = SimpleNamespace(model_worker={
+        "path": WORKSPACE, "updated": True, "uncovered": [],
+        "added": {"elements": names, "relationships": []}, "diff": "+ a\n"})
+
+    section = carry._model_section(facts)
+
+    assert "and 7 more" in section
+    assert f"C{carry.MODEL_LISTED}" not in section
+    assert "`Shop / C0 'x' (container)`" in section
+
+    facts = SimpleNamespace(model_worker={
+        "path": WORKSPACE, "updated": False,
+        "problem": "model-parse: [a link](http://x) `ends` here"})
+    top = carry._model_top(facts)[0]
+    assert "`model-parse: [a link](http://x) 'ends' here`" in top
+
+
+def test_verify_hashes_a_model_text_as_the_scheduler_reads_it(tmp_path):
+    import hashlib
+
+    from agentctl import verify
+
+    path = tmp_path / "workspace.dsl"
+    path.write_bytes(b"workspace {\r\n}\r\n")
+    read = hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+
+    assert verify._text_sha256(path.read_bytes()) == read
+    assert verify._text_sha256(b"\xff") is None
