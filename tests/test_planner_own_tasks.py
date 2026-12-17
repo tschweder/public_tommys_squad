@@ -547,7 +547,7 @@ def test_both_tools_are_served_with_the_schema_the_model_reads():
     assert set(update["properties"]) == {
         "task", "title", "type", "goal", "acceptance_criteria", "test_paths",
         "impl_paths", "size", "review", "crosscheck", "acceptance", "profiles", "skills",
-        "priority", "replaces"}
+        "priority", "replaces", "new_doc_units"}
     # The three things an update may not change are not arguments at all.
     assert not {"project", "kind", "planner_key"} & set(update["properties"])
 

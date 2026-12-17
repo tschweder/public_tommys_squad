@@ -163,8 +163,9 @@ def test_it_runs_once():
 
 
 def test_the_order_of_the_workers_after_the_implementation_is_written_down_once():
-    """The packages that add a Worker after this one add it to this tuple."""
-    assert carry.AFTER_IMPLEMENTATION == (carry._strengthen,)
+    """The packages that add a Worker after this one add it to this tuple: the
+    docs Worker stands after the Mutation Worker."""
+    assert carry.AFTER_IMPLEMENTATION == (carry._strengthen, carry._docs_worker)
     source = (Path(carry.__file__)).read_text(encoding="utf-8")
     assert source.count("_after_implementation(conn, claim, project, deps, checkout,"
                         " facts)") == 1
