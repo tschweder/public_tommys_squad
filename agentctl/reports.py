@@ -15,7 +15,8 @@ reviewer's note, marked as untrusted model text.
   independent review — and, when the Scheduler added it, the hint "possible
   Specification problem" in a section of its own, worded as a possibility.
 - ``success_report(facts)`` — the body of the pull request a Task that reached
-  ``reviewing`` opens, from ``templates/report-success.md``: one table row per
+  ``reviewing`` opens, from ``templates/report-success.md``: the line that says
+  which model wrote the tests and which the implementation, one table row per
   Worker, the frozen files, the advisory Findings, the independent review and
   the Reporter's note.
 
@@ -220,6 +221,82 @@ def _alike_lines(names) -> str:
     return "\n" + "\n".join(lines) + "\n" if lines else ""
 
 
+def _code(text) -> str:
+    """``text`` as an inline code span it cannot leave, on one line.
+
+    A model id is any non-empty text its Endpoint Settings name. Every
+    character that is not printable — a newline, a tab, a line separator — is
+    shown as its escape (``\\n``), so the id cannot end the line; the fence is
+    one backtick longer than the longest run of backticks inside, and an id
+    that starts or ends with a backtick is padded with a space, so the id
+    cannot end its code span. What renders is the id; HTML inside a code span
+    is shown as text.
+    """
+    shown = "".join(char if char.isprintable()
+                    else char.encode("unicode_escape").decode("ascii")
+                    for char in str(text))
+    longest = run = 0
+    for char in shown:
+        run = run + 1 if char == "`" else 0
+        longest = max(longest, run)
+    fence = "`" * (longest + 1)
+    pad = " " if shown.startswith("`") or shown.endswith("`") else ""
+    return f"{fence}{pad}{shown}{pad}{fence}"
+
+
+def _named(models) -> str:
+    """Models as a sentence lists them, each in a code span: one, two joined
+    by "and", more by commas and a last "and"."""
+    names = [_code(model) if model else "an unrecorded model" for model in models]
+    if len(names) < 2:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def same_model(tests, implementation) -> bool:
+    """Whether one recorded model wrote both the tests and the implementation.
+
+    True only when each side names a single model and it is the same recorded
+    id: two attempts with no recorded model are not known to be one model.
+    """
+    tests, implementation = set(tests or ()), set(implementation or ())
+    return len(tests) == 1 and tests == implementation and None not in tests \
+        and "" not in tests
+
+
+def authors_line(tests, implementation) -> str:
+    """Who wrote what: the line a code Task's pull request carries.
+
+    ``tests`` and ``implementation`` are the model ids of the attempts that
+    wrote each, in the order they ran, as the attempt rows record them; each
+    model is named once. The words "the same model wrote both" are kept for
+    the one case they describe — one recorded model on each side, and it is the
+    same one (``same_model``). A recorded model among several on both sides is
+    named as having written part of both; an unrecorded one is never said to
+    be one model. Either side empty — a Task with no test Stage — is no line:
+    ``""``.
+    """
+    tests = list(dict.fromkeys(tests or ()))
+    implementation = list(dict.fromkeys(implementation or ()))
+    if not tests or not implementation:
+        return ""
+    line = (f"Who wrote what: the tests were written by {_named(tests)},"
+            f" the implementation by {_named(implementation)}")
+    if same_model(tests, implementation):
+        return line + "; the same model wrote both."
+    shared = [model for model in tests if model and model in implementation]
+    if shared:
+        verb = "wrote" if len(shared) == 1 else "each wrote"
+        return line + f"; {_named(shared)} {verb} part of both."
+    return line + "."
+
+
+def _authors_block(authors) -> str:
+    """The line as the form places it, or nothing at all when there is none."""
+    line = (authors or {}).get("line") if isinstance(authors, dict) else None
+    return f"\n{line}\n" if line else ""
+
+
 def _worker_rows(workers) -> str:
     rows = []
     for worker in workers or []:
@@ -239,7 +316,9 @@ def _worker_rows(workers) -> str:
 def success_report(facts: dict) -> str:
     """The body of the pull request a Task that reached `reviewing` opens.
 
-    One table row per Worker, from the attempt facts the Scheduler recorded;
+    The line naming the models that wrote the tests and the implementation,
+    when the facts carry one; one table row per Worker, from the attempt facts
+    the Scheduler recorded;
     the frozen files with their hashes; and the Reporter's note — the single
     line of free text the model was ever allowed to contribute. The reviewer's
     note is one model's text about the diff and sits above it.
@@ -248,6 +327,7 @@ def success_report(facts: dict) -> str:
         task_id=_text(facts, "task_id"),
         task_title=_text(facts, "task_title"),
         acceptance=_text(facts, "acceptance"),
+        authors=_authors_block(facts.get("authors")),
         rows=_worker_rows(facts.get("workers")) or DASH,
         frozen=_frozen_lines(facts.get("frozen")) or DASH,
         findings=_finding_lines(facts.get("findings")) or NONE,

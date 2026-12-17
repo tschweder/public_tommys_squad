@@ -61,7 +61,13 @@ The manifest names:
 - **the models** — per profile the provider, the wire protocol, the model id and
   every parameter the request carried (a parameter that is not listed was not
   sent: the provider's default applied), and per attempt the hashes of the
-  system prompt, the profile, the tool definitions and the briefing;
+  system prompt, the profile, the tool definitions and the briefing; and
+  **who wrote what** (`authors`): the passing attempts that wrote the tests and
+  the implementation, each with the model id its attempt row records exactly
+  as it is, and the line the Success Report carries. It is `null` when the Task
+  has no test Stage or no implementation attempt passed. A package sealed
+  before the execution had facts, and a package the merge queue writes when it
+  renews a proof, hold no `authors`;
 - **every attempt**, passed or refused, with its gate and its reason.
 
 A proof the merge queue made of the same execution on a later default branch
