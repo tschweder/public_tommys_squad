@@ -189,6 +189,9 @@ def test_the_compact_report_of_a_stall_says_what_it_does_not_have():
     assert "detail: stalled (re-read)" in section
     assert briefing.NO_ASSERTION in section
     assert briefing.NO_CHANGE in section
+    # In words the Worker knows: the files, not the Scheduler's import.
+    assert "the attempt left no change in the files" in briefing.NO_CHANGE
+    assert "import" not in briefing.NO_CHANGE
 
 
 def test_the_first_assertion_is_taken_from_the_runs_output_and_never_the_note():

@@ -222,7 +222,7 @@ COMPACT_STAT_CHARS = 360
 ASSERTION_HEADING = "first failing assertion, as the report quotes it:"
 STAT_HEADING = "what the attempt changed (diff stat):"
 NO_ASSERTION = "first failing assertion: the report quotes none."
-NO_CHANGE = "what the attempt changed: no change of it was imported."
+NO_CHANGE = "what the attempt changed: nothing; the attempt left no change in the files."
 NO_STAT = "what the attempt changed: not recorded."
 
 # The Failure Report's own lines (``carry._failure_text``): the gate first, its
