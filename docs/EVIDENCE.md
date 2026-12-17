@@ -60,6 +60,13 @@ The manifest names:
   that commit, the mutants now killed — each with the tests that fail against
   it and the stored run — the mutants left, and why nothing was appended when
   nothing was;
+  and where a docs Worker was considered (`docs`): the stale units and the new
+  ones it was given with the globs each covers, the ones it brought up to date
+  or wrote, the ones it left and why, the files the Task added that no unit
+  covers, and the commit its stamped units reached the branch in
+  (`commits.docs`), which comes after the implementation commit; a renewed
+  package adds the units whose covered files the default branch had moved
+  (`docs.moved`);
 - **the gates** — every verdict in the order it was drawn, and the configuration
   that applied: the Acceptance Command and its timeout, the Sandbox limits, the
   protected paths, the frozen files with their hashes, the project's own checks;
@@ -129,6 +136,8 @@ module runs directly.
 | `diff <stage> <position>` | the change each Worker position recorded is the diff git computes | git |
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head; a file a Mutation Worker extended has its earlier record at the implementation commit | git |
+| `paths docs-refresh …` | the docs Worker's diff holds only the unit files it was given, each rewritten or written and none removed | git |
+| `docs commit` | the commit the docs Worker's units reached the branch in descends from the implementation commit, and the head from it | git |
 | `append crosscheck …`, `append strengthen …` | a cross-check's or a Mutation Worker's commit only appended to files that existed before it: each holds everything it held, first | git |
 | `strengthen` | the tests a Mutation Worker appended, read again from the stored reports: each passes on the implementation with everything that was green still green, each fails in a stored run against a surviving mutant, and the numbers — the score before and the survivors (the measurement's in the same package), the mutants killed and left, the score after — are the ones those runs give; a test counts against a mutant only where it passed the stored control run of the mutant's file; a package that holds no mutation measurement and renews none is refuted, and one the merge queue renewed must hold the score before and the survivors of the package it renews, which must lie beside it under the root it names | the package |
 | `approval` | the approval the package names is of exactly the specification it stores | the package |

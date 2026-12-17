@@ -848,7 +848,7 @@ starts with <code>_</code> are templates and are skipped.</p>
   <dt><code>concurrency_limit</code></dt><dd>How many Tasks of this project may build at once. Start at 1.</dd>
   <dt><code>worker_image</code></dt><dd>An overlay image for this project, or <code>null</code> for the base.</dd>
   <dt><code>protected_paths</code></dt><dd>Extra runner-configuration files no implementation Worker may touch, on top of the defaults.</dd>
-  <dt><code>docs</code></dt><dd>Opt in to maintained documentation. Every code Task then writes a changelog fragment and flags the units its changes made stale — <b>in that Task's own pull request</b>.</dd>
+  <dt><code>docs</code></dt><dd>Opt in to maintained documentation. Every code Task then writes a changelog fragment, and a docs Worker inside the Task brings the units its changes made stale up to date and writes the new units the Task names — <b>in that Task's own pull request</b>. A unit it could not refresh is flagged stale there, and the panel's Docs view shows the default branch's units once a pull request is merged.</dd>
   <dt><code>architecture</code></dt><dd>Opt in to a C4 model. The file is a Protected Path: you write it, the system only reads it, and each claim records a snapshot as evidence.</dd>
   <dt><code>repo_origin</code></dt><dd><code>bootstrap</code> (default) means the bootstrap creates the repository. <code>imported</code> means an operator step creates it instead, and the bootstrap leaves it alone until it exists.</dd>
 </dl>

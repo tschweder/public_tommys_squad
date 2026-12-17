@@ -117,7 +117,7 @@ One try of one Worker position. A position gets a bounded number of attempts, an
 _Avoid_: retry (as a noun), run
 
 **Stage**:
-A segment of a Task with a fixed role — test, implementation and report in a code Task, docs and report in a Docs Task — carried out by one or more Workers in list order. Every Stage of a Task works on the same branch.
+A segment of a Task with a fixed role — test, implementation and report in a code Task, docs and report in a Docs Task — carried out by one or more Workers in list order. Every Stage of a Task works on the same branch. The Workers the Scheduler runs outside the plan once a code Task's implementation is green — the Mutation Worker, then the Docs Worker — run where the report Stage begins, before its own Workers.
 _Avoid_: step, phase, pass
 
 **Reporter**:
@@ -193,7 +193,7 @@ The text of a new Skill or a new version, drafted by the Planner at the human's 
 _Avoid_: draft skill, pending skill
 
 **Documentation Unit**:
-A Markdown file in a Target Project's docs directory that documents the source paths its front matter covers, and carries a Stamp and a status. The unit itself stays in that project's repository; the Scheduler also records its own text in the Queue, and that record is what the panel reads it from.
+A Markdown file in a Target Project's docs directory that documents the source paths its front matter covers, and carries a Stamp and a status. The unit itself stays in that project's repository. The Queue keeps a record of each unit — its text and its status — which the panel reads it from; that record follows the default branch: the builder reads it from each new head, so a branch that was never merged changes nothing in it. A new unit is created by a Docs Task, or by the Docs Worker of a code Task that names it with its path and the globs it covers, as part of the Specification.
 _Avoid_: page, doc (on its own)
 
 **Stamp**:
@@ -205,8 +205,12 @@ One file per Task in a Target Project's docs directory, written by the Scheduler
 _Avoid_: changelog entry
 
 **Docs Task**:
-A Task that rewrites or creates Documentation Units: a docs Stage and a report Stage, no test Stage and no Acceptance Command, and a path gate that admits only the units it names.
+A Task that rewrites or creates Documentation Units: a docs Stage and a report Stage, no test Stage and no Acceptance Command, and a path gate that admits only the units it names. It is how a unit stale for another reason than a code Task's own change — a commit of the owner, a refresh that failed — is brought up to date, and how a unit is created or split outside a code Task.
 _Avoid_: docs job, refresh run
+
+**Docs Worker**:
+The Worker a code Task of a project with documentation runs once its implementation is green, outside the plan, on the `docwriter` profile, when the Task's change moved the Stamp of a Documentation Unit or the Task names a new unit. Its path gate admits exactly those unit files; the Scheduler stamps what it wrote and writes the front matter itself, and its commit is part of the Task's pull request. Its failure never fails the Task: the units stay stale, and the pull request says at its top which and why. A Task that makes no unit stale and names none runs no Docs Worker.
+_Avoid_: doc writer (that is the profile), docs Stage (that is a Docs Task's), refresh run
 
 **Architecture Model**:
 The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. Written only by the human; a Protected Path for every Worker.
