@@ -414,6 +414,7 @@ class _Run:
     covers: tuple = ()          # the globs its front matter will carry
     findings: tuple = ()        # the advisory Findings of this attempt
     scanned: bool = False       # whether the Findings scan ran at all
+    retired: dict | None = None  # the existing tests a test attempt retired
     review_note: str = ""       # the reviewer's note, never the Reporter's
     review_flags: tuple = ()    # the flags the scan raised on that note
     failure_text: str = ""      # the scanned report the queue stores
@@ -735,7 +736,7 @@ def _record_claim(proof: _Proof, facts: _Facts, project) -> None:
 
 
 def _task_type(facts: _Facts) -> str:
-    """What this Task must prove: feature, refactor or protected."""
+    """What this Task must prove: feature, change, refactor or protected."""
     return facts.task.get("task_type") or specs.FEATURE
 
 
@@ -921,6 +922,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "green": (proof.reports.get(implementation.attempt_id)
                   if implementation else None),
         "matrix": _matrix_fact(facts),
+        # The tests the passed test attempt retired, case by case, each with
+        # the text it had on the base commit; None when it retired none.
+        "retired": facts.matrix.get("retired") if test else None,
         # The green run's repetitions, when the project asked for any.
         "repeats": facts.matrix.get("repeats"),
         # Which test proves which acceptance criterion, and the reports the
@@ -2939,11 +2943,13 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
     pattern = _assertion(facts)
     base = _base_details(facts, checkout, gate)
     red, stubbed = _details(acceptance), None
-    # What the Task did to the tests that were there: which it changed, which
-    # it renamed, and which its Specification lets it remove.
+    # What the Task did to the tests that were there: which it changed, case
+    # by case and through what, and which it renamed — and whether it is of
+    # the one type that may retire a test. No list in its body is read.
     compared = _test_changes(checkout, facts.base, run.head_sha)
     told = {"changed": compared["changed"], "renamed": compared["renamed"],
-            "removable": matrix.removable(facts.task.get("body"))}
+            "cases": compared["cases"], "why": compared["why"],
+            "retires": _task_type(facts) == specs.CHANGE}
     rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
     unreached = any(row["kind"] == matrix.NEW and row["red"] == matrix.CRASHED
@@ -2962,18 +2968,34 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
         rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern, **told)
     _advise(facts, run, "matrix", matrix.red_problems(rows), mode,
             detail=f"{len(rows)} tests read")
+    # The tests this attempt retired, each with the text it had on the base
+    # commit: kept with the attempt in the queue and in the package, for
+    # whatever is asked of a retired test after the implementation.
+    run.retired = _retired(checkout, facts.base, run.head_sha, rows)
     facts.matrix.update(red=red, stubbed=stubbed, red_attempt=run.attempt_id,
                         stub_paths=paths if stubbed is not None else None,
-                        red_commit=run.head_sha, told=told)
+                        red_commit=run.head_sha, told=told, retired=run.retired)
 
 
 def _test_changes(checkout, start: str, head: str) -> dict:
     """:func:`matrix.test_changes` of the Python files changed between two
     commits, read from git."""
+    return matrix.test_changes(*_python_texts(checkout, start, head))
+
+
+def _python_texts(checkout, start: str, head: str) -> tuple:
+    """The Python files changed between two commits, as text on each."""
     files = [path for path in _changed_files(checkout, start, head)
              if path.endswith(".py")]
-    return matrix.test_changes({path: _text_at(checkout, start, path) for path in files},
-                               {path: _text_at(checkout, head, path) for path in files})
+    return ({path: _text_at(checkout, start, path) for path in files},
+            {path: _text_at(checkout, head, path) for path in files})
+
+
+def _retired(checkout, base: str, head: str, rows) -> dict | None:
+    """The tests a test attempt retired, as the queue and the package keep
+    them (:func:`matrix.retired_record`); ``None`` when it retired none."""
+    return matrix.retired_record(rows, *_python_texts(checkout, base, head),
+                                 base=base, commit=head)
 
 
 def _red_proof(facts) -> str | None:
@@ -3733,13 +3755,21 @@ def _matrix_fact(facts: _Facts):
             # run of the tests the cross-check added.
             "cross": reports.get((facts.matrix.get("cross") or {}).get("attempt"))
                      if (facts.matrix.get("cross") or {}).get("added") else None,
+            # The rule the rows were read by: case by case, with no list of
+            # the Specification, and a test retired only by a Task of type
+            # `change` — which `retires` says this one is. A package without
+            # `per_case` was sealed while the matrix was read per function
+            # and by the list, and `verify` reads it by that rule.
+            "per_case": True,
+            "retires": bool((facts.matrix.get("told") or {}).get("retires")),
             # What the Task did to the tests that were there, read from git
             # (verify reads it again): the definitions it changed in the test
-            # Stage and after it, and the tests its Specification lets it
-            # remove. The base run stood in empty for the files it names.
+            # Stage, the cases of them it left as they were, and the
+            # definitions changed after it. The base run stood in empty for
+            # the files it names.
             "changed": (facts.matrix.get("told") or {}).get("changed") or [],
+            "cases": (facts.matrix.get("told") or {}).get("cases") or {},
             "altered": facts.matrix.get("altered") or [],
-            "removable": (facts.matrix.get("told") or {}).get("removable") or [],
             "absent_on_base": facts.matrix.get("absent_on_base") or []}
 
 
@@ -3782,16 +3812,15 @@ def _matrix_section(facts: _Facts) -> str:
 
 
 def _old_tests_section(rows) -> str:
-    """The tests that were there and are not as they were: the ones the Task
-    removed — each named by its Specification — and the ones it changed, each
-    red before the implementation. Apart from the table, where
-    a reader would have to find them."""
+    """The tests that were there and are not as they were — the tests the
+    Task retired: the ones it removed, and the ones it changed, each red in
+    its new form before the implementation. Apart from the table, where a
+    reader would have to find them."""
     old = matrix.old_tests(rows)
     parts = []
-    for key, heading in (("removed", "Existing tests removed — the Specification"
-                                     " names each under \"Tests it may remove\""),
-                         ("changed", "Existing tests changed — each red, then"
-                                     " green")):
+    for key, heading in (("removed", "Existing tests retired — removed"),
+                         ("changed", "Existing tests retired — changed, each red"
+                                     " in its new form, then green")):
         names = old[key]
         if not names:
             continue
@@ -4838,7 +4867,10 @@ def _evidence_facts(run: _Run) -> dict:
     a clean scan.
     """
     if not run.scanned:
-        return {}
+        # A test attempt that retired existing tests keeps which, with the
+        # text each had on the base commit: the queue's record of what this
+        # Task did to the tests that were there.
+        return {"evidence": {"retired": run.retired}} if run.retired else {}
     kept = {"findings": _findings_fact(run)}
     if run.regression is not None:
         # What the follow-merge reads (``regression.reported``).
