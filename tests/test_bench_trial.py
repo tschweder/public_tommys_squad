@@ -40,7 +40,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from agentctl import debuglog, profiles, projects, settings  # noqa: E402
+from agentctl import attempt as attempt_seam, debuglog, matrix, profiles, projects  # noqa: E402
+from agentctl import settings  # noqa: E402
+from agentctl.agent.loop import STALL_KINDS  # noqa: E402
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
 from scripts import check_no_secrets  # noqa: E402
 from scripts.bench import host, record, run as bench, suite as suites, trial  # noqa: E402
@@ -366,6 +368,31 @@ def test_the_markdown_carries_the_row_for_the_table_of_reported_runs():
     assert "`re-read`" in text
 
 
+@pytest.mark.parametrize("kind", list(STALL_KINDS))
+def test_a_stall_is_read_as_ended_by_the_stall_with_its_kind_beside_it(kind):
+    reason = f"{attempt_seam.stop_gate('stalled')}: {attempt_seam.stop_detail('stalled', kind)}"
+
+    assert trial.how_it_ended("fail", reason) == ("stalled", kind)
+
+
+@pytest.mark.parametrize("reason, ended_by", [
+    (f"{attempt_seam.stop_gate('stalled')}: {attempt_seam.stop_detail('stalled')}",
+     "stalled"),
+    (f"{attempt_seam.stop_gate('max_turns')}: {attempt_seam.stop_detail('max_turns')}",
+     "budget: max_turns"),
+    (f"{attempt_seam.stop_gate('deadline')}: {attempt_seam.stop_detail('deadline')}",
+     "budget: deadline"),
+    (f"{matrix.PROOF_GATE}: the retired tests still pass", matrix.PROOF_GATE),
+    ("holdout: the Worker stopped: max_turns", "holdout"),
+])
+def test_every_other_end_the_scheduler_writes_is_read_by_its_gate(reason, ended_by):
+    assert trial.how_it_ended("fail", reason) == (ended_by, None)
+
+
+def test_a_passing_attempt_was_ended_by_nothing():
+    assert trial.how_it_ended("pass", None) == (None, None)
+
+
 # --- the command, end to end against a stub endpoint ---------------------------------------
 
 
@@ -432,6 +459,22 @@ class TrialWorld(test_bench.World):
                             "INSERT INTO events (component, kind, task_id, attempt_id,"
                             " payload) VALUES ('agent', 'agent.stalled', %s, %s, %s)",
                             (task_id, attempt, json.dumps({"stall_kind": "re-read"})))
+                if outcome == "strengthened":
+                    # The Mutation Worker: no Stage or Worker of the plan, so
+                    # its row names neither; its start event names both.
+                    attempt = owner.execute(
+                        "INSERT INTO attempts (task_id, epoch, stage_id, worker_id,"
+                        " attempt_no, outcome, reason, duration_ms, turns, tokens_in,"
+                        " tokens_out, model_id) VALUES (%s, 1, NULL, NULL, 1, 'fail',"
+                        " 'strengthen: no test the Worker appended fails on a mutant',"
+                        " 30000, 3, 1500, 80, %s) RETURNING id",
+                        (task_id, self.model)).fetchone()[0]
+                    owner.execute(
+                        "INSERT INTO events (component, kind, task_id, attempt_id,"
+                        " payload) VALUES ('scheduler.attempt', 'attempt.start', %s,"
+                        " %s, %s)", (task_id, attempt, json.dumps(
+                            {"stage": "strengthen", "worker": 1, "profile": profile,
+                             "start": "0" * 40})))
                 owner.execute(
                     "INSERT INTO events (component, kind, task_id, payload) VALUES"
                     " ('evidence', 'evidence.sealed', %s, %s)",
@@ -562,6 +605,26 @@ def test_the_command_runs_the_three_tasks_and_writes_a_result_file_to_share(
         assert check_no_secrets.findings(lines, ["result.json"]) == []
 
 
+def test_an_attempt_outside_the_plan_names_the_stage_and_profile_it_ran(
+        tester, world, conn):
+    """The Mutation Worker runs on the first test writer's profile with no
+    Stage or Worker of the plan; its row in the result file says so all the same."""
+    world.outcome = {"vat-rounding": "strengthened"}
+
+    directory, code = a_trial(tester)
+
+    assert code == 0
+    doc = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+    assert trial.validate(doc) == []
+    tested, strengthened = [row for row in doc["attempts"]
+                            if row["task"] == "vat-rounding"]
+    assert tested["stage"] == "test" and tested["profile"] in SAVED
+    assert strengthened["stage"] == "strengthen"
+    assert strengthened["profile"] == tested["profile"]
+    assert strengthened["ended_by"] == "strengthen"
+    assert strengthened["failure_kind"] == "model"
+
+
 def test_the_command_writes_the_preset_into_the_trials_project(tester, world):
     a_trial(tester)
 
@@ -606,6 +669,36 @@ def test_a_project_that_is_not_the_trials_is_refused_with_no_file_changed(
     assert "seed" in str(refusal.value)
     assert path.read_text(encoding="utf-8") == before
     assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("column", ["docs_enabled", "architecture_enabled"])
+def test_a_project_that_keeps_documentation_or_a_model_is_refused_with_no_file_changed(
+        tester, world, conn, column):
+    """A project made with New project starts with both on; the trial's
+    reference ran without both, so the trial says so before it writes a preset
+    or puts the seed on the default branch."""
+    conn.execute(f"UPDATE projects SET {column} = true WHERE slug = 'bench-shop'")
+    conn.commit()
+    path = tester["folder"] / "bench-shop.yaml"
+    before = path.read_text(encoding="utf-8")
+    world.main = {"README.md": b"a new repository"}
+
+    with pytest.raises((trial.Refused, bench.Refused)) as refusal:
+        a_trial(tester, preset="gpu")
+
+    assert "docs.enabled" in str(refusal.value)
+    assert "architecture.enabled" in str(refusal.value)
+    assert path.read_text(encoding="utf-8") == before
+    assert world.pushed == []
+    assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+
+
+def test_local_md_tells_the_tester_to_switch_documentation_and_the_model_off():
+    text = (ROOT / "docs" / "LOCAL.md").read_text(encoding="utf-8")
+    once = text.split("**Once.**", 1)[1].split("**The trial.**", 1)[0]
+
+    assert "`docs.enabled`" in once and "`architecture.enabled`" in once
+    assert "starter pull request" in once
 
 
 def test_an_endpoint_without_a_passed_probe_refuses_the_trial(tester, conn, world):

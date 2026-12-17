@@ -507,10 +507,34 @@ def squad_commit(root: Path = ROOT) -> dict:
 _EVENTS = (
     "SELECT attempt_id, kind, payload FROM events WHERE task_id = ANY(%s)"
     " AND attempt_id IS NOT NULL"
-    " AND kind IN ('agent.aged', 'agent.stalled', 'model.response') ORDER BY id")
-_STALL_REASON = re.compile(r"^stalled: stalled \(([a-z-]+)\)")
+    " AND kind IN ('agent.aged', 'agent.stalled', 'model.response', 'attempt.start')"
+    " ORDER BY id")
+#: What the benchmark's reading of an attempt says of a Worker that is no
+#: Stage's or Worker's of the plan — the Mutation Worker, the Model Worker, the
+#: docs Worker — whose attempt row names neither.
+_NOT_OF_THE_PLAN = {"stage": "other", "profile": "unknown"}
+_PLAIN_NAME = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
+_STALL_CAUSE = re.compile(r"^stalled \(([a-z-]+)\)$")
 _CAUSE = re.compile(r"^[a-z][a-z_ -]{0,40}(?:: [a-z_]{1,40})?$")
 VERIFY_WORDS = {0: "confirmed", 1: "refuted", 2: "not wholly checked"}
+
+
+def how_it_ended(outcome: str, reason) -> tuple:
+    """``(the gate or budget that ended an attempt, the stall kind its reason names)``.
+
+    The benchmark's own reading of the reason decides the first. A stall's
+    reason carries its kind in brackets — ``stalled: stalled (re-read)`` — which
+    that reading keeps as part of the cause; here the stall is what ended the
+    attempt and its kind is a field of its own. A cause of any other form is
+    ``unclear``, never quoted. A passing attempt was ended by nothing.
+    """
+    cause = facts.cause({"outcome": outcome, "reason": reason})
+    if cause is None:
+        return None, None
+    stalled = _STALL_CAUSE.match(cause)
+    if stalled:
+        return "stalled", stalled.group(1)
+    return (cause if _CAUSE.match(cause) else "unclear"), None
 
 
 def attempts(conn, keys: dict) -> list:
@@ -519,9 +543,14 @@ def attempts(conn, keys: dict) -> list:
     rows = facts.attempts_of(conn, ids)
     measured: dict = {}
     for attempt_id, kind, payload in conn.execute(_EVENTS, (ids,)).fetchall():
-        entry = measured.setdefault(attempt_id, {"aged": 0, "model_ms": 0, "stall": None})
+        entry = measured.setdefault(attempt_id, {"aged": 0, "model_ms": 0, "stall": None,
+                                                 "started": {}})
         payload = payload or {}
-        if kind == "agent.aged":
+        if kind == "attempt.start":
+            # The seam's own record of the Stage type and the profile it ran.
+            entry["started"] = {field: payload.get(field) for field in _NOT_OF_THE_PLAN
+                                if _PLAIN_NAME.match(str(payload.get(field) or ""))}
+        elif kind == "agent.aged":
             entry["aged"] += 1
         elif kind == "agent.stalled":
             entry["stall"] = payload.get("stall_kind")
@@ -532,21 +561,24 @@ def attempts(conn, keys: dict) -> list:
     for row in rows:
         if row["outcome"] not in facts.FINISHED:
             continue
-        own = measured.get(row["id"], {"aged": 0, "model_ms": 0, "stall": None})
-        stall = own["stall"]
-        if stall is None:
-            matched = _STALL_REASON.match(row.get("reason") or "")
-            stall = matched.group(1) if matched else None
-        cause = facts.cause(row)
+        own = measured.get(row["id"], {"aged": 0, "model_ms": 0, "stall": None,
+                                       "started": {}})
+        # A Worker outside the plan is named by its start event.
+        named_by = {field: (own["started"].get(field, row[field])
+                            if row[field] == unnamed else row[field])
+                    for field, unnamed in _NOT_OF_THE_PLAN.items()}
+        ended_by, named = how_it_ended(row["outcome"], row.get("reason"))
+        stall = own["stall"] if own["stall"] is not None else named
         tokens_out = int(row["tokens_out"] or 0)
         found.append({
-            "task": keys[row["task"]], "stage": row["stage"], "profile": row["profile"],
+            "task": keys[row["task"]], "stage": named_by["stage"],
+            "profile": named_by["profile"],
             # Known only after the run, so never a reason to lose it: a name
             # the screen would refuse is recorded as none.
             "model": _unflagged(model_name(row.get("model"))),
             "execution": int(row["epoch"]),
             "attempt": int(row["attempt_no"]), "outcome": row["outcome"],
-            "ended_by": (cause if cause is None or _CAUSE.match(cause) else "unclear"),
+            "ended_by": ended_by,
             "failure_kind": night.classify(row["outcome"], row.get("reason")),
             "stall_kind": stall if stall in STALL_KINDS else None,
             "turns": row["turns"], "seconds": round(float(row["seconds"]), 1),
@@ -1011,10 +1043,14 @@ def run_shop(deps: Deps, *, preset: Preset, run_id: str, profiles=None,
     known = known_before(deps, run_id, profiles)
     # The project is shown to be the trial's before its settings are touched:
     # it is in the queue, and its default branch is the suite's seed or a new
-    # repository that takes it. Another project is refused here, unchanged.
+    # repository that takes it. Another project is refused here, unchanged, and
+    # so is one that keeps documentation or an Architecture Model (a project
+    # made with New project starts with both on), which the run itself would
+    # refuse only after the preset was written.
     conn = deps.bench.human()
     try:
         row = run.project_row(conn, project)
+        run._without_docs_and_model(conn, project)
     finally:
         conn.close()
     try:

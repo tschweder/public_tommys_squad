@@ -138,7 +138,11 @@ on the stack you started above, from the same checkout.
 
 **Once.** In the panel, *New project* with the slug `bench-shop`, then
 `docker compose run --rm bootstrap` once, which creates its repository and
-gives it the bot's access and the branch protection. Set `sandbox.offline: true` in its
+gives it the bot's access and the branch protection. A new project starts with
+documentation and an Architecture Model on, and the trial's Tasks were measured
+without both: switch `docs.enabled` and `architecture.enabled` off in its
+project settings and close its starter pull request unmerged; the trial
+refuses the project until both are off. Set `sandbox.offline: true` in its
 project settings if the machine has no internet. Save Endpoint Settings, as in
 step 4, for the three profiles a small Task names: `testwriter-small`,
 `implementer-small` and `reporter-small`. Saving sends the Capability Probe;
@@ -161,7 +165,8 @@ evidence mounted, and runs `python3 -m scripts.bench.trial` there. It
 
 1. reads the saved Endpoint Settings of every Worker profile (or of those
    `--profiles a,b,c` names) and refuses one without a passed probe;
-2. puts the seed of the suite `shop` on the project's default branch, as the
+2. refuses a project that keeps documentation or an Architecture Model, then
+   puts the seed of the suite `shop` on the project's default branch, as the
    benchmark's `setup` does, and refuses a project whose default branch is
    neither new nor that seed, before its settings are touched;
 3. writes the preset into `bench-shop`'s project file. A preset that changes
@@ -195,6 +200,7 @@ them into the project's file, where the panel's project settings show them.
 | `docwriter` | 1,800 s | 3,600 s |
 | `holdout` | 900 s | 1,800 s |
 | `implementer-small` | 1,200 s | 2,400 s |
+| `modelwriter` | 1,800 s | 3,600 s |
 | `reporter` | 300 s | 600 s |
 | `reporter-small` | 300 s | 600 s |
 | `reviewer` | 600 s | 1,200 s |
