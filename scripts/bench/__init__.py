@@ -42,4 +42,9 @@ arm's configuration, given at run time), `claude_code` (the arm that runs
 Claude Code alone), `review` (the blind review), `watch` (what waits for the
 owner), `facts` (the report's numbers, from the queue's own tables) and
 `drive` (the commands).
+
+A Local Trial runs a few Tasks of a suite on a tester's own machine and writes
+one result file made to be shared (`trial`, docs/LOCAL.md):
+
+    python3 scripts/bench/host.py --here trial --preset cpu
 """
