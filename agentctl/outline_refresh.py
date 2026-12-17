@@ -36,6 +36,17 @@ project that opted into an Architecture Model — the row the Planner's
 any Task of the project was claimed. That snapshot is taken exactly as a claim
 takes one (``carry._record_snapshot``) and belongs to no Task.
 
+A third reader is the queue's record of a project's Documentation Units
+(``doc_units``, what the panel's Docs view reads), for a project with
+documentation. That record follows the default branch: it is read from this
+export of each new head, and from nothing else — never from a Task's branch,
+so a pull request that is closed unmerged, and a failed Task, change no row,
+and a Task's refreshed unit is recorded once its merge has moved the head.
+Each unit's row carries its own text and front matter, and its status is
+``stale`` where the front matter says so or where the stamp recomputed on the
+head differs from the one it carries — a commit that changed covered files
+without the unit is a reason too.
+
 The Planner reads that row through ``project_outline`` in
 :mod:`agentctl.planner_tools`; it reads rows only and gains no repository and no
 Forgejo token. The refresh touches no Task, no branch
@@ -53,7 +64,7 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 
 from . import (carry, config, debuglog, decision_store, decisions, outline,
-               workspace)
+               pdocs, workspace)
 from .forgejo import ForgejoClient
 
 COMPONENT = "outline"
@@ -170,8 +181,10 @@ def refresh(conn, project, checkout_root) -> int | None:
     # The Architecture Model the same way: read at the head the Planner plans
     # against, so its `architecture` tool answers before the first claim.
     model_at = _architecture_due(conn, project, head)
+    # The documentation of a project that keeps it, read at the same head.
+    docs_at = _docs_due(conn, project, head)
     outline_due = head != _stored_commit(conn, project.id)
-    if not outline_due and record_at is None and model_at is None:
+    if not outline_due and record_at is None and model_at is None and docs_at is None:
         return None
 
     # Checked after the stored-row test, so a head that did succeed is still
@@ -180,8 +193,9 @@ def refresh(conn, project, checkout_root) -> int | None:
     # or until the project opts into a record or a model this head was never
     # read for.
     attempt = head
-    if record_at is not None or model_at is not None:
-        attempt = (head, (record_at or {}).get("path"), (model_at or {}).get("path"))
+    if record_at is not None or model_at is not None or docs_at is not None:
+        attempt = (head, (record_at or {}).get("path"), (model_at or {}).get("path"),
+                   (docs_at or {}).get("directory"))
     if _attempted.get(project.id) == attempt:
         return None
     _attempted[project.id] = attempt
@@ -210,6 +224,8 @@ def refresh(conn, project, checkout_root) -> int | None:
             carry._record_snapshot(
                 conn, project_id=project.id, task_id=None, epoch=None,
                 commit_sha=head, tree=tree, config=model_at)
+        if docs_at is not None:
+            record_docs(conn, project.id, tree, docs_at["directory"], head)
     except Exception as error:
         try:
             conn.rollback()
@@ -281,3 +297,71 @@ def _architecture_due(conn, project, head) -> dict | None:
         _failed(project, head, error)
         return None
     return None if known else opt_in
+
+
+def _docs_due(conn, project, head) -> dict | None:
+    """The project's documentation opt-in when ``head`` has not been read for it.
+
+    ``None`` for a project without documentation, and for a head some unit's
+    row was already read from. A failure to read the opt-in is one
+    ``outline.failed`` and no record this pass: the outline is not held back.
+    """
+    try:
+        opt_in = carry._docs_config(conn, project.id)
+        if not opt_in.get("enabled"):
+            return None
+        known = conn.execute(
+            "SELECT 1 FROM doc_units WHERE project_id = %s AND read_commit = %s"
+            " LIMIT 1", (project.id, head)).fetchone()
+        conn.commit()
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        _failed(project, head, error)
+        return None
+    return None if known else opt_in
+
+
+def record_docs(conn, project_id, tree, directory: str, commit: str) -> list:
+    """Record every unit the default branch holds at ``commit``; their paths.
+
+    ``tree`` is a clean export of that commit. Each row carries the unit's own
+    text (:func:`agentctl.pdocs.recorded`), the stale-since Task its front
+    matter names, the stamp it carries, and a status that is ``stale`` where
+    the front matter says so or where the stamp recomputed on the tree differs
+    — so the Docs view says of each unit what is true of the default branch.
+    A row of a unit the branch no longer holds is left as it was.
+    """
+    written = []
+    for path, unit in sorted(pdocs.units(tree, directory).items()):
+        record = pdocs.recorded(unit, path, commit)
+        status = pdocs.STALE if pdocs.is_stale(tree, unit) else record["status"]
+        # The front matter names a Task by its id; a row names it only where it
+        # is a Task of this project the queue holds.
+        since = record["stale_since"]
+        if since is not None and conn.execute(
+                "SELECT 1 FROM tasks WHERE id = %s AND project_id = %s",
+                (since, project_id)).fetchone() is None:
+            since = None
+        conn.execute(
+            "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
+            " stamp, title, body, links, truncated, read_commit, read_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())"
+            " ON CONFLICT (project_id, path) DO UPDATE SET"
+            " status = EXCLUDED.status,"
+            " stale_since_task = EXCLUDED.stale_since_task,"
+            " stamp = EXCLUDED.stamp, title = EXCLUDED.title,"
+            " body = EXCLUDED.body, links = EXCLUDED.links,"
+            " truncated = EXCLUDED.truncated,"
+            " read_commit = EXCLUDED.read_commit, read_at = now(),"
+            " updated_at = now()",
+            (project_id, path, status, since, record["stamp"],
+             record["title"], record["body"], Jsonb(record["links"]),
+             record["truncated"], commit))
+        written.append(path)
+    conn.commit()
+    debuglog.emit(COMPONENT, "outline.docs_recorded", project=project_id,
+                  commit=commit, units=written)
+    return written

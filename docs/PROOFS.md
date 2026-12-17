@@ -940,8 +940,12 @@ branch. For one request it
    protected paths on each position's new diff, the frozen hashes, the base
    run, red on the test commit with the matrix and the criteria trace, green on
    the implementation commit with its repetitions, the proof run of the
-   tests the Task retired, and the gate of the tests a Mutation Worker
-   appended (above);
+   tests the Task retired, the gate of the tests a Mutation Worker
+   appended (above), and the docs Worker's path gate — its commits are carried
+   as they were written, never written again, and each unit it brought up to
+   date whose covered files the default branch has moved meanwhile is named in
+   the new package (`docs.moved`) and in an advisory event: it refuses nothing,
+   and once merged the record read from the default branch says it is stale;
 4. seals a new Evidence Package beside the old one (`t<task>-e<epoch>-p<n>`)
    whose `previous` names the root it renews.
 

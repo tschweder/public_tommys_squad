@@ -75,7 +75,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard: one pull request, named by its number |
 | `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns, and the failed Tasks by group: model, infrastructure, no failed attempt, and the hint "possible Specification problem" beside them |
 | `agentctl.outline` | `agentctl/outline.py` | the Project Outline |
-| `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current |
+| `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current, and the record of the Documentation Units with it |
 | `agentctl.pdocs` | `agentctl/pdocs.py` | documentation units and stamps |
 | `agentctl.planner_requests` | `agentctl/planner_requests.py` | the Planner asks, the builder answers |
 | `agentctl.planner_tools` | `agentctl/planner_tools.py` | the board's tool functions, in one module, including the `skills` the Planner names and the one refusal for a name outside the approved library, the filing of a validated, scanned document as a proposal, and `code_graph`, the Planner's read-only tool over a project's latest Code-Graph Snapshot |

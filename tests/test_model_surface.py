@@ -238,7 +238,10 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: the new Task a re-cut, as the glossary's Replacement entry has it.
 #: → 48,328: Replacement and cancel-plan beside the harness repairs, the guard rails
 #: and the fourth type.
-BOARD_TOOLS_RECORDED = 48328
+#: → 49,628: the three filing tools and `preview_task` take `new_doc_units`,
+#: the new Documentation Units a code Task's docs Worker writes, by path and
+#: the globs each covers.
+BOARD_TOOLS_RECORDED = 49628
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

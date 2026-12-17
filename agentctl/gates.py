@@ -158,6 +158,26 @@ def check_paths(changes, allowed, *, protected=(), permitted=()) -> None:
                 f"{status} {path}: a protected runner-configuration path")
 
 
+def check_named(changes, names, *, protected=()) -> None:
+    """Every changed path is one of ``names``, by exact path, and none protected.
+
+    The path gate of a Worker given files by name — the docs Worker's units —
+    where a name is a path and never a pattern: a ``*`` in it matches nothing
+    but itself.
+    """
+    names = set(names)
+    protected = tuple(protected)
+    for status, path in changes:
+        if path not in names:
+            raise _failure(
+                "paths", path,
+                f"{status} {path}: outside the paths this Worker may change")
+        if any(matches(path, pattern) for pattern in protected):
+            raise _failure(
+                "protected", path,
+                f"{status} {path}: a protected runner-configuration path")
+
+
 def check_frozen(tree, frozen) -> None:
     """Every frozen file exists under `tree` with its recorded hash.
 

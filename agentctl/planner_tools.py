@@ -1144,6 +1144,85 @@ def _replaces_line(replaced) -> str:
             f" {replaced} is ended and the Tasks waiting on it wait on this one.")
 
 
+#: The argument a code Task names new Documentation Units with. Optional in every
+#: filing call: nothing requires it, so it is not in :data:`REQUIREMENTS`.
+NEW_UNITS = "new_doc_units"
+
+NEW_UNITS_SCHEMA = {
+    "type": "array",
+    "description": "new docs units the Task's docs Worker writes:"
+                   " {\"path\": <under the docs directory>, \"covers\": [<globs>]}",
+    "items": {
+        "type": "object",
+        "properties": {"path": {"type": "string"},
+                       "covers": {"type": "array", "items": {"type": "string"}}},
+        "required": ["path", "covers"],
+    },
+}
+
+
+def _new_doc_units(conn, args: dict, problems: list, *, project,
+                   known: bool = True) -> list:
+    """The new Documentation Units a code Task names, validated; ``[]`` for none.
+
+    Each is a Markdown file under the project's docs directory with the globs it
+    covers (:func:`agentctl.stages.validate_new_units`). A project that has not
+    opted into documentation is refused: no docs Worker runs for it, so a unit
+    it names would never be written. A path the queue already records as a unit,
+    or that the project's latest Project Outline holds, exists already and is
+    refused: a Task creates a unit and never overwrites one. Every sentence
+    names the argument.
+    """
+    value = args.get(NEW_UNITS)
+    if value is None or value == []:
+        return []
+    if not known or conn is None or project is None:
+        return []           # the docs directory is the project's to say
+    row = conn.execute(
+        "SELECT id, docs_enabled, docs_dir FROM projects"
+        " WHERE slug = %s AND retired_at IS NULL", (project,)).fetchone()
+    if row is None:
+        return []
+    project_id, enabled, directory = row
+    if not enabled:
+        problems.append(f"`{NEW_UNITS}`: project {project!r} has not opted into"
+                        f" documentation, so no docs Worker would write a new unit")
+        return []
+    units = _collected(problems, _named_new_units, value, directory)
+    if units is None:
+        return []
+    existing = _existing_paths(conn, project_id)
+    taken = [unit["path"] for unit in units if unit["path"] in existing]
+    for path in taken:
+        problems.append(f"`{NEW_UNITS}`: {path} exists already — a Task names a new"
+                        f" unit only; a docs Task rewrites one that exists")
+    return [] if taken else units
+
+
+def _named_new_units(value, directory) -> list:
+    """``stages.validate_new_units`` with every sentence naming the argument."""
+    try:
+        return stages.validate_new_units(value, docs_dir=directory)
+    except stages.StagesError as error:
+        raise stages.StagesError(
+            "\n".join(f"`{NEW_UNITS}`: {problem}" for problem in error.problems),
+            [f"`{NEW_UNITS}`: {problem}" for problem in error.problems]) from None
+
+
+def _existing_paths(conn, project_id) -> set:
+    """The paths a project's documentation and its latest outline hold."""
+    paths = {row[0] for row in conn.execute(
+        "SELECT path FROM doc_units WHERE project_id = %s", (project_id,)).fetchall()}
+    row = conn.execute(
+        "SELECT body FROM project_outlines WHERE project_id = %s"
+        " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+    if row is not None:
+        body = row[0] if isinstance(row[0], dict) else json.loads(row[0] or "{}")
+        paths.update(entry.get("path") for entry in body.get("files") or ()
+                     if isinstance(entry, dict) and isinstance(entry.get("path"), str))
+    return paths
+
+
 def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
     """The arguments one Task's intent carries.
 
@@ -1253,6 +1332,7 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         "units": _docs_units_schema(),
         "priority": {"type": "integer", "default": 0},
         "replaces": dict(REPLACES_SCHEMA),
+        NEW_UNITS: dict(NEW_UNITS_SCHEMA),
         # A short name this call gives the Task. Calling again with the
         # same one in the same project returns the Task already filed instead of
         # filing a second (the duplicate guard).
@@ -1361,6 +1441,7 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "description": "the Task's new priority; omit it to keep the one it has",
         },
         "replaces": dict(REPLACES_SCHEMA),
+        NEW_UNITS: dict(NEW_UNITS_SCHEMA),
     }
     arguments["size"]["description"] = (
         "\"normal\" (the default) or \"small\": which profile each Stage runs"
@@ -2577,6 +2658,7 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
     priority = _collected(problems, _priority, args)
     planner_key = _collected(problems, _optional_string, args, "planner_key")
     replaced = _replaces(conn, args, problems, project=project, known=known)
+    new_units = _new_doc_units(conn, args, problems, project=project, known=known)
     intent = {
         "type": args.get("type"),
         "test_paths": args.get("test_paths"),
@@ -2614,7 +2696,8 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
         "type": stages.intent_type(intent),
         "project": project,
         "title": title,
-        "body": stages.render_body(goal, criteria),
+        # The new units are part of the body, and so of what the owner approves.
+        "body": stages.with_new_units(stages.render_body(goal, criteria), new_units),
         "acceptance": acceptance,
         "plan": plan,
         "priority": priority,
@@ -2696,6 +2779,9 @@ def _docs_task(args: dict, conn, *, project, known: bool = True) -> dict:
             units = _collected(problems, _docs_units, args.get("units"), docs_dir)
     priority = _collected(problems, _priority, args)
     replaced = _replaces(conn, args, problems, project=project, known=known)
+    if args.get(NEW_UNITS):
+        problems.append(f"`{NEW_UNITS}` is a code Task's: a docs Task names every"
+                        f" unit it writes, new or not, in `units`")
     if problems:
         raise FilingRefused(problems)
     return {
@@ -3085,7 +3171,8 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 #: claims no duplicate guard.
 UPDATE_FIELDS = ("title", "type", "goal", "acceptance_criteria", "test_paths",
                  "impl_paths", "size", "review", "crosscheck", "acceptance",
-                 "selector", "profiles", "skills", "priority", "replaces")
+                 "selector", "profiles", "skills", "priority", "replaces",
+                 NEW_UNITS)
 
 
 def _given(args: dict, name: str, current):
@@ -3213,6 +3300,20 @@ def _body_for_update(args: dict, body: str) -> str:
     return stages.render_body(goal.strip(), criteria, previous=body)
 
 
+def _units_for_update(conn, args: dict, problems: list, current: dict,
+                      body: str) -> str:
+    """The body an update writes, with the new units it names or the Task's own.
+
+    A call that names ``new_doc_units`` replaces the section (an empty list
+    removes it); one that does not keeps the units the Task's body already
+    names, also where the goal and the criteria were rendered again.
+    """
+    if args.get(NEW_UNITS) is None:
+        return stages.with_new_units(body, stages.new_units_of(current["body"]))
+    units = _new_doc_units(conn, args, problems, project=current["slug"])
+    return stages.with_new_units(body, units)
+
+
 def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     """One parked Task the Planner filed itself, rewritten and re-validated.
 
@@ -3237,7 +3338,8 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     if not named:
         raise ToolError(
             "`update_parked_task` needs at least one of `title`, the intent's"
-            " fields, `priority` or `replaces`: there is nothing to change")
+            " fields, `priority`, `replaces` or `new_doc_units`: there is nothing"
+            " to change")
 
     # Everything past this point is collected, so one refusal names every
     # problem of the call and nothing is written.
@@ -3304,6 +3406,8 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                 else _collected(problems, _priority, args))
     body = _collected(problems, _body_for_update, args, current["body"])
     replaced = _replaces(conn, args, problems, project=current["slug"], own=task)
+    if body is not None:
+        body = _units_for_update(conn, args, problems, current, body)
     if problems:
         problems.extend(_profile_hints(pinned, current["slug"], conn))
         problems.extend(_close_paths(conn, current["slug"], intent))
