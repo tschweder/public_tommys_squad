@@ -10,23 +10,34 @@ the green run.
 It is built from three JUnit reports the Scheduler read itself
 (``junit.details``) and, where the plain red run could not reach an assertion,
 from a fourth: the same run with the missing implementation stubbed. A test is
-*new* when the base run did not have it, *changed* when the base run had it and
-the Task changed its definition (:func:`test_changes`), and *existing* when it
-is the base commit's test as it was. The rules it is read by:
+*new* when the base run did not have it, *retired* when the base run had it and
+the Task changed it or removed it (:func:`test_changes`), and *existing* when
+it is the base commit's test as it was. That is read case by case: of a
+parametrized test, a case whose own entry and whose function read as on the
+base commit is the existing test it was, whatever the Task did to the cases
+beside it. The rules it is read by:
 
-- **a new or changed test must be red** — collected by the plain run or the
-  stubbed one and ended there in a failure or an error: at an assertion, or by a
-  crash. A test that passed before the implementation exists asserts nothing
-  about it, nor does one that passes on the stub; one that was skipped never
-  ran, and neither did a file no run could collect;
-- **a new or changed test must be green** after the implementation, and a test
-  is changed in the test Stage only: one changed after its red run was never
-  red as it now stands;
+- **a new test, and a retired test in its new form, must be red** — collected
+  by the plain run or the stubbed one and ended there in a failure or an
+  error: at an assertion, or by a crash. A test that passed before the
+  implementation exists asserts nothing about it, nor does one that passes on
+  the stub; one that was skipped never ran, and neither did a file no run
+  could collect;
+- **a new test, and a retired test in its new form, must be green** after the
+  implementation, and a test is changed in the test Stage only: one changed
+  after its red run was never red as it now stands;
 - **an existing test must be green before and after** — a Task proves its own
   change, and a suite that was already failing proves nothing about it;
-- **an existing test stays** — one the red run no longer holds is refused by
-  name, unless the Specification names it under ``## Tests it may remove``
-  (:func:`removable`).
+- **only a Task of type ``change`` retires a test** — in every other Task an
+  existing test that was changed, or that the red run no longer holds, is
+  refused by name, with the type a Task that replaces a rule is filed with. No
+  list in a Specification permits it.
+
+A package sealed before that was read per function — one edited entry of a
+parameter list changed every case — and by a list: an existing test could go
+when the Specification named it under ``## Tests it may remove``
+(:func:`removable`), and any Task could change one that was red first. Such a
+package is still read by that rule (``per_case``).
 
 Whether a failure is *an assertion* is the test runner's wording, so it is a
 pattern: the default knows pytest and unittest, and a project names its own
@@ -57,19 +68,28 @@ import re
 #: and a ``pytest.raises`` block that nothing raised in).
 ASSERTION = r"^(assert\b|AssertionError\b|Failed: )"
 
-NEW, CHANGED, EXISTING = "new", "changed", "existing"
+#: What a row is: a test the Task added, the base commit's test as it was, or
+#: an existing test the Task retired — changed (it has a new form, which must be
+#: red) or removed. ``changed`` is what a package sealed while the matrix was
+#: read per function calls a test whose definition the Task changed.
+NEW, CHANGED, EXISTING, RETIRED = "new", "changed", "existing", "retired"
 
 #: How a test ended a run that failed it, beside ``passed``, ``skipped`` and
 #: ``missing``: at an assertion, or by a crash — any other failure or error.
 #: A package sealed while only an assertion was red names a crash ``error``.
 ASSERTED, CRASHED, ERROR_BEFORE = "assertion", "crashed", "error"
 
-#: The heading under which a Specification names the existing tests its Task
-#: may remove — one per line, as the runner names it (``tests/test_x.py::test_y``,
+#: The heading under which a Specification named the existing tests its Task
+#: might remove — one per line, as the runner names it (``tests/test_x.py::test_y``,
 #: ``tests.test_x::test_y[case]``), a test function with all its cases, or a
-#: whole file. A test the red run no longer holds and this list does not name
-#: is refused at the test gate.
+#: whole file. Nothing reads the section for a Task judged now; it is read for
+#: a package sealed while it counted (:func:`removable`), and a Task filed with
+#: it is warned that it has no effect (:func:`names_removals`).
 REMOVALS = "Tests it may remove"
+
+#: What a change that comes from no name is called: a bare statement at the
+#: top of a test file, which every test of the file runs after.
+TOP_LEVEL = "a statement at the top of the file"
 
 
 def red_kind(detail, *, pattern: str = ASSERTION) -> str:
@@ -92,25 +112,35 @@ def red_kind(detail, *, pattern: str = ASSERTION) -> str:
 
 def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
           changed=(), altered=(), removable=(), renamed=None,
-          crash_is_red: bool = True) -> list:
+          crash_is_red: bool = True, per_case: bool = True, cases=None,
+          why=None, retires: bool = False) -> list:
     """One row per test, sorted by name.
 
     ``base``, ``red``, ``green`` and ``stubbed`` are ``junit.details`` of the
     four runs, or ``None`` for a run that was not made (``{}`` for one that
-    wrote no tests). A test is *existing* when the base run had it, and
-    *changed* when, besides, its definition is one ``changed`` names
-    (:func:`test_changes` between the base commit and the test commit).
+    wrote no tests). A test the base run had is *retired* when the Task changed
+    it — its definition is one ``changed`` names (:func:`test_changes` between
+    the base commit and the test commit), and it is not a case ``cases`` shows
+    untouched — or when neither red run holds it any more; else it is
+    *existing*. ``cases`` is believed only where the ids it computed are the
+    ones the runs show: where a run names a function's cases otherwise, every
+    case of a changed function is changed.
 
-    The rest is read beside the rows and never stored in them: ``altered``
-    names the tests whose definition moved after the red run (between the
-    test commit and the green one), ``removable`` is the Specification's list
-    of tests it may remove (:func:`removable`), and ``renamed`` maps a new
-    test's definition to the existing one it is a copy of, for the sentence a
-    refusal is written in.
+    The rest is read beside the rows and never stored in them: ``retires``
+    says the Task is of type ``change`` and may retire a test; ``why`` is what
+    caused each change (:func:`test_changes`), for the sentence a refusal is
+    written in; ``altered`` names the tests whose definition moved after the
+    red run (between the test commit and the green one); and ``renamed`` maps
+    a new test's definition to the existing one it is a copy of.
 
-    ``crash_is_red`` is the rule: ``False`` builds the rows a package sealed
-    before a crash was red holds — ``error`` where a crash is — and reads
-    them by that rule, so ``verify`` confirms what was judged then.
+    ``crash_is_red`` and ``per_case`` are the rules. ``crash_is_red=False``
+    builds the rows a package sealed before a crash was red holds — ``error``
+    where a crash is. ``per_case=False`` builds the rows a package sealed
+    while the matrix was read per function holds — ``changed`` for every case
+    of a changed definition, ``existing`` for a test that is gone — and reads
+    them with ``removable``, the Specification's list of tests it might remove
+    (:func:`removable`), which nothing else reads. Both read the rows by the
+    rule they name, so ``verify`` confirms what was judged then.
     """
     base, red = base or {}, red or {}
     changed = set(changed)
@@ -126,13 +156,32 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     names -= _collected_elsewhere(ran | {name for name in names if name.startswith("::")})
     rows = Rows()
     rows.crash_is_red = crash_is_red
+    rows.per_case = per_case
+    rows.retires = bool(retires) and per_case
     rows.altered = set(altered)
-    rows.removable = list(removable)
+    rows.removable = [] if per_case else list(removable)
     rows.renamed = dict(renamed or {})
+    rows.why = dict(why or {}) if per_case else {}
+    kept = _kept_cases(cases, base, red, stubbed) if per_case else set()
+    # The files no red run could collect, read from the red runs alone: what
+    # a row is must not depend on whether the green run has been made yet.
+    before = set(red) | set(stubbed or {})
+    unread = {name[2:] for name in before - _collected_elsewhere(before)
+              if name.startswith("::")}
     for name in sorted(names):
         kind = NEW
         if name in base:
-            kind = CHANGED if definition(name) in changed else EXISTING
+            touched = definition(name) in changed and name not in kept
+            if not per_case:
+                kind = CHANGED if touched else EXISTING
+            elif touched or (name not in red and name not in (stubbed or {})
+                             and not _under(name, unread)):
+                # Changed, or in neither red run — where its file was read:
+                # the tests of a file no run could collect are not gone, the
+                # file's own row says what is wrong.
+                kind = RETIRED
+            else:
+                kind = EXISTING
         rows.append({
             "test": name,
             "kind": kind,
@@ -145,6 +194,35 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
         rows.said[name] = _said(red.get(name))
         rows.stub_said[name] = _said((stubbed or {}).get(name))
     return rows
+
+
+def _under(name: str, modules) -> bool:
+    """Whether a test is of one of ``modules``, each a file's dotted name."""
+    module = name.split("::", 1)[0]
+    return any(module == found or module.startswith(found + ".") for found in modules)
+
+
+def _kept_cases(cases, base, red, stubbed) -> set:
+    """The cases of changed parametrized tests that are as they were, by name.
+
+    ``cases`` is :func:`test_changes`' reading of the two texts: per
+    definition, the ids of its cases before and after and the ones whose entry
+    did not change. The ids are computed, not run, so they are believed only
+    where they are the ones the base run and a red run show for the
+    definition; anything else — a hook that names cases, a parameter whose id
+    cannot be read from its text — leaves every case of it changed.
+    """
+    kept = set()
+    for target, found in (cases or {}).items():
+        def named(key, target=target, found=found):
+            return {f"{target}[{case}]" for case in found.get(key) or ()}
+
+        def held(run, target=target):
+            return {name for name in run or () if definition(name) == target}
+        after = held(red) or held(stubbed)
+        if held(base) == named("before") and after == named("after"):
+            kept |= named("kept")
+    return kept
 
 
 def _said(detail) -> str:
@@ -256,9 +334,12 @@ class Rows(list):
         self.said: dict = {}
         self.stub_said: dict = {}
         self.crash_is_red: bool = True
+        self.per_case: bool = True
+        self.retires: bool = False
         self.altered: set = set()
         self.removable: list = []
         self.renamed: dict = {}
+        self.why: dict = {}
 
 
 def _red_of(row, rows) -> str | None:
@@ -287,6 +368,18 @@ def _red_of(row, rows) -> str | None:
 
 def red_problems(rows) -> list:
     """Why the red run does not prove what it should; ``[]`` when it does."""
+    return [sentence for _tests, sentence in _red_findings(rows)]
+
+
+#: What a Task that may not retire a test is told, whatever it did to one.
+_STAYS_HERE = "an existing test stays as it is in this Task"
+_FILED = "a Task that replaces a rule is filed with `type: \"change\"`"
+_STAYS = f"{_STAYS_HERE}; {_FILED}"
+
+
+def _red_findings(rows) -> list:
+    """``(tests, sentence)`` for each thing the red run does not prove: the
+    tests the sentence is about, and the sentence."""
     said = getattr(rows, "said", {})
     stub_said = getattr(rows, "stub_said", {})
     # A test the green run holds under another name is not missing from the
@@ -294,8 +387,29 @@ def red_problems(rows) -> list:
     renamed = {name for _, found in _renamed(rows).values() for name in found}
     moved = _moved(rows)
     copies = set(moved.values())
+    per_case = getattr(rows, "per_case", True)
+    retires = getattr(rows, "retires", False)
     removable = getattr(rows, "removable", ())
-    problems = []
+    # The retired tests a sentence about a helper stands for: the ones changed
+    # only through it — all of them where no test may be retired, the ones
+    # that were not red where one may.
+    behind = _behind_helpers(rows, renamed | copies | set(moved)) if per_case else {}
+    why = getattr(rows, "why", {}) or {}
+    new_helpers = {row["test"]: (why.get(definition(row["test"])) or {}).get("added") or ()
+                   for row in rows}
+    told: set = set()
+    found = []
+
+    def by_helper(name) -> bool:
+        helpers = [helper for helper, names in behind.items() if name in names]
+        for helper in helpers:
+            if helper not in told:
+                told.add(helper)
+                found.append((behind[helper], _helper_sentence(
+                    helper, behind[helper], retires,
+                    added=helper in new_helpers.get(behind[helper][0], ()))))
+        return bool(helpers)
+
     for row in rows:
         name = row["test"]
         if name in renamed or name in copies:
@@ -303,48 +417,113 @@ def red_problems(rows) -> list:
         if name in moved:
             # An existing test under a new name is gone, and the new one was
             # never red: one sentence for both.
-            problems.append(f"{name} is {moved[name]} renamed — an existing test"
-                            f" keeps its name")
+            found.append(([name], f"{name} is {moved[name]} renamed — an existing"
+                                  f" test keeps its name"))
             continue
         if row["kind"] == EXISTING:
             if gone(row):
-                if not permitted(name, removable) and not _uncollected(name, rows):
-                    problems.append(
+                # Read per function, by the list: a package sealed then.
+                if not per_case and not permitted(name, removable) \
+                        and not _uncollected(name, rows):
+                    found.append(([name],
                         f"{name} was in the suite before the Task and is not in the"
                         f" red run — it stays unless the Specification names it"
-                        f" under \"{REMOVALS}\"")
+                        f" under \"{REMOVALS}\""))
                 continue
             if row["base"] not in ("passed", "skipped"):
-                problems.append(f"{name} was not green before the Task"
-                                f" ({row['base']} on the base commit)")
+                found.append(([name], f"{name} was not green before the Task"
+                                      f" ({row['base']} on the base commit)"))
             continue
+        if row["kind"] == RETIRED:
+            if gone(row):
+                # Removed. A Task of type `change` may; what holds the test
+                # then is not the red run.
+                if not retires:
+                    found.append(([name],
+                        f"{name} was in the suite before the Task and is not in the"
+                        f" red run — {_STAYS}"))
+                continue
+            if not retires:
+                if not by_helper(name):
+                    found.append(([name], f"{name} is an existing test and was"
+                                          f" changed — {_STAYS}"))
+                continue
         if _red_of(row, rows):
+            continue
+        if row["kind"] == RETIRED and by_helper(name):
             continue
         # A changed test is held like a new one, and named as one. What is
         # left is what proves nothing, in the order the rule names it.
-        what = f"{name} was changed and" if row["kind"] == CHANGED else name
+        what = f"{name} was changed and" if row["kind"] in (CHANGED, RETIRED) else name
         if row["red"] == "passed":
-            problems.append(f"{what} passed before the implementation exists")
+            sentence = f"{what} passed before the implementation exists"
         elif row["stubbed"] == "passed":
-            problems.append(f"{what} passes on an implementation that does nothing")
+            sentence = f"{what} passes on an implementation that does nothing"
         elif row["red"] == "skipped":
-            problems.append(f"{what} was skipped, so it proves nothing")
+            sentence = f"{what} was skipped, so it proves nothing"
         elif row["stubbed"] == "skipped":
-            problems.append(f"{what} was skipped in the stubbed run, so it proves"
-                            f" nothing")
+            sentence = f"{what} was skipped in the stubbed run, so it proves nothing"
         elif row["stubbed"] in (CRASHED, ERROR_BEFORE):
             # The stubbed run is the one that reached the test: what it said
             # is the reason, and the plain run's "missing" or "could not
             # import" is not. Under the red rule only a file no run could
             # collect is left here.
-            problems.append(f"{what} failed in the stubbed run, but not at an"
-                            f" assertion" + _quoted(stub_said.get(name)))
+            sentence = (f"{what} failed in the stubbed run, but not at an"
+                        f" assertion" + _quoted(stub_said.get(name)))
         elif row["red"] == "missing":
-            problems.append(f"{what} is not in the red run")
+            sentence = f"{what} is not in the red run"
         else:
-            problems.append(f"{what} failed, but not at an assertion"
-                            + _quoted(said.get(name)))
-    return problems
+            sentence = f"{what} failed, but not at an assertion" + _quoted(said.get(name))
+        found.append(([name], sentence))
+    return found
+
+
+def _behind_helpers(rows, skipped) -> dict:
+    """``{helper: [tests]}`` for the retired tests that changed only through a
+    module-level name they use (``rows.why``) and are a problem for it: each of
+    them where the Task may retire no test, the ones that were not red where
+    it may. One sentence per helper then stands for all of them."""
+    why = getattr(rows, "why", {}) or {}
+    retires = getattr(rows, "retires", False)
+    behind: dict = {}
+    for row in rows:
+        name = row["test"]
+        cause = why.get(definition(name)) or {}
+        if row["kind"] != RETIRED or gone(row) or name in skipped \
+                or cause.get("own") or not cause.get("through"):
+            continue
+        if retires and _red_of(row, rows):
+            continue
+        for helper in cause["through"]:
+            behind.setdefault(helper, []).append(name)
+    return behind
+
+
+def _helper_sentence(helper, names, retires, *, added: bool = False) -> str:
+    """One sentence for every test behind one changed helper — or behind one
+    the Task added, which the base commit's file did not have."""
+    short = [name.split("::", 1)[-1] for name in names]
+    shown = ", ".join(f"`{name}`" for name in short[:3]) + (
+        f" and {len(short) - 3} more" if len(short) > 3 else "")
+    what = TOP_LEVEL.capitalize() if helper == TOP_LEVEL else f"`{helper}`"
+    one = len(names) == 1
+    count = f"{len(names)} existing test{'' if one else 's'}"
+    if added:
+        out = "take it out, and give a new test that needs it one of its own"
+        if retires:
+            return (f"{what} was added, and {count} it changes {'was' if one else 'were'}"
+                    f" not red ({shown}) — a changed test must fail before the"
+                    f" implementation; {out}")
+        return (f"{what} was added, and it changes {count} ({shown}) — {out};"
+                f" {_STAYS_HERE}, and {_FILED}")
+    if retires:
+        return (f"{what} was changed, and {count} that use{'s' if one else ''} it"
+                f" {'was' if one else 'were'} not red ({shown}) — a changed test must"
+                f" fail before the implementation; leave it as it was and add a new"
+                f" helper beside it")
+    return (f"{what} was changed, and {count} use{'s' if one else ''} it ({shown}) —"
+            f" leave it as it was and add a new helper beside it; {_STAYS_HERE},"
+            f" and {_FILED}")
 
 
 def gone(row) -> bool:
@@ -436,12 +615,17 @@ def green_problems(rows) -> list:
     paired = {name for pair in renamed.values() for names in pair for name in names}
     altered = getattr(rows, "altered", set())
     removable = getattr(rows, "removable", ())
+    per_case = getattr(rows, "per_case", True)
+    retires = getattr(rows, "retires", False)
     for row in rows:
         name, green = row["test"], row["green"]
         if name in paired:
             continue
-        if gone(row) and green == "missing" and permitted(name, removable):
-            # Removed, and the Specification says it may be.
+        if gone(row) and green == "missing" and (
+                row["kind"] == RETIRED and retires if per_case
+                else permitted(name, removable)):
+            # Removed, by a Task that may retire a test — or, read by the
+            # rule before, removed and named by the Specification's list.
             continue
         allowed = ("passed", "skipped") if row["base"] == "skipped" else ("passed",)
         if green not in allowed:
@@ -484,7 +668,7 @@ def summary(rows) -> dict:
 
     Both kinds of red are counted: ``red_by_assertion`` (``red_by_stub`` of
     them at an assertion only in the stubbed run) and ``red_by_crash``."""
-    proving = [row for row in rows if row["kind"] != EXISTING]
+    proving = [row for row in rows if _proving(row)]
     new = [row for row in proving if row["kind"] == NEW]
     reds = [_red_of(row, rows) for row in proving]
     return {"new": len(new), "changed": len(proving) - len(new),
@@ -495,14 +679,23 @@ def summary(rows) -> dict:
                                and row["red"] != ASSERTED),
             "red_by_crash": reds.count(CRASHED),
             "green": sum(1 for row in rows if row["green"] == "passed"),
-            # Tests with a problem, not sentences: one test may have two.
-            "problems": len({problem.split(" ", 1)[0] for problem in
-                             red_problems(rows) + green_problems(rows)})}
+            # Tests with a problem, not sentences: one test may have two, and
+            # one sentence about a helper stands for every test behind it.
+            "problems": len({test for tests, _ in _red_findings(rows) for test in tests}
+                            | {problem.split(" ", 1)[0]
+                               for problem in green_problems(rows)})}
+
+
+def _proving(row) -> bool:
+    """Whether a row must be red and then green: a new test, and a changed one
+    — a retired test in its new form. A retired test that is gone proves
+    nothing and has nothing to prove here."""
+    return row["kind"] in (NEW, CHANGED) or (row["kind"] == RETIRED and not gone(row))
 
 
 def table(rows, *, limit: int = 40) -> str:
     """The matrix as a Markdown table, new tests first, cut to ``limit`` rows."""
-    order = {NEW: 0, CHANGED: 1, EXISTING: 2}
+    order = {NEW: 0, CHANGED: 1, RETIRED: 1, EXISTING: 2}
     ordered = sorted(rows, key=lambda row: (order[row["kind"]], row["test"]))
     lines = ["| Test | | Base | Red | Green |", "|---|---|---|---|---|"]
     for row in ordered[:limit]:
@@ -578,8 +771,9 @@ def suite_summary(details) -> dict:
 
 # --- the tests that were there ----------------------------------------------------
 #
-# A Task may extend a test file that exists and change the tests in it that ask
-# for a rule it replaces. Whether a test of the base run is the same test is a
+# A Task may extend a test file that exists, and a Task of type ``change`` may
+# change the tests in it that ask for the rule it replaces. Whether a test of
+# the base run is the same test is a
 # question about its definition, not its name: a test is *changed* when its
 # own text, or a module-level name it uses, reads differently than on the base
 # commit. Read with ``ast`` from both commits — nothing is imported, nothing
@@ -607,13 +801,24 @@ def test_changes(before: dict, after: dict) -> dict:
       autouse fixture, ``pytestmark``, a bare statement at the top of the file.
       A new name in an existing ``from … import`` line changes no test that
       does not use it;
+    - ``why``: for each of them what caused it — ``own``, whether its own text
+      differs, and ``through``, the module-level names whose text differs: the
+      helper, constant or fixture itself, not what uses it; a class for the
+      rest of its body, and :data:`TOP_LEVEL` for a bare statement. ``added``
+      names those of ``through`` the file did not have before;
+    - ``cases``: for each of them that is a parametrized test and differs in
+      nothing but the entries of its parameter list, the ids of its cases
+      ``before`` and ``after`` and the ones ``kept`` — on both sides with the
+      same entry. Only a list written out in one ``parametrize`` decorator of
+      the function is read so; an id is computed as pytest does, and
+      :func:`build` checks it against the runs;
     - ``renamed``: ``{new: old}`` for a definition only ``after`` has that is,
       but for its name, one only ``before`` has.
 
     A file either side cannot parse is not read: its tests are what their
     names say.
     """
-    changed, renamed = set(), {}
+    changed, renamed, why, cases = set(), {}, {}, {}
     for path in sorted(set(before) | set(after)):
         if not path.endswith(".py"):
             continue
@@ -621,42 +826,121 @@ def test_changes(before: dict, after: dict) -> dict:
         new = _definitions(path, after.get(path))
         if old is None or new is None:
             continue
-        changed |= {key for key in set(old) & set(new) if old[key][0] != new[key][0]}
-        gone = {old[key][1]: key for key in set(old) - set(new)}
-        twins = collections.Counter(old[key][1] for key in set(old) - set(new))
+        for key in sorted(set(old) & set(new)):
+            if old[key].fingerprint == new[key].fingerprint:
+                continue
+            changed.add(key)
+            why[key] = _why(old[key], new[key])
+            found = _cases(old[key], new[key])
+            if found:
+                cases[key] = found
+        gone = {old[key].shape: key for key in set(old) - set(new)}
+        twins = collections.Counter(old[key].shape for key in set(old) - set(new))
         for key in sorted(set(new) - set(old)):
-            shape = new[key][1]
+            shape = new[key].shape
             if shape in gone and twins[shape] == 1:
                 renamed[key] = gone[shape]
-    return {"changed": sorted(changed), "renamed": dict(sorted(renamed.items()))}
+    return {"changed": sorted(changed), "renamed": dict(sorted(renamed.items())),
+            "why": dict(sorted(why.items())), "cases": dict(sorted(cases.items()))}
+
+
+def definition_texts(before: dict, after: dict, definitions) -> dict:
+    """The text of some test definitions on two commits.
+
+    ``before`` and ``after`` are as for :func:`test_changes`. For each of
+    ``definitions`` the files ``before`` hold: its ``path``, the text it had
+    there (``old`` — its decorators and its body, as the file has them) and the
+    text it has ``after`` (``new``, ``None`` where it is gone). What the proof
+    of a retired test starts from; a definition no file of ``before`` holds is
+    left out.
+    """
+    wanted, found = set(definitions), {}
+    for path in sorted(set(before) | set(after)):
+        if not path.endswith(".py"):
+            continue
+        old = _definitions(path, before.get(path)) or {}
+        new = _definitions(path, after.get(path)) or {}
+        for key in sorted(wanted & set(old)):
+            found[key] = {"path": path, "old": old[key].text,
+                          "new": new[key].text if key in new else None}
+    return found
+
+
+class _Module:
+    """One test file's module level: what each name is bound to, and what
+    every test of the file depends on without naming it."""
+
+    def __init__(self, tree):
+        self.bound: dict = {}
+        self.implicit: list = []
+        for number, statement in enumerate(tree.body):
+            if number == 0 and _is_docstring(statement):
+                continue
+            names = _binds(statement)
+            for name, part in names.items():
+                self.bound.setdefault(name, []).append((part, statement))
+            if not names or "pytestmark" in names or _autouse(statement):
+                self.implicit.append(statement)
+
+    def parts(self, name):
+        """What ``name`` is bound to, binding by binding; ``None`` when the
+        module binds no such name."""
+        return [part for part, _statement in self.bound[name]] \
+            if name in self.bound else None
+
+    def uses(self, name) -> set:
+        """The names the statements that bind ``name`` read. An import reads
+        none: what it brings is another file's."""
+        return set().union(*[
+            _used([statement]) for part, statement in self.bound.get(name, ())
+            if not part.startswith(("from ", "import "))])
+
+    def labelled(self) -> dict:
+        """The dependencies every test has, by what a reader calls them: an
+        autouse fixture by its name, ``pytestmark``, and :data:`TOP_LEVEL`."""
+        found: dict = {}
+        for statement in self.implicit:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                label = statement.name
+            elif "pytestmark" in _binds(statement):
+                label = "pytestmark"
+            else:
+                label = TOP_LEVEL
+            found.setdefault(label, []).append(ast.dump(statement))
+        return found
+
+
+class _Definition:
+    """One test definition of one file, as :func:`test_changes` compares it."""
+
+    def __init__(self, test, roots, module, lines, klass=None):
+        self.module, self.klass = module, klass
+        self.fingerprint, self.shape = _fingerprint(test, roots, module)
+        self.own = ast.dump(test)
+        self.shell = ast.dump(roots[1]) if len(roots) > 1 else ""
+        self.reads = _used(roots + module.implicit)
+        first = min([test.lineno] + [node.lineno for node in test.decorator_list])
+        self.text = "\n".join(lines[first - 1:test.end_lineno])
+        self.frame, self.entries = _case_entries(test, roots, module)
 
 
 def _definitions(path: str, text):
-    """``{definition: (fingerprint, shape)}`` of one file's tests; ``{}`` for a
-    file that is not there, ``None`` for one that does not parse."""
+    """``{definition: _Definition}`` of one file's tests; ``{}`` for a file
+    that is not there, ``None`` for one that does not parse."""
     if text is None:
         return {}
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError):
         return None
-    module = path[:-3].replace("/", ".")
-    bound: dict = {}
-    implicit: list = []
-    for number, statement in enumerate(tree.body):
-        if number == 0 and _is_docstring(statement):
-            continue
-        names = _binds(statement)
-        for name, part in names.items():
-            bound.setdefault(name, []).append((part, statement))
-        if not names or "pytestmark" in names or _autouse(statement):
-            implicit.append(statement)
+    name = path[:-3].replace("/", ".")
+    module, lines = _Module(tree), text.splitlines()
     found = {}
     for statement in tree.body:
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) \
                 and statement.name.startswith("test"):
-            found[f"{module}::{statement.name}"] = _fingerprint(
-                statement, [statement], implicit, bound)
+            found[f"{name}::{statement.name}"] = _Definition(
+                statement, [statement], module, lines)
         elif isinstance(statement, ast.ClassDef) and statement.name.startswith("Test"):
             shell = ast.ClassDef(
                 name=statement.name, bases=statement.bases,
@@ -664,9 +948,57 @@ def _definitions(path: str, text):
                 body=[item for item in statement.body if not _is_test(item)])
             for item in statement.body:
                 if _is_test(item):
-                    found[f"{module}.{statement.name}::{item.name}"] = _fingerprint(
-                        item, [item, shell], implicit, bound)
+                    found[f"{name}.{statement.name}::{item.name}"] = _Definition(
+                        item, [item, shell], module, lines, klass=statement.name)
     return found
+
+
+def _why(old, new) -> dict:
+    """What made a definition read differently: its own text (``own``), and
+    the module-level names whose text differs (``through``).
+
+    The names are followed on both sides together, from what both texts read:
+    a name bound differently is a cause and is not followed further — what it
+    uses now is its own consequence — and a name bound the same is followed
+    into what it uses. So a helper behind a helper is the one named.
+    """
+    through, added = set(), set()
+    if old.shell != new.shell and old.klass:
+        through.add(old.klass)
+    before, after = old.module.labelled(), new.module.labelled()
+    for label in set(before) | set(after):
+        if before.get(label) != after.get(label):
+            through.add(label)
+            if label not in before:
+                added.add(label)
+    seen, waiting = set(), sorted(old.reads & new.reads)
+    while waiting:
+        name = waiting.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        was, now = old.module.parts(name), new.module.parts(name)
+        if was is None and now is None:
+            continue
+        if was != now:
+            through.add(name)
+            if was is None:
+                added.add(name)
+            continue
+        waiting.extend(sorted(old.module.uses(name) - seen))
+    return {"own": old.own != new.own, "through": sorted(through),
+            "added": sorted(added)}
+
+
+def _cases(old, new):
+    """The cases of a changed parametrized test, or ``None`` when it cannot be
+    read case by case: it differs in more than the entries of its list, or a
+    side's list is not one whose ids can be computed."""
+    if old.frame is None or old.frame != new.frame:
+        return None
+    return {"before": list(old.entries), "after": list(new.entries),
+            "kept": [case for case, entry in old.entries.items()
+                     if new.entries.get(case) == entry]}
 
 
 def _is_test(node) -> bool:
@@ -733,31 +1065,223 @@ def _used(nodes) -> set:
     return names
 
 
-def _fingerprint(test, roots, implicit, bound) -> tuple:
-    """A test's fingerprint — its roots, what every test of the file depends
-    on, and every module-level name they use, followed — and its shape: its own
-    text without its name, which is what a renamed copy shares."""
-    parts = [ast.dump(root) for root in roots] + [ast.dump(node) for node in implicit]
-    seen, waiting = set(), sorted(_used(roots + implicit))
+def _followed(names, module) -> list:
+    """What some names are bound to at module level, followed through the names
+    those bindings read: ``name=part`` for each binding reached."""
+    parts, seen, waiting = [], set(), sorted(names)
     while waiting:
         name = waiting.pop()
-        if name in seen or name not in bound:
+        if name in seen or name not in module.bound:
             continue
         seen.add(name)
-        for part, statement in bound[name]:
+        for part, statement in module.bound[name]:
             parts.append(f"{name}={part}")
             if not part.startswith(("from ", "import ")):
                 waiting.extend(sorted(_used([statement]) - seen))
+    return parts
+
+
+def _digest(parts) -> str:
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def _fingerprint(test, roots, module) -> tuple:
+    """A test's fingerprint — its roots, what every test of the file depends
+    on, and every module-level name they use, followed — and its shape: its own
+    text without its name, which is what a renamed copy shares."""
+    parts = [ast.dump(root) for root in roots] + [ast.dump(node)
+                                                  for node in module.implicit]
+    parts += _followed(_used(roots + module.implicit), module)
     shape = ast.dump(test).replace(f"name='{test.name}'", "name=''", 1)
-    return (hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest(),
-            hashlib.sha256(shape.encode("utf-8")).hexdigest())
+    return _digest(parts), _digest([shape])
+
+
+# --- a parametrized test, case by case -----------------------------------------
+#
+# One function with a list of parameters is as many tests as the list has
+# entries, and a rule the owner replaces usually changes one of them. A case
+# is the test it was when the function around the list reads as it did (its
+# *frame*: the function with the list's entries taken out) and its own entry
+# does. Which entry a report's `test_x[1000-30-4]` is, is pytest's naming; it
+# is computed here from the text for the plain shape — one `parametrize`
+# decorator on the function, its entries written out — and left alone for
+# every other, where the function stays one definition as before.
+
+
+def _case_entries(test, roots, module) -> tuple:
+    """``(frame, {case id: entry fingerprint})`` of a parametrized test whose
+    cases can be read from its text, else ``(None, None)``."""
+    lists = [number for number, decorator in enumerate(test.decorator_list)
+             if isinstance(decorator, ast.Call)
+             and isinstance(decorator.func, ast.Attribute)
+             and decorator.func.attr == "parametrize"]
+    if len(lists) != 1:
+        return None, None
+    found = _read_cases(test.decorator_list[lists[0]], module)
+    if found is None:
+        return None, None
+    # The frame: the function as it reads without its entries and their ids.
+    call = test.decorator_list[lists[0]]
+    blank = ast.Call(func=call.func,
+                     args=[call.args[0], ast.Constant(value=None), *call.args[2:]],
+                     keywords=[keyword for keyword in call.keywords
+                               if keyword.arg != "ids"])
+    decorators = list(test.decorator_list)
+    decorators[lists[0]] = blank
+    frame = type(test)(**{**{field: getattr(test, field) for field in test._fields},
+                          "decorator_list": decorators})
+    parts = [ast.dump(root) for root in [frame] + roots[1:]] + [
+        ast.dump(node) for node in module.implicit]
+    parts += _followed(_used([frame] + roots[1:] + module.implicit), module)
+    entries = {case: _digest([ast.dump(node) for node in nodes]
+                             + _followed(_used(nodes), module))
+               for case, nodes in found}
+    return _digest(parts), entries
+
+
+def _read_cases(call, module):
+    """``[(case id, [the entry's nodes])]`` of one ``parametrize`` call, in
+    the list's order, or ``None`` where the ids cannot be computed from the
+    text: the names or the list are not written out, ``ids`` is not a list of
+    constants, an entry does not fit the names, or two entries share an id."""
+    if len(call.args) < 2 or any(isinstance(node, ast.Starred) for node in call.args):
+        return None
+    names, values = _argnames(call.args[0]), call.args[1]
+    if not names or not isinstance(values, (ast.List, ast.Tuple)):
+        return None
+    ids = None
+    for keyword in call.keywords:
+        if keyword.arg == "ids":
+            if not isinstance(keyword.value, (ast.List, ast.Tuple)) \
+                    or len(keyword.value.elts) != len(values.elts):
+                return None
+            ids = keyword.value.elts
+        elif keyword.arg in (None, "argnames", "argvalues"):
+            return None
+    found = []
+    for index, entry in enumerate(values.elts):
+        given = None
+        if isinstance(entry, ast.Call) and (
+                isinstance(entry.func, ast.Attribute) and entry.func.attr == "param"
+                or isinstance(entry.func, ast.Name) and entry.func.id == "param"):
+            parts = entry.args
+            for keyword in entry.keywords:
+                if keyword.arg == "id":
+                    given = keyword.value
+                elif keyword.arg is None:
+                    return None
+        elif len(names) == 1:
+            parts = [entry]
+        elif isinstance(entry, (ast.Tuple, ast.List)):
+            parts = entry.elts
+        else:
+            return None
+        if len(parts) != len(names) \
+                or any(isinstance(node, ast.Starred) for node in parts):
+            return None
+        # An id given in the entry wins over its place in `ids=[…]`, but
+        # that place is still code the file runs: it must be a constant too,
+        # and it is part of the entry whether or not pytest reads it.
+        case, nodes = None, [entry]
+        for node in (given, ids[index] if ids is not None else None):
+            if node is None:
+                continue
+            if not isinstance(node, ast.Constant):
+                return None
+            nodes.append(node)
+            if case is None and node.value is not None:
+                case = _given_id(node.value)
+                if case is None:
+                    return None
+        if case is None:
+            pieces = [_value_id(part, name, index, module)
+                      for part, name in zip(parts, names)]
+            if None in pieces:
+                return None
+            case = "-".join(pieces)
+        found.append((case, nodes))
+    if len({case for case, _nodes in found}) != len(found):
+        return None
+    return found
+
+
+def _argnames(node):
+    """The argument names of a ``parametrize`` call — ``"a, b"`` or a list of
+    strings — or ``None`` when they are not written out."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [name.strip() for name in node.value.split(",") if name.strip()]
+    if isinstance(node, (ast.List, ast.Tuple)) and all(
+            isinstance(item, ast.Constant) and isinstance(item.value, str)
+            for item in node.elts):
+        return [item.value for item in node.elts]
+    return None
+
+
+def _escaped(text: str) -> str:
+    """A string as pytest writes it into a test id."""
+    return text.encode("unicode_escape").decode("ascii")
+
+
+def _given_id(value):
+    """An id given by hand (``ids=[…]``, ``pytest.param(…, id=…)``)."""
+    if isinstance(value, str):
+        return _escaped(value)
+    if isinstance(value, (bool, int, float)):
+        return str(value)
+    return None
+
+
+def _value_id(node, name: str, index: int, module=None):
+    """The part of a case's id one parameter gives, as pytest computes it: a
+    string, a number, a truth value and ``None`` name themselves, and so does
+    a function or a class; anything else — a call, a list — is the argument's
+    name and the entry's place. A name the file binds once, to such a constant
+    or by a plain ``def`` or ``class``, is read as what it is bound to.
+    Whether a call or another name gives a string after all cannot be read
+    here; :func:`build` finds out from the runs. ``None`` for bytes, which
+    this does not compute."""
+    if isinstance(node, ast.Name) and module is not None:
+        bound = module.bound.get(node.id) or ()
+        statement = bound[0][1] if len(bound) == 1 else None
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                and not statement.decorator_list:
+            return statement.name
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1 \
+                and isinstance(statement.targets[0], ast.Name) \
+                and isinstance(statement.value, (ast.Constant, ast.UnaryOp)):
+            return _value_id(statement.value, name, index)
+        return f"{name}{index}"
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)) \
+            and isinstance(node.operand, ast.Constant) \
+            and type(node.operand.value) in (int, float, complex):
+        value = node.operand.value
+        return str(-value if isinstance(node.op, ast.USub) else +value)
+    if isinstance(node, ast.Constant):
+        value = node.value
+        if isinstance(value, str):
+            return _escaped(value)
+        if value is None or isinstance(value, (bool, int, float, complex)):
+            return str(value)
+        if isinstance(value, bytes):
+            return None
+    return f"{name}{index}"
+
+
+def names_removals(body) -> bool:
+    """Whether a Task's body carries the heading ``Tests it may remove``
+    (:data:`REMOVALS`), at any level. The section has no effect; whoever files
+    such a Task is told so."""
+    return any(line.strip().startswith("#")
+               and line.strip().lstrip("#").strip().rstrip(":").lower() == REMOVALS.lower()
+               for line in (body or "").splitlines())
 
 
 def removable(body) -> list:
-    """The tests a Specification may remove: each list item under its heading
-    ``Tests it may remove`` (:data:`REMOVALS`), the first code span of the
-    line or else its first word. The heading's level does not matter; the next
-    heading ends the list."""
+    """The tests a Specification named as ones its Task might remove: each list
+    item under its heading ``Tests it may remove`` (:data:`REMOVALS`), the
+    first code span of the line or else its first word. The heading's level
+    does not matter; the next heading ends the list. Read only for a package
+    sealed while the list counted (``per_case`` false)."""
     entries, inside = [], False
     for line in (body or "").splitlines():
         stripped = line.strip()
@@ -786,7 +1310,8 @@ def _dotted(entry: str) -> str:
 
 def permitted(name: str, entries) -> bool:
     """Whether one of a Specification's entries names this test: the test, its
-    function with every case, its class, or its file."""
+    function with every case, its class, or its file — for a package sealed
+    while the list counted."""
     test = _dotted(name.split("#", 1)[0])
     for entry in entries or ():
         wanted = _dotted(entry)
@@ -799,5 +1324,40 @@ def permitted(name: str, entries) -> bool:
 def old_tests(rows) -> dict:
     """The existing tests a Task removed and the ones it changed, by name —
     what a pull request shows apart from everything else."""
-    return {"removed": [row["test"] for row in rows if row["kind"] == EXISTING and gone(row)],
-            "changed": [row["test"] for row in rows if row["kind"] == CHANGED]}
+    return {"removed": [row["test"] for row in rows
+                        if row["kind"] in (EXISTING, RETIRED) and gone(row)],
+            "changed": [row["test"] for row in rows if row["kind"] == CHANGED
+                        or (row["kind"] == RETIRED and not gone(row))]}
+
+
+def retired(rows) -> list:
+    """The tests a Task retired, case by case, in the rows' order: each with
+    how — ``changed`` (it is still there, in a new form) or ``removed``."""
+    return [{"test": row["test"], "how": "removed" if gone(row) else "changed"}
+            for row in rows if row["kind"] == RETIRED]
+
+
+def retired_record(rows, before: dict, after: dict, *, base, commit):
+    """The tests a Task retired as the queue and an Evidence Package keep
+    them, or ``None`` when it retired none.
+
+    ``before`` and ``after`` are the Python files changed between the base
+    commit and the test commit, as for :func:`test_changes`. ``tests`` names
+    each retired case with how it was retired (:func:`retired`) and the
+    definition it is a case of. ``definitions`` holds, per definition, its
+    file, the text it had on the base commit (``old``), the text it has on the
+    test commit (``new``, ``None`` where it is gone) and, for one that reads
+    differently, what changed it (``why``). A definition none of the files
+    holds — its test left the run for another reason than its own file — has
+    no entry there. Everything in it is read from the rows and from git, so
+    ``verify`` builds it again.
+    """
+    found = retired(rows)
+    if not found:
+        return None
+    tests = [{**entry, "definition": definition(entry["test"])} for entry in found]
+    why = test_changes(before, after)["why"]
+    texts = definition_texts(before, after, {entry["definition"] for entry in tests})
+    return {"base": base, "commit": commit, "tests": tests,
+            "definitions": {name: {**text, **({"why": why[name]} if name in why else {})}
+                            for name, text in sorted(texts.items())}}

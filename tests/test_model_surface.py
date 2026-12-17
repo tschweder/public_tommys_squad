@@ -199,7 +199,10 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: refusal so the Planner does not file an entry the builder turns away.
 #: → 43,654: `propose_worker` names `edit_file` among the five Sandbox tools a
 #: proposed profile may carry, the vocabulary every profile is validated against.
-BOARD_TOOLS_RECORDED = 43654
+#: → 44,054: the filing tools take the fourth `type`, `change` — a feature that
+#: replaces a rule and may change or remove existing tests — and say that a
+#: feature leaves existing tests as they are.
+BOARD_TOOLS_RECORDED = 44054
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

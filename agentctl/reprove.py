@@ -256,14 +256,33 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                   prepare=lambda tree: absent.extend(gates.stand_in_absent(tree, acceptance)))
     keep("base", base_run, mapping[old["base"]])
 
-    def test_changes(start, head):
+    def texts(start, head):
         files = sorted(path for _status, path in _name_status(checkout, start, head)
                        if path.endswith(".py"))
-        return matrix.test_changes(
-            {path: _text_at(checkout, start, path) for path in files},
-            {path: _text_at(checkout, head, path) for path in files})
-    told = {"changed": [], "renamed": {},
-            "removable": matrix.removable(previous.get("spec_body") or "")}
+        return ({path: _text_at(checkout, start, path) for path in files},
+                {path: _text_at(checkout, head, path) for path in files})
+
+    def test_changes(start, head):
+        return matrix.test_changes(*texts(start, head))
+    # The rule the Task was proven by is the rule it is proven by again. A
+    # package whose matrix says `per_case` is read case by case: no list, and
+    # an existing test retired only by a Task of type `change`. A package
+    # sealed before that was read per function and by its Specification's
+    # list of tests it might remove: a Task proven then is not refused now for
+    # what the rule of its day let it do, and its renewed package says the
+    # same rule. A package that holds no matrix — the matrix was off — is
+    # told apart by what every package sealed since holds beside it: the
+    # retired tests, be they none.
+    earlier = previous.get("tests") or {}
+    earlier_matrix = earlier.get("matrix")
+    per_case = (bool(earlier_matrix.get("per_case")) if earlier_matrix
+                else "retired" in earlier)
+    told = {"changed": [], "renamed": {}, "per_case": per_case}
+    if per_case:
+        told["retires"] = previous.get("spec_type") == "change"
+    else:
+        told["removable"] = matrix.removable(previous.get("spec_body") or "")
+    retired = None
     base, red, stubbed, stub_paths, traced = details(base_run), None, None, None, None
     cross = None
     red_tests = red_skipped = 0
@@ -282,6 +301,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         red = details(red_run)
         compared = test_changes(mapping[old["base"]], test)
         told.update(changed=compared["changed"], renamed=compared["renamed"])
+        if per_case:
+            told.update(cases=compared["cases"], why=compared["why"])
         rows = matrix.build(base, red, None, pattern=pattern, **told)
         paths = [path for position in positions if position["stage"] == "implementation"
                  for path in position.get("paths") or ()]
@@ -294,6 +315,11 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern,
                                 **told)
         judged.problems("matrix", matrix.red_problems(rows), mode)
+        if per_case and mode != "off":
+            # The tests the Task retired, as they read on today's base commit.
+            retired = matrix.retired_record(
+                rows, *texts(mapping[old["base"]], test),
+                base=mapping[old["base"]], commit=test)
 
         if old.get("crosscheck") and old.get("crosschecked"):
             # The cross-check, made again: its tests red on the commit they
@@ -353,7 +379,13 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                 "base": reports.get("base"), "stubbed": reports.get("stubbed"),
                 "cross": reports.get("cross"),
                 "changed": told["changed"], "altered": altered,
-                "removable": told["removable"], "absent_on_base": absent}
+                "absent_on_base": absent,
+                # The rule the rows were read by, as the Scheduler's own
+                # package names it: case by case, or — for a Task proven
+                # before that — per function and by the Specification's list.
+                **({"per_case": True, "retires": told["retires"],
+                    "cases": told.get("cases") or {}} if per_case
+                   else {"removable": told["removable"]})}
     earlier = previous.get("tests") or {}
     proved = {"suite": None, "interface": None, "refactor": None, "protected": None}
     if suite:
@@ -396,7 +428,11 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         proved["protected"] = {"approved": list(permitted), "changed": changed}
     return {"positions": positions,
             "tests": {"red": reports.get("red"), "green": reports.get("green"),
-                      "matrix": held, "repeats": repeats, "criteria": traced,
+                      "matrix": held,
+                      # The tests the Task retired — a key only a package read
+                      # case by case holds, like the Scheduler's own.
+                      **({"retired": retired} if per_case else {}),
+                      "repeats": repeats, "criteria": traced,
                       "coverage": None, "mutation": None, "holdout": None,
                       # What the cross-check added is what it added: the
                       # commits are the same ones, replayed.
@@ -488,7 +524,9 @@ def _prove(conn, deps, task, project, checkout, previous, last, number, main,
     try:
         spec_text = (previous_dir / evidence.FILES / spec["file"]).read_text(encoding="utf-8")
         recorder.file("spec.json", spec_text)
-        previous = {**previous, "spec_body": json.loads(spec_text).get("body")}
+        stored = json.loads(spec_text)
+        previous = {**previous, "spec_body": stored.get("body"),
+                    "spec_type": stored.get("type")}
     except (OSError, KeyError, ValueError):
         pass
     manifest = {
@@ -518,6 +556,7 @@ def _prove(conn, deps, task, project, checkout, previous, last, number, main,
                                     "test": None, "implementation": None})
     manifest.setdefault("positions", [])
     manifest.setdefault("tests", {"red": None, "green": None, "matrix": None,
+                                  "retired": None,
                                   "repeats": None, "criteria": None, "coverage": None,
                                   "mutation": None, "holdout": None, "suite": None,
                                   "interface": None, "refactor": None,

@@ -45,7 +45,7 @@ TASK_KEYS = {"id", "project", "title", "body", "state", "kind", "priority",
              "created_by", "created_at", "released_at", "updated_at", "branch",
              "pr_number", "pr_url", "failure_reason", "blockers", "blocking",
              "skills", "conflicts",
-             # What the Task must prove: feature, refactor or protected.
+             # What the Task must prove: feature, change, refactor or protected.
              "type"}
 
 # One execution: its epoch, its bounds, its attempts and its transitions.

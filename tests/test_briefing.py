@@ -351,6 +351,44 @@ def test_the_planner_is_told_to_carry_how_the_work_is_accepted():
 
 
 
+# --- What a test Worker is told about the tests that were there ------------------
+
+
+def test_a_test_worker_is_told_to_leave_existing_tests_and_their_helpers_as_they_are():
+    """Before the gate says it: an existing test stays, and a helper, fixture
+    or constant existing tests use is left alone — a new test gets its own.
+    No word of a list of tests it may remove: none is read."""
+    text = _briefing(0)
+    note = briefing.EXISTING_TESTS_NOTE
+    assert note in text
+    for said in ("stays as it is", "keeps its name", "helper, fixture or constant",
+                 "left as it is", "gets its own", "at the end of its list"):
+        assert said in note, said
+    assert "may remove" not in text and "Tests it may remove" not in text
+    assert briefing.EXISTING_TESTS_NOTE_CHANGE not in text
+    assert note not in _briefing(1) and note not in _briefing(2)
+
+
+def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
+    """A Task of type `change` replaces a rule: its test Worker may change or
+    remove the tests that ask for the old one, each changed test failing first,
+    and is told the same about helpers."""
+    stage = PLAN["stages"][0]
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0])
+    note = briefing.EXISTING_TESTS_NOTE_CHANGE
+    assert note in text and briefing.EXISTING_TESTS_NOTE not in text
+    for said in ("replaces a rule", "retire", "change it or remove it", "must fail now",
+                 "helper, fixture or constant", "left as it is", "gets its own",
+                 "only the entries", "at the end of the list"):
+        assert said in note, said
+    assert f"{note} {briefing.EDIT_NOTE}" in text
+    for other in ("feature", "protected", None):
+        plain = briefing.worker_briefing({**TASK, "task_type": other}, PLAN, stage,
+                                         stage["workers"][0])
+        assert briefing.EXISTING_TESTS_NOTE in plain and note not in plain
+
+
 # --- How a test Worker changes a file it did not create -------------------------
 
 

@@ -89,7 +89,7 @@ The owner's action that stores a parked Task's Specification whole, with its has
 _Avoid_: release (the next step), sign-off, accept
 
 **Task Type**:
-What a Task must prove: a `feature` by tests written first, a `refactor` by an unchanged suite, interface and mutation score with no test file touched, a `protected` Task by changing exactly the Protected Paths its Approval names.
+What a Task must prove: a `feature` by tests written first, with every existing test left as it is; a `change` — a Task that replaces a rule — by what a `feature` proves, and it is the one type that may retire an existing test; a `refactor` by an unchanged suite, interface and mutation score with no test file touched; a `protected` Task by changing exactly the Protected Paths its Approval names.
 _Avoid_: kind (that is code or docs), category, label
 
 **Release**:
@@ -225,8 +225,12 @@ The sealed record of one Task Execution, whatever its end: every model request a
 _Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
 
 **Red/Green Matrix**:
-One row per test of a Task: whether the Task added it, changed its definition or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new or changed test is red (a run collected it and it ended in a failure or an error: at an assertion or by a crash, and the row keeps which; one that passed in either run, was skipped and failed no assertion in the other, or sits in a file no run could collect is not), a new or changed test is green, an existing test is green before and after, an existing test stays unless the Specification names it under "Tests it may remove" — where the red and green verdicts only count.
+One row per test of a Task, a parametrized test case by case: whether the Task added it, retired it or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new test and a changed one are red (a run collected it and it ended in a failure or an error: at an assertion or by a crash, and the row keeps which; one that passed in either run, was skipped and failed no assertion in the other, or sits in a file no run could collect is not), a new test and a changed one are green, an existing test is green before and after, and only a Task of type `change` retires a test: in any other Task an existing test that was changed or is gone is refused by name — where the red and green verdicts only count.
 _Avoid_: test report, coverage, results table
+
+**Retired Test**:
+An existing test — one the base commit's run held — that a Task's test Stage changed or removed; of a parametrized test, the one case whose own entry or whose function changed, and not the cases beside it. Only a Task of type `change` may retire a test. A changed one stays under its name in a new form, which must be red and then green like a new test; a removed one is gone. A test that reads differently only because a helper, fixture or constant it uses was edited is retired too. The Scheduler keeps each with the text it had on the base commit.
+_Avoid_: deleted test, obsolete test, old test, replaced test
 
 **Stubbed Red Run**:
 The red run made once more with the implementation's missing modules and names stubbed, when the plain red run left a new test uncollected or crashed: a file that could not import is collected, a test that passes on an implementation that does nothing is found, and a test that crashed in the plain run and fails an assertion here counts as red at an assertion. It proves red and never green.

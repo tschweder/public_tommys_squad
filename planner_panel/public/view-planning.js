@@ -496,7 +496,8 @@
   }
 
   /** One draft as the plan's approval shows it: everything the hash covers
-   * that the owner reads — title, type, body, paths, Acceptance Command. */
+   * that the owner reads — title, type, body, paths, Acceptance Command — and,
+   * for a Task of type `change`, what that type allows, in words. */
   function draftSheet(task) {
     return h('section', { class: 'planning-plan-draft', 'aria-label': `Task ${task.id}` },
       h('p', {}, h('span', { class: 'id', text: `#${task.id}` }), ' ',
@@ -504,6 +505,7 @@
         (task.blockers || []).length
           ? h('span', { class: 'muted', text: ` after ${task.blockers.map((id) => `#${id}`).join(', ')}` })
           : null),
+      TS.ui.changeNotice(task.type),
       task.body ? h('pre', { class: 'code', text: task.body }) : null,
       pathsLine('Tests', task.test_paths),
       pathsLine('Implementation', task.impl_paths),

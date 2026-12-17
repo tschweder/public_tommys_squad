@@ -68,6 +68,7 @@
   };
   /* What each Task type must prove, as the card's chip says it on hover. */
   const TYPE_TITLE = {
+    change: 'A change: it replaces a rule, so it may change or remove existing tests',
     refactor: 'A refactor: no test file changes, the whole suite stays green, the public interface stays the same',
     protected: 'It changes a protected path, which the owner allows for this Task alone',
   };
@@ -398,10 +399,12 @@
       .some((w) => w.profile === 'reviewer');
     return [
       { name: 'title', label: 'Title', required: true, value: data.task.title },
-      // What the Task must prove. A refactor has no test paths and changes no
+      // What the Task must prove. A change is a feature that may change or
+      // remove existing tests; a refactor has no test paths and changes no
       // test file; a protected Task names a protected path.
       { name: 'type', label: 'Type', value: data.task.type || 'feature',
-        options: [{ value: 'feature', label: 'feature — tests first' },
+        options: [{ value: 'feature', label: 'feature — tests first, existing tests stay' },
+          { value: 'change', label: 'change — replaces a rule, may change or remove existing tests' },
           { value: 'refactor', label: 'refactor — behaviour stays, no test changes' },
           { value: 'protected', label: 'protected — changes a protected path' }] },
       { name: 'goal', label: 'Goal', type: 'textarea', value: goalOf(body) },
@@ -858,7 +861,7 @@
         : (spec.version ? `version ${spec.version}` : 'never approved'));
     return h('div', { class: 'stack-s' },
       h('div', { class: 'row-wrap' },
-        TS.ui.chip(task.type || 'feature'), stand,
+        TS.ui.chip(task.type || 'feature', '', { title: TYPE_TITLE[task.type] || '' }), stand,
         h('span', { class: 'mono muted', title: spec.sha256, text: `sha256 ${spec.sha256.slice(0, 12)}…` })),
       open.length ? TS.ui.notice('warning', 'Open questions of the Planner',
         h('ul', {}, open.map((q) => h('li', { text: q })))) : null,

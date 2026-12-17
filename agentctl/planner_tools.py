@@ -179,6 +179,7 @@ from . import (architecture, board_messages, codegraph, codegraph_store, config,
                planner_requests, setting_proposals, skills, stages, status,
                textscan, worker_proposals, worker_registry)
 from . import criteria as criteria_ids
+from . import matrix
 from . import endpoints as endpoints_module
 from . import profiles as profiles_module
 from . import projects as projects_module
@@ -771,10 +772,13 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "type": "string",
             "enum": list(stages.TASK_TYPES),
             "default": stages.DEFAULT_TASK_TYPE,
-            "description": "\"feature\": tests first. \"refactor\": behaviour"
-                           " stays — no `test_paths`, `acceptance` runs the"
-                           " whole suite. \"protected\": `impl_paths` names a"
-                           " Protected Path the owner must allow",
+            "description": "\"feature\": tests first; existing tests stay as"
+                           " they are. \"change\": a feature that replaces a"
+                           " rule, so it may change or remove existing tests."
+                           " \"refactor\": behaviour stays — no `test_paths`,"
+                           " `acceptance` runs the whole suite. \"protected\":"
+                           " `impl_paths` names a Protected Path the owner must"
+                           " allow",
         },
         "goal": {
             "type": "string",
@@ -1921,8 +1925,19 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     return _text(line + _warning_lines(warnings))
 
 
+#: What a Task is told whose body still carries the heading under which a
+#: Specification once listed the tests its Task might remove. The Scheduler
+#: reads no such list: the Task is filed, and whoever filed it learns that the
+#: section does nothing and which type a Task that replaces a rule has.
+REMOVALS_WARNING = (f"the section \"{matrix.REMOVALS}\" has no effect: no Task"
+                    " changes or removes an existing test on the word of a list."
+                    " A Task that replaces a rule is filed with `type: \"change\"`")
+
+
 def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[dict]:
-    """The open Tasks a code Task's ``impl_paths`` overlap — warnings only.
+    """What a code Task is warned of when it is previewed or filed — warnings
+    only: the open Tasks its ``impl_paths`` overlap, and a section of its body
+    that nothing reads.
 
     ``conflicts.for_paths`` over the plan the server built, so what is compared
     is what the path gate will be given. It refuses nothing and changes
@@ -1931,13 +1946,15 @@ def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[d
     """
     if project_id is None or data.get("kind") != "code":
         return []
+    unread = ([{"message": REMOVALS_WARNING}]
+              if matrix.names_removals(data.get("body")) else [])
     found = conflicts.for_paths(conn, project_id,
                                 conflicts.impl_paths(data.get("plan")),
                                 exclude=exclude)
     if found:
         debuglog.emit(COMPONENT, "mcp.task_conflicts", project=project_id,
                       slug=slug, with_tasks=[warning["task"] for warning in found])
-    return found
+    return unread + found
 
 
 def _warning_lines(warnings) -> str:
@@ -2341,8 +2358,9 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         "kind": kind,
         "valid": not problems,
         "problems": problems,
-        # Open Tasks whose `impl_paths` overlap this one's. A warning is not
-        # a problem: the intent is valid and `create_task` would file it.
+        # Open Tasks whose `impl_paths` overlap this one's, and a section of
+        # its body that nothing reads. A warning is not a problem: the intent
+        # is valid and `create_task` would file it.
         "warnings": warnings,
         "title": None,
         "plan": None,

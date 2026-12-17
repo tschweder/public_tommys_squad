@@ -162,6 +162,8 @@ def test_releasing_a_parked_task_moves_it_in_the_queue_and_on_the_board(
             page, f"Approve the specification of Task #{seeded['release']}?")
         expect(dialog).to_be_visible()
         expect(dialog.get_by_text("sha256", exact=False)).to_be_visible()
+        # A feature leaves existing tests as they are: nothing to be told.
+        expect(dialog.get_by_text(CHANGE_SAYS, exact=False)).to_have_count(0)
         dialog.get_by_role("button", name="Approve this specification",
                            exact=True).click()
         expect(toast_saying(page, "success",
@@ -185,6 +187,41 @@ def test_releasing_a_parked_task_moves_it_in_the_queue_and_on_the_board(
         # And the card is offering the control this state has, not the one it had.
         expect(moved.get_by_role("button", name="Release", exact=True)).to_have_count(0)
         expect(moved.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+
+
+#: What the owner reads before approving a Task of type `change`.
+CHANGE_SAYS = "This Task may change or remove existing tests"
+
+
+@requires_stack
+@requires_browser
+def test_approving_a_change_task_says_it_may_change_or_remove_existing_tests(
+        page, panel, expect, sign_in, open_view, titles, seeded, conn, walked):
+    """A Task of type `change` is the one type whose test Worker may change or
+    remove a test that was there. The owner is told so in words, in the dialog
+    whose text the approval's hash covers, before the button — not by a chip
+    alone."""
+    conn.execute("SELECT tomsquad_set_task_type(%s, 'change', 'panel')",
+                 (seeded["release"],))
+    conn.commit()
+    sign_in(page, panel, expect=expect)
+    open_view(page, "board", expect=expect, headings=titles)
+    parked = card_named(page, seeded["release"], "a parked task")
+
+    with walked("approve-change", view="board", control="Approve"):
+        parked.get_by_role("button", name="Approve", exact=True).click()
+        dialog = confirm_dialog(
+            page, f"Approve the specification of Task #{seeded['release']}?")
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_text(CHANGE_SAYS, exact=True)).to_be_visible()
+        expect(dialog.get_by_text(
+            "It is of type change: it replaces a rule", exact=False)).to_be_visible()
+        dialog.get_by_role("button", name="Approve this specification",
+                           exact=True).click()
+        expect(toast_saying(page, "success",
+                            f"Task #{seeded['release']} approved")).to_be_visible()
+    row = queue.task(conn, seeded["release"])
+    assert (row["task_type"], row["spec_version"]) == ("change", 1)
 
 
 @requires_stack
