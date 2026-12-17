@@ -5,12 +5,18 @@ network, no host mounts, no `.git` and no credentials, created for one
 attempt and destroyed afterwards. Files move in and out by copy; what
 comes out is hostile data. Every Sandbox event carries the Task and the
 epoch from its `tomsquad.task` and `tomsquad.epoch` labels.
+
+A command that ends with exit code 127 asked for a program the Sandbox does
+not have, and the shell names it in its own message. The Sandbox records that
+name, bounded and only when it can be a program name, so the Scheduler can
+write it on the attempt's row (`missing_programs`).
 """
 
 import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -86,6 +92,51 @@ class ExecResult:
     output: str
     truncated: bool
     timed_out: bool
+
+
+#: The exit code a POSIX shell ends a command with when it did not find the
+#: program the command named.
+NOT_FOUND_EXIT = 127
+
+#: What a program name can be, and how long: a bare name — no path, no space,
+#: no shell syntax. A name the shell printed is still output of a Sandbox, so
+#: whatever else it printed is never recorded.
+PROGRAM_NAME_CHARS = 64
+PROGRAM_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]{0,%d}" % (PROGRAM_NAME_CHARS - 1))
+
+#: The most distinct programs one output, and one Sandbox, records.
+MAX_MISSING_PROGRAMS = 16
+
+#: The shell's own message for a program it did not find, one line each: dash
+#: (the Worker image's ``/bin/sh``, ``sh: 1: rg: not found``), bash (``bash:
+#: line 1: rg: command not found``) and busybox's ash (``sh: rg: not found``).
+#: Only a shell's name may stand first; a program's own "not found" is not the
+#: shell's verdict.
+_NOT_FOUND_LINE = re.compile(
+    r"(?:(?:/usr)?/bin/)?(?:sh|bash|dash|ash): (?:line )?(?:\d+: )?"
+    r"(?P<name>\S+): (?:command )?not found")
+
+
+def missing_programs(output: str) -> list[str]:
+    """The programs a shell's own message in ``output`` says it did not find.
+
+    In the order the shell named them, each once, at most
+    :data:`MAX_MISSING_PROGRAMS`, and only names :data:`PROGRAM_NAME` admits: a
+    path (``./build.sh``) is a file of the Workspace, not a program an image
+    lacks. The caller reads this only for a command that ended with
+    :data:`NOT_FOUND_EXIT`.
+    """
+    found: list[str] = []
+    for line in (output or "").splitlines():
+        match = _NOT_FOUND_LINE.fullmatch(line.strip())
+        if match is None:
+            continue
+        name = match.group("name")
+        if PROGRAM_NAME.fullmatch(name) and name not in found:
+            found.append(name)
+            if len(found) >= MAX_MISSING_PROGRAMS:
+                break
+    return found
 
 
 class SandboxError(RuntimeError):
@@ -168,6 +219,10 @@ class Sandbox:
         self.name = name
         self.labels = dict(labels or {})
         self.limits = limits or Limits()
+        # The programs a command of this Sandbox asked for and did not find,
+        # as its shell named them. One Sandbox is one attempt, so this is the
+        # attempt's record; the Scheduler writes it on the attempt's row.
+        self.missing_programs: list[str] = []
 
     @classmethod
     def create(cls, image, *, name, labels, limits=Limits()) -> "Sandbox":
@@ -276,7 +331,20 @@ class Sandbox:
         debuglog.emit(COMPONENT, "sandbox.exec",
                       exit_code=exit_code, duration_ms=duration_ms, truncated=truncated,
                       **correlation, command=command)
+        if exit_code == NOT_FOUND_EXIT:
+            self._note_missing(output, correlation)
         return ExecResult(exit_code, output, truncated, timed_out)
+
+    def _note_missing(self, output: str, correlation: dict) -> None:
+        """Record the programs the shell said it did not find, within the bound."""
+        new = [name for name in missing_programs(output)
+               if name not in self.missing_programs]
+        new = new[:max(0, MAX_MISSING_PROGRAMS - len(self.missing_programs))]
+        if not new:
+            return
+        self.missing_programs.extend(new)
+        debuglog.emit(COMPONENT, "sandbox.missing_program", **correlation,
+                      programs=new)
 
     def copy_out(self, dest, *, max_file_bytes=10_000_000, max_total_bytes=500_000_000) -> None:
         """`docker cp` the workspace back and extract it, refusing hostile data."""

@@ -413,6 +413,9 @@ class _Run:
     message_flags: tuple = ()
     attention: str = ""
     attention_flags: tuple = ()
+    # The programs this attempt's commands asked the Sandbox for and did not
+    # find, as its shell named them — what the suggestion detector counts.
+    missing_programs: tuple = ()
     # The implementation round that follows a cross-check: the same Stage and
     # Worker as the first, one more time.
     after_crosscheck: bool = False
@@ -1554,6 +1557,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             run.tokens_out = result.tokens_out
             run.usage = result.usage
             run.changes = list(result.changed_paths)
+            run.missing_programs = result.missing_programs
             # The Acceptance Command's exit code and test counts are the gate
             # policy's own — it is the code that ran it — and the seam reports
             # the same facts on the result for a caller that has no policy.
@@ -3579,7 +3583,9 @@ def _holdout(conn, claim, project, deps, checkout, facts: _Facts) -> None:
                          head_sha=head, model_usage=getattr(spent, "usage", None) or {},
                          # What tells this attempt from one that failed before it
                          # had a Stage: it has none because it is outside the plan.
-                         skills=[], evidence={"holdout": True}, **tokens, **tests)
+                         skills=[], evidence={"holdout": True}, **tokens, **tests,
+                         **({"missing_programs": list(spent.missing_programs)}
+                            if getattr(spent, "missing_programs", None) else {}))
     failing = sorted(name for name, end in (result.get("cases") or {}).items()
                      if end in ("failure", "error"))
     debuglog.emit(COMPONENT, "scheduler.advisory", **correlation, position="holdout",
@@ -4748,13 +4754,23 @@ def _tests_facts(run: _Run) -> dict:
             "tests_errors": run.tests[2], "tests_skipped": run.tests[3]}
 
 
+def _missing_facts(run: _Run) -> dict:
+    """The programs the attempt did not find, when it missed any.
+
+    An attempt that missed none keeps the empty list the column's default
+    gives it.
+    """
+    return ({"missing_programs": list(run.missing_programs)}
+            if run.missing_programs else {})
+
+
 def _finish(conn, run: _Run, *, head: str) -> None:
     """Close a passing attempt with the facts the Scheduler holds."""
     queue.finish_attempt(conn, run.attempt_id, outcome="pass", head_sha=head,
                          exit_code=run.exit_code, tokens_in=run.tokens_in,
                          tokens_out=run.tokens_out, turns=run.turns,
                          skills=_skills_fact(run), **_evidence_facts(run),
-                         model_usage=run.usage,
+                         model_usage=run.usage, **_missing_facts(run),
                          **_tests_facts(run))
 
 
@@ -4826,7 +4842,7 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
                          tokens_in=run.tokens_in, tokens_out=run.tokens_out,
                          turns=run.turns, failure_report=report,
                          evidence=kept, skills=_skills_fact(run),
-                         model_usage=run.usage,
+                         model_usage=run.usage, **_missing_facts(run),
                          **_tests_facts(run))
     checkout.reset_to(run.start)
 

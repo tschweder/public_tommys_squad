@@ -58,6 +58,9 @@ _ATTEMPT_FACTS = (
     # ``model_usage`` argument, which is why it is listed here as a fact the
     # store owns rather than one a caller may pass as a raw value.
     "model_usage",
+    # The programs this attempt asked its Sandbox for and did not find, as the
+    # Sandbox's shell named them (``sandbox.missing_programs``); a text array.
+    "missing_programs",
 )
 
 

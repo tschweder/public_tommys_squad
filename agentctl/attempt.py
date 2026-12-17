@@ -201,8 +201,10 @@ class AttemptResult:
     ``changed_paths`` is the Scheduler's own change list, computed in its own
     checkout against the commit the Worker started from (never anything a model
     said about its own work); and ``verdict`` is the gate policy's
-    word. What any of it *means* — a retry, a state, a draft — is the caller's
-    decision and never this module's.
+    word. ``missing_programs`` are the programs the Worker's commands asked
+    its Sandbox for and did not find, as the Sandbox's shell named them. What
+    any of it *means* — a retry, a state, a draft, a suggestion — is the
+    caller's decision and never this module's.
     """
 
     turns: int
@@ -215,6 +217,7 @@ class AttemptResult:
     junit: object | None
     changed_paths: tuple
     verdict: str
+    missing_programs: tuple = ()
 
 
 class AttemptCancelled(Exception):
@@ -342,6 +345,7 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
                                  **({} if request.limits is None
                                     else {"limits": request.limits}))
         _arm(hooks, request, correlation)
+        missing: tuple = ()
         try:
             sandbox.copy_in(tree_in)
             worker = run_worker(sandbox=sandbox, briefing=text,
@@ -361,6 +365,9 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
                 tree_out.mkdir(parents=True, exist_ok=True)
         finally:
             _disarm(hooks, correlation)
+            # What the Sandbox's shell said it did not find, read before the
+            # Sandbox is gone: a fact of the Sandbox, never of the model.
+            missing = tuple(getattr(sandbox, "missing_programs", None) or ())
             sandbox.destroy()
         # The Worker's own output, read while the tree still exists: its note is
         # the one piece of free text a model contributes.
@@ -368,7 +375,8 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
             hooks.output(tree_out)
         if worker.stop_reason != DONE:
             result = _result(worker, changed=(), gate=AttemptGate(
-                verdict=stop_gate(worker.stop_reason), detail=worker.stop_reason))
+                verdict=stop_gate(worker.stop_reason), detail=worker.stop_reason),
+                missing=missing)
             _finished(request, correlation, result)
             return result
         checkout.import_tree(tree_out)
@@ -383,19 +391,19 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
                        labels=dict(request.labels), correlation=correlation,
                        stop_reason=worker.stop_reason)
     gate = _apply(request, view)
-    result = _result(worker, changed=changed, gate=gate)
+    result = _result(worker, changed=changed, gate=gate, missing=missing)
     _finished(request, correlation, result)
     return result
 
 
-def _result(worker, *, changed, gate: AttemptGate) -> AttemptResult:
+def _result(worker, *, changed, gate: AttemptGate, missing=()) -> AttemptResult:
     """The Scheduler's measured facts, read off the loop and the gate policy."""
     return AttemptResult(
         turns=worker.turns, tokens_in=worker.tokens_in,
         tokens_out=worker.tokens_out, stop_reason=worker.stop_reason,
         usage=dict(worker.usage or {}), models=tuple(worker.models or ()),
         exit_code=gate.exit_code, junit=gate.junit, changed_paths=changed,
-        verdict=gate.verdict)
+        verdict=gate.verdict, missing_programs=tuple(missing))
 
 
 def _finished(request, correlation, result: AttemptResult) -> None:

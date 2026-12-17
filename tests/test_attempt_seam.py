@@ -148,7 +148,10 @@ def test_the_request_and_the_result_carry_the_contract_s_fields():
     assert is_dataclass(attempt.AttemptResult)
     assert [field.name for field in fields(attempt.AttemptResult)] == [
         "turns", "tokens_in", "tokens_out", "stop_reason", "usage", "models",
-        "exit_code", "junit", "changed_paths", "verdict"]
+        "exit_code", "junit", "changed_paths", "verdict",
+        # The programs the Sandbox's shell said it did not find, last and
+        # with a default, so every result built without it is built as before.
+        "missing_programs"]
 
 
 def test_the_seam_defines_no_engine_of_its_own():
