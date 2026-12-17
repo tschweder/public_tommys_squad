@@ -471,6 +471,65 @@ def test_a_relation_that_would_close_a_cycle_is_not_moved_onto_it(conn):
     assert (moved["blocked"], moved["to"]) == (recut, [])
 
 
+def _waits_on_its_dependent(conn, slug):
+    """A queued dependent D waits on a failed X; the Replacement R of X waits on
+    D. Moving D's relation to R would close a cycle and leave D with none."""
+    project = make_project(conn, slug)
+    make_session(conn, project)
+    failed = _task(conn, project, state="failed", session=OTHER_SESSION)
+    dependent = _task(conn, project, state="queued", title="the dependent",
+                      session=OTHER_SESSION)
+    _link(conn, dependent, failed)
+    recut = _task(conn, project, title="the re-cut")
+    _replaces(conn, recut, failed)
+    _link(conn, recut, dependent)
+    return failed, dependent, recut
+
+
+def _unchanged(conn, failed, dependent, recut) -> None:
+    assert _state(conn, failed) == "failed" and _state(conn, recut) == "parked"
+    assert _blockers(conn, dependent) == [failed]
+    assert _blockers(conn, recut) == [dependent]
+    assert _workable(conn, dependent) is False
+    assert _audit(conn, "human.cancel") == [] and _audit(conn, "blocking.moved") == []
+    releases = conn.execute("SELECT count(*) FROM task_releases WHERE task_id = %s",
+                            (recut,)).fetchone()[0]
+    conn.commit()
+    assert releases == 0
+
+
+def test_a_release_that_would_leave_a_dependent_without_its_relation_is_refused(conn):
+    """The Replacement waits on a queued dependent of the Task it replaces: the
+    relation cannot move without closing a cycle, and dropping it would start
+    the dependent at once. The release is refused, says which Task waits on
+    which and what to do, and changes nothing."""
+    failed, dependent, recut = _waits_on_its_dependent(conn, "cyclerel")
+    queue.approve(conn, recut, "panel")
+
+    with pytest.raises(queue.ReleaseRefused) as refused:
+        queue.release(conn, recut, "panel")
+
+    sentence = str(refused.value)
+    assert f"Task {recut} waits on Task {dependent}" in sentence
+    assert f"Task {dependent} waits on Task {failed}" in sentence
+    assert "unlink" in sentence and "without" in sentence
+    _unchanged(conn, failed, dependent, recut)
+
+
+def test_the_go_refuses_a_replacement_that_would_leave_a_dependent_without_its_relation(
+        conn):
+    failed, dependent, recut = _waits_on_its_dependent(conn, "cyclego")
+    read = {recut: spec.state(conn, recut)["sha256"]}
+
+    with pytest.raises(queue.GoRefused) as refused:
+        queue.go(conn, read, [recut], "panel")
+
+    assert refused.value.stated is True and refused.value.task == recut
+    assert f"Task {recut} waits on Task {dependent}" in str(refused.value)
+    _unchanged(conn, failed, dependent, recut)
+    assert spec.state(conn, recut)["approved"] is False
+
+
 def test_the_go_carries_out_a_replacement_inside_its_one_transaction(conn):
     """The go releases the plan and carries out every replacement it holds; a
     replaced Task that is itself a parked draft of the plan is cancelled by its

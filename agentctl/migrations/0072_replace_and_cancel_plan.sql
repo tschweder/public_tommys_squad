@@ -37,7 +37,12 @@
 --    Then every Blocking Relation in which the replaced Task is the blocker
 --    moves to every Task that replaces it and is not cancelled — a dependent
 --    of a Task cut into parts waits on every part. A relation that would make a
---    Task wait on itself, or close a cycle, is not created. Until that release
+--    Task wait on itself is not created. One that would close a cycle — a
+--    part that waits, directly or through other Tasks, on the dependent —
+--    refuses the release, naming which Task waits on which: dropping it would
+--    let the dependent start without what it waited for. Only a dependent
+--    that is itself a Replacement of the same Task goes on without the part
+--    that would close the cycle. Until that release
 --    nothing changes: the replaced Task keeps its state and its dependents keep
 --    waiting on it, so none of them can start in between, and in the release's
 --    transaction a dependent goes from waiting on a Task that is not done to
@@ -172,6 +177,7 @@ DECLARE
     v_to bigint[];
     v_part bigint;
     v_moved jsonb := '[]'::jsonb;
+    v_waits text;
 BEGIN
     SELECT replaces INTO v_replaced FROM tasks WHERE id = p_task;
     IF v_replaced IS NULL THEN
@@ -221,10 +227,14 @@ BEGIN
         WHERE blocked_id = v_dependent AND blocker_id = v_replaced;
         v_to := '{}'::bigint[];
         FOREACH v_part IN ARRAY v_parts LOOP
-            -- Not onto itself, and not where the part already waits on the
-            -- dependent: that would close a cycle.
+            -- Not onto itself.
             CONTINUE WHEN v_part = v_dependent;
-            CONTINUE WHEN EXISTS (
+            -- Not where the part already waits on the dependent: that would
+            -- close a cycle. A dependent that is itself a Replacement of the
+            -- same Task waits on the parts it can; any other dependent would
+            -- be left without the relation it waited on, and could start at
+            -- once — the release is refused instead, and nothing changes.
+            IF EXISTS (
                 WITH RECURSIVE upstream(id) AS (
                     SELECT d.blocker_id FROM task_dependencies d
                     WHERE d.blocked_id = v_part
@@ -232,7 +242,16 @@ BEGIN
                     SELECT d.blocker_id FROM task_dependencies d
                     JOIN upstream u ON d.blocked_id = u.id
                 )
-                SELECT 1 FROM upstream WHERE id = v_dependent);
+                SELECT 1 FROM upstream WHERE id = v_dependent) THEN
+                CONTINUE WHEN v_dependent = ANY (v_parts);
+                IF EXISTS (SELECT 1 FROM task_dependencies d
+                           WHERE d.blocked_id = v_part AND d.blocker_id = v_dependent) THEN
+                    v_waits := 'waits on';
+                ELSE
+                    v_waits := 'waits, through other Tasks, on';
+                END IF;
+                RAISE EXCEPTION 'Task % % Task %, and Task % waits on Task %, which Task % replaces: moving that relation to Task % would close a cycle, and dropping it would let Task % start without what it waits for. Unlink the relation that makes Task % wait on Task % while Task % is parked (in its Task view, or the Planner with unlink_blocking), or have the Planner file the Replacement without it; nothing was released', v_part, v_waits, v_dependent, v_dependent, v_replaced, v_part, v_part, v_dependent, v_part, v_dependent, v_part;
+            END IF;
             INSERT INTO task_dependencies (blocker_id, blocked_id)
             VALUES (v_part, v_dependent) ON CONFLICT DO NOTHING;
             v_to := v_to || v_part;
