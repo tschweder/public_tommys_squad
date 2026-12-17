@@ -93,11 +93,11 @@ What a Task must prove: a `feature` by tests written first, a `refactor` by an u
 _Avoid_: kind (that is code or docs), category, label
 
 **Release**:
-The human action that moves a parked Task with an approved Specification into the Queue, where it becomes workable. The Planner cannot release.
+The human action that moves a parked Task with an approved Specification into the Queue, where it becomes workable. For a Plan, the owner's go approves the drafts and releases every parked Task in the same action. The Planner cannot release.
 _Avoid_: approve (the step before it), accept, publish
 
 **Plan**:
-The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner may approve its drafts with one action that names every Specification's hash, release it with one, and have its Pull Requests merged in the order of its Blocking Relations by the human's own merge tool; each Task is still approved, released, guarded and merged by itself.
+The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner's go is one action for it: it approves every draft, naming each Specification's hash, and releases every parked Task of the Plan, all or nothing — one refused part refuses the whole and leaves the Queue as it was. Approving alone and releasing alone stay, one action each. Each Pull Request is merged by the owner's own action for that Pull Request, after reading it, and a blocked Task starts when its blocker is merged. Each Task is still approved, released, guarded and merged by itself.
 _Avoid_: batch, epic, stack; Task plan (that is one Task's Stages and Workers)
 
 **Task Execution**:

@@ -122,24 +122,31 @@ Then:
 
 1. **Give the Planner a model.** Either set `PLANNER_BASE_URL`, `PLANNER_MODEL_ID` and, if needed, `PLANNER_API_KEY` in `.env` and restart `tph` (`docker compose up -d tph`), or open the panel's **Endpoints** view and save an endpoint for the Planner (this writes `planner.yaml` into `../tommys_squad.deploy/endpoints/`). A saved endpoint takes the place of the `PLANNER_*` values. The compose file passes all three from `.env` to `tph`, so a value in `.env`, an empty one too, replaces the same name in `providers.env`.
 2. **Pick a project** in the panel's project selector (`proof` to try it out), or create your own with *New project*, which writes `<slug>.yaml` into the deployment folder. `config/projects/_example.yaml` documents every key.
-3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board.
+3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board — or, for a plan of several Tasks, give it one **Go** (below).
 4. **Read the pull request** in Forgejo and merge it yourself.
 
 ### A plan of several Tasks
 
-The Tasks one planning session filed are a **plan**, and three actions take a plan of N Tasks where single ones would take 3 × N:
+The Tasks one planning session filed are a **plan**. For a plan of N Tasks that runs cleanly you act 3 + N times, and each time because the decision is yours:
 
-- **Approve all** on the Planning view's rail shows every draft's Specification on one sheet and approves them together. The approval names each one with the hash of the text shown, so a Specification that changed in between, an open question of the Planner or a `protected` Task refuses all of it.
-- **Release all** queues every approved Task of the plan. A Task that waits on another is not workable until that one is merged; the rail says how many of the plan's Tasks do not wait on each other. How many run at once is the project's `concurrency_limit` (default 1). Raising it costs what it says: more Sandboxes in memory at once and more requests against the same model's rate limit.
-- **The follow-merge** merges the plan's pull requests as they become ready and waits for the builder between them:
+1. **Order.** Tell the Planner in the Planning view what you want.
+2. **Yes.** The Planner proposes the Tasks; answer yes, and it files them, parked, on the view's rail.
+3. **Go.** **Go** on the rail shows every draft's Specification on one sheet, approves each one with the hash of the text shown, and releases every Task of the plan. It is one action, all or nothing: a Specification that changed in between, an open question of the Planner or a `protected` Task refuses all of it, and then nothing is approved or released. A `protected` Task is approved by itself first, where its approval names its Protected Paths; Go then releases it with the rest.
+4. **One merge per Task.** Each Task ends in its own pull request. Read it, then merge it yourself: in Forgejo, or with `docker compose --profile tools run --rm -e FORGEJO_USER_TOKEN cli merge <slug> <number>`. Nothing in this flow merges a pull request you did not merge, one by one. A Task that waits on another is not workable until that one is merged, so it starts after your merge of its blocker.
 
-  ```sh
-  docker compose --profile tools run --rm -e FORGEJO_USER_TOKEN cli merge <slug> --plan <session id> --follow
-  ```
+Beyond these you act only when a Task fails or the Planner asks a question. The rail says how many of the plan's Tasks do not wait on each other. How many run at once is the project's `concurrency_limit` (default 1). Raising it costs what it says: more Sandboxes in memory at once and more requests against the same model's rate limit.
 
-  The session id is the last part of the Planning view's address. It is your tool and your token: each pull request passes the same guard a single `merge` runs. Each round it reads the plan again (a Task filed meanwhile belongs to it), passes over done and cancelled Tasks, and merges every reviewing Task whose blockers are merged — in dependency order, otherwise by id, so a ready Task does not wait behind unrelated ones still being built. A 405 from the forge right after another merge, or a lost connection, is tried again a few times. It stops, after the merges that were ready, at a Task that failed, needs a rebase, is back in draft or waits on a cancelled or failed Task, at a pull request the guard refuses, and at one that carries advisory Findings, an Independent Review or a regression of the whole suite (below). Read that one (the stop names its page) and start the follow-merge again with `--read <task>[,<task>]`: it then merges those itself. A pull request you merged by hand is passed over. Without `--follow` it merges what is ready now and says where it stands. Its lines are written as they happen, also into a log file.
+Beside Go, the rail keeps its two halves: **Approve all** approves every draft of the plan the same way and releases nothing, and **Release all** queues every approved Task of the plan.
 
-  The tool reaches the forge at its address inside the stack, as the builder does; `FORGEJO_ROOT_URL` is only the address it names for your browser.
+The command line also has a **follow-merge**, which merges a plan's pull requests with your token as they become ready. It merges pull requests you did not read one by one, so it is not how this walk-through merges a plan:
+
+```sh
+docker compose --profile tools run --rm -e FORGEJO_USER_TOKEN cli merge <slug> --plan <session id> --follow
+```
+
+The session id is the last part of the Planning view's address. It is your tool and your token: each pull request passes the same guard a single `merge` runs. Each round it reads the plan again (a Task filed meanwhile belongs to it), passes over done and cancelled Tasks, and merges every reviewing Task whose blockers are merged — in dependency order, otherwise by id, so a ready Task does not wait behind unrelated ones still being built. A 405 from the forge right after another merge, or a lost connection, is tried again a few times. It stops, after the merges that were ready, at a Task that failed, needs a rebase, is back in draft or waits on a cancelled or failed Task, at a pull request the guard refuses, and at one that carries advisory Findings, an Independent Review or a regression of the whole suite (below). Read that one (the stop names its page) and start the follow-merge again with `--read <task>[,<task>]`: it then merges those itself. A pull request you merged by hand is passed over. Without `--follow` it merges what is ready now and says where it stands. Its lines are written as they happen, also into a log file.
+
+The tool reaches the forge at its address inside the stack, as the builder does; `FORGEJO_ROOT_URL` is only the address it names for your browser.
 
 ### When a Task waits, runs too long or breaks another
 
