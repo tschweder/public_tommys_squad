@@ -227,7 +227,10 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: `body` and `units` for a docs Task — with the sentence its refusal uses and
 #: the case it holds in, and `required` keeps only what every call needs.
 #: → 47,180: the two lines of changes above, made side by side, taken together.
-BOARD_TOOLS_RECORDED = 47180
+#: → 47,924: the three filing tools and `preview_task` take `replaces`, the id
+#: of the Task a re-cut replaces, which the owner's release then ends — the
+#: argument a refusal for a queued Task's unlink points the Planner at.
+BOARD_TOOLS_RECORDED = 47924
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

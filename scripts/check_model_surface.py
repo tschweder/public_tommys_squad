@@ -134,12 +134,15 @@ SURFACES: dict[str, dict] = {
         # input the project does not produce itself. What to do when a gate
         # refuses a Task again and again raised it once more (→ 13,270): on
         # 2026-12-16 the Planner answered such a gate by proposing it advisory.
-        # Both
+        # The `replaces` sentence raised it again (→ 13,300): a re-cut that
+        # does not name the Task it replaces leaves the owner to cancel that
+        # Task and move its dependents by hand, which five of the owner's 25
+        # failure actions on 2026-12-16 were. Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13270 + HEADROOM,
-        "recorded": 13270,
+        "ceiling": 13300 + HEADROOM,
+        "recorded": 13300,
     },
 }
 
