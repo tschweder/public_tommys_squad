@@ -4456,6 +4456,24 @@ def _model_refusal(gate: str, detail: str):
 
 
 def _judge_model(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The Model Worker's gate; whatever goes wrong in it refuses the attempt
+    and never the Task — the model text it reads is a model's. A service that
+    cannot be reached stays what it is: an infrastructure failure."""
+    try:
+        return _model_gate(conn, checkout, facts, run)
+    except (gates.StageFailure, SandboxError, CheckoutError, _Abandoned,
+            attempt.AttemptCancelled, InfraError):
+        raise
+    except Exception as error:  # noqa: BLE001 — this Worker never fails the Task
+        said = f"the gate could not judge the attempt: {type(error).__name__}: {error}"
+        said = said[:REVIEW_FAILURE_LIMIT]
+        debuglog.emit(COMPONENT, "scheduler.gate", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=MODEL_KIND, passed=False, detail=said)
+        raise gates.StageFailure(said, {"gate": MODEL_KIND, "detail": said}) from None
+
+
+def _model_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
     """The Model Worker's gate, with no model.
 
     The path gate admits the model's file and nothing else, rewritten and
