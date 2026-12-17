@@ -110,6 +110,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.spec_hint` | `agentctl/spec_hint.py` | the hint "possible Specification problem": what one refused attempt shows, what a position's failed attempts add up to, its words, and the read of the one a Task carries |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
 | `agentctl.stages` | `agentctl/stages.py` | the Task plan: the shape the Planner's board tools validate; `validate_plan(..., skills=...)` refuses a malformed pinned name with every other problem |
+| `agentctl.starter` | `agentctl/starter.py` | the starter pull request of a new project: the request a create files, the builder's branch and pull request, and whether a commit holds its files |
 | `agentctl.status` | `agentctl/status.py` | the pull channel, and `stalled`: the Tasks waiting on a cancelled or failed blocker |
 | `agentctl.store` | `agentctl/store/__init__.py` | the repository port: the queue's methods as a protocol |
 | `agentctl.store.port` | `agentctl/store/port.py` | `Repository`, `Port` and `PostgresRepository`, which wraps `queue` and replaces none of it |

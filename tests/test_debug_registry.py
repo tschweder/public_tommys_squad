@@ -364,6 +364,8 @@ def test_registry_names_components_with_one_line_each():
     # to change, and what the human decided).
     # `replan` (the owner's re-plan of a failed Task: the decision it
     # records once TPH started the turn, and every refusal).
+    # `starter` (the starter pull request of a new project: opened, watched,
+    # and whether a commit holds its files).
     assert set(debuglog.COMPONENTS) == {"agent", "agent_messages",
                                         "architecture", "architecture.client",
                                         "board.http", "board_mcp", "board_messages",
@@ -387,7 +389,7 @@ def test_registry_names_components_with_one_line_each():
                                         "sandbox",
                                         "scheduler", "scheduler.attempt",
                                         "settings.proposals", "sink",
-                                        "skills", "tph.compact", "tph.loop",
+                                        "skills", "starter", "tph.compact", "tph.loop",
                                         "tph.prompt",
                                         "tph.prune", "tph.research", "tph.server",
                                         "tph.sessions", "tph.tools"}

@@ -1302,6 +1302,10 @@ def test_the_project_settings_view_shows_every_setting_and_what_agents_proposed(
         expect(view.get_by_label("sandbox.memory", exact=True)).to_have_value(
             rows["sandbox.memory"]["value"])
         expect(view.get_by_label("allow_remote_source", exact=True)).to_be_visible()
+        # Documentation and the Architecture Model are switches of their own.
+        for switch in ("docs.enabled", "architecture.enabled"):
+            expect(view.get_by_label(switch, exact=True)).to_have_value(
+                "true" if rows[switch]["value"] else "false")
         # A Worker this project can run has its own bounds, model and guidance.
         role = answer["roles"][0]
         expect(view.get_by_label(f"roles.{role}.instructions", exact=True)

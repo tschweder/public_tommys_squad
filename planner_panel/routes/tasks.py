@@ -63,7 +63,7 @@ import re
 from psycopg.types.json import Jsonb
 
 from agentctl import (conflicts, debuglog, evidence, history, projects, queue, replan,
-                      spec, spec_hint, stages, status)
+                      spec, spec_hint, stages, starter, status)
 
 from ..app import Response
 
@@ -339,12 +339,35 @@ def _view_handler(deps):
                     # Whether the owner is offered re-plan: a failed Task a
                     # Planner session filed, and the session it would go to.
                     "replan": replan.offer(row),
+                    # The project's starter pull request, while its files are
+                    # not on the default branch: the Task runs without the
+                    # model and the documentation until they are.
+                    "starter": _starter_view(connection, row["project_id"]),
                 })
         debuglog.emit(COMPONENT, "panel.task_view", task=task_id,
                       ok=response.status == 200)
         return response
 
     return handle
+
+
+def _starter_view(connection, project_id) -> dict | None:
+    """What the Task view says about the project's starter pull request, or None.
+
+    A read that fails says nothing rather than taking the Task view down.
+    """
+    try:
+        docs, architecture = starter.sections(connection, project_id)
+        return starter.notice(starter.record(connection, project_id), docs,
+                              architecture)
+    except Exception as error:  # noqa: BLE001 — the view stands without it
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        debuglog.emit(COMPONENT, "panel.starter_unread", project=project_id,
+                      error=f"{type(error).__name__}: {error}")
+        return None
 
 
 def _protected_named(connection, task_id, slug) -> list[str]:

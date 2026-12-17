@@ -860,6 +860,25 @@ def test_a_failed_sync_is_not_a_failed_file(root, monkeypatch):
     assert project_file(root, "my-app").is_file()
 
 
+def test_a_create_that_was_not_learned_says_its_starter_pull_request_was_not_asked_for(
+        root, monkeypatch):
+    """The file is written with documentation and the model on, and only a
+    create that learns the project asks for the starter pull request that
+    adds their files. One that was not learned says so, and what to do."""
+    def refuses(slug):
+        raise project_routes.PanelError("the database is down")
+
+    monkeypatch.setattr(project_routes, "ROOT", root)
+    monkeypatch.setattr(project_routes, "_learn", refuses)
+
+    body = payload(post(root, fields()))
+
+    loaded = projects.load_project(project_file(root, "my-app"))
+    assert loaded["docs"]["enabled"] and loaded["architecture"]["enabled"]
+    assert "starter pull request was not asked for" in body["error"]
+    assert "docs.enabled" in body["error"] and "architecture.enabled" in body["error"]
+
+
 def test_the_sync_reads_the_file_the_bootstrap_reads(root, monkeypatch):
     """`_learn` validates through `load_project` before it writes a row, so the
     queue can never learn a project the next `up` would refuse."""

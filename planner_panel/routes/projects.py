@@ -10,7 +10,9 @@ file, and a create goes one step further so a person presses one button:
   ``projects.sync_projects`` copies it into the queue's ``projects`` table and
   the project's Forgejo organisation and repository are created, so the
   builder's next scan (its rescan interval) starts the loop with no other
-  press. Both writes run as the owner, holding the owner's password for those
+  press. The same connection asks for the project's starter pull request
+  (``agentctl.starter``), which the builder opens. Both writes run as the owner,
+  holding the owner's password for those
   statements and no longer — the panel role's own row write would be a widening
   of its grant. The bot's access, the labels and the branch protection
   are ``bootstrap``'s and follow at the next ``up``; the answer says so.
@@ -40,7 +42,7 @@ from pathlib import Path
 import psycopg
 import psycopg.errors
 
-from agentctl import bootstrap, config, debuglog, forgejo
+from agentctl import bootstrap, config, debuglog, forgejo, starter
 from agentctl import projects as project_files
 from agentctl.projects import ProjectFileError
 
@@ -64,13 +66,21 @@ SHIPPED = Path(bootstrap.SHIPPED_PROJECTS_DIR)
 AFTER_CREATE = (
     "Written, learned and queued — its repository is created, and the builder's"
     " next scan starts its loop (within about a minute). Run `bootstrap` (or the"
-    " next `up`) to add the bot's access, the labels and the branch protection.")
+    " next `up`) to add the bot's access, the labels and the branch protection."
+    " The builder then opens the project's starter pull request, which adds the"
+    " documentation directory and an empty Architecture Model: merge it and both"
+    " take effect. Until then the project's Tasks run without them.")
 #: A create whose file was written and whose learning did not finish: the file
 #: is what ``bootstrap`` reads, so it is kept and the answer says what is missing.
 AFTER_CREATE_UNLEARNED = (
     "the project file was written, but the queue and the repository were not:"
     " {problem}. The file is kept — run `bootstrap` (or the next `up`) when"
-    " that is fixed, and the project appears then.")
+    " that is fixed, and the project appears then. Its starter pull request was"
+    " not asked for, and `bootstrap` does not ask for one: the file has"
+    " documentation and the Architecture Model switched on, so commit the docs"
+    " directory and the model's workspace yourself, or switch docs.enabled and"
+    " architecture.enabled off in the project's settings. Until then every Task"
+    " of the project reports the model missing.")
 AFTER_DELETE = (
     "Removed. Stop the project's loop on the Builder view (Stop), then run"
     " `docker compose run --rm bootstrap`: that press takes the project off the"
@@ -229,6 +239,10 @@ def _learn(slug: str) -> dict:
     try:
         with psycopg.connect(project_files.db_dsn("owner", password=owner_password)) as conn:
             project_files.sync_projects(conn, project_files.load_all(path.parent))
+            # The starter pull request this new project's files need: asked
+            # for here, on the owner's connection, and opened by the builder.
+            starter.request_for(conn, project["slug"])
+            conn.commit()
     except psycopg.errors.Error as error:
         raise PanelError(f"the queue refused the project: {error}") from None
     finally:

@@ -36,6 +36,13 @@ project that opted into an Architecture Model — the row the Planner's
 any Task of the project was claimed. That snapshot is taken exactly as a claim
 takes one (``carry._record_snapshot``) and belongs to no Task.
 
+A project that asked for a starter pull request (:mod:`agentctl.starter`) has
+one more reading from the same export: whether the head holds the docs
+directory and the model's workspace. Until it holds a section's files, that
+section is neither snapshotted nor recorded — the project runs as one without
+it — and the Task view reads the row to say that the starter pull request is
+waiting.
+
 A third reader is the queue's record of a project's Documentation Units
 (``doc_units``, what the panel's Docs view reads), for a project with
 documentation. That record follows the default branch: it is read from this
@@ -64,7 +71,7 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 
 from . import (carry, config, debuglog, decision_store, decisions, outline,
-               pdocs, workspace)
+               pdocs, starter, workspace)
 from .forgejo import ForgejoClient
 
 COMPONENT = "outline"
@@ -183,8 +190,15 @@ def refresh(conn, project, checkout_root) -> int | None:
     model_at = _architecture_due(conn, project, head)
     # The documentation of a project that keeps it, read at the same head.
     docs_at = _docs_due(conn, project, head)
+    # A project that asked for a starter pull request: whether this head holds
+    # its files is read from the same export, and a section whose files it
+    # does not hold is neither snapshotted nor recorded.
+    starter_at = _starter_due(conn, project, head)
+    if starter_at is None:
+        model_at, docs_at = _without_waiting(conn, project, head, model_at, docs_at)
     outline_due = head != _stored_commit(conn, project.id)
-    if not outline_due and record_at is None and model_at is None and docs_at is None:
+    if (not outline_due and record_at is None and model_at is None
+            and docs_at is None and starter_at is None):
         return None
 
     # Checked after the stored-row test, so a head that did succeed is still
@@ -193,9 +207,10 @@ def refresh(conn, project, checkout_root) -> int | None:
     # or until the project opts into a record or a model this head was never
     # read for.
     attempt = head
-    if record_at is not None or model_at is not None or docs_at is not None:
+    if (record_at is not None or model_at is not None or docs_at is not None
+            or starter_at is not None):
         attempt = (head, (record_at or {}).get("path"), (model_at or {}).get("path"),
-                   (docs_at or {}).get("directory"))
+                   (docs_at or {}).get("directory"), starter_at is not None)
     if _attempted.get(project.id) == attempt:
         return None
     _attempted[project.id] = attempt
@@ -206,6 +221,18 @@ def refresh(conn, project, checkout_root) -> int | None:
     row = None
     try:
         tree = export(project, head, work)
+        if starter_at is not None:
+            try:
+                waiting = starter.read_head(conn, project, tree, head)
+            except Exception as error:  # the outline is not held back by it
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                _failed(project, head, error)
+                waiting = {"docs": True, "architecture": True}
+            model_at = None if waiting["architecture"] else model_at
+            docs_at = None if waiting["docs"] else docs_at
         if outline_due:
             rendered = outline.render(tree, commit=head)
             text = outline.text(rendered)
@@ -297,6 +324,45 @@ def _architecture_due(conn, project, head) -> dict | None:
         _failed(project, head, error)
         return None
     return None if known else opt_in
+
+
+def _starter_due(conn, project, head) -> dict | None:
+    """The project's starter request when ``head`` has not been read for it yet.
+
+    ``None`` for a project that never asked and for a head already read. A
+    failure to read it is one ``outline.failed`` and no reading this pass.
+    """
+    try:
+        return starter.due(conn, project, head)
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        _failed(project, head, error)
+        return None
+
+
+def _without_waiting(conn, project, head, model_at, docs_at) -> tuple:
+    """``(model_at, docs_at)`` less each section ``head`` was read to lack.
+
+    The starter's reading of this head, recorded by an earlier pass: a section
+    whose files the head does not hold is not snapshotted or recorded, so a
+    pass does not export the head again for it.
+    """
+    try:
+        waiting = starter.read_at(conn, project, head)
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        _failed(project, head, error)
+        return model_at, docs_at
+    if waiting is None:
+        return model_at, docs_at
+    return (None if waiting["architecture"] else model_at,
+            None if waiting["docs"] else docs_at)
 
 
 def _docs_due(conn, project, head) -> dict | None:
