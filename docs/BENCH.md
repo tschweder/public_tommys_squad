@@ -118,7 +118,12 @@ python3 scripts/bench/host.py test run --project bench-shop --budget 2.00 \
 `host.py <target> …` builds the one Compose command that runs
 `python3 -m scripts.bench …` as the target's `check` service — where the
 queue, the forge and the Sandbox are — and adds the deployment's own project
-files, read-only.
+files, read-only. In place of a target, `--here` is the stack of the Compose
+project `tomsquad` on this Docker host, whichever clone it is started from,
+with this checkout's deployment folder beside it. It needs no targets file,
+and is refused where that folder's targets file names a protected target of
+the project `tomsquad` on this host; the Local Trial ([LOCAL.md](LOCAL.md)) is
+run that way.
 
 In order: the default branch is checked to still be the seed; every Task is
 filed parked through the Planner's own door; they are released one at a time;

@@ -339,6 +339,8 @@ class World:
         self.hidden_fails: set = set()
         self.failure = "test gate"
         self.said: list = []
+        #: How many of the builder's turns a Task waits in the queue first.
+        self.delay: dict = {}
 
     def connect(self, role):
         def factory():
@@ -372,6 +374,9 @@ class World:
                 key = next(task.key for task in SHOP.tasks if task.title == title)
                 outcome = self.outcome.get(key, "reviewing")
                 if outcome == "stuck":
+                    continue
+                if self.delay.get(key, 0) > 0:
+                    self.delay[key] -= 1
                     continue
                 sha = f"{task_id:040x}"
                 self.branches[sha] = {f"work/{key}.txt": key.encode()}
@@ -588,6 +593,114 @@ def test_a_run_of_some_tasks_files_and_reports_those_alone(world, conn):
 
     assert [entry["key"] for entry in doc["tasks"]] == keys
     assert doc["totals"]["released"] == 3
+
+
+def _counting_queued(world) -> list:
+    """How many Tasks waited in the queue each time the run slept."""
+    seen: list = []
+    original = world.sleep
+
+    def sleep(seconds):
+        with psycopg.connect(world.dsn) as owner:
+            seen.append(owner.execute(
+                "SELECT count(*) FROM tasks WHERE state = 'queued'").fetchone()[0])
+        original(seconds)
+
+    world.sleep = sleep
+    return seen
+
+
+def test_a_run_keeps_one_task_in_the_queue_at_a_time_by_default(world):
+    seen = _counting_queued(world)
+
+    a_run(world)
+
+    assert seen and max(seen) == 1, seen
+
+
+def test_a_run_may_keep_two_tasks_in_the_queue_at_once(world, conn):
+    """A Local Trial on a machine that serves two Tasks releases the second
+    before the first has ended; each is still filed, released and reported."""
+    seen = _counting_queued(world)
+
+    doc = a_run(world, at_once=2)
+
+    assert max(seen) == 2, seen
+    assert doc["totals"]["released"] == doc["totals"]["green"] == 7
+    assert [entry["key"] for entry in doc["tasks"]] == [t.key for t in SHOP.tasks]
+    released = [text for text in world.said if " released as Task " in text]
+    assert len(released) == 7
+
+
+def test_two_at_once_still_stop_at_the_budget_before_the_next_release(world):
+    """0.04 $ a Task and 0.10 $ to spend: the budget is read before every
+    release, so the run overshoots it by at most the Tasks in flight."""
+    doc = a_run(world, budget="0.10", at_once=2)
+
+    assert doc["stopped_by_budget"] is True
+    assert doc["totals"]["released"] == 4
+
+
+def test_a_task_still_running_when_the_budget_is_reached_is_waited_for(world, conn):
+    """Two at once and 0.03 $ to spend: the first Task's 0.04 $ reaches the
+    budget while the second still runs. The run waits for it, counts what it
+    spent, and reports it as it ended — it does not leave it running."""
+    world.delay = {"inventory-rules": 3}
+
+    doc = a_run(world, budget="0.03", at_once=2, keep=True)
+
+    assert doc["stopped_by_budget"] is True and doc["stopped_early"] == ""
+    assert doc["totals"]["released"] == 2
+    by_key = {entry["key"]: entry for entry in doc["tasks"]}
+    assert by_key["inventory-rules"]["state"] == "reviewing"
+    assert doc["totals"]["usd"] == 0.08, "the second Task's spend is counted"
+    assert set(states(conn).values()) == {"reviewing", "parked"}
+
+
+def test_a_timeout_with_two_at_once_waits_for_the_other_task_and_names_the_stuck_one(
+        world, conn):
+    world.outcome = {"vat-rounding": "stuck"}
+    world.delay = {"inventory-rules": 2}
+
+    doc = a_run(world, at_once=2, timeout=12, keep=True)
+
+    assert "vat-rounding" in doc["stopped_early"]
+    assert "is the project's builder running" in doc["stopped_early"]
+    by_key = {entry["key"]: entry for entry in doc["tasks"]}
+    assert by_key["vat-rounding"]["state"] == "queued"
+    for key, entry in by_key.items():
+        if key != "vat-rounding" and entry["state"] != "not released":
+            assert entry["state"] == "reviewing", (key, entry["state"])
+
+
+def test_a_task_that_ends_between_two_readings_is_never_called_still_ended(
+        world, conn):
+    """A Task in flight is read once a turn, and its timeout names the state
+    that reading saw. Read twice, a Task that ended in between was reported
+    as "still reviewing after 0 s"."""
+    original = bench._task
+    reads: dict = {}
+
+    def task(connection, task_id):
+        row = original(connection, task_id)
+        reads[task_id] = reads.get(task_id, 0) + 1
+        if row.get("title") == SHOP.task("vat-rounding").title and reads[task_id] >= 2:
+            return dict(row, state="building" if reads[task_id] == 2 else "reviewing")
+        return row
+
+    bench._task = task
+    try:
+        doc = a_run(world, at_once=2, timeout=0)
+    finally:
+        bench._task = original
+
+    assert "vat-rounding" in doc["stopped_early"]
+    assert "still building after 0 s" in doc["stopped_early"], doc["stopped_early"]
+
+
+def test_a_run_releases_at_least_one_task_at_a_time(world):
+    with pytest.raises(bench.Refused):
+        a_run(world, at_once=0)
 
 
 def test_a_subset_names_a_task_the_suite_has():
