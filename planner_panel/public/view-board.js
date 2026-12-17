@@ -629,6 +629,14 @@
       if (task.state === 'failed' && task.failure_reason) {
         body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
       }
+      // The hint the Task's last failure carried: the Scheduler's own words,
+      // a possibility and never a finding, with the execution it came from.
+      const hint = task.specification_hint;
+      if (hint && hint.text) {
+        body.appendChild(TS.ui.notice('warning',
+          `Possible Specification problem — a hint from execution ${hint.epoch}, not a finding`,
+          hint.text));
+      }
       const stopNote = stopNotice(task, data.stop || {});
       if (stopNote) body.appendChild(stopNote);
 

@@ -250,7 +250,8 @@ def timeline(conn, task) -> list[dict]:
 WHY_ACTIONS = 3
 WHY_TAIL_LINES = 40
 
-_WHY_TASK = "SELECT id, state, failure_reason FROM tasks WHERE id = %s"
+_WHY_TASK = ("SELECT id, state, failure_reason, specification_hint FROM tasks"
+             " WHERE id = %s")
 
 # One attempt of a Task with everything the answer names: where it ran, how it
 # ended, what it spent and what it left. `{which}` is either the attempt asked
@@ -301,12 +302,19 @@ def why_failed(conn, task, *, attempt=None) -> dict | None:
       Failure Report recorded;
     - ``tokens`` — what the row says it spent, beside the sum of its
       ``model.response`` events, so a row that disagrees with them shows.
+
+    Whatever the attempt, ``specification_hint`` is the hint "possible
+    Specification problem" the Task's last failure carried (the Task's own
+    column, ``agentctl/spec_hint.py``), or None — a possibility, worded as one.
     """
     row = conn.execute(_WHY_TASK, (task,)).fetchone()
     if row is None:
         conn.commit()
         return None
     answer = {"task": {"id": row[0], "state": row[1], "failure_reason": row[2]},
+              # The hint "possible Specification problem" the Task's last
+              # failure carried, with what it rests on, or None.
+              "specification_hint": row[3],
               "attempt": None}
     which, params = ((_WHY_NAMED, (task, attempt)) if attempt is not None
                      else (_WHY_LAST_FAILED, (task,)))
