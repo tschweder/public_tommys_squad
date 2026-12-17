@@ -2759,6 +2759,26 @@ def _write_task_skills(conn, task: int, names, actor: str) -> None:
             f"Task {task} moved while the call ran, so nothing was changed")
 
 
+#: The section a ``change`` Task's goal carries, beside ``## How it is
+#: accepted``: the rule the Task replaces. Its test Worker's briefing points at
+#: it (``agentctl.briefing``).
+RULE_HEADING = stages.RULE_HEADING
+
+#: The refusal of a ``change`` Task whose goal does not carry the section, with
+#: the three things it must say.
+RULE_REFUSAL = (
+    f"`goal`: a Task of type `change` carries a section `{RULE_HEADING}` in its"
+    f" goal that says three things: the rule as it is, the rule as it shall be,"
+    f" and where the owner said so — in the owner's words where possible")
+
+
+def _rule_problem(task_type, body) -> list[str]:
+    """The refusal of a ``change`` Task without the section, or nothing."""
+    if task_type == "change" and not stages.states_rule(body):
+        return [RULE_REFUSAL]
+    return []
+
+
 def _code_task(args: dict, *, project, convention=None, conn=None,
                known: bool = True) -> dict:
     """One code Task, validated and built from its intent.
@@ -2791,6 +2811,8 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
     problems: list[str] = [required_refusal(name) for name in missing]
     title = _text_of(args, "title")
     goal = _text_of(args, "goal")
+    if goal is not None:
+        problems.extend(_rule_problem(stages.intent_type(args), goal))
     criteria = _collected(problems, _acceptance_criteria, args) or []
     # The names the Planner chose, against the library the human
     # approved. The Task's own Stage types are the fact a skill must serve; the
@@ -3579,6 +3601,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         # it was.
         body = _intended_for_update(conn, args, problems, current, body)
         body = _units_for_update(conn, args, problems, current, body)
+        problems.extend(_rule_problem(stages.intent_type(intent), body))
     if problems:
         problems.extend(_profile_hints(pinned, current["slug"], conn))
         problems.extend(_close_paths(conn, current["slug"], intent))

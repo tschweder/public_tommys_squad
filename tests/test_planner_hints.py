@@ -1,4 +1,5 @@
-"""tests/test_planner_hints.py — what the Planner's filing tools tell it.
+"""tests/test_planner_hints.py — what the Planner's filing tools tell it, and
+the one thing they refuse: a ``change`` Task without the rule it replaces.
 
 ``preview_task``, ``create_task``, ``create_plan`` and ``update_parked_task``
 answer, in their ``warnings``, with hints computed with no model from what the
@@ -19,6 +20,8 @@ when its condition holds and absent otherwise, and none refuses anything:
 
 A hint that cannot be computed — no code graph yet — is absent, not wrong.
 
+A ``change`` Task's goal carries a section ``## Rule it replaces``; filing one
+without it is refused with the three things the section must say.
 """
 
 from __future__ import annotations
@@ -350,3 +353,63 @@ def test_no_hint_refuses_anything(conn, tmp_path):
 
     assert not result.get("isError")
     assert filed(result)
+
+
+# --- the rule a change Task replaces -------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["preview_task", "create_task", "create_plan"])
+def test_a_change_task_without_the_rule_it_replaces_is_refused(conn, name):
+    make_project(conn, "rule-missing")
+    args = intent(type="change", goal="Interest is rounded once a year.")
+    call = ({"project": "rule-missing", "tasks": [{"ref": "a", **args}]}
+            if name == "create_plan" else {"project": "rule-missing", **args})
+
+    problems = filing_problems(conn, name, call)
+
+    # A plan's problem names the Task it is about first.
+    assert any(problem.endswith(planner_tools.RULE_REFUSAL) for problem in problems), \
+        problems
+    for said in ("`## Rule it replaces`", "the rule as it is",
+                 "the rule as it shall be", "where the owner said so",
+                 "in the owner's words where possible"):
+        assert said in planner_tools.RULE_REFUSAL, said
+
+
+def test_an_empty_section_is_no_section(conn):
+    make_project(conn, "rule-empty")
+    args = intent(type="change", goal="Rounded once.\n\n## Rule it replaces\n\n")
+
+    problems = filing_problems(conn, "preview_task", {"project": "rule-empty", **args})
+
+    assert planner_tools.RULE_REFUSAL in problems
+
+
+def test_a_change_task_with_the_section_is_filed_and_carries_it(conn):
+    make_project(conn, "rule-given")
+
+    task = filed(call_as_planner(conn, "create_task", project="rule-given",
+                                 **intent(type="change", goal=RULE)))
+
+    body = body_of(conn, task)
+    assert stages.RULE_HEADING in body and stages.states_rule(body)
+    assert "As it shall be: interest is rounded once" in body
+
+
+def test_a_feature_needs_no_section(conn):
+    make_project(conn, "rule-feature")
+    assert filing_problems(conn, "preview_task", {"project": "rule-feature",
+                                                  **intent()}) == []
+
+
+def test_an_update_that_makes_a_task_a_change_needs_the_section(conn):
+    make_project(conn, "rule-update")
+    task = filed(call_as_planner(conn, "create_task", project="rule-update", **intent()))
+    as_owner(conn)
+
+    problems = filing_problems(conn, "update_parked_task", {"task": task, "type": "change"})
+    assert planner_tools.RULE_REFUSAL in problems
+
+    assert filing_problems(conn, "update_parked_task", {
+        "task": task, "type": "change", "goal": RULE,
+        "acceptance_criteria": ["a transfer of 100 charges 1"]}) == []

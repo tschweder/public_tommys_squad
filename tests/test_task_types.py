@@ -166,6 +166,14 @@ def test_create_task_stores_the_type_and_the_plan_it_implies(conn):
     assert spec.of(row, queue.plan(conn, task))["type"] == "refactor"
 
 
+#: A change Task's goal states the rule it replaces: as it is, as it shall
+#: be, and where the owner said so.
+RATE_RULE = ("The yearly rate was 5 percent; it is 6 percent now.\n\n"
+             "## Rule it replaces\n\n- As it is: 5 percent a year.\n"
+             "- As it shall be: 6 percent a year.\n"
+             "- Where the owner said so: the order.")
+
+
 def test_the_queue_admits_a_change_task_and_no_type_it_does_not_know(conn):
     """The migration that widens the constraint applies, and the value is
     stored, read back and part of the Specification."""
@@ -174,7 +182,7 @@ def test_the_queue_admits_a_change_task_and_no_type_it_does_not_know(conn):
     make_project(conn, "types-change")
     result = call(planner_factory(conn), "create_task", project="types-change",
                   title="The yearly rate is 6 percent", type="change",
-                  goal="The yearly rate was 5 percent; it is 6 percent now.",
+                  goal=RATE_RULE,
                   acceptance_criteria=["a year at 1000 gives 60"],
                   test_paths=["tests/test_zins.py"], impl_paths=["zins.py"],
                   acceptance=ACCEPTANCE)
@@ -196,7 +204,7 @@ def test_preview_says_what_a_change_must_prove(conn):
     make_project(conn, "types-preview-change")
     result = call(planner_factory(conn), "preview_task", project="types-preview-change",
                   title="The yearly rate is 6 percent", type="change",
-                  goal="The yearly rate was 5 percent; it is 6 percent now.",
+                  goal=RATE_RULE,
                   acceptance_criteria=["a year at 1000 gives 60"],
                   test_paths=["tests/test_zins.py"], impl_paths=["zins.py"],
                   acceptance=ACCEPTANCE)
@@ -236,7 +244,10 @@ def test_a_task_that_still_lists_tests_it_may_remove_is_filed_with_a_warning(con
                   test_paths=["tests/test_geld.py"], impl_paths=["geld.py"],
                   acceptance=ACCEPTANCE)
     # A Task without the heading is told nothing of it, whatever its type.
-    plain = dict(intent, goal="The rest goes to the largest line.", type="change")
+    plain = dict(intent, goal="The rest goes to the largest line.\n\n## Rule it"
+                  " replaces\n\n- As it is: the rest goes to the first line.\n- As it"
+                  " shall be: to the largest.\n- Where the owner said so: the order.",
+                 type="change")
     preview = json.loads(text_of(call(planner_factory(conn), "preview_task", **plain)))
     as_owner(conn)
     assert preview["valid"] and preview["warnings"] == []

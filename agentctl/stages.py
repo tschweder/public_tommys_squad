@@ -1012,6 +1012,29 @@ def render_body(goal, acceptance_criteria, *, previous=None) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: The section a Task of type ``change`` carries in its goal: the rule as it
+#: is, the rule as it shall be, and where the owner said so, in the owner's
+#: words where possible. Filing a ``change`` Task without it is refused
+#: (``agentctl.planner_tools``), and its test Worker's briefing points at it.
+RULE_HEADING = "## Rule it replaces"
+
+
+def states_rule(text) -> bool:
+    """Whether ``text`` — a goal, or a body rendered from one — carries the
+    section :data:`RULE_HEADING` with something written under it before the
+    next heading."""
+    inside = False
+    for line in (text or "").splitlines():
+        if line.strip() == RULE_HEADING:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if inside and line.strip():
+            return True
+    return False
+
+
 def _intent_paths(intent: dict, name: str, problems: list[str]) -> list[str]:
     """One path list, stripped; a shape that cannot be read is a problem.
 

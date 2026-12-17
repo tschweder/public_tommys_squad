@@ -208,10 +208,13 @@ EXISTING_TESTS_NOTE = ("A test already in a file you change stays as it is: it "
 
 # The same for a Task of type `change`, the one type that may retire a test:
 # its test Worker may change or remove the tests that ask for the rule the Task
-# replaces, and nothing else about the tests that were there.
+# replaces, and nothing else about the tests that were there. The note points
+# at the section of the goal that states that rule (`stages.RULE_HEADING`),
+# which every `change` Task carries: the Planner's tools refuse one without it.
 EXISTING_TESTS_NOTE_CHANGE = (
-    "This Task replaces a rule, so you may retire an existing test that asks "
-    "for the old rule — change it or remove it — and only such a test: every "
+    "This Task replaces a rule — its goal's section \"Rule it replaces\" says "
+    "the rule as it is and as it shall be — so you may retire an existing test "
+    "that asks for the old rule — change it or remove it — and only such a test: every "
     "other test in a file you change stays as it is and keeps its name (ids in "
     "it are an earlier Task's). A test you change must fail now, like one you "
     "add. In a parametrized test whose list is written out — in the test's "
