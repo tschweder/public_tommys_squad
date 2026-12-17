@@ -515,11 +515,11 @@ Give it another model than the testwriter's: its Endpoint Settings are its
 own (Settings → `holdout`), and a second opinion from the same model is worth
 less.
 
-Whether the holdout suite runs or not, every pull request of a Task with a test
-Stage names, in one line read from the attempt rows that passed, the model that
-wrote the tests and the model that wrote the implementation, and says "the same
-model wrote both" when one model did; the Evidence Package holds the same fact
-(`authors`).
+Whether the holdout suite runs or not, the pull request of a Task with a test
+Stage that ended green (the Success Report) names, in one line read from the
+attempt rows that passed, the model that wrote the tests and the model that
+wrote the implementation, and says "the same model wrote both" when one
+recorded model did; the Evidence Package holds the same fact (`authors`).
 
 | Setting | Default | |
 |---|---|---|
