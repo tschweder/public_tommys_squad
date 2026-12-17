@@ -798,6 +798,30 @@ def test_the_project_s_checks_of_the_test_stage_run_on_its_commit(
     assert [row["outcome"] for row in world.attempts if row["stage"] == "test"] == ["pass"]
 
 
+@requires_docker
+def test_it_hears_no_note_of_the_implementation_s_workers(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """It judges the tests against the implementation; what the implementer
+    says of its own work does not reach it. The test writer's note does."""
+    script = _script()
+    script["test"] = [[("write", TEST_PATH, TESTS),
+                       ("write", ".tomsquad/message.md", "NOTE-OF-THE-TEST-WRITER")]]
+    script["implementation"] = [[("write", IMPL_PATH, WEAK),
+                                 ("write", ".tomsquad/message.md",
+                                  "NOTE-OF-THE-IMPLEMENTER")]]
+    world = _run(conn, forge_root, tmp_path, script, monkeypatch, **QUICK)
+
+    assert world.outcome == "reviewing", world.attempts[-1]
+    said = json.dumps(world.seen)
+    assert "NOTE-OF-THE-TEST-WRITER" in said
+    assert "NOTE-OF-THE-IMPLEMENTER" not in said
+    passed_on = conn.execute(
+        "SELECT body FROM agent_messages WHERE owner_id = %s AND kind = 'note'",
+        (world.task,)).fetchall()
+    conn.commit()
+    assert "NOTE-OF-THE-IMPLEMENTER" in [row[0] for row in passed_on]
+
+
 # ---------------------------------------------------------------------------
 # verify
 

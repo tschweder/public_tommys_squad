@@ -2240,7 +2240,8 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             # What was said to this Worker — the human's notes on the
             # Task and the notes the message gate passed on from the Workers
             # before it — and whether it may leave a note of its own.
-            "messages": _briefing_messages(facts, stage_type),
+            "messages": (_strengthen_messages(facts) if stage_type == STRENGTHEN
+                         else _briefing_messages(facts, stage_type)),
             # How red is proven beyond the plain run, so a test Worker is told
             # what the gate accepts (briefing.ASSERTION_NOTE_STUBBED).
             "red_proof": _red_proof(facts),
@@ -4226,6 +4227,20 @@ def _strengthen_fact(found: dict) -> dict:
                     killed=len(found.get("killed") or ()),
                     left=len(found.get("left") or ()))
     return kept
+
+
+def _strengthen_messages(facts: _Facts):
+    """What the Mutation Worker's briefing says about messages: every note
+    another Worker gets, except the implementation Workers'. It judges the
+    tests against the implementation, and hears nothing from who wrote it."""
+    told = _briefing_messages(facts, STRENGTHEN)
+    if told is None:
+        return None
+    incoming = [entry for entry in told["incoming"]
+                if not str(entry.get("sender", "")).startswith("implementation ")]
+    if not incoming and not told["outbox"]:
+        return None
+    return {**told, "incoming": incoming}
 
 
 def _strengthen_runs(facts: _Facts):
