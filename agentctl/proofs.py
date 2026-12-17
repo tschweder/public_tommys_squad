@@ -532,45 +532,90 @@ def measure_mutation(tree, acceptance: str, changed: dict, *, image, labels,
     return measured
 
 
+def rewritten(source: str):
+    """The file as the mutator writes every mutant of it, with no mutation —
+    its control — or ``None`` for a file that does not parse.
+
+    A mutant's file is written from its syntax tree: comments are gone, the
+    layout is the writer's, lines move. A test that fails on that alone reads
+    how the file is written, not what it does, and the control run is how such
+    a test is told apart."""
+    try:
+        return ast.unparse(ast.parse(source)) + "\n"
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+
+
+def controls_of(chosen: list) -> list:
+    """One control per file the ``chosen`` mutants change, in the files'
+    order: ``{file, source}``, the source being :func:`rewritten` of the file
+    as it stands."""
+    found = {}
+    for mutant in chosen:
+        if mutant is not None and mutant["file"] not in found:
+            found[mutant["file"]] = rewritten(mutant["restore"])
+    return [{"file": name, "source": source}
+            for name, source in sorted(found.items()) if source is not None]
+
+
+def _run_over(tree, acceptance, name, source, *, image, labels, limits, timeout) -> dict:
+    """One acceptance run on a copy of ``tree`` with ``name`` holding
+    ``source``, in a fresh Sandbox."""
+    with tempfile.TemporaryDirectory(prefix="tsq-mutant-") as fresh:
+        shutil.copytree(tree, fresh, symlinks=True, dirs_exist_ok=True)
+        gates.put_over(fresh, {name: source.encode("utf-8")})
+        result = gates.run_acceptance(fresh, acceptance, image=image, labels=labels,
+                                      timeout=timeout, limits=limits)
+    return {"exit_code": result.exit_code, "timed_out": result.exit_code == 137,
+            "report": result.report}
+
+
 def against(tree, acceptance: str, chosen: list, *, image, labels, limits=None,
             timeout: int = 60, budget: int = 600) -> dict:
-    """Run the Acceptance Command against each of ``chosen`` and keep each
-    run's JUnit report: ``{"runs": [...], "stopped": str}``.
+    """Run the Acceptance Command against each of ``chosen``, after one
+    control run per file they change, and keep each run's JUnit report:
+    ``{"runs": [...], "controls": [...], "stopped": str}``.
 
     ``chosen`` are mutants as :func:`candidates` gives them; an entry that is
     ``None`` — a recorded survivor that is no mutant of this tree — is not
     run. Each run is the gate's own acceptance run (``gates.run_acceptance``)
-    on a copy of the tree with the mutant's file put in place: a fresh Sandbox
-    every time, as the green run had and as ``verify`` makes it again, so
-    nothing an earlier run left behind decides how a test ends. Each runs
-    under ``timeout``; ``budget`` seconds bound the whole, and what was not run
-    is said. One entry of ``runs`` per entry of ``chosen``: ``None`` for a
-    mutant that was not run, else ``{exit_code, timed_out, report}`` with the
-    report's bytes, or ``None`` where the run wrote none this parser accepts —
-    what a Sandbox writes is hostile data.
+    on a copy of the tree with one file put in place: a fresh Sandbox every
+    time, as the green run had and as ``verify`` makes it again, so nothing an
+    earlier run left behind decides how a test ends. The controls come first,
+    each the file :func:`rewritten` with no mutation (``controls``:
+    ``{file, run}`` in :func:`controls_of`'s order); then the mutants. Each
+    runs under ``timeout``; ``budget`` seconds bound the whole, and what was
+    not run is said. One entry of ``runs`` per entry of ``chosen``: ``None``
+    for a mutant that was not run, else ``{exit_code, timed_out, report}``
+    with the report's bytes, or ``None`` where the run wrote none this parser
+    accepts — what a Sandbox writes is hostile data.
     """
+    sized = {"image": image, "labels": labels, "limits": limits, "timeout": timeout}
     runs: list = [None] * len(chosen)
+    controls = [{"file": control["file"], "run": None} for control in controls_of(chosen)]
     stopped = ""
     wanted = [index for index, mutant in enumerate(chosen) if mutant is not None]
     started = time.monotonic()
-    for count, index in enumerate(wanted):
+    for entry, control in zip(controls, controls_of(chosen)):
+        if time.monotonic() - started > budget:
+            stopped = f"the {budget}s budget ran out before the mutants were run"
+            break
+        entry["run"] = _run_over(tree, acceptance, control["file"], control["source"],
+                                 **sized)
+    for count, index in enumerate(wanted if not stopped else ()):
         if time.monotonic() - started > budget:
             stopped = (f"the {budget}s budget ran out after"
                        f" {count} of {len(wanted)} mutants")
             break
         mutant = chosen[index]
-        with tempfile.TemporaryDirectory(prefix="tsq-mutant-") as fresh:
-            shutil.copytree(tree, fresh, symlinks=True, dirs_exist_ok=True)
-            gates.put_over(fresh, {mutant["file"]: mutant["source"].encode("utf-8")})
-            result = gates.run_acceptance(fresh, acceptance, image=image, labels=labels,
-                                          timeout=timeout, limits=limits)
-        runs[index] = {"exit_code": result.exit_code,
-                       "timed_out": result.exit_code == 137, "report": result.report}
+        runs[index] = _run_over(tree, acceptance, mutant["file"], mutant["source"],
+                                **sized)
     made = [entry for entry in runs if entry is not None]
     debuglog.emit(COMPONENT, "gate.mutants", mutants=len(chosen), run=len(made),
+                  controls=sum(1 for entry in controls if entry["run"] is not None),
                   timed_out=sum(1 for entry in made if entry["timed_out"]),
                   stopped=stopped, **_correlation(labels))
-    return {"runs": runs, "stopped": stopped}
+    return {"runs": runs, "controls": controls, "stopped": stopped}
 
 
 def _foreign_mutation(raw: bytes | None) -> dict:

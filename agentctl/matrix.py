@@ -410,37 +410,74 @@ def appended_problems(before, now, added) -> list:
     return problems
 
 
-def noticing(run, names, *, pattern: str = ASSERTION) -> list:
+def noticing(run, names, *, pattern: str = ASSERTION, counted=None) -> list:
     """The tests among ``names`` that fail in one run against a mutant, sorted.
 
     ``run`` is ``junit.details`` of that run, or ``None`` for a run that was
     not made or left no report. A test fails there as a new test is red: the
     run collected it and it ended in a failure or an error, at an assertion or
     by a crash. One that passed, was skipped, or sits in a file the run could
-    not collect did not notice the mutant."""
+    not collect did not notice the mutant. ``counted``, where given, are the
+    tests that passed the control run of the mutant's file (:func:`counted`):
+    no other test is said to notice it."""
     return sorted(name for name in names
-                  if red_kind((run or {}).get(name), pattern=pattern)
+                  if (counted is None or name in counted)
+                  and red_kind((run or {}).get(name), pattern=pattern)
                   in (ASSERTED, CRASHED))
 
 
-def mutant_red(added, runs, *, pattern: str = ASSERTION) -> dict:
+def counted(added, files, controls) -> list:
+    """For each run against a mutant, the appended tests that may count as
+    noticing it: the ones that passed the control run of its file.
+
+    ``files`` names each mutant's file (``None`` for one that was not run);
+    ``controls`` is ``{file: junit.details of its control run, or None}``. The
+    control run is the Acceptance Command with the file only rewritten from its
+    syntax tree, unmutated, as every mutant of it is written: a test that does
+    not pass there fails on how the file is written, not on what it does, and
+    a file whose control run was not made or wrote no report counts no test."""
+    passed = {name: {test for test in added
+                     if ((run or {}).get(test) or {}).get("outcome") == "passed"}
+              for name, run in (controls or {}).items()}
+    return [passed.get(name, set()) for name in files]
+
+
+def mutant_red(added, runs, *, pattern: str = ASSERTION, counted=None) -> dict:
     """``{test: how it ended}`` for each appended test, in the first of
     ``runs`` it fails in — its red run. ``runs`` are the runs against the
     surviving mutants, in the survivors' order, each ``junit.details`` or
-    ``None``. A test that fails in none of them is not in the answer."""
+    ``None``; ``counted``, where given, one set per run (:func:`counted`). A
+    test that fails in none of them is not in the answer."""
     found = {}
-    for run in runs:
-        for name in noticing(run, added, pattern=pattern):
+    for index, run in enumerate(runs):
+        allowed = (None if counted is None
+                   else counted[index] if index < len(counted) else set())
+        for name in noticing(run, added, pattern=pattern, counted=allowed):
             found.setdefault(name, run[name])
     return found
 
 
-def unnoticed_problems(added, red, *, mutants: int) -> list:
+def unnoticed_problems(added, red, *, mutants: int, controls=None) -> list:
     """One sentence per appended test that fails against no surviving mutant:
-    it passes with and without each of them, so it notices none."""
-    return [f"{name} passes against each of the {mutants} surviving mutants: it"
-            f" notices none of them"
-            for name in sorted(added) if name not in red]
+    it passes with and without each of them, so it notices none — or it does
+    not pass the control run of a file (``controls``, as :func:`counted` takes
+    them), so what it fails on is how the file is written."""
+    problems = []
+    for name in sorted(added):
+        if name in red:
+            continue
+        written = sorted(file for file, run in (controls or {}).items()
+                         if run is not None
+                         and ((run.get(name) or {}).get("outcome") != "passed"))
+        if written:
+            problems.append(
+                f"{name} does not pass with {', '.join(written)} only rewritten from"
+                f" its syntax tree, unmutated, as each of its mutants is written: it"
+                f" notices how the file is written, not what it does")
+        else:
+            problems.append(f"{name} passes against each of the {mutants} surviving"
+                            f" mutants: it notices none of them")
+    return problems
 
 
 def with_appended(red, mutants_red) -> dict:
