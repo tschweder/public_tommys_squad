@@ -4193,8 +4193,10 @@ def _review_note(facts: _Facts) -> str:
                 return run.review_note
             return (f"{run.review_note}\n\nReviewer note flags:"
                     f" {', '.join(run.review_flags)}")
-    if facts.review_failure:
-        return f"Independent review: failed ({facts.review_failure})"
+    # A caller that built its own facts may hold no such field.
+    failure = getattr(facts, "review_failure", "")
+    if failure:
+        return f"Independent review: failed ({failure})"
     return ""
 
 
