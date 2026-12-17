@@ -355,8 +355,11 @@ exports the green commit, puts the base commit's version of every test file
 the Acceptance Command ran on the base commit over it, runs the Acceptance
 Command in a fresh Sandbox and reads the JUnit report. The files are the ones
 the base run's report names its tests by, and the files the test Stage changed
-or removed that the base commit holds; a file the Task added stays. Each
-retired test is then read from that report:
+or removed that the base commit holds. A file the test Stage added is not the
+base commit's and stays as the Task has it — a new `conftest.py` or helper
+module among them: an old test that fails only because of such a file counts
+as contradicted, and the commit the pull request names shows every file the
+test Stage added. Each retired test is then read from that report:
 
 1. **It failed — at an assertion or by a crash.** That is the proof: the test
    as it was is contradicted by the change. The kind is kept as the red run
@@ -389,10 +392,13 @@ need, and there is no way back to the test Stage inside one execution. So no
 further implementation attempt is made — one implementation is lost, and no
 more. The Task ends `failed` in its draft pull request; the Failure Report
 names every such test, and the section for the old tests shows how each
-retired test ended. The owner requeues, which is a human action as always, and
-the test Workers of the next execution read the gate's sentences under *The
-execution before this one*, in the full and the compact briefing. Nothing a
-model wrote is among them. A test that is true under both rules is not a
+retired test ended, with the gate's sentences, one per test, however many. The
+owner requeues, which is a human action as always, and the test Workers of the
+next execution read those sentences under *The execution before this one*, in
+the full and the compact briefing — and of every execution after it, also when
+one in between ended some other way. Nothing a model wrote is among them. A
+proof run that wrote no JUnit report proves nothing either: the Failure Report
+then quotes the end of what it printed. A test that is true under both rules is not a
 `change` Task's to remove: left as it was, it stays green.
 
 A test Worker is told all of this before it starts, in every Task that may
@@ -432,19 +438,23 @@ carries the same section, with the tests that did not fail.
 
 **What is kept, and what `verify` does with it.** The proof run's report, and
 the stubbed proof run's where one was made, are stored beside the other JUnit
-reports (`junit/attempt-<id>-proof.xml`, `…-proof-stubbed.xml`), also for an
-attempt the gate refused. The manifest holds, under `tests.proof`, the commit
+reports (`junit/attempt-<id>-proof-run.xml`, `…-proof-run-stubbed.xml`), also for an
+attempt the gate refused. The manifest holds, under `tests.proof_run`, the commit
 the run was made on, the base commit, the files that were put over the export,
 the two reports and each retired test with its end on the base commit and in
 the proof run; the queue keeps the tests and the gate's sentences with the
-attempt (`attempts.evidence`, key `proof`). `verify` rebuilds the verdict from
+attempt (`attempts.evidence`, key `proof_run`). `verify` rebuilds the verdict from
 the stored reports (the point `proof-run`) and refutes a package recorded as
 green whose retired test did not fail, one that retired tests and holds no
-proof run, and one whose proof run was not made on the implementation commit;
+proof run, one of type `change` that holds no matrix to say which tests it
+retired, and one whose proof run was not made on the implementation commit;
 it reads the files that were put over the export again from git (`proof-run
 files`); and it makes both runs again in the recorded image (`proof run`,
 `stubbed proof run`). The merge queue makes the proof run again on the
-replayed commits, with the tests as they are on today's default branch.
+replayed commits, with the tests as they are on today's default branch — for a
+Task of type `change`, and for any Task whose package holds a proof run: a
+Task built while the matrix read nothing was told of no such run, and is not
+refused by it at a replay.
 
 It costs one more Sandbox run per implementation gate that passed, and a
 second one only when an old test file no longer imports.

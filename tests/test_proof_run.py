@@ -213,6 +213,13 @@ def test_the_pseudo_test_of_a_file_the_base_run_could_not_collect_has_nothing_to
         assert matrix.proof_problems(entries, plain) == []
     assert matrix.proof_phrase(entries[0]) == (
         "is a file the base commit's run could not collect, and no test")
+    # A runner that names its tests with no module in front names tests: one
+    # that passed on the base commit is held to the proof like any other.
+    named = "::gives a discount"
+    entries = matrix.proof_entries(_retired(named, how="removed"), {named: PASS},
+                                   base={named: PASS})
+    assert [(entry["base"], entry["end"]) for entry in entries] == [("passed", "passed")]
+    assert matrix.proof_problems(entries, {named: PASS}) == [f"{named} {STILL_PASSES}"]
 
 
 def test_cases_the_gate_could_not_tell_apart_are_refused_in_the_test_gates_own_words():
@@ -458,7 +465,11 @@ def test_in_a_refused_task_the_section_says_which_tests_did_not_fail():
         (OLD_B, "removed", "passed", "assertion", False),
         problems=[f"{OLD_A} {STILL_PASSES}"]))
 
-    assert "**1 of them did not fail there**, so the Task was refused" in text
+    assert ("**1 of them did not fail there**, so the Task was refused. What the gate"
+            " found, test by test:") in text
+    # Every sentence of the gate, however many: the draft names each test.
+    assert f"\n- {OLD_A} {STILL_PASSES}\n" in text
+    assert "the test Workers of its next execution read these sentences" in text
     assert (f"| `{OLD_A}` | removing it | passed | still passed — the change does not"
             f" contradict it |") in text
 
@@ -689,7 +700,7 @@ def test_a_retired_test_that_still_passes_refuses_the_task_by_name_and_one_that_
 
 
 def _proof(world) -> dict:
-    return evidence.read_manifest(world.package)["tests"]["proof"]
+    return evidence.read_manifest(world.package)["tests"]["proof_run"]
 
 
 def _ends(world) -> list:
@@ -717,7 +728,7 @@ def test_retired_tests_the_change_contradicts_let_the_task_through(
                               ("report", 1, "pass")]
     assert _verdicts(world).count((GATE, True)) == 1
     manifest = evidence.read_manifest(world.package)
-    held = manifest["tests"]["proof"]
+    held = manifest["tests"]["proof_run"]
     assert held["tests"] == [
         {"test": K2, "how": "changed", "base": "passed", "end": "assertion",
          "stubbed": False},
@@ -732,12 +743,12 @@ def test_retired_tests_the_change_contradicts_let_the_task_through(
     # tests, run on the new implementation — the new rule's own test is not
     # among them, and the test nobody retired still passes.
     assert held["report"]["file"].startswith("junit/attempt-")
-    assert held["report"]["file"].endswith("-proof.xml")
+    assert held["report"]["file"].endswith("-proof-run.xml")
     assert _stored(world, held["report"]) == {K1: "passed", K2: "failure", K3: "failure"}
     assert held["base_report"] == manifest["tests"]["matrix"]["base"]
     # The queue keeps it with the implementation attempt.
     kept = conn.execute(
-        "SELECT a.evidence -> 'proof' FROM attempts a JOIN task_stages s"
+        "SELECT a.evidence -> 'proof_run' FROM attempts a JOIN task_stages s"
         " ON s.id = a.stage_id WHERE a.task_id = %s AND a.epoch = %s"
         " AND s.type = 'implementation'", (world.task, world.epoch)).fetchone()[0]
     conn.commit()
@@ -801,7 +812,7 @@ def test_a_file_the_proof_run_cannot_collect_is_read_from_the_stubbed_proof_run(
     held = _proof(world)
     assert held["stub_paths"] == [CODE_PATH]
     assert held["stubbed"]["file"] == held["report"]["file"].replace(
-        "-proof.xml", "-proof-stubbed.xml")
+        "-proof-run.xml", "-proof-run-stubbed.xml")
     assert _stored(world, held["report"]) == {"::tests.test_preis": "error"}
     assert _stored(world, held["stubbed"]) == {K1: "passed", K2: "failure", K3: "failure"}
     body = world.forge.created[0]["body"]
@@ -875,7 +886,7 @@ def test_a_refused_proof_run_fails_the_task_after_exactly_one_implementation_att
     # The package of the refused execution holds the proof run it was refused by.
     manifest = evidence.read_manifest(world.package)
     assert manifest["outcome"] == "refused"
-    held = manifest["tests"]["proof"]
+    held = manifest["tests"]["proof_run"]
     assert [(entry["test"], entry["end"]) for entry in held["tests"]] == [
         (K1, "passed"), (K2, "assertion"), (K3, "assertion")]
     assert held["problems"] == [f"{K1} {STILL_PASSES}"]
@@ -899,10 +910,19 @@ def test_the_test_briefing_of_the_requeued_task_names_the_tests_the_proof_run_re
     assert all(briefing.PREVIOUS_EXECUTION_HEADING not in text for text in _briefings(world))
     first = world.epoch
 
+    # The next execution ends another way — its test Worker writes outside
+    # its paths, twice — and is requeued again: what the proof run found is as
+    # true as it was, and the execution after it reads it too.
+    assert queue.requeue(conn, world.task, "panel")
+    _carry(conn, forge_root, tmp_path, world,
+           {"test": [[("write", "elsewhere.py", "x = 1\n")]]})
+    assert world.outcome == "failed" and world.attempts[-1]["reason"].startswith("paths: ")
+    assert f"- {K1} {STILL_PASSES}" in _briefings(world)[0]
+
     assert queue.requeue(conn, world.task, "panel")
     _carry(conn, forge_root, tmp_path, world, _script(TESTS_NEW, CODE_NEW))
 
-    assert world.epoch > first
+    assert world.epoch > first + 1
     told = _briefings(world)
     assert "Your tests must fail now" in told[0]
     section = told[0][told[0].index(briefing.PREVIOUS_EXECUTION_HEADING):]
@@ -974,7 +994,7 @@ def test_with_the_matrix_off_nothing_is_read_of_a_feature_and_no_proof_run_is_ma
     assert world.outcome == "reviewing", world.attempts
     manifest = evidence.read_manifest(world.package)
     assert (manifest["tests"]["matrix"], manifest["tests"]["retired"],
-            manifest["tests"]["proof"]) == (None, None, None)
+            manifest["tests"]["proof_run"]) == (None, None, None)
     assert GATE not in [gate for gate, _passed in _verdicts(world)]
     briefings = [evidence.read_blob(world.package, entry["blob"]).decode()
                  for entry in evidence.entries(world.package)
@@ -1011,7 +1031,7 @@ def test_the_proof_run_is_made_again_after_the_round_that_follows_a_cross_check(
     assert _verdicts(world).count((GATE, True)) == 2
     manifest = evidence.read_manifest(world.package)
     # The package holds the run on the implementation as it finally stands.
-    held = manifest["tests"]["proof"]
+    held = manifest["tests"]["proof_run"]
     assert held["commit"] == manifest["commits"]["implementation"]
     assert held["commit"] != manifest["commits"]["crosschecked"]
     assert [(entry["test"], entry["end"]) for entry in held["tests"]] == [
@@ -1074,12 +1094,12 @@ def test_a_package_whose_retired_test_passed_is_refuted(
     world = _run(conn, forge_root, tmp_path, _script(TESTS_NEW, CODE_NEW))
     assert world.outcome == "reviewing", world.attempts
     manifest = evidence.read_manifest(world.package)
-    stored = world.package / evidence.FILES / manifest["tests"]["proof"]["report"]["file"]
+    stored = world.package / evidence.FILES / manifest["tests"]["proof_run"]["report"]["file"]
     genuine = stored.read_bytes()
 
     def forged(change, *, report=None, rerun=False):
         again = json.loads(json.dumps(manifest))
-        change(again["tests"]["proof"], again)
+        change(again["tests"]["proof_run"], again)
         _writable(world.package)
         stored.write_bytes(report if report is not None else genuine)
         _reseal(world.package, again)
@@ -1096,13 +1116,16 @@ def test_a_package_whose_retired_test_passed_is_refuted(
         proof["problems"] = [f"{K3} {STILL_PASSES}"]
 
     def holds_no_proof_run(proof, whole):
-        whole["tests"]["proof"] = None
+        whole["tests"]["proof_run"] = None
 
     def names_another_commit(proof, whole):
         proof["commit"] = whole["commits"]["test"]
 
     def names_other_files(proof, whole):
         proof["files"] = []
+
+    def says_nothing_of_the_old_tests(proof, whole):
+        whole["tests"].update(matrix=None, retired=None, proof_run=None)
 
     # The stored report says a retired test passed, and the record does not.
     found = forged(nothing, report=passed)
@@ -1123,6 +1146,13 @@ def test_a_package_whose_retired_test_passed_is_refuted(
     found = forged(names_another_commit)
     assert found[GATE].verdict == verify.REFUTED
     assert found[GATE].detail == "the proof run was not made on the implementation commit"
+    # Neither a matrix nor retired tests nor a proof run: of a Task of type
+    # `change`, whose retired tests are read from its matrix under any setting.
+    found = forged(says_nothing_of_the_old_tests)
+    assert found[GATE].verdict == verify.REFUTED
+    assert found[GATE].detail == (
+        "the stored Specification is of type `change`, and the package holds no"
+        " matrix that says which tests the Task retired")
     # Other files than the base commit's test files.
     assert forged(names_other_files)[f"{GATE} files"].verdict == verify.REFUTED
     # A report that is forged whole, with a record to match — every retired
@@ -1197,13 +1227,13 @@ def test_the_merge_queue_makes_the_proof_run_again_on_the_replayed_commits(
     assert (answer["state"], answer["result"]) == ("done", "proven"), answer
     world.package = evidence.package_dir(world.project, world.task, world.epoch, 1)
     renewed = evidence.read_manifest(world.package)
-    held = renewed["tests"]["proof"]
+    held = renewed["tests"]["proof_run"]
     assert held["tests"] == before["tests"] and held["problems"] == []
     assert (held["commit"], held["base"]) == (renewed["commits"]["implementation"],
                                               renewed["commits"]["base"])
     assert held["commit"] != before["commit"]
     assert (held["report"]["file"], held["stubbed"]["file"]) == (
-        "junit/proof.xml", "junit/proof-stubbed.xml")
+        "junit/proof-run.xml", "junit/proof-run-stubbed.xml")
     assert (GATE, True) in [(gate["gate"], gate["passed"])
                             for gate in renewed["gates"]["verdicts"]]
     points = _points(world, root=renewed["chain"]["root"])

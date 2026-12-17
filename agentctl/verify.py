@@ -367,7 +367,7 @@ def static_points(manifest, repository, package=None) -> list:
         points.append(_test_changes(repository, held, manifest))
     if held.get("per_case") or (manifest.get("tests") or {}).get("retired"):
         points.append(_retired(repository, held, manifest))
-    if (manifest.get("tests") or {}).get("proof") and package is not None:
+    if (manifest.get("tests") or {}).get("proof_run") and package is not None:
         points.append(_proof_files(package, repository, manifest))
 
     frozen = config.get("frozen") or {}
@@ -541,7 +541,7 @@ def _proof_files(package, repository, manifest) -> Point:
     the files the test Stage changed that the base commit holds."""
     name = f"{matrix.PROOF_GATE} files"
     tests = manifest.get("tests") or {}
-    held, retired = tests["proof"], tests.get("retired") or {}
+    held, retired = tests["proof_run"], tests.get("retired") or {}
     base, test = held.get("base"), retired.get("commit")
     if not all(sha and repository.has(sha) for sha in (base, test)):
         return Point(name, NOT_CHECKED, "the commits it compared are not here")
@@ -774,7 +774,7 @@ def _proof_again(package, manifest, repository, config, image) -> list:
     implementation commit: a refused attempt's commit never reached the
     branch."""
     tests = manifest.get("tests") or {}
-    held = tests.get("proof") or {}
+    held = tests.get("proof_run") or {}
     commit, base = held.get("commit"), held.get("base")
     if not commit or commit != (manifest.get("commits") or {}).get("implementation") \
             or not repository.has(commit) or not (base and repository.has(base)):
@@ -785,7 +785,9 @@ def _proof_again(package, manifest, repository, config, image) -> list:
             for name, recorded, paths in (
                 ("proof", held.get("report"), None),
                 ("stubbed proof", held.get("stubbed"), held.get("stub_paths")))
-            if recorded]
+            # The plain run is made again whether or not the package stores
+            # its report: a run that wrote none is compared with no test.
+            if recorded or name == "proof"]
 
 
 def record_points(package, manifest) -> list:
@@ -1024,9 +1026,21 @@ def _proof(package, manifest):
     """
     name = matrix.PROOF_GATE
     tests = manifest.get("tests") or {}
-    held, retired = tests.get("proof"), tests.get("retired")
+    held, retired = tests.get("proof_run"), tests.get("retired")
     named = (retired or {}).get("tests") or []
     green = manifest.get("outcome") == "green"
+    try:
+        changes = _spec(package, manifest).get("type") == "change"
+    except (OSError, ValueError):
+        changes = False
+    if green and changes and (manifest.get("commits") or {}).get("test") \
+            and not (tests.get("matrix") or {}).get("per_case"):
+        # Which tests a Task of type `change` retired is read from its
+        # matrix, whatever the project's setting: a package without one says
+        # nothing of them, and so nothing of their proof.
+        return Point(name, REFUTED,
+                     "the stored Specification is of type `change`, and the package"
+                     " holds no matrix that says which tests the Task retired")
     if not held:
         if named and green:
             return Point(name, REFUTED,
@@ -1038,14 +1052,15 @@ def _proof(package, manifest):
         plain = _stored(package, held.get("report"))
         stubbed = _stored(package, held["stubbed"]) if held.get("stubbed") else None
         base = _stored(package, held.get("base_report"))
-    except (OSError, ValueError) as error:
-        return Point(name, REFUTED, f"a stored report cannot be read: {error}")
-    matrix_base = (tests.get("matrix") or {}).get("base")
-    if tests.get("matrix") and held.get("base_report") != matrix_base:
-        return Point(name, REFUTED, "the base run it names is not the matrix's")
-    entries = matrix.proof_entries(retired, plain, stubbed, base=base,
-                                   pattern=held.get("assertion") or matrix.ASSERTION)
-    problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+        matrix_base = (tests.get("matrix") or {}).get("base")
+        if tests.get("matrix") and held.get("base_report") != matrix_base:
+            return Point(name, REFUTED, "the base run it names is not the matrix's")
+        entries = matrix.proof_entries(retired, plain, stubbed, base=base,
+                                       pattern=held.get("assertion") or matrix.ASSERTION)
+        problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return Point(name, REFUTED,
+                     f"the proof run cannot be read: {type(error).__name__}: {error}")
     if entries != held.get("tests") or problems != (held.get("problems") or []):
         return Point(name, REFUTED,
                      "how the retired tests ended in the proof run is not what the"

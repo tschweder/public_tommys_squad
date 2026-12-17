@@ -36,6 +36,7 @@ import fnmatch
 import hashlib
 import re
 import shlex
+import shutil
 import time
 import uuid
 from dataclasses import dataclass
@@ -260,6 +261,10 @@ def put_over(tree, contents) -> list:
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_symlink():
             target.unlink()
+        elif target.is_dir():
+            # What the base commit holds as a file, the green commit holds as
+            # a directory: the base commit's file is what the old tests ran.
+            shutil.rmtree(target)
         target.write_bytes(data)
         written.append(path)
     return written

@@ -465,7 +465,7 @@ def test_a_refused_task_leaves_a_package_too(conn, forge_root, tmp_path, image,
                                  # The existing tests a test attempt retired.
                                  "retired": None,
                                  # The proof run of the tests it retired.
-                                 "proof": None,
+                                 "proof_run": None,
                                  "repeats": None, "criteria": None,
                                  "coverage": None, "mutation": None,
                                  "holdout": None, "crosscheck": None,

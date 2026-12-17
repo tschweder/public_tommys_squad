@@ -1699,20 +1699,22 @@ def proof_entries(retired, plain, stubbed=None, *, base=None,
     a test only the stubbed run collected. ``base`` is how the test ended on
     the base commit, kept beside it for the reader: a test that failed there
     already fails here whatever the Task changed. An entry that is no test —
-    the pseudo-test of a file the base run could not collect — ends ``no
-    test`` and has nothing to prove.
+    the pseudo-test of a file the base run could not collect: a name with no
+    module in front that did not pass or skip there — ends ``no test`` and
+    has nothing to prove. A runner that names its tests with no module names
+    tests that passed, and those are held like any other.
     """
     entries = []
     for entry in (retired or {}).get("tests") or ():
         name = entry["test"]
+        before = ((base or {}).get(name) or {}).get("outcome")
         end, by_stub = _proof_end((plain or {}).get(name), pattern), False
-        if name.startswith("::"):
+        if name.startswith("::") and before in ("failure", "error"):
             end = NO_TEST
         elif end == UNCOLLECTED and stubbed is not None:
             end = _proof_end(stubbed.get(name), pattern)
             by_stub = end != UNCOLLECTED
-        entries.append({"test": name, "how": entry["how"],
-                        "base": ((base or {}).get(name) or {}).get("outcome"),
+        entries.append({"test": name, "how": entry["how"], "base": before,
                         "end": end, "stubbed": by_stub})
     return entries
 
@@ -1829,7 +1831,7 @@ def proof_phrase(entry) -> str:
 
 #: How much of the old tests a pull request shows: so many rows of the list,
 #: so many definitions with their texts, so many lines of one text. The
-#: Evidence Package holds all of it (``tests.retired``, ``tests.proof``).
+#: Evidence Package holds all of it (``tests.retired``, ``tests.proof_run``).
 OLD_TESTS_ROWS, OLD_TESTS_TEXTS, OLD_TEST_LINES = 40, 12, 40
 
 _HOW = {"changed": "changing it", "removed": "removing it"}
@@ -1867,9 +1869,10 @@ def old_tests_section(retired, proof=None) -> str:
              f" Stage. No proof run was made of them.", ""]
     if needless:
         lines += [f"**{len(needless)} of them did not fail there**, so the Task was"
-                  f" refused: the change does not contradict a test that still"
-                  f" passes. Requeue the Task and its next test Worker is told to"
-                  f" leave these as they are.", ""]
+                  f" refused. What the gate found, test by test:", "",
+                  *[f"- {sentence}" for sentence in (proof or {}).get("problems") or ()],
+                  "", "Requeue the Task, and the test Workers of its next execution"
+                      " read these sentences before they start.", ""]
     lines += [f"The tests as the test Stage left them: commit {retired.get('commit')}",
               "", "| Test | Retired by | On the base commit | In the proof run |",
               "|---|---|---|---|"]

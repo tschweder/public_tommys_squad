@@ -428,7 +428,7 @@ class _Run:
     retired: dict | None = None  # the existing tests a test attempt retired
     # What the proof run of an implementation attempt found: how each retired
     # test ended, unchanged, on this attempt's commit. None where none was made.
-    proof: dict | None = None
+    proof_run: dict | None = None
     review_note: str = ""       # the reviewer's note, never the Reporter's
     review_flags: tuple = ()    # the flags the scan raised on that note
     failure_text: str = ""      # the scanned report the queue stores
@@ -942,7 +942,7 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # The proof run: how each retired test ended, unchanged, on the
         # implementation — of the last implementation attempt that had one,
         # passed or refused. None when the Task retired no test.
-        "proof": facts.matrix.get("proof"),
+        "proof_run": facts.matrix.get("proof_run"),
         # The green run's repetitions, when the project asked for any.
         "repeats": facts.matrix.get("repeats"),
         # Which test proves which acceptance criterion, and the reports the
@@ -3164,6 +3164,7 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
     acceptance, pattern = facts.plan["acceptance"], _assertion(facts)
     contents = _proof_files(facts, checkout, retired, gate)
     proof = getattr(facts, "proof", None)
+    silent: list = []
 
     def made(name: str, command: str, prepare=None):
         with _tree(checkout, run.head_sha) as tree:
@@ -3177,21 +3178,26 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
             proof.recorder.file(stored, again.report, attempt=run.attempt_id)
             fact = _report_fact(stored, again, run.head_sha)
             proof.reports[f"{name}-{run.attempt_id}"] = fact
+        if again.report is None:
+            # A run that wrote no report proves nothing; what it printed is
+            # the only word of why, and the Failure Report quotes it.
+            silent.append(f"The proof run wrote no JUnit report. Its output ended:"
+                          f"\n{(again.output or '')[-OUTPUT_LIMIT // 2:]}")
         return _details(again), fact
 
     base = _base_details(facts, checkout, gate)
-    plain, report = made("proof", acceptance)
+    plain, report = made("proof-run", acceptance)
     entries = matrix.proof_entries(retired, plain, base=base, pattern=pattern)
     stubbed = stubbed_report = paths = None
     if (matrix.proof_uncollected(entries) and _implementation_paths(facts)
             and _settings_of(facts).get("gates.matrix.stub") == "python"):
         paths = _implementation_paths(facts)
         stubbed, stubbed_report = made(
-            "proof-stubbed", redstub.command(acceptance, paths), redstub.write)
+            "proof-run-stubbed", redstub.command(acceptance, paths), redstub.write)
         entries = matrix.proof_entries(retired, plain, stubbed, base=base,
                                        pattern=pattern)
     problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
-    run.proof = {
+    run.proof_run = {
         "attempt": run.attempt_id, "commit": run.head_sha, "base": facts.base,
         # The base commit's files that were put over the export.
         "files": sorted(contents), "assertion": pattern,
@@ -3199,7 +3205,7 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
         # The base run the tests' ends there were read from.
         "base_report": (proof.reports.get("base") if proof is not None else None),
         "tests": entries, "problems": problems}
-    facts.matrix["proof"] = run.proof
+    facts.matrix["proof_run"] = run.proof_run
     said = "; ".join(problems[:3]) + (
         f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
 
@@ -3207,7 +3213,7 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
         if problems:
             # No implementation can mend a frozen test: no further attempt.
             run.final = True
-            run.output = "\n".join(problems)
+            run.output = "\n".join([*silent[:1], *problems])
             raise gates.StageFailure(said, {"gate": matrix.PROOF_GATE, "detail": said})
     _check(facts, run, matrix.PROOF_GATE, judge,
            detail=f"{len(entries)} retired tests, each fails unchanged on the new"
@@ -3219,10 +3225,11 @@ def _refused_before(facts: _Facts):
     its sentences, each naming a test that was retired without need — or
     ``None``.
 
-    Read once per execution, from the queue: the Task's last failed attempt of
-    an earlier execution, when the gate that refused it was the proof run. The
-    human requeued the Task since; the test Workers of this execution are told
-    which tests to leave as they find them. The sentences are the Scheduler's
+    Read once per execution, from the queue: the last attempt of an earlier
+    execution of this Task that the proof run refused. The human requeued the
+    Task since; the test Workers of this execution are told what the gate
+    found, test by test — also after an execution in between that ended some
+    other way, where it stays as true as it was. The sentences are the Scheduler's
     own, and they name tests and quote a run: they are scanned like any text
     that enters a briefing. Whatever goes wrong reading them, the Task runs
     without them.
@@ -3232,16 +3239,19 @@ def _refused_before(facts: _Facts):
         conn = facts.connection
         try:
             row = conn.execute(
-                "SELECT reason, evidence -> 'proof' -> 'problems' FROM attempts"
+                "SELECT evidence -> 'proof_run' -> 'problems' FROM attempts"
                 " WHERE task_id = %s AND epoch < %s AND outcome = 'fail'"
-                " ORDER BY id DESC LIMIT 1",
-                (facts.task["id"], facts.correlation["epoch"])).fetchone()
+                " AND left(reason, %s) = %s ORDER BY id DESC LIMIT 1",
+                (facts.task["id"], facts.correlation["epoch"],
+                 len(matrix.PROOF_GATE) + 2, f"{matrix.PROOF_GATE}: ")).fetchone()
             conn.commit()
-            if row and str(row[0] or "").startswith(f"{matrix.PROOF_GATE}: ") \
-                    and isinstance(row[1], list):
-                found = [textscan.scan(str(sentence))[0] for sentence in row[1]] or None
+            if row and isinstance(row[0], list):
+                found = [textscan.scan(str(sentence))[0] for sentence in row[0]] or None
         except Exception as error:  # noqa: BLE001 — a hint never ends a Task
-            conn.rollback()
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001 — nor does a connection that is gone
+                pass
             debuglog.emit(COMPONENT, "scheduler.hint_failed", **facts.correlation,
                           hint="refused_before",
                           error=f"{type(error).__name__}: {error}")
@@ -3990,15 +4000,15 @@ def _matrix_section(facts: _Facts) -> str:
             + _old_tests_section(facts))
 
 
-def _old_tests_section(facts: _Facts, proof=None) -> str:
+def _old_tests_section(facts: _Facts, proof_run=None) -> str:
     """The tests that were there and are not as they were — the tests the
     Task retired — apart from the table, where a reader would have to find
     them: the commit the test Stage left them in, each with how it ended on
     the base commit and in the proof run, and the text it had and has
-    (``matrix.old_tests_section``). ``proof`` is the proof run of a refused
+    (``matrix.old_tests_section``). ``proof_run`` is the proof run of a refused
     attempt, where the section stands in a draft pull request."""
     return matrix.old_tests_section(facts.matrix.get("retired"),
-                                    proof or facts.matrix.get("proof"))
+                                    proof_run or facts.matrix.get("proof_run"))
 
 
 # --- the message gate -----------------------------------------------------------
@@ -4960,7 +4970,7 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     if run.gate == matrix.PROOF_GATE:
         # The tests the Task retired, each with how it ended in the proof run
         # that refused it: every test retired without need, by name.
-        body += _old_tests_section(facts, run.proof)
+        body += _old_tests_section(facts, run.proof_run)
     body += _decisions_pull_section(facts)
 
     debuglog.emit(COMPONENT, "scheduler.refused", **facts.correlation,
@@ -5043,14 +5053,17 @@ def _evidence_facts(run: _Run) -> dict:
     if not run.scanned:
         # A test attempt that retired existing tests keeps which, with the
         # text each had on the base commit: the queue's record of what this
-        # Task did to the tests that were there.
-        return {"evidence": {"retired": run.retired}} if run.retired else {}
+        # Task did to the tests that were there. An implementation attempt
+        # whose Findings scan did not run still keeps its proof run.
+        kept = {**({"retired": run.retired} if run.retired else {}),
+                **({"proof_run": _proof_fact(run)} if run.proof_run is not None else {})}
+        return {"evidence": kept} if kept else {}
     kept = {"findings": _findings_fact(run)}
     if run.regression is not None:
         # What the follow-merge reads (``regression.reported``).
         kept["regression"] = run.regression
-    if run.proof is not None:
-        kept["proof"] = _proof_fact(run)
+    if run.proof_run is not None:
+        kept["proof_run"] = _proof_fact(run)
     return {"evidence": kept}
 
 
@@ -5058,7 +5071,7 @@ def _proof_fact(run: _Run) -> dict:
     """The proof run as an attempt's ``evidence`` keeps it: how each retired
     test ended, and the sentences of a refusal — what the next execution's
     test Workers are told, and what a count of these refusals reads."""
-    return {"tests": run.proof["tests"], "problems": run.proof["problems"]}
+    return {"tests": run.proof_run["tests"], "problems": run.proof_run["problems"]}
 
 
 def _findings_fact(run: _Run) -> list:
@@ -5103,8 +5116,8 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
         # An attempt the scan found nothing in keeps the evidence it always had:
         # an empty list would read like a scan that was never run.
         kept["flags"] = flags
-    if run.proof is not None:
-        kept["proof"] = _proof_fact(run)
+    if run.proof_run is not None:
+        kept["proof_run"] = _proof_fact(run)
     if facts is not None:
         # The refused change never reaches the branch, so the package is the
         # only place it survives whole — the row above keeps its first bytes.

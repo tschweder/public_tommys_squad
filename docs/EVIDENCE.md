@@ -24,7 +24,7 @@ A directory under `AGENTCTL_EVIDENCE_ROOT` (in the `builder-data` volume,
 | `files/config/` | the project file and row, and the resolved settings the gates ran under; for a project that keeps a Decision Record, `decisions.md` — the text every Worker's briefing carried — and `decisions.json`, its hash, entries and what the link check found |
 | `files/attempts/<id>/` | each attempt's resolved Agent Profile and its Endpoint Settings (a key variable's *name*, never a value) |
 | `files/junit/attempt-<id>.xml` | each acceptance run's JUnit report, byte for byte as the gate read it |
-| `files/junit/attempt-<id>-proof.xml`, `…-proof-stubbed.xml` | the proof run of an implementation attempt, and the same run with the missing names stubbed where it was made: the tests the Task retired, as they were on the base commit, run against that attempt's commit — also for an attempt the gate `proof-run` refused |
+| `files/junit/attempt-<id>-proof-run.xml`, `…-proof-run-stubbed.xml` | the proof run of an implementation attempt, and the same run with the missing names stubbed where it was made: the tests the Task retired, as they were on the base commit, run against that attempt's commit — also for an attempt the gate `proof-run` refused |
 | `commits.bundle` | the Task's commits since its base, as a git bundle — so they can be checked after the branch is deleted |
 | `manifest.sig` | optional: the owner's signature over `manifest.json` |
 
@@ -41,7 +41,7 @@ The manifest names:
   red run, in the stubbed red run and in the green run
   ([`docs/PROOFS.md`](PROOFS.md)); the **retired** tests, case by case, each
   with the text it had on the base commit and the text it has now; the
-  **proof run** of those tests (`proof`): the commit it was made on, the files
+  **proof run** of those tests (`proof_run`): the commit it was made on, the files
   of the base commit that were put over it, its report and the stubbed one,
   and for each retired test how it ended on the base commit and in the proof
   run — of the last implementation attempt that had one, passed or refused;
@@ -125,7 +125,7 @@ module runs directly.
 | `matrix` | the matrix, built again from the stored reports by the rules the package names, is the one the manifest holds — and holds no problem in a Task recorded green under `required`. The red rule is `crash_is_red`; a package that names none was sealed when only an assertion was red. `per_case` says the matrix was read case by case, with a test retired only by a Task whose stored Specification is of type `change`; a package that does not say was sealed while the matrix was read per function and a Specification could list tests its Task might remove, and is read by that rule, with the list its stored Specification holds. A package cannot mix the two: one read case by case that holds such a list, and one of type `change` that is not read case by case, are refuted | the package |
 | `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit — for a package read case by case, with the cases of a parametrized test it left as they were — and after the red run between the test and the implementation commit | git |
 | `retired tests` | the retired tests the package lists are the ones its matrix names, and the text it holds for each is the one git has on the base commit and on the test commit | git |
-| `proof-run` | how each retired test ended in the proof run, read again from the stored proof report, the stored stubbed proof report and the stored base report, is what the manifest holds. Refuted: a package recorded as green in which a retired test passed, was skipped or was collected by neither run; one whose Task retired tests and which holds no proof run; one whose proof run was not made on the implementation commit. In a refused package the tests that did not fail are the ones the refusal names | the package |
+| `proof-run` | how each retired test ended in the proof run, read again from the stored proof report, the stored stubbed proof report and the stored base report, is what the manifest holds. Refuted: a package recorded as green in which a retired test passed, was skipped or was collected by neither run; one whose Task retired tests and which holds no proof run; one whose stored Specification is of type `change` and which holds no matrix to say which tests were retired; one whose proof run was not made on the implementation commit. In a refused package the tests that did not fail are the ones the refusal names | the package |
 | `proof-run files` | the files of the base commit that were put over the green commit — the ones the stored base report names its tests by, and the ones the test Stage changed that the base commit holds — read again from git | git |
 | `criteria` | the criteria trace, made again from the stored specification and the reports the trace names (the red run, its stubbed run, the base run), is the one the manifest holds — in a refused package too | the package |
 | `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |

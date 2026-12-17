@@ -1727,7 +1727,7 @@ def test_task_111_as_a_change_retires_one_old_test_in_place_and_removes_one(
 
     # Each retired test failed, unchanged, on the new implementation: the one
     # at its assertion, the other by a crash — the ValueError it did not expect.
-    proof = manifest["tests"]["proof"]
+    proof = manifest["tests"]["proof_run"]
     assert [(entry["test"].split("::")[1], entry["how"], entry["base"], entry["end"],
              entry["stubbed"]) for entry in proof["tests"]] == [
         ("test_k2_rest_an_letzte_zeile", "changed", "passed", "assertion", False),
@@ -1765,8 +1765,8 @@ def test_task_111_as_a_change_retires_one_old_test_in_place_and_removes_one(
     assert renewed["tests"]["retired"] == {
         **retired, "base": renewed["commits"]["base"], "commit": renewed["commits"]["test"]}
     # The merge queue makes the proof run again, on the replayed commits.
-    assert renewed["tests"]["proof"]["tests"] == proof["tests"]
-    assert renewed["tests"]["proof"]["commit"] == renewed["commits"]["implementation"]
+    assert renewed["tests"]["proof_run"]["tests"] == proof["tests"]
+    assert renewed["tests"]["proof_run"]["commit"] == renewed["commits"]["implementation"]
     _confirmed(again_dir, world.remote)
 
 
@@ -1798,7 +1798,7 @@ def _as_sealed_before_the_change_type(package) -> dict:
     held["removable"] = matrix.removable(spec["body"])
     del manifest["tests"]["retired"]
     # Nor a proof run: a test was not retired then, and nothing proved it.
-    del manifest["tests"]["proof"]
+    del manifest["tests"]["proof_run"]
     _reseal(package, manifest)
     return manifest
 
@@ -1897,12 +1897,17 @@ def test_a_replay_with_the_matrix_off_keeps_what_the_task_retired(
     """The renewed package never says less about what was retired than the
     package it renews. With the matrix off the replay reads no rows, so it
     takes the retired tests from the package it renews and reads their texts
-    again from the replayed commits."""
-    world = _run_111(conn, forge_root, tmp_path, {
-        "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
-        "report": REPORT})
+    again from the replayed commits — and holds them to the proof run again,
+    as when the Task was built. The Task is a `feature` built while the matrix
+    only reported: for a Task of type `change` the matrix is never off."""
+    with monkeypatch.context() as patch:
+        _matrix_mode(patch, "advisory")
+        world = _run_111(conn, forge_root, tmp_path, {
+            "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
+            "report": REPORT}, task_type="feature")
     assert world.outcome == "reviewing", world.attempts
-    retired = evidence.read_manifest(world.package)["tests"]["retired"]
+    built = evidence.read_manifest(world.package)["tests"]
+    retired = built["retired"]
     assert [entry["how"] for entry in retired["tests"]] == ["changed", "removed"]
 
     with monkeypatch.context() as patch:
@@ -1912,8 +1917,33 @@ def test_a_replay_with_the_matrix_off_keeps_what_the_task_retired(
     assert renewed["tests"]["matrix"] is None
     assert renewed["tests"]["retired"] == {
         **retired, "base": renewed["commits"]["base"], "commit": renewed["commits"]["test"]}
+    assert renewed["tests"]["proof_run"]["tests"] == built["proof_run"]["tests"]
     names = _confirmed(again_dir, world.remote)
     assert names["retired tests"].detail.startswith("2 existing tests retired")
+    assert names["proof-run"].verdict == verify.CONFIRMED
+
+
+@requires_docker
+def test_a_replay_of_a_change_task_reads_the_matrix_though_the_project_says_off(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """Which tests a Task of type `change` retired is read from the matrix, at
+    the replay as when it was built: `off` is read as `advisory` for it, so
+    the renewed package holds the matrix, the retired tests and their proof."""
+    world = _run_111(conn, forge_root, tmp_path, {
+        "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
+        "report": REPORT})
+    assert world.outcome == "reviewing", world.attempts
+    built = evidence.read_manifest(world.package)["tests"]
+
+    with monkeypatch.context() as patch:
+        _matrix_mode(patch, "off")
+        again_dir = _prove_again(conn, fresh_db, forge_root, tmp_path, world)
+    renewed = evidence.read_manifest(again_dir)["tests"]
+    assert renewed["matrix"]["mode"] == "advisory"
+    assert renewed["matrix"]["rows"] == built["matrix"]["rows"]
+    assert renewed["retired"]["tests"] == built["retired"]["tests"]
+    assert renewed["proof_run"]["tests"] == built["proof_run"]["tests"]
+    _confirmed(again_dir, world.remote)
 
 
 @requires_docker

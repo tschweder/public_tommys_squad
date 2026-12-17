@@ -209,8 +209,8 @@ PREVIOUS_EXECUTION_HEADING = "## The execution before this one"
 PREVIOUS_EXECUTION_NOTE = (
     "This Task was built once before, and the proof run refused it: a test "
     "that was changed or removed there did not fail, unchanged, on the "
-    "finished implementation. These are the Scheduler's facts, test by test. "
-    "Leave each test named here exactly as you find it.")
+    "finished implementation. These are the Scheduler's facts, test by test; "
+    "do with each test what its sentence says.")
 
 # What a test Worker is told about how to change a file that is there, beside
 # the note above and apart from it: a Worker that writes a whole test file back
