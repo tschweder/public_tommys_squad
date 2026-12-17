@@ -222,6 +222,38 @@ def test_the_browser_cannot_reach_tphs_route_around_the_panels(panel, conn, fres
     assert _events(fresh_db, session) == []
 
 
+@pytest.mark.parametrize("prefix", ["/tph//", "/tph///", "/tph/./"])
+def test_no_spelling_of_the_path_reaches_tphs_route_around_the_panels(
+        panel, conn, fresh_db, prefix):
+    """The proxy refuses by the path as TPH reads it, not as it was written:
+    doubled slashes and a dot segment are refused the same way, and nothing is
+    appended to the session."""
+    project = make_project(conn)
+    session = make_session(conn, project)
+    task_id = failed_task(conn, project, session)
+    cookie = _login(panel.server_address[1])
+
+    status, _c, answer = _http(panel.server_address[1], "POST",
+                               f"{prefix}tasks/{task_id}/replan", body=b"{}",
+                               cookie=cookie)
+
+    assert status in (403, 404), answer
+    assert _events(fresh_db, session) == []
+
+
+def test_the_proxy_relays_the_path_tph_reads():
+    """What is relayed is the normalised path, so the path the proxy judged is
+    the path TPH routes."""
+    from planner_panel import proxy
+    assert proxy.normalised("//sessions//abc/events") == "/sessions/abc/events"
+    assert proxy.normalised("///tasks/4/replan") == "/tasks/4/replan"
+    assert proxy.normalised("/./tasks/4/replan") == "/tasks/4/replan"
+    assert proxy.normalised("") == "/"
+    assert proxy.refused_upstream("//tasks/4/replan")
+    assert proxy.refused_upstream("/tasks")
+    assert not proxy.refused_upstream("/sessions/abc/messages")
+
+
 def test_an_unreachable_harness_is_a_refusal_and_no_decision(monkeypatch):
     monkeypatch.setenv("TPH_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("TPH_PANEL_TOKEN", TOKEN)
