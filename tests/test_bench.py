@@ -633,6 +633,23 @@ def test_a_default_branch_that_is_not_the_seed_is_refused_before_anything_is_fil
     assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("column", ["docs_enabled", "architecture_enabled"])
+def test_a_project_with_documentation_or_a_model_is_refused_before_anything_is_filed(
+        world, conn, column):
+    """The suite's reference ran without both, and a project made with New
+    project now starts with both on: the run sets nothing by default, so it
+    refuses and says which switches to turn off."""
+    conn.execute(f"UPDATE projects SET {column} = true WHERE slug = 'bench-shop'")
+    conn.commit()
+
+    with pytest.raises(bench.Refused) as refusal:
+        a_run(world)
+
+    said = str(refusal.value)
+    assert "`docs.enabled` and `architecture.enabled`" in said and "off" in said
+    assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+
+
 def test_an_unknown_project_and_a_budget_of_nothing_are_refused(world):
     with pytest.raises(bench.Refused):
         bench.run(world.deps(), SHOP, "nope", budget=Decimal(1), run_id="r1")
