@@ -41,9 +41,14 @@ budget that ended it, the stall kind, turns, seconds, tokens in and out, tokens
 per second and how often results were aged; per Task whether it ended green and
 what `verify` said about its Evidence Package. It has a schema and a version
 (:data:`SCHEMAS`). It holds no source code, no prompt text, no address and no
-key: it is built from named fields only, and before it is written the secrets
-checker's own rules (`scripts/check_no_secrets.py`) and an address rule run
-over every line of both files; one finding and nothing is written.
+key: it is built from named fields only; a model is named by the last
+component of what was saved, a trial by one plain word. The secrets checker's
+own rules (`scripts/check_no_secrets.py`) and an address rule run over every
+field, and a finding names the field. What is known before the run — the
+machine, the commit, the endpoints, the trial's name — is screened before any
+Task is released; a server's version and an attempt's model, known later, are
+left out where the screen would refuse them, so a finished trial is not lost.
+Last, both texts are screened line by line; one finding and nothing is written.
 
 Exit codes: 0 written (or, for the Standing Suite, the preset written and the
 Waves still to drive); 1 the result file was refused by its schema or its
@@ -279,8 +284,14 @@ _QUANT = re.compile(
 
 
 def _word(value):
-    """A server's answer when it is one plain word, such as a version; else None."""
-    return value if isinstance(value, str) and _WORD.match(value) else None
+    """A server's answer when it is one plain word, such as a version; else None.
+
+    A word the result file's screen would take for an address or a key — a
+    four-part version is an IPv4 address to it — is left out too, so an
+    honest file is never refused for it.
+    """
+    return value if isinstance(value, str) and _WORD.match(value) \
+        and not _flagged(value) else None
 
 
 def quantisation(name):
@@ -485,7 +496,10 @@ def attempts(conn, keys: dict) -> list:
         tokens_out = int(row["tokens_out"] or 0)
         found.append({
             "task": keys[row["task"]], "stage": row["stage"], "profile": row["profile"],
-            "model": model_name(row.get("model")), "execution": int(row["epoch"]),
+            # Known only after the run, so never a reason to lose it: a name
+            # the screen would refuse is recorded as none.
+            "model": _unflagged(model_name(row.get("model"))),
+            "execution": int(row["epoch"]),
             "attempt": int(row["attempt_no"]), "outcome": row["outcome"],
             "ended_by": (cause if cause is None or _CAUSE.match(cause) else "unclear"),
             "failure_kind": night.classify(row["outcome"], row.get("reason")),
@@ -655,6 +669,39 @@ ADDRESS_RULES = (
 )
 
 
+def _rules(value: str) -> list:
+    """The rules one value breaks: the secrets checker's, its marker, an address."""
+    found = list(check_no_secrets.line_rules(value))
+    if check_no_secrets.ALLOW in value:
+        found.append("the secrets checker's marker")
+    found += [rule for rule, pattern in ADDRESS_RULES if pattern.search(value)]
+    return found
+
+
+def _flagged(value) -> bool:
+    return isinstance(value, str) and bool(_rules(value))
+
+
+def _unflagged(value):
+    return None if _flagged(value) else value
+
+
+def screen_fields(doc, path: str = "") -> list:
+    """Every name and text of ``doc`` that breaks a rule, by its place in the file."""
+    problems = []
+    if isinstance(doc, dict):
+        for key, value in doc.items():
+            place = _place(path, key)
+            problems += [f"{place} (the name): {rule}" for rule in _rules(str(key))]
+            problems += screen_fields(value, place)
+    elif isinstance(doc, list):
+        for index, value in enumerate(doc):
+            problems += screen_fields(value, f"{path}[{index}]")
+    elif isinstance(doc, str):
+        problems += [f"{path}: {rule}" for rule in _rules(doc)]
+    return problems
+
+
 def screen(text: str, name: str = RESULT_JSON) -> list:
     """Every line of ``text`` that carries a key's shape or an address.
 
@@ -771,13 +818,19 @@ def write(doc: dict, directory) -> Path:
     problems = validate(doc)
     if problems:
         raise Refused("the result file is not of its schema: " + "; ".join(problems))
+    found = screen_fields(doc)
+    if found:
+        raise Refused("the result file was not written, because these fields would"
+                      " carry a key or an address: " + "; ".join(found))
     text = json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
     rendered = markdown(doc)
+    # Every field passed; what is left is the text the command adds itself,
+    # screened all the same.
     found = ([f"{RESULT_JSON} {problem}" for problem in screen(text, RESULT_JSON)]
              + [f"{RESULT_MD} {problem}" for problem in screen(rendered, RESULT_MD)])
     if found:
-        raise Refused("the result file was not written, because it would carry a key"
-                      " or an address: " + "; ".join(found))
+        raise Refused("the result file was not written, because the text the command"
+                      " adds would carry a key or an address: " + "; ".join(found))
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / RESULT_JSON).write_text(text, encoding="utf-8")
@@ -830,7 +883,7 @@ def _stamp(at: float) -> str:
 
 
 def _document(deps: Deps, *, run_fields: dict, preset: Preset, roles: dict,
-              endpoints: list, tasks: list) -> dict:
+              known: dict, tasks: list) -> dict:
     """The result file of ``tasks`` — ``[{key, id, slug, state, green, hidden}]``."""
     keys = {task["id"]: task["key"] for task in tasks if task["id"] is not None}
     conn = deps.bench.human()
@@ -858,12 +911,29 @@ def _document(deps: Deps, *, run_fields: dict, preset: Preset, roles: dict,
                               else "passed" if hidden.get("passed") else "failed"),
             "evidence": evidence})
     return {"format": FORMAT, "version": VERSION, "run": run_fields,
-            "squad": deps.commit(),
+            "squad": known["squad"],
             "preset": {"name": preset.name, "tasks_at_once": preset.tasks_at_once,
                        "timeout_factor": preset.timeout_factor,
                        "role_timeouts": role_timeouts(preset, roles)},
-            "machine": deps.machine(), "endpoints": endpoints, "attempts": tried,
-            "tasks": entries, "totals": totals(entries, tried)}
+            "machine": known["machine"], "endpoints": known["endpoints"],
+            "attempts": tried, "tasks": entries, "totals": totals(entries, tried)}
+
+
+def known_before(deps: Deps, name: str, profiles=None) -> dict:
+    """What the result file holds that is known before any Task runs, screened.
+
+    The machine, the squad's commit, the endpoints under test and the trial's
+    name: a value that would keep the file from being written refuses the
+    trial now, by its field, while a refusal costs nothing.
+    """
+    known = {"run": {"id": _plain_name(name)}, "squad": deps.commit(),
+             "machine": deps.machine(), "endpoints": tested_endpoints(deps, profiles)}
+    problems = screen_fields(known)
+    if problems:
+        raise Refused("the trial will not start, because its result file could not be"
+                      " written with these fields: " + "; ".join(problems)
+                      + ". Save the model under a name without an address")
+    return known
 
 
 def _finish(deps: Deps, doc: dict, name: str) -> Path:
@@ -886,7 +956,7 @@ def run_shop(deps: Deps, *, preset: Preset, run_id: str, profiles=None,
     except suites.SuiteError as error:
         raise Refused(str(error)) from None
     roles = worker_profiles()
-    endpoints = tested_endpoints(deps, profiles)
+    known = known_before(deps, run_id, profiles)
     changed = apply_preset(deps.projects, [project], preset, roles)
     if changed:
         _sync(deps)
@@ -911,7 +981,7 @@ def run_shop(deps: Deps, *, preset: Preset, run_id: str, profiles=None,
     result = _document(deps, run_fields={
         "id": run_id, "suite": suite.name, "tasks": [task.key for task in suite.tasks],
         "started_at": _stamp(started), "finished_at": _stamp(deps.bench.clock()),
-        "stopped": stopped}, preset=preset, roles=roles, endpoints=endpoints,
+        "stopped": stopped}, preset=preset, roles=roles, known=known,
         tasks=tasks)
     directory = _finish(deps, result, run_id)
     return directory, 3 if stopped == "budget" else 4 if stopped else 0
@@ -945,7 +1015,7 @@ def run_standing(deps: Deps, *, preset: Preset, run: str, profiles=None) -> tupl
                       f" the Standing Suite")
     slugs = sorted(place["slug"] for place in loaded.doc["projects"].values())
     roles = worker_profiles()
-    endpoints = tested_endpoints(deps, profiles)
+    known = known_before(deps, run, profiles)
     conn = deps.bench.human()
     try:
         tasks = _run_tasks(conn, slugs)
@@ -975,7 +1045,7 @@ def run_standing(deps: Deps, *, preset: Preset, run: str, profiles=None) -> tupl
         "id": run, "suite": STANDING, "tasks": [task["key"] for task in tasks],
         "started_at": str(loaded.doc.get("created_at") or now),
         "finished_at": now, "stopped": None}, preset=preset, roles=roles,
-        endpoints=endpoints, tasks=tasks)
+        known=known, tasks=tasks)
     return _finish(deps, result, run), 0
 
 

@@ -211,9 +211,14 @@ budget that ended it, the stall kind, turns, seconds, tokens in and out,
 output tokens per second of model time, and how often old tool results were
 aged; per Task whether it ended green, its hidden checks and what `verify` said
 about its Evidence Package. It holds no source code, no prompt text, no address
-and no key: it is built from named fields only, and the secrets checker's
-rules (`scripts/check_no_secrets.py`) and an address rule run over every line
-before anything is written. Read both files before you share them.
+and no key: it is built from named fields only, a model is named by the last
+component of what you saved (never a directory) and a trial's name is one
+plain word. The secrets checker's rules (`scripts/check_no_secrets.py`) and an
+address rule run over every field before anything is written. What is known
+before the run — the machine, the endpoints, the trial's name — is checked
+before the first Task is released, so a refusal costs nothing and names the
+field; a server version the address rule would take for an address is left
+out. Read both files before you share them.
 
 **The Standing Suite** is selectable: `--suite standing --run <run>`. Its
 Tasks come from Orders to the Planner and an owner who answers, gives the go

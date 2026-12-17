@@ -329,8 +329,20 @@ def test_a_document_that_would_carry_an_address_is_not_written(tmp_path):
         trial.write(doc, tmp_path / "out")
 
     assert "address" in str(refusal.value)
+    assert "machine.cpu" in str(refusal.value), "a refusal names the field"
+    assert "line" not in str(refusal.value)
     assert "127.0.0.1" not in str(refusal.value)
     assert not (tmp_path / "out").exists()
+
+
+def test_the_fields_are_screened_one_by_one_with_their_place():
+    doc = a_document()
+    doc["endpoints"][0]["model"] = "made-up.v2:32"
+
+    problems = trial.screen_fields(doc)
+
+    assert problems == ["endpoints[0].model: an address (host and port)"]
+    assert trial.screen_fields(a_document()) == []
 
 
 def test_the_markdown_carries_the_row_for_the_table_of_reported_runs():
@@ -629,6 +641,54 @@ def test_a_trials_name_is_one_plain_word(tester, world, conn, name):
         trial.run_shop(tester["deps"], preset=trial.PRESETS["cpu"], run_id=name)
     assert "name" in str(refusal.value)
     assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+
+
+def test_a_four_part_server_version_is_recorded_as_none_and_the_file_written(
+        tester, world, server):
+    """`1.2.3.4` is a word and an IPv4 address: the version is left out, the
+    finished trial is not lost to the screen."""
+    fake, _url = server
+    fake.routes["GET /props"] = dict(fake.routes["GET /props"], build_info="1.2.3.4")
+
+    directory, code = a_trial(tester)
+
+    assert code == 0
+    doc = json.loads((directory / "result.json").read_text())
+    assert {e["server_version"] for e in doc["endpoints"]} == {None}
+    assert {e["server"] for e in doc["endpoints"]} == {"llama.cpp"}
+
+
+def test_what_is_known_before_the_run_is_screened_before_any_task_is_released(
+        tester, world, conn):
+    root = tester["deps"].root / "profiles" / "endpoints"
+    path = root / "reporter-small.yaml"
+    saved = yaml.safe_load(path.read_text())
+    saved["model"] = "made-up.v2:32"
+    path.write_text(yaml.safe_dump(saved), encoding="utf-8")
+    conn.execute("UPDATE endpoint_probes SET settings = %s WHERE profile ="
+                 " 'reporter-small'", (Jsonb(saved),))
+    conn.commit()
+
+    with pytest.raises(trial.Refused) as refusal:
+        a_trial(tester)
+
+    assert "endpoints[" in str(refusal.value) and ".model" in str(refusal.value)
+    assert "line" not in str(refusal.value)
+    assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+    assert projects.load_project(tester["folder"] / "bench-shop.yaml")["settings"] == {}
+
+
+def test_a_value_found_only_after_the_run_that_looks_like_an_address_is_left_out(
+        tester, world):
+    """The model an attempt recorded is known only once the Tasks ran: one the
+    address rule matches is recorded as none, and the trial is still written."""
+    world.model = "box:8080"
+
+    directory, code = a_trial(tester)
+
+    assert code == 0
+    doc = json.loads((directory / "result.json").read_text())
+    assert {a["model"] for a in doc["attempts"]} == {None}
 
 
 def test_named_profiles_are_the_ones_tested(tester, world):
