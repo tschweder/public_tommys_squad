@@ -23,6 +23,15 @@ JSON (``proof.coverage.command``, ``proof.mutation.command``) is how another
 language is measured. Both report and decide nothing unless the project names
 a minimum (``proof.coverage.min``, ``proof.mutation.min_score``).
 
+A mutant the built-in mutator left alive is kept with what it changed — the
+statement as it read and as the mutant reads — because the survivors are then
+a Worker's targets (``agentctl/carry.py``, the Mutation Worker): it appends
+tests, and :func:`against` runs the Acceptance Command once more against each
+survivor to read, test by test, which of them the new tests notice. A mutant
+is generated from the file's syntax tree alone, so the same commit gives the
+same mutants again: ``verify`` and the merge queue find a recorded survivor
+among them (:func:`find_mutant`) and make its run again.
+
 What comes out of a Sandbox is hostile data: the result files are parsed
 defensively, bounded, and reduced to the files and lines that were asked about.
 """
@@ -38,7 +47,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import debuglog
+from . import debuglog, junit
 from .sandbox import Sandbox, UnsafeOutput, _correlation
 
 COMPONENT = "gates"
@@ -46,6 +55,11 @@ COMPONENT = "gates"
 #: Where a measurement writes its result, inside the Sandbox.
 COVERAGE_FILE = "/tmp/tomsquad/coverage.jsonl"
 MUTATION_FILE = "/tmp/tomsquad/mutation.json"
+#: Where the Acceptance Command writes its report in a run against a mutant.
+JUNIT_FILE = "/tmp/tomsquad/junit.xml"
+
+#: How much of a statement a mutant keeps, as it read and as the mutant reads.
+MUTANT_TEXT_CHARS = 300
 
 #: The exchange directory the coverage hook is written into (never committed).
 DIRECTORY = ".tomsquad/cover"
@@ -298,15 +312,39 @@ def _changes(node, docstrings) -> list:
     return found
 
 
+def _changed_text(before: list, after: list) -> tuple:
+    """What one mutant changed, as text: the lines of the file as the syntax
+    tree writes it that differ, before and after — what is left between the
+    lines the two share at their start and at their end — each cut to
+    :data:`MUTANT_TEXT_CHARS`. Both come from the same writer, so they differ
+    in the mutation and in nothing else."""
+    head = 0
+    while head < min(len(before), len(after)) and before[head] == after[head]:
+        head += 1
+    tail = 0
+    while (tail < min(len(before), len(after)) - head
+           and before[-1 - tail] == after[-1 - tail]):
+        tail += 1
+
+    def said(lines):
+        middle = lines[head:len(lines) - tail]
+        return "\n".join(line.strip() for line in middle)[:MUTANT_TEXT_CHARS]
+    return said(before), said(after)
+
+
 def mutants(source: str, lines) -> list:
-    """Every mutant of the given lines: ``{line, mutation, source}``, in order.
+    """Every mutant of the given lines, in order: ``{line, mutation, source,
+    original, changed}``.
 
     One syntactic change each, to a node that *starts* on one of the lines.
+    ``source`` is the whole file with that change; ``original`` and ``changed``
+    are the statement as it read and as the mutant reads.
     A file that does not parse has no mutants — the parse gate's business.
     """
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+        written = ast.unparse(tree).splitlines()
+    except (SyntaxError, ValueError, RecursionError):
         return []
     wanted = set(lines)
     docstrings = _docstrings(tree)
@@ -332,9 +370,56 @@ def mutants(source: str, lines) -> list:
                 mutated = ast.unparse(ast.fix_missing_locations(clone)) + "\n"
             except Exception:  # noqa: BLE001 — a mutant that cannot be written is none
                 continue
+            original, changed = _changed_text(written, mutated.splitlines())
             found.append({"line": node.lineno, "mutation": description,
-                          "source": mutated})
+                          "source": mutated, "original": original,
+                          "changed": changed})
     return found
+
+
+def candidates(tree, changed: dict) -> list:
+    """Every mutant of the changed lines of the Python files under ``tree``:
+    :func:`mutants`' entries with their ``file`` and, as ``restore``, the file
+    as it stands. In the order the measurement runs them."""
+    found = []
+    for name, numbers in sorted(changed.items()):
+        if not name.endswith(".py"):
+            continue
+        try:
+            source = (Path(tree) / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        found += [{**mutant, "file": name, "restore": source}
+                  for mutant in mutants(source, numbers)]
+    return found
+
+
+#: What a surviving mutant is recorded with: where it is and what it changed.
+SURVIVOR_KEYS = ("file", "line", "mutation", "original", "changed")
+
+
+def survivor(mutant: dict) -> dict:
+    """A mutant as a measurement records it when it survived."""
+    return {key: mutant[key] for key in SURVIVOR_KEYS}
+
+
+def find_mutant(found: list, recorded: dict):
+    """The mutant of ``found`` (:func:`candidates`) a recorded survivor names,
+    or ``None``.
+
+    By its file, its line, its mutation and the text it leaves. A survivor
+    whose line holds no such mutant — the commits were replayed onto another
+    base, and the statement moved — is found by its file, its mutation and its
+    two texts, where exactly one mutant has them."""
+    def same(mutant, keys):
+        return all(mutant.get(key) == recorded.get(key) for key in keys)
+    exact = [mutant for mutant in found
+             if same(mutant, ("file", "line", "mutation", "changed"))]
+    if exact:
+        return exact[0]
+    moved = [mutant for mutant in found
+             if same(mutant, ("file", "mutation", "original", "changed"))]
+    return moved[0] if len(moved) == 1 else None
 
 
 def _sample(items: list, limit: int) -> list:
@@ -352,6 +437,23 @@ def mutation_result(killed: int, survivors: list, *, generated: int, timed_out: 
             "timed_out": timed_out, "survived": len(survivors),
             "score": None if run == 0 else round(100 * killed / run, 1),
             "survivors": survivors[:100], "stopped": stopped}
+
+
+def score_of(measured: dict) -> dict:
+    """The four numbers of a measurement: how many mutants were run, how many
+    of them were killed and survived, and the score."""
+    return {key: measured.get(key) for key in ("run", "killed", "survived", "score")}
+
+
+def score_after(measured: dict, killed_now: int) -> dict:
+    """The same four numbers once ``killed_now`` of the survivors are killed
+    by tests appended since the measurement. No mutant is added or run anew:
+    the mutants are the measurement's own."""
+    run = measured.get("run") or 0
+    killed = (measured.get("killed") or 0) + killed_now
+    return {"run": run, "killed": killed,
+            "survived": (measured.get("survived") or 0) - killed_now,
+            "score": None if run == 0 else round(100 * killed / run, 1)}
 
 
 def measure_mutation(tree, acceptance: str, changed: dict, *, image, labels,
@@ -390,17 +492,8 @@ def measure_mutation(tree, acceptance: str, changed: dict, *, image, labels,
             sandbox.destroy()
         measured = _foreign_mutation(raw)
     else:
-        candidates = []
-        for name, numbers in sorted(changed.items()):
-            if not name.endswith(".py"):
-                continue
-            try:
-                source = (Path(tree) / name).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            candidates += [{**mutant, "file": name, "original": source}
-                           for mutant in mutants(source, numbers)]
-        chosen = _sample(candidates, max_mutants)
+        found = candidates(tree, changed)
+        chosen = _sample(found, max_mutants)
         killed, timed_out, survivors, stopped = 0, 0, [], ""
         if chosen:
             started = time.monotonic()
@@ -420,24 +513,81 @@ def measure_mutation(tree, acceptance: str, changed: dict, *, image, labels,
                                  stdin=mutant["source"].encode("utf-8"))
                     result = sandbox.exec(run, timeout=timeout)
                     sandbox.exec(f"cat > {target}", timeout=30,
-                                 stdin=mutant["original"].encode("utf-8"))
+                                 stdin=mutant["restore"].encode("utf-8"))
                     if result.timed_out:
                         killed, timed_out = killed + 1, timed_out + 1
                     elif result.exit_code == 0:
-                        survivors.append({"file": mutant["file"], "line": mutant["line"],
-                                          "mutation": mutant["mutation"]})
+                        survivors.append(survivor(mutant))
                     else:
                         killed += 1
             finally:
                 sandbox.destroy()
-        if len(candidates) > len(chosen) and not stopped:
-            stopped = f"{len(chosen)} of {len(candidates)} mutants were run"
-        measured = mutation_result(killed, survivors, generated=len(candidates),
+        if len(found) > len(chosen) and not stopped:
+            stopped = f"{len(chosen)} of {len(found)} mutants were run"
+        measured = mutation_result(killed, survivors, generated=len(found),
                                    timed_out=timed_out, stopped=stopped)
     debuglog.emit(COMPONENT, "gate.mutation", run=measured["run"],
                   killed=measured["killed"], survived=measured["survived"],
                   score=measured["score"], **correlation)
     return measured
+
+
+def against(tree, acceptance: str, chosen: list, *, image, labels, limits=None,
+            timeout: int = 60, budget: int = 600) -> dict:
+    """Run the Acceptance Command against each of ``chosen`` and keep each
+    run's JUnit report: ``{"runs": [...], "stopped": str}``.
+
+    ``chosen`` are mutants as :func:`candidates` gives them; an entry that is
+    ``None`` — a recorded survivor that is no mutant of this tree — is not
+    run. One Sandbox holds the tree, as in the measurement: the mutant's file
+    is replaced, the command runs under ``timeout``, the report is read, and
+    the file is put back. ``budget`` seconds bound the whole; what was not run
+    is said. One entry of ``runs`` per entry of ``chosen``: ``None`` for a
+    mutant that was not run, else ``{exit_code, timed_out, report}`` with the
+    report's bytes, or ``None`` where the run wrote none this parser accepts —
+    what a Sandbox writes is hostile data.
+    """
+    runs: list = [None] * len(chosen)
+    stopped = ""
+    wanted = [index for index, mutant in enumerate(chosen) if mutant is not None]
+    if wanted:
+        started = time.monotonic()
+        sandbox = Sandbox.create(image, name=f"tsq-gate-{uuid.uuid4().hex[:10]}",
+                                 labels=labels,
+                                 **({} if limits is None else {"limits": limits}))
+        try:
+            sandbox.copy_in(tree)
+            run = (f"mkdir -p /tmp/tomsquad && rm -f {JUNIT_FILE} && export"
+                   f" TOMSQUAD_JUNIT={JUNIT_FILE} && " + acceptance)
+            for count, index in enumerate(wanted):
+                if time.monotonic() - started > budget:
+                    stopped = (f"the {budget}s budget ran out after"
+                               f" {count} of {len(wanted)} mutants")
+                    break
+                mutant = chosen[index]
+                target = shlex.quote(mutant["file"])
+                sandbox.exec(f"cat > {target}", timeout=30,
+                             stdin=mutant["source"].encode("utf-8"))
+                result = sandbox.exec(run, timeout=timeout)
+                report = None
+                if not result.timed_out:
+                    try:
+                        report = sandbox.read_file(JUNIT_FILE)
+                        if report is not None:
+                            junit.parse(report)
+                    except (UnsafeOutput, ValueError):
+                        report = None
+                sandbox.exec(f"cat > {target}", timeout=30,
+                             stdin=mutant["restore"].encode("utf-8"))
+                runs[index] = {"exit_code": result.exit_code,
+                               "timed_out": result.timed_out, "report": report}
+        finally:
+            sandbox.destroy()
+    made = [entry for entry in runs if entry is not None]
+    debuglog.emit(COMPONENT, "gate.mutants", mutants=len(chosen), run=len(made),
+                  timed_out=sum(1 for entry in made if entry["timed_out"]),
+                  stopped=stopped, **_correlation(labels))
+    return {"runs": runs, "stopped": stopped}
 
 
 def _foreign_mutation(raw: bytes | None) -> dict:
