@@ -25,6 +25,7 @@ A directory under `AGENTCTL_EVIDENCE_ROOT` (in the `builder-data` volume,
 | `files/attempts/<id>/` | each attempt's resolved Agent Profile and its Endpoint Settings (a key variable's *name*, never a value) |
 | `files/junit/attempt-<id>.xml` | each acceptance run's JUnit report, byte for byte as the gate read it |
 | `files/junit/attempt-<id>-proof-run.xml`, `…-proof-run-stubbed.xml` | the proof run of an implementation attempt, and the same run with the missing names stubbed where it was made: the tests the Task retired, as they were on the base commit, run against that attempt's commit — also for an attempt the gate `proof-run` refused |
+| `files/junit/attempt-<id>-mutant-<n>.xml` | the Mutation Worker's run against the surviving mutant numbered `n` among the measurement's survivors, for each mutant its appended tests kill |
 | `commits.bundle` | the Task's commits since its base, as a git bundle — so they can be checked after the branch is deleted |
 | `manifest.sig` | optional: the owner's signature over `manifest.json` |
 
@@ -52,6 +53,12 @@ The manifest names:
   the project's **whole suite against the base commit** (`regression`): its
   command, the two stored reports, and every test that passed on the base
   commit and does not pass on the implementation;
+  and where a Mutation Worker ran (`strengthen`): the score before it and
+  after it, the tests it appended and the files, the commit they were appended
+  in (`commits.strengthen`), each file's frozen record before it, the run on
+  that commit, the mutants now killed — each with the tests that fail against
+  it and the stored run — the mutants left, and why nothing was appended when
+  nothing was;
 - **the gates** — every verdict in the order it was drawn, and the configuration
   that applied: the Acceptance Command and its timeout, the Sandbox limits, the
   protected paths, the frozen files with their hashes, the project's own checks;
@@ -126,10 +133,12 @@ module runs directly.
 | `commits` | every named commit exists and each descends from the one before | `--repo` or the bundle |
 | `diff <stage> <position>` | the change each Worker position recorded is the diff git computes | git |
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
-| `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
+| `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head; a file a Mutation Worker extended has its earlier record at the implementation commit | git |
+| `append crosscheck …`, `append strengthen …` | a cross-check's or a Mutation Worker's commit only appended to files that existed before it: each holds everything it held, first | git |
+| `strengthen` | the tests a Mutation Worker appended, read again from the stored reports: each passes on the implementation with everything that was green still green, each fails in a stored run against a surviving mutant, and the numbers — the score before and the survivors (the measurement's in the same package), the mutants killed and left, the score after — are the ones those runs give | the package |
 | `approval` | the approval the package names is of exactly the specification it stores | the package |
 | `matrix` | the matrix, built again from the stored reports by the rules the package names, is the one the manifest holds — and holds no problem in a Task recorded green under `required`. The red rule is `crash_is_red`; a package that names none was sealed when only an assertion was red. `per_case` says the matrix was read case by case, with a test retired only by a Task whose stored Specification is of type `change`; a package that does not say was sealed while the matrix was read per function and a Specification could list tests its Task might remove, and is read by that rule, with the list its stored Specification holds. A package cannot mix the two: one read case by case that holds such a list, and one of type `change` that is not read case by case, are refuted | the package |
-| `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit — for a package read case by case, with the cases of a parametrized test it left as they were — and after the red run between the test and the implementation commit | git |
+| `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit — for a package read case by case, with the cases of a parametrized test it left as they were — and after the red run between the test and the implementation commit — or the commit a Mutation Worker's tests were appended in, where there is one | git |
 | `retired tests` | the retired tests the package lists are the ones its matrix names, and the text it holds for each is the one git has on the base commit and on the test commit. One exception: the merge queue's package of a Task that is not of type `change` and was built while the matrix read nothing lists none and holds no proof run, as the package it renews, whatever its own matrix calls retired. That package is read beside it, and only when it is whole under the root the renewed one names and itself lists no retired test and holds no proof run | git |
 | `proof-run` | how each retired test ended in the proof run, read again from the stored proof report, the stored stubbed proof report and the stored base report, is what the manifest holds. Refuted: a package recorded as green in which a retired test passed, was skipped or was collected by neither run; one whose Task retired tests and which holds no proof run; one whose stored Specification is of type `change` and which holds no matrix to say which tests were retired; one whose proof run was not made on the implementation commit. In a refused package the tests that did not fail are the ones the refusal names | the package |
 | `proof-run files` | the files of the base commit that were put over the green commit — the ones the stored base report names its tests by, and the ones the test Stage changed that the base commit holds — read again from git | git |
@@ -142,6 +151,7 @@ module runs directly.
 | `base run`, `stubbed run` | the two runs the matrix adds, made again: every test ends as stored (the base run with an empty file for each test file the command names and the base commit lacks, as it was made) | Docker and the image |
 | `proof run`, `stubbed proof run` | the proof run made again on the implementation commit, with the named files of the base commit read from git and put over the export, and its stubbed run where one was made: every test ends as stored | Docker and the image |
 | `regression base run`, `regression run` | the whole suite on the base commit and on the implementation, made again: every test ends as stored (not made when the suite is the Acceptance Command itself) | Docker and the image |
+| `strengthen run`, `mutant <n> run` | the run on the commit the Mutation Worker's tests were appended in, and the run against each mutant the package says they kill — generated again from that commit and put over its export — made again: every test ends as stored. The mutation measurement itself is not made again | Docker and the image |
 | `red run`, `green run` | the Acceptance Command run again in the recorded image — red on the test commit, green on the implementation commit — and every single test ends as the stored report says | Docker and the image |
 
 Each point is `CONFIRMED`, `REFUTED` or `NOT CHECKED`, with its reason. The
