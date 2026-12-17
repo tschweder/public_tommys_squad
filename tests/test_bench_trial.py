@@ -745,7 +745,9 @@ def test_the_standing_suite_is_driven_by_hand_and_the_command_reports_it(
 # --- from the host, with no deploy target file --------------------------------------------
 
 
-def test_here_is_the_stack_of_this_checkout_and_needs_no_targets_file():
+def test_here_is_the_stack_of_this_checkout_and_needs_no_targets_file(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(host.deploy, "FOLDER", tmp_path)
     here = host.here()
 
     assert here.checkout == ROOT and not here.protected and not here.ssh
@@ -762,7 +764,8 @@ def test_here_is_the_stack_of_this_checkout_and_needs_no_targets_file():
     assert argv[-1] == "python3 -m scripts.bench.trial --preset cpu"
 
 
-def test_every_other_command_keeps_the_project_files_read_only():
+def test_every_other_command_keeps_the_project_files_read_only(monkeypatch, tmp_path):
+    monkeypatch.setattr(host.deploy, "FOLDER", tmp_path)
     argv = host.command(host.here(), ["run", "--project", "bench-shop", "--budget", "1"])
     assert any(part.endswith("/projects:/srv/config/projects:ro") for part in argv)
 
@@ -772,15 +775,54 @@ def test_a_trial_on_a_deploy_target_reads_that_targets_own_evidence():
     assert "tomsquad-test-builder-data:/var/lib/tomsquad:ro" in " ".join(argv)
 
 
-def test_the_host_command_here_reads_no_targets_file(monkeypatch):
+def test_here_with_no_targets_file_is_a_testers_stack_and_not_refused(
+        monkeypatch, tmp_path):
+    """A tester has no targets file: `--here` runs on the stack of the Compose
+    project `tomsquad` on this Docker host, whichever clone it starts from."""
     ran = []
-    monkeypatch.setattr(host.deploy, "home", lambda: (_ for _ in ()).throw(
-        AssertionError("the targets file was read")))
+    monkeypatch.setattr(host.deploy, "FOLDER", tmp_path)
     monkeypatch.setattr(host.os, "execvp", lambda name, argv: ran.append(argv))
 
     host.main(["--here", "trial", "--preset", "cpu"])
 
     assert ran and ran[0][-1] == "python3 -m scripts.bench.trial --preset cpu"
+    assert f"{tmp_path}/projects:/srv/config/projects" in ran[0]
+
+
+PROTECTED = ("targets:\n  live:\n    root: /opt/live\n    project: tomsquad\n"
+             "    protected: true\n")
+
+
+@pytest.mark.parametrize("command", [["trial", "--preset", "cpu"],
+                                     ["run", "--project", "bench-shop", "--budget", "1"],
+                                     ["drive", "order", "--run", "cp1"]])
+def test_here_is_refused_where_this_hosts_stack_is_the_protected_target(
+        monkeypatch, tmp_path, capsys, command):
+    """On the owner's live host the Compose project `tomsquad` is the protected
+    target: `--here` addresses it, and is refused as `host.py live` is."""
+    (tmp_path / "deploy-targets.yaml").write_text(PROTECTED, encoding="utf-8")
+    ran = []
+    monkeypatch.setattr(host.deploy, "FOLDER", tmp_path)
+    monkeypatch.setattr(host.os, "execvp", lambda name, argv: ran.append(argv))
+
+    assert host.main(["--here", *command]) == 2
+
+    assert ran == []
+    said = capsys.readouterr().err
+    assert "live" in said and "protected" in said
+
+
+def test_here_is_not_refused_for_a_protected_target_on_another_host_or_project(
+        monkeypatch, tmp_path):
+    (tmp_path / "deploy-targets.yaml").write_text(
+        "targets:\n  live:\n    root: /opt/live\n    project: tomsquad\n"
+        "    protected: true\n    ssh: root@server.example.org\n"
+        "  test:\n    root: /opt/test\n    project: tomsquad-test\n"
+        "    protected: true\n    ports: {forgejo: 3200, panel: 8290,"
+        " board-mcp: 8291}\n", encoding="utf-8")
+    monkeypatch.setattr(host.deploy, "FOLDER", tmp_path)
+
+    assert host.here().project == "tomsquad"
 
 
 # --- the place to report ---------------------------------------------------------------------

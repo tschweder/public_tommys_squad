@@ -148,8 +148,12 @@ the trial takes only settings whose probe passed for exactly what is saved.
 python3 scripts/bench/host.py --here trial --preset cpu
 ```
 
-`--here` is the stack this checkout runs, with the deployment folder beside
-it. The command builds one `docker compose run` of the `check` service, with
+`--here` addresses the stack of the Compose project `tomsquad` on this Docker
+host — the one `docker compose up` starts from a checkout, whichever clone the
+command is started from — with this checkout's deployment folder beside it.
+Where that folder holds a targets file naming a protected target of the
+project `tomsquad` on this host (a live deployment), `--here` is refused. The
+command builds one `docker compose run` of the `check` service, with
 the deployment's project files, its Endpoint Settings and the builder's
 evidence mounted, and runs `python3 -m scripts.bench.trial` there. It
 

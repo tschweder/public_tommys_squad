@@ -8,10 +8,13 @@
     python3 scripts/bench/host.py <target> trial --preset cpu [...]
 
 `<target>` is a target of the owner's `deploy-targets.yaml`, or `--here`: the
-stack this checkout runs (`docker compose up` in this directory) with its
-deployment folder beside it, which needs no targets file. A tester's machine
-is that: `python3 scripts/bench/host.py --here trial --preset cpu` is the
-Local Trial (`scripts/bench/trial.py`, docs/LOCAL.md).
+stack of the Compose project `tomsquad` on this Docker host — the one
+`docker compose up` starts from a checkout, whichever clone this is — with this
+checkout's deployment folder beside it. It needs no targets file; where that
+folder holds one naming a protected target of the project `tomsquad` on this
+host, `--here` is refused as that target is. A tester's machine is that:
+`python3 scripts/bench/host.py --here trial --preset cpu` is the Local Trial
+(`scripts/bench/trial.py`, docs/LOCAL.md).
 
 The benchmark runs inside a deployment, as its `check` service: that is where
 the queue, the forge, the panel and the Sandbox are. This builds that one
@@ -85,7 +88,26 @@ class Here:
 
 
 def here() -> Here:
-    """The stack of this checkout."""
+    """The stack of this checkout, unless it is this host's protected target.
+
+    `--here` runs the committed Compose file, whose project is `tomsquad`, so
+    it addresses that project's stack on this Docker host whichever clone it
+    starts from. Where the deployment folder holds a targets file and that file
+    names a protected target of the project `tomsquad` on this host, `--here`
+    is that target, and is refused as naming it is. A tester has no targets
+    file, and is not refused.
+    """
+    path = Path(deploy.FOLDER) / deploy.TARGETS_FILE
+    if path.is_file():
+        targets, _ci = deploys.load_targets(path)
+        for target in targets.values():
+            if target.protected and not target.ssh and \
+                    target.project == deploys.BASE_PROJECT:
+                raise deploys.Refused(
+                    f"--here addresses the Compose project {deploys.BASE_PROJECT}"
+                    f" on this host, which is {target.name}, and {target.name} is"
+                    f" protected: the benchmark files Tasks and spends money, and"
+                    f" runs in a test environment")
     return Here()
 
 
