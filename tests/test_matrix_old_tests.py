@@ -608,6 +608,261 @@ def test_a_list_that_is_not_written_once_and_only_read_by_parametrize_stays_one_
     assert compared["cases"] == {}
 
 
+# ---------------------------------------------------------------------------
+# A parametrized test the matrix cannot read case by case
+#
+# Where the cases cannot be told apart — the list is built, the test has two
+# lists, pytest names the cases in a way the text does not show — the function
+# stays one definition, and an edit to one entry changes every case. The
+# refusal then says that, and what can be done: nothing that leads nowhere.
+
+BUILT = ZINS_LIST.replace("FAELLE = [\n    (1000, 30, 4),\n    (1000, 360, 50),\n]",
+                          "FAELLE = list([\n    (1000, 30, 4),\n    (1000, 360, 50),\n])")
+BUILT_2 = BUILT.replace("(1000, 360, 50)", "(1000, 360, 60)")
+K1 = "tests.test_zins::test_k1_zinsen"
+OWNER_HAS_TO = ("this Task cannot retire one case of this test: the owner has to give"
+                " it a shape the gate reads case by case — one `parametrize`, its"
+                " entries and ids written out — in a commit of his own, before a Task"
+                " can change one case of it")
+STAYS_AND = ("an existing test stays as it is in this Task, and a Task that replaces a"
+             " rule is filed with `type: \"change\"`")
+
+
+def _edited_one_case(compared, *, retires):
+    """The rows of the zins test after one expected value was edited: the
+    month's case untouched and passing, the year's under its new id and red."""
+    base = {MONAT: PASS, JAHR_ALT: PASS, NULL: PASS}
+    red = {MONAT: PASS, JAHR_NEU: ASSERT, NULL: PASS}
+    return _rows(base, red, **_told(compared, retires=retires))
+
+
+def test_a_built_list_is_one_definition_and_the_change_task_is_told_it_cannot():
+    """The list is built by a call: every case counts as changed, the
+    untouched one is not red, and no edit of the test Worker's gets one case
+    retired — leaving the list keeps the old case, which the new rule fails.
+    The refusal says so and names who can help; it does not send the Worker
+    to add a helper beside the list."""
+    compared = _zins_changes(BUILT_2, BUILT)
+    assert compared["cases"] == {}
+    assert compared["why"][K1] == {
+        "own": False, "through": ["FAELLE"], "added": [],
+        "unread": {"reason": "its list `FAELLE` is built, not written out", "was": True}}
+
+    rows = _edited_one_case(compared, retires=True)
+    assert matrix.red_problems(rows) == [
+        f"the gate cannot tell the cases of {K1} apart (its list `FAELLE` is built,"
+        " not written out), so changing one of them changes them all, and 1 of them"
+        f" was not red (`test_k1_zinsen[1000-30-4]`) — {OWNER_HAS_TO}"]
+    assert "helper beside it" not in matrix.red_problems(rows)[0]
+    assert [tests for tests, _sentence in matrix._red_findings(rows)] == [[MONAT]]
+
+
+def test_a_feature_that_adds_to_a_built_list_is_sent_to_a_test_of_its_own():
+    """In a `feature` the way through exists: the test and its list stay, and
+    the new case is a test of its own."""
+    appended = BUILT.replace("    (1000, 360, 50),\n", "    (1000, 360, 50),\n"
+                             "    (2000, 360, 100),\n")
+    compared = _zins_changes(appended, BUILT)
+    base = {MONAT: PASS, JAHR_ALT: PASS, NULL: PASS}
+    red = {MONAT: PASS, JAHR_ALT: PASS, NULL: PASS,
+           "tests.test_zins::test_k1_zinsen[2000-360-100]": ASSERT}
+
+    assert matrix.red_problems(_rows(base, red, **_told(compared))) == [
+        f"the gate cannot tell the cases of {K1} apart (its list `FAELLE` is built,"
+        " not written out), so a new or changed entry changes all of them"
+        " (`test_k1_zinsen[1000-30-4]`, `test_k1_zinsen[1000-360-50]`) — leave the"
+        f" test and its list as they were and put a new case into a test of its own;"
+        f" {STAYS_AND}"]
+    # Followed: the list as it was, the new case in a test of its own.
+    own = BUILT + ("\n\ndef test_k4_zweitausend():\n"
+                   "    assert zinsen(2000, 360) == 100\n")
+    assert _zins_changes(own, BUILT)["changed"] == []
+
+
+@pytest.mark.parametrize("shape, reason", [
+    # Two lists on one function.
+    (lambda text: text.replace(
+        "def test_k1_zinsen(betrag, tage, erwartet)",
+        "@pytest.mark.parametrize(\"x\", [1])\n"
+        "def test_k1_zinsen(betrag, tage, erwartet, x)"),
+     "it has more than one `parametrize`"),
+    # Ids that are made, not written.
+    (lambda text: text.replace("])\ndef test_k1", "], ids=str)\ndef test_k1"),
+     "its ids are not a list of constants, one per entry"),
+    # An entry behind a name.
+    (lambda text: text.replace("    (1000, 30, 4),\n", "    MONAT,\n")
+     + "\nMONAT = (1000, 30, 4)\n",
+     "an entry of its list is not written out"),
+])
+def test_each_shape_that_is_not_read_case_by_case_says_why(shape, reason):
+    old = shape(ZINS)
+    assert old != ZINS
+    compared = _zins_changes(old.replace("(1000, 360, 50)", "(1000, 360, 60)"), old)
+
+    assert compared["cases"] == {}
+    assert compared["why"][K1]["unread"] == {"reason": reason, "was": True}
+    rows = _rows({MONAT: PASS, JAHR_ALT: PASS}, {MONAT: PASS, JAHR_NEU: ASSERT},
+                 **_told(compared, retires=True))
+    assert matrix.red_problems(rows) == [
+        f"the gate cannot tell the cases of {K1} apart ({reason}), so changing one of"
+        " them changes them all, and 1 of them was not red"
+        f" (`test_k1_zinsen[1000-30-4]`) — {OWNER_HAS_TO}"]
+
+
+def test_cases_the_runs_name_otherwise_are_said_to_be_named_otherwise():
+    """An enum member, a hook that names cases: the text gives one id, the
+    runs show another, and the cases the Worker did not touch count as
+    changed. The refusal gives that reason instead of none."""
+    compared = _zins_changes(ZINS_2)
+    monat, alt, neu = (f"{K1}[monat]", f"{K1}[jahr-50]", f"{K1}[jahr-60]")
+    rows = _rows({monat: PASS, alt: PASS}, {monat: PASS, neu: ASSERT},
+                 **_told(compared, retires=True))
+
+    assert matrix.red_problems(rows) == [
+        f"the gate cannot tell the cases of {K1} apart (the runs name its cases"
+        " otherwise than its text does), so changing one of them changes them all,"
+        f" and 1 of them was not red (`test_k1_zinsen[monat]`) — {OWNER_HAS_TO}"]
+
+
+def test_a_list_the_worker_made_unreadable_is_asked_back_as_it_was_written():
+    """The base commit's list was written out; the test Worker built it. Every
+    case counts as changed for that alone, and the way through is the
+    Worker's: the list as it was written."""
+    compared = _zins_changes(BUILT_2, ZINS_LIST)
+    assert compared["why"][K1]["unread"] == {
+        "reason": "its list `FAELLE` is built, not written out", "was": False}
+
+    said = (f"{K1} can no longer be read case by case as you left it (its list"
+            " `FAELLE` is built, not written out), so every case of it counts as"
+            " changed")
+    assert matrix.red_problems(_edited_one_case(compared, retires=True)) == [
+        f"{said}, and 1 was not red (`test_k1_zinsen[1000-30-4]`) — keep its"
+        " parameter list written out as it was: change an entry in its place and"
+        " add a new one at the end"]
+    assert matrix.red_problems(_edited_one_case(compared, retires=False))[0] == (
+        f"{said} (`test_k1_zinsen[1000-30-4]`) — keep its parameter list written out"
+        f" as it was and add a new entry at the end; {STAYS_AND}")
+    # Followed: the list written out as it was, one entry changed in place.
+    followed = _zins_changes(ZINS_LIST_2, ZINS_LIST)
+    assert matrix.red_problems(_edited_one_case(followed, retires=True)) == []
+
+
+def test_an_entry_of_a_list_in_the_file_that_was_not_red_is_named_as_a_changed_test():
+    """A list the file binds, its cases with ids of their own: the edited
+    entry keeps its name and must be red. Where it is not, the sentence is the
+    one of a changed test — the list is no helper to be left as it was."""
+    old = ZINS_LIST.replace("FAELLE)", "FAELLE, ids=[\"monat\", \"jahr\"])")
+    compared = _zins_changes(old.replace("(1000, 360, 50)", "(1000, 360, 60)"), old)
+    monat, jahr = f"{K1}[monat]", f"{K1}[jahr]"
+    base = {monat: PASS, jahr: PASS}
+
+    assert matrix.red_problems(_rows(base, dict(base), **_told(compared, retires=True))) \
+        == [f"{jahr} was changed and passed before the implementation exists"]
+    assert matrix.red_problems(_rows(base, dict(base), **_told(compared))) == [
+        f"{jahr} is an existing test and was changed — an existing test stays as it"
+        " is in this Task; a Task that replaces a rule is filed with"
+        " `type: \"change\"`"]
+
+
+def test_a_test_whose_own_body_changed_is_not_said_to_be_unreadable():
+    """Where the function itself reads differently every case did change:
+    the plain sentence, whatever shape its list has."""
+    compared = _zins_changes(BUILT_2.replace("== erwartet", "== erwartet + 0"), BUILT)
+    assert "unread" not in compared["why"][K1]
+
+    assert matrix.red_problems(_edited_one_case(compared, retires=True)) == [
+        f"{MONAT} was changed and passed before the implementation exists"]
+
+
+# Cases named by their place: `Decimal(…)` gives no id, so pytest names each
+# case after the argument and the entry's number in the list.
+PLACES = '''from decimal import Decimal
+
+import pytest
+
+from zins import zinsen
+
+
+@pytest.mark.parametrize("betrag, tage, erwartet", [
+    (Decimal("1000"), 30, Decimal("4")),
+    (Decimal("1000"), 180, Decimal("25")),
+    (Decimal("1000"), 360, Decimal("50")),
+])
+def test_k1_zinsen(betrag, tage, erwartet):
+    assert zinsen(betrag, tage) == erwartet
+'''
+P0, P1, P2 = (f"{K1}[betrag{number}-{tage}-erwartet{number}]"
+              for number, tage in enumerate((30, 180, 360)))
+MOVED = (f"the cases of {K1} are named by their place in its list, and 1 moved"
+         " (`test_k1_zinsen[betrag1-360-erwartet1]` now runs what"
+         " `test_k1_zinsen[betrag2-360-erwartet2]` ran) — keep every entry at its"
+         " place: put a new or changed entry in the place of the one it replaces and"
+         " add further ones at the end; an entry that is not the last cannot be taken"
+         " out without another in its place")
+
+
+def test_an_entry_taken_out_of_the_middle_moves_the_ones_after_it_and_is_said_so():
+    """The half-year's case is retired by taking its entry out: the year's
+    entry moves up one place and runs under the half-year's old id. Read by
+    name it is a changed test that is not red; the refusal says what happened
+    instead, and how the list has to be left."""
+    moved_up = f"{K1}[betrag1-360-erwartet1]"
+    compared = _zins_changes(
+        PLACES.replace('    (Decimal("1000"), 180, Decimal("25")),\n', ""), PLACES)
+    assert compared["cases"][K1] == {
+        "before": ["betrag0-30-erwartet0", "betrag1-180-erwartet1",
+                   "betrag2-360-erwartet2"],
+        "after": ["betrag0-30-erwartet0", "betrag1-360-erwartet1"],
+        "kept": ["betrag0-30-erwartet0"]}
+    assert compared["why"][K1]["moved"] == {
+        "betrag1-360-erwartet1": "betrag2-360-erwartet2"}
+
+    base = {P0: PASS, P1: PASS, P2: PASS}
+    red = {P0: PASS, moved_up: PASS}
+    assert matrix.red_problems(_rows(base, red, **_told(compared, retires=True))) == [
+        MOVED]
+    # In a feature the same, with what a feature is told; the two cases that
+    # are gone under their old ids are named besides.
+    in_feature = matrix.red_problems(_rows(base, red, **_told(compared)))
+    assert len(in_feature) == 3 and f"{MOVED}; {STAYS_AND}" in in_feature
+
+
+def test_where_every_id_is_a_place_the_moved_case_keeps_an_old_name():
+    """All three parameters without an id of their own: the entry that moved
+    up runs under the name the retired case had, and reads as that case
+    changed. The same sentence."""
+    old = PLACES.replace("30, ", 'Decimal("30"), ').replace("180, ", 'Decimal("180"), ') \
+                .replace("360, ", 'Decimal("360"), ')
+    compared = _zins_changes(old.replace(
+        '    (Decimal("1000"), Decimal("180"), Decimal("25")),\n', ""), old)
+    x0, x1, x2 = (f"{K1}[betrag{n}-tage{n}-erwartet{n}]" for n in range(3))
+    assert compared["why"][K1]["moved"] == {
+        "betrag1-tage1-erwartet1": "betrag2-tage2-erwartet2"}
+
+    rows = _rows({x0: PASS, x1: PASS, x2: PASS}, {x0: PASS, x1: PASS},
+                 **_told(compared, retires=True))
+    assert [row["kind"] for row in rows] == [matrix.EXISTING, matrix.RETIRED,
+                                             matrix.RETIRED]
+    assert matrix.red_problems(rows) == [
+        MOVED.replace("betrag1-360-erwartet1", "betrag1-tage1-erwartet1")
+             .replace("betrag2-360-erwartet2", "betrag2-tage2-erwartet2")]
+
+
+def test_a_new_entry_in_the_place_of_the_retired_one_gets_through():
+    """The sentence followed: the half-year's entry gives way to the entry of
+    the new rule in its place, every other entry stays where it was."""
+    compared = _zins_changes(PLACES.replace('180, Decimal("25")', '180, Decimal("30")'),
+                             PLACES)
+    assert "moved" not in compared["why"][K1]
+    base = {P0: PASS, P1: PASS, P2: PASS}
+    red = {P0: PASS, P1: ASSERT, P2: PASS}
+    green = {P0: PASS, P1: PASS, P2: PASS}
+
+    rows = _rows(base, red, green, **_told(compared, retires=True))
+    assert matrix.red_problems(rows) == [] and matrix.green_problems(rows) == []
+    assert matrix.retired(rows) == [{"test": P1, "how": "changed"}]
+
+
 def test_an_expression_in_the_place_of_an_id_is_part_of_its_entry():
     """Where an entry names itself with `pytest.param(…, id=…)`, pytest does
     not read its place in `ids=[…]` — but Python runs whatever stands there

@@ -267,12 +267,55 @@ benchmark run of 2026-12-14 one edited expected value made every case of the
 function a changed test, the edited case was gone under its old name, and the
 only way through the gate lost the cases nobody had touched. Which entry a
 report's case is, is pytest's naming; the matrix computes the ids from the
-text for the plain shape — one `parametrize` decorator on the function, its
-entries written out — and believes them only where the base run and a red run
-show exactly those ids. For every other shape (the list behind a name, a
-second list on the same function, a class's or a fixture's parameters, two
-entries with one id, a hook that names cases) the function stays one
-definition, and an edit to its list changes every case.
+text and believes them only where the base run and a red run show exactly
+those ids.
+
+Read case by case:
+
+- one `parametrize` decorator on the function, its entries written out in the
+  decorator;
+- the same with the entries in a list the file binds once at module level
+  (`CASES = [...]`, `parametrize("a, b", CASES)`), written out there and read
+  by nothing but `parametrize`. Two tests that share the list are each read by
+  their own cases.
+
+An entry may be a tuple, a `pytest.param(…)`, a constant, a name the file
+binds, a call; an id comes from the entry's constants, from `ids=[…]` or
+`id=…` given as constants, or — for a value that has none, like
+`Decimal("1")` — from the argument's name and the entry's place in the list.
+
+Not read case by case — the function stays one definition, and an edit to its
+list changes every case:
+
+- more than one `parametrize` on the function, a class's or `pytestmark`'s
+  parameters, a parametrized fixture;
+- a list that is built (a call, a comprehension, `+`), bound more than once,
+  extended or changed after it was written, imported, or mentioned anywhere in
+  the file besides `parametrize` — a function that reads it could change it;
+- ids that are made rather than written (`ids=str`, a name), an entry behind a
+  name where the list has several arguments, two entries with one id;
+- cases the runs name otherwise than the text does: an enum member, a hook.
+
+What a Task can do with such a test. A `feature` leaves the test and its list
+as they were and puts a new case into a test of its own; the refusal says so.
+A `change` Task cannot retire one case of it: edited, every case counts as
+changed and the untouched ones are not red; left as it was, the case the new
+rule contradicts stays an existing test and fails after the implementation;
+replaced by a new test, the untouched cases are retired tests that still pass.
+The refusal says that the gate cannot tell the cases apart, why, and that the
+owner has to give the test a shape that is read case by case, in a commit of
+his own. Where it was the test Worker that made the list unreadable, the
+refusal asks for the list as it was written.
+
+A case named by its place moves when an entry before it is taken out or put
+in: the entry that reads as it did then runs under another id. Read by name
+that is a changed or a new test that is not red, and it is refused — with a
+sentence that says which case now runs what, and how the list has to be left:
+every entry at its place, a new or changed entry in the place of the one it
+replaces, further ones at the end. An entry that is not the last cannot be
+taken out of such a list without another in its place; the matrix does not
+follow an entry to its new id, because one name would then stand for a
+retired test and an existing one at once.
 
 **A test changed through a helper stays a changed test.** A test whose own
 text is untouched reads differently when a helper, a fixture, an autouse

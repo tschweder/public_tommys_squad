@@ -162,7 +162,17 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     rows.removable = [] if per_case else list(removable)
     rows.renamed = dict(renamed or {})
     rows.why = dict(why or {}) if per_case else {}
-    kept = _kept_cases(cases, base, red, stubbed) if per_case else set()
+    kept, misnamed = (_kept_cases(cases, base, red, stubbed) if per_case
+                      else (set(), {}))
+    # What a refusal says of a parametrized test: that its cases cannot be
+    # told apart, and why — from its text, or because the runs name them
+    # otherwise — and which entries run under another id than before.
+    rows.unread = {**{target: found["unread"] for target, found in rows.why.items()
+                      if found.get("unread")}, **misnamed}
+    rows.by_case = set(cases or {}) - set(misnamed) if per_case else set()
+    rows.shifted = {f"{target}[{now}]": f"{target}[{was}]"
+                  for target, found in rows.why.items() if target not in misnamed
+                  for now, was in (found.get("moved") or {}).items()}
     # The files no red run could collect, read from the red runs alone: what
     # a row is must not depend on whether the green run has been made yet.
     before = set(red) | set(stubbed or {})
@@ -202,17 +212,24 @@ def _under(name: str, modules) -> bool:
     return any(module == found or module.startswith(found + ".") for found in modules)
 
 
-def _kept_cases(cases, base, red, stubbed) -> set:
-    """The cases of changed parametrized tests that are as they were, by name.
+#: Why a test whose text gives its cases' ids is still not read case by case.
+MISNAMED = "the runs name its cases otherwise than its text does"
+
+
+def _kept_cases(cases, base, red, stubbed) -> tuple:
+    """The cases of changed parametrized tests that are as they were, by
+    name — and the definitions whose computed ids the runs do not show.
 
     ``cases`` is :func:`test_changes`' reading of the two texts: per
     definition, the ids of its cases before and after and the ones whose entry
     did not change. The ids are computed, not run, so they are believed only
     where they are the ones the base run and a red run show for the
     definition; anything else — a hook that names cases, a parameter whose id
-    cannot be read from its text — leaves every case of it changed.
+    cannot be read from its text — leaves every case of it changed, and the
+    second answer says so: ``{definition: {reason, was}}``, ``was`` true where
+    the base run already named the cases otherwise.
     """
-    kept = set()
+    kept, misnamed = set(), {}
     for target, found in (cases or {}).items():
         def named(key, target=target, found=found):
             return {f"{target}[{case}]" for case in found.get(key) or ()}
@@ -222,7 +239,10 @@ def _kept_cases(cases, base, red, stubbed) -> set:
         after = held(red) or held(stubbed)
         if held(base) == named("before") and after == named("after"):
             kept |= named("kept")
-    return kept
+        else:
+            misnamed[target] = {"reason": MISNAMED,
+                                "was": held(base) != named("before")}
+    return kept, misnamed
 
 
 def _said(detail) -> str:
@@ -340,6 +360,9 @@ class Rows(list):
         self.removable: list = []
         self.renamed: dict = {}
         self.why: dict = {}
+        self.unread: dict = {}
+        self.shifted: dict = {}
+        self.by_case: set = set()
 
 
 def _red_of(row, rows) -> str | None:
@@ -390,15 +413,31 @@ def _red_findings(rows) -> list:
     per_case = getattr(rows, "per_case", True)
     retires = getattr(rows, "retires", False)
     removable = getattr(rows, "removable", ())
+    apart = renamed | copies | set(moved)
+    # The tests one sentence about a parametrized test stands for: the cases
+    # of a test that cannot be read case by case, and the entries that run
+    # under another id than before — where they are a problem.
+    unread, shifted = _behind_lists(rows, apart) if per_case else ({}, {})
+    listed = {name for names in [*unread.values(), *shifted.values()] for name in names}
     # The retired tests a sentence about a helper stands for: the ones changed
     # only through it — all of them where no test may be retired, the ones
     # that were not red where one may.
-    behind = _behind_helpers(rows, renamed | copies | set(moved)) if per_case else {}
+    behind = _behind_helpers(rows, apart | listed) if per_case else {}
     why = getattr(rows, "why", {}) or {}
     new_helpers = {row["test"]: (why.get(definition(row["test"])) or {}).get("added") or ()
                    for row in rows}
     told: set = set()
     found = []
+
+    def by_list(name) -> bool:
+        target = definition(name)
+        for group, sentence in ((unread, _unread_sentence), (shifted, _shifted_sentence)):
+            if name in group.get(target, ()):
+                if (sentence, target) not in told:
+                    told.add((sentence, target))
+                    found.append((group[target], sentence(target, group[target], rows)))
+                return True
+        return False
 
     def by_helper(name) -> bool:
         helpers = [helper for helper, names in behind.items() if name in names]
@@ -444,13 +483,13 @@ def _red_findings(rows) -> list:
                         f" red run — {_STAYS}"))
                 continue
             if not retires:
-                if not by_helper(name):
+                if not by_list(name) and not by_helper(name):
                     found.append(([name], f"{name} is an existing test and was"
                                           f" changed — {_STAYS}"))
                 continue
         if _red_of(row, rows):
             continue
-        if row["kind"] == RETIRED and by_helper(name):
+        if by_list(name) or row["kind"] == RETIRED and by_helper(name):
             continue
         # A changed test is held like a new one, and named as one. What is
         # left is what proves nothing, in the order the rule names it.
@@ -478,6 +517,92 @@ def _red_findings(rows) -> list:
     return found
 
 
+def _behind_lists(rows, skipped) -> tuple:
+    """``({definition: [tests]}, {definition: [tests]})`` — the cases one
+    sentence about a parametrized test stands for, where they are a problem
+    (each changed one where the Task may retire no test, the ones that were
+    not red where it may): the cases of a test that cannot be read case by
+    case (``rows.unread``), and the entries of one that can which run under
+    another id than before (``rows.shifted``) — changed tests where the id was
+    there before, new ones where it was not."""
+    retires = getattr(rows, "retires", False)
+    unread_of, shifted_to = getattr(rows, "unread", {}), getattr(rows, "shifted", {})
+    unread: dict = {}
+    shifted: dict = {}
+    for row in rows:
+        name = row["test"]
+        if name in skipped or gone(row) or row["kind"] not in (NEW, RETIRED):
+            continue
+        if _red_of(row, rows) and (retires or row["kind"] == NEW):
+            continue
+        target = definition(name)
+        if row["kind"] == RETIRED and target in unread_of:
+            unread.setdefault(target, []).append(name)
+        elif name in shifted_to:
+            shifted.setdefault(target, []).append(name)
+    return unread, shifted
+
+
+def _shown(names) -> str:
+    """The first three of some tests by their short names, and how many more."""
+    short = [name.split("::", 1)[-1] for name in names]
+    return ", ".join(f"`{name}`" for name in short[:3]) + (
+        f" and {len(short) - 3} more" if len(short) > 3 else "")
+
+
+#: What a Task of type `change` is told of a parametrized test whose cases the
+#: gate cannot tell apart, on the base commit already. No edit of the test
+#: Worker's retires one case of it: changed, every case must be red and the
+#: untouched ones are not; left as it was, the case the new rule contradicts
+#: stays an existing test and fails after the implementation.
+_OWNER_HAS_TO = ("this Task cannot retire one case of this test: the owner has to"
+                 " give it a shape the gate reads case by case — one `parametrize`,"
+                 " its entries and ids written out — in a commit of his own, before"
+                 " a Task can change one case of it")
+
+
+def _unread_sentence(target, names, rows) -> str:
+    """One sentence for the cases of a parametrized test that differs in
+    nothing but its list and cannot be read case by case."""
+    retires = getattr(rows, "retires", False)
+    unread, shown, one = rows.unread[target], _shown(names), len(names) == 1
+    if unread["was"]:
+        head = f"the gate cannot tell the cases of {target} apart ({unread['reason']})"
+        if retires:
+            return (f"{head}, so changing one of them changes them all, and"
+                    f" {len(names)} of them {'was' if one else 'were'} not red"
+                    f" ({shown}) — {_OWNER_HAS_TO}")
+        return (f"{head}, so a new or changed entry changes all of them ({shown}) —"
+                f" leave the test and its list as they were and put a new case into"
+                f" a test of its own; {_STAYS_HERE}, and {_FILED}")
+    head = (f"{target} can no longer be read case by case as you left it"
+            f" ({unread['reason']}), so every case of it counts as changed")
+    if retires:
+        return (f"{head}, and {len(names)} {'was' if one else 'were'} not red"
+                f" ({shown}) — keep its parameter list written out as it was: change"
+                f" an entry in its place and add a new one at the end")
+    return (f"{head} ({shown}) — keep its parameter list written out as it was and"
+            f" add a new entry at the end; {_STAYS_HERE}, and {_FILED}")
+
+
+def _shifted_sentence(target, names, rows) -> str:
+    """One sentence for the entries of a parameter list that read as they did
+    and run under another id: an entry before them was taken out or put in."""
+    def short(name):
+        return name.split("::", 1)[-1]
+    pairs = ", ".join(f"`{short(name)}` now runs what `{short(rows.shifted[name])}` ran"
+                      for name in names[:3]) + (
+        f" and {len(names) - 3} more" if len(names) > 3 else "")
+    said = (f"the cases of {target} are named by their place in its list, and"
+            f" {len(names)} moved ({pairs}) — keep every entry at its place: put a"
+            f" new or changed entry in the place of the one it replaces and add"
+            f" further ones at the end; an entry that is not the last cannot be"
+            f" taken out without another in its place")
+    if getattr(rows, "retires", False):
+        return said
+    return f"{said}; {_STAYS_HERE}, and {_FILED}"
+
+
 def _behind_helpers(rows, skipped) -> dict:
     """``{helper: [tests]}`` for the retired tests that changed only through a
     module-level name they use (``rows.why``) and are a problem for it: each of
@@ -485,12 +610,17 @@ def _behind_helpers(rows, skipped) -> dict:
     it may. One sentence per helper then stands for all of them."""
     why = getattr(rows, "why", {}) or {}
     retires = getattr(rows, "retires", False)
+    by_case = getattr(rows, "by_case", ())
     behind: dict = {}
     for row in rows:
         name = row["test"]
         cause = why.get(definition(name)) or {}
         if row["kind"] != RETIRED or gone(row) or name in skipped \
                 or cause.get("own") or not cause.get("through"):
+            continue
+        if definition(name) in by_case:
+            # A case of a test that is read case by case changed in its own
+            # entry: the list it stands in is no helper to be left as it was.
             continue
         if retires and _red_of(row, rows):
             continue
@@ -502,9 +632,7 @@ def _behind_helpers(rows, skipped) -> dict:
 def _helper_sentence(helper, names, retires, *, added: bool = False) -> str:
     """One sentence for every test behind one changed helper — or behind one
     the Task added, which the base commit's file did not have."""
-    short = [name.split("::", 1)[-1] for name in names]
-    shown = ", ".join(f"`{name}`" for name in short[:3]) + (
-        f" and {len(short) - 3} more" if len(short) > 3 else "")
+    shown = _shown(names)
     what = TOP_LEVEL.capitalize() if helper == TOP_LEVEL else f"`{helper}`"
     one = len(names) == 1
     count = f"{len(names)} existing test{'' if one else 's'}"
@@ -805,7 +933,12 @@ def test_changes(before: dict, after: dict) -> dict:
       differs, and ``through``, the module-level names whose text differs: the
       helper, constant or fixture itself, not what uses it; a class for the
       rest of its body, and :data:`TOP_LEVEL` for a bare statement. ``added``
-      names those of ``through`` the file did not have before;
+      names those of ``through`` the file did not have before. Of a
+      parametrized test two more things, where they are so: ``unread`` — it
+      differs in nothing but its parameter list and cannot be read case by
+      case, with the ``reason`` and whether the base commit's text ``was``
+      like that already — and ``moved``, ``{case now: case before}`` for an
+      entry that reads as it did and runs under another id;
     - ``cases``: for each of them that is a parametrized test and differs in
       nothing but the entries of its parameter list, the ids of its cases
       ``before`` and ``after`` and the ones ``kept`` — on both sides with the
@@ -834,6 +967,16 @@ def test_changes(before: dict, after: dict) -> dict:
             found = _cases(old[key], new[key])
             if found:
                 cases[key] = found
+                moved = _moved_cases(old[key], new[key])
+                if moved:
+                    why[key]["moved"] = moved
+            elif old[key].frame is not None and old[key].frame == new[key].frame \
+                    and (old[key].unread or new[key].unread):
+                # Nothing but its parameter list differs, and the list cannot
+                # be read case by case: on the base commit already, or as the
+                # Task left it.
+                why[key]["unread"] = {"reason": old[key].unread or new[key].unread,
+                                      "was": bool(old[key].unread)}
         gone = {old[key].shape: key for key in set(old) - set(new)}
         twins = collections.Counter(old[key].shape for key in set(old) - set(new))
         for key in sorted(set(new) - set(old)):
@@ -1039,6 +1182,19 @@ def _cases(old, new):
     return {"before": list(old.entries), "after": list(new.entries),
             "kept": [case for case, entry in old.entries.items()
                      if new.entries.get(case) == entry]}
+
+
+def _moved_cases(old, new) -> dict:
+    """``{case id now: case id before}`` for each entry of a parameter list
+    that reads as it did on the base commit and has another id now — an
+    entry named by its place in the list, after one before it was taken out
+    or put in."""
+    before: dict = {}
+    for case, entry in old.entries.items():
+        if new.entries.get(case) != entry:
+            before.setdefault(entry, case)
+    return {case: before[entry] for case, entry in new.entries.items()
+            if old.entries.get(case) != entry and entry in before}
 
 
 def _is_test(node) -> bool:
