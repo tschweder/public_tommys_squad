@@ -252,6 +252,15 @@ def test_a_task_that_still_lists_tests_it_may_remove_is_filed_with_a_warning(con
     assert f"\nWarning: {NO_EFFECT}" in text_of(created)
     assert "## Tests it may remove" in queue.task(conn, _task_id(created))["body"]
 
+    # A plan's Tasks are filed through the same door: the warning names the
+    # Task of the plan it is about.
+    entry = {key: value for key, value in intent.items() if key != "project"}
+    planned = call(planner_factory(conn), "create_plan", project="types-section",
+                   tasks=[dict(entry, ref="a", impl_paths=["geld_neu.py"])])
+    as_owner(conn)
+    assert not planned.get("isError"), text_of(planned)
+    assert {"ref": "a", "message": NO_EFFECT} in json.loads(text_of(planned))["warnings"]
+
 
 def test_a_feature_task_still_refuses_a_protected_path_and_points_at_the_type(conn):
     make_project(conn, "types-refuse")
