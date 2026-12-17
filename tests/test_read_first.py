@@ -145,6 +145,26 @@ def test_the_reason_is_one_line():
         "report: changed tracked files: add.py b.py")
 
 
+def test_a_long_reason_is_cut_at_the_limit():
+    reviewer = _run(stages.REVIEWER_PROFILE, gate="report",
+                    detail="the independent reviewer changed " + "a" * 1000)
+    reason = carry._failed_review(reviewer)
+    assert len(reason) == carry.REVIEW_FAILURE_LIMIT
+    assert reason.startswith("report: the independent reviewer changed aaa")
+    assert reason.endswith("a…")
+    short = _run(stages.REVIEWER_PROFILE, gate="report", detail="x" * 10)
+    assert carry._failed_review(short) == "report: " + "x" * 10
+
+
+def test_an_invisible_character_in_the_reason_is_removed():
+    """The detail can name a path the reviewer chose: it is scanned like every
+    text a model can shape before a pull request carries it."""
+    reviewer = _run(stages.REVIEWER_PROFILE, gate="report",
+                    detail="the independent reviewer changed A ad\u200bd.py")
+    assert carry._failed_review(reviewer) == (
+        "report: the independent reviewer changed A add.py")
+
+
 def test_a_reviewer_that_passed_is_its_note_and_no_reviewer_is_none():
     assert carry._review_note(_facts(_run(stages.REVIEWER_PROFILE,
                                           review_note=REVIEW_NOTE))) == REVIEW_NOTE
