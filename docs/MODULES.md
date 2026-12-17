@@ -100,7 +100,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.sandbox` | `agentctl/sandbox.py` | the Worker sandbox |
 | `agentctl.setting_proposals` | `agentctl/setting_proposals.py` | a Settings Proposal: an agent asks for one setting of one project to change, the human decides, and an approval is the file write |
 | `agentctl.settings` | `agentctl/settings.py` | the settings catalog and one project's resolved values: the catalog's default, the deployment's value, the project's own — and no key for a sacred gate or the seal |
-| `agentctl.skill_detector` | `agentctl/skill_detector.py` | the suggestion detector |
+| `agentctl.skill_detector` | `agentctl/skill_detector.py` | the suggestion detector, including a program Workers keep calling and the Sandbox does not have |
 | `agentctl.skill_health` | `agentctl/skill_health.py` | is a skill earning its place? |
 | `agentctl.verify` | `agentctl/verify.py` | check an Evidence Package without trusting who wrote it |
 | `agentctl.worker_proposals` | `agentctl/worker_proposals.py` | a worker bundle's own fields, validated by `profiles.validate_fields` and `skills.validate` — a row, inert until approved |

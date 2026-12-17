@@ -1801,7 +1801,11 @@ Blocked: nothing.</code></pre>
 <ol>
   <li><b>A suggestion appears.</b> The builder raises one when a failure repeats — three attempts
       across two Tasks in thirty days. You can raise one from any Task or attempt, and the Planner
-      records its own with a proposal. A suggestion carries <em>no text</em>, only evidence.</li>
+      records its own with a proposal. A suggestion carries <em>no text</em>, only evidence.
+      The builder also raises one, at the same counts, when Workers keep calling a program the Sandbox does
+      not have. That one asks for no skill: accepting it installs nothing, so you add the program
+      to the project's overlay image yourself, and dismissing it keeps the program from being
+      suggested again until you reopen it.</li>
   <li><b>You ask the Planner to draft it.</b> Nothing drafts on its own. This is the step that turns
       evidence into a document.</li>
   <li><b>A proposal waits.</b> You approve it, reject it with a reason, or edit it. A proposal is
