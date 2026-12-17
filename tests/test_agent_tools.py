@@ -28,6 +28,7 @@ from agentctl import debuglog, sandbox  # noqa: E402
 from agentctl.agent import tools  # noqa: E402
 from agentctl.agent.tools import execute  # noqa: E402
 from agentctl.sandbox import ExecResult  # noqa: E402
+from _support import requires_docker  # noqa: E402
 
 
 class LocalSandbox:
@@ -604,3 +605,53 @@ def test_a_file_of_one_line_is_said_to_have_one_line(box):
     (box.root / "wide.txt").write_text("c" * 20_000 + "\n")
     answer = execute(box, "read_file", {"path": "wide.txt"}, cap=12_000)
     assert answer.endswith("the file has 1 line. It is the last line.]"), answer[-120:]
+
+
+# --- in a real Sandbox --------------------------------------------------------
+
+
+@requires_docker
+def test_a_range_read_and_an_edit_in_a_real_sandbox(tmp_path):
+    """The doubles above run the tools' commands with a local ``sh``; here they
+    run in a Sandbox of the Worker base image. ``edit_file`` reads its file with
+    ``Sandbox.read_file``, a ``docker exec`` without ``-w``: a relative path
+    lands in ``/workspace`` only because the container is created with that
+    working directory, and this test is what holds the two together."""
+    import uuid
+
+    from agentctl.sandbox import BASE_IMAGE, Sandbox, ensure_base_image
+
+    ensure_base_image()
+    box = Sandbox.create(BASE_IMAGE, name=f"sbx-tools-{uuid.uuid4().hex[:10]}",
+                         labels={"tomsquad.role": "worker"})
+    try:
+        text = "".join(f"{n:06d} " + "x" * 32 + "\n" for n in range(1, 2001))
+        assert execute(box, "write_file", {"path": "src/x.py", "content": text}) == "ok"
+        lines = text.splitlines(keepends=True)
+
+        assert execute(box, "read_file",
+                       {"path": "src/x.py", "first_line": 5, "line_count": 2},
+                       cap=12_000) == (
+            lines[4] + lines[5] + "[lines 5–6 of 2000. Read on with first_line 7.]")
+        assert execute(box, "read_file", {"path": "src/x.py", "first_line": 2001},
+                       cap=12_000) == "src/x.py has 2000 lines: line 2001 is past its end."
+        whole = execute(box, "read_file", {"path": "src/x.py"}, cap=12_000)
+        shown = whole.rpartition("[")[0].count("\n")
+        assert whole.endswith(f"[lines 1–{shown} of 2000. Read on with"
+                              f" first_line {shown + 1}.]")
+
+        assert execute(box, "edit_file", {"path": "src/x.py", "old_text": "000007 ",
+                                          "new_text": "SEVEN "}) == "ok"
+        assert execute(box, "edit_file", {"path": "src/x.py", "old_text": "000007 ",
+                                          "new_text": "SEVEN "}) == \
+            "unchanged: the passage to replace does not occur in src/x.py."
+        assert execute(box, "edit_file", {"path": "new.py", "old_text": "a",
+                                          "new_text": "b"}) == \
+            "unchanged: new.py does not exist; create a new file with write_file."
+
+        dest = tmp_path / "out"
+        box.copy_out(dest)
+        assert (dest / "src" / "x.py").read_text() == text.replace("000007 ", "SEVEN ", 1)
+        assert not (dest / "new.py").exists()
+    finally:
+        box.destroy()
