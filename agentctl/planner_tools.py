@@ -422,15 +422,24 @@ class ToolError(Exception):
 
 
 class FilingRefused(ToolError):
-    """A filing call refused with every problem it has, one line each.
+    """A filing call refused with every problem it has.
 
     ``problems`` is the list :func:`_problems_of` hands on, so the refusal
-    event and the text a door renders carry each problem as itself.
+    event carries each problem as itself. Both doors render a refusal on one
+    line (:func:`_one_line`), so the text numbers the problems — ``(1) …
+    (2) …`` — and one never runs into the next; a refusal of one problem is
+    that problem's own sentence.
     """
 
     def __init__(self, problems):
-        self.problems = [str(problem) for problem in problems]
-        super().__init__("\n".join(self.problems))
+        self.problems = [" ".join(str(problem).split()) for problem in problems]
+        if len(self.problems) == 1:
+            text = self.problems[0]
+        else:
+            text = (f"{len(self.problems)} problems, and nothing was written: "
+                    + " ".join(f"({number}) {problem}" for number, problem
+                               in enumerate(self.problems, 1)))
+        super().__init__(text)
 
 
 @dataclass(frozen=True)
@@ -856,23 +865,46 @@ def _known_project(conn, slug, problems: list):
     return row[0]
 
 
-def _profile_hints(pinned) -> list[str]:
-    """For each profile a call pinned that its Stage has no such profile of,
-    the profiles that Stage has — said beside the validator's own refusal."""
+def _profile_hints(pinned, project, conn) -> list[str]:
+    """For each profile a call pinned that the validation refuses for its Stage
+    in ``project``, the profiles that Stage may run there — said beside the
+    validator's own refusal.
+
+    ``stages.profile_names`` answers by applying the validator itself, for the
+    Task's project and with the queue's retirements, so a name it lists is
+    exactly a name the validation accepts: a profile scoped to the Task's own
+    project is never hinted at.
+    """
     if not isinstance(pinned, dict):
         return []
-    existing = _profiles_by_stage()
+    existing = stages.profile_names(PROFILES_DIR, project=project, conn=conn)
     hints = []
     for stage_type, name in pinned.items():
         if stage_type not in existing or not isinstance(name, str):
             continue
         if name.strip() in existing[stage_type]:
             continue
+        article = "an" if stage_type[:1] in "aeiou" else "a"
         hints.append(
-            f"`profiles.{stage_type}`: {name.strip()!r} is not a {stage_type}"
-            f" profile; the {stage_type} profiles that exist:"
-            f" {', '.join(existing[stage_type]) or 'none'}")
+            f"`profiles.{stage_type}`: {name.strip()!r} is not {article}"
+            f" {stage_type} profile of this project; the {stage_type} profiles"
+            f" that exist: {', '.join(existing[stage_type]) or 'none'}")
     return hints
+
+
+#: Words of the plan builder's refusals that are true only of a project the
+#: call named: with a slug no project has, they would be said of no project at
+#: all, so they are left out beside the unknown project's own refusal.
+PROJECT_DEPENDENT = ("the project declares no Acceptance convention",
+                     "the project's Acceptance convention needs a `selector`",
+                     "a project-scoped profile runs only on Tasks of its own"
+                     " project")
+
+
+def _without_project_dependent(problems) -> list[str]:
+    """``problems`` less the ones that depend on a project the call named."""
+    return [problem for problem in problems
+            if not any(words in problem for words in PROJECT_DEPENDENT)]
 
 
 #: How close a path must be to one of the outline's to be named: a typing
@@ -2073,7 +2105,10 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
             raise FilingRefused(problems)
         return _create_docs_task(conn, project=project, data=data, actor=ctx.actor)
 
-    planner_key = _collected(problems, _optional_string, args, "planner_key")
+    # A key that is not text is refused once, by the intent's own validation.
+    planner_key = args.get("planner_key")
+    planner_key = (planner_key.strip() if isinstance(planner_key, str)
+                   and planner_key.strip() else None)
     if planner_key is not None and known and not problems:
         existing = _task_for_planner_key(conn, project, planner_key)
         if existing is not None:
@@ -2349,12 +2384,13 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
                                                    defaults=defaults,
                                                    protected=_plan_protected(scope))
     except stages.StagesError as error:
-        problems.extend(error.problems)
+        problems.extend(error.problems if known
+                        else _without_project_dependent(error.problems))
     if plan is not None and known:
         problems.extend(_endpoint_refusals(plan, project, defaults))
     if problems:
-        problems.extend(_profile_hints(intent["profiles"]))
         if known and conn is not None:
+            problems.extend(_profile_hints(intent["profiles"], project, conn))
             problems.extend(_close_paths(conn, project, intent))
         raise FilingRefused(problems)
     return {
@@ -3034,7 +3070,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                 else _collected(problems, _priority, args))
     body = _collected(problems, _body_for_update, args, current["body"])
     if problems:
-        problems.extend(_profile_hints(pinned))
+        problems.extend(_profile_hints(pinned, current["slug"], conn))
         problems.extend(_close_paths(conn, current["slug"], intent))
         conn.rollback()
         raise FilingRefused(problems)

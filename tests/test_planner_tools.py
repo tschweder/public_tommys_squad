@@ -1312,3 +1312,136 @@ def test_update_parked_task_is_refused_with_every_problem_at_once(conn):
     assert any("/etc/passwd" in p for p in problems), problems
     assert any("`priority`" in p for p in problems), problems
     assert table_row_counts(conn) == before
+
+
+#: A valid intent for FILED, with no problem of its own.
+VALID_INTENT = {"title": "t", "goal": "g", "test_paths": ["tests/test_x.py"],
+                "impl_paths": ["src/x.py"],
+                "acceptance": "pytest --junitxml=$TOMSQUAD_JUNIT tests/test_x.py"}
+
+
+def test_the_refusal_a_door_renders_keeps_each_problem_apart(conn):
+    """Both doors render a refusal on one line: the problems are numbered, so
+    one does not run into the next."""
+    make_project(conn, FILED)
+    args = {"project": "nowhere", "title": "Clamp the quantity",
+            "test_paths": [], "impl_paths": ["src/cart.py"]}
+
+    text = refusal_text(conn, "create_task", args)
+    problems = filing_problems(conn, "create_task", args)
+
+    assert len(problems) >= 3, problems
+    for number, problem in enumerate(problems, 1):
+        assert f"({number}) {problem}" in text, (number, text)
+    # the MCP door renders the same text
+    response = board_mcp.handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "create_task", "arguments": args}},
+        lambda: (as_planner(conn), conn)[1])
+    assert response["result"]["content"][0]["text"] == text
+
+
+def test_a_single_problem_is_rendered_as_itself(conn):
+    make_project(conn, FILED)
+    text = refusal_text(conn, "create_task",
+                        {"project": FILED, **VALID_INTENT, "priority": "high"})
+    assert not text.startswith("(1)"), text
+    assert "`priority`" in text
+
+
+def test_a_planner_key_that_is_not_text_is_named_once(conn):
+    make_project(conn, FILED)
+    problems = filing_problems(conn, "create_task",
+                               {"project": FILED, **VALID_INTENT,
+                                "planner_key": 5})
+    assert sum("`planner_key`" in problem for problem in problems) == 1, problems
+
+
+def _profiles_with_one_scoped_to(tmp_path, project: str):
+    """The tree's profiles, copied, plus a test profile scoped to ``project``."""
+    import shutil
+
+    directory = tmp_path / "profiles"
+    shutil.copytree(PROFILES_DIR, directory)
+    source = (PROFILES_DIR / "testwriter.yaml").read_text(encoding="utf-8")
+    (directory / "testwriter-own.yaml").write_text(
+        source.replace("name: testwriter", "name: testwriter-own")
+        + f"\nscope: project:{project}\n", encoding="utf-8")
+    return directory
+
+
+def test_no_profile_hint_for_a_profile_the_validation_accepted(
+        conn, tmp_path, monkeypatch):
+    """A profile scoped to the Task's own project is valid there: a refusal for
+    another reason says nothing about it."""
+    make_project(conn, FILED)
+    monkeypatch.setattr(planner_tools, "PROFILES_DIR",
+                        str(_profiles_with_one_scoped_to(tmp_path, FILED)))
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT, "goal": "",
+        "profiles": {"test": "testwriter-own"}})
+
+    assert planner_tools.required_refusal("goal") in problems, problems
+    assert not any("profiles that exist" in p for p in problems), problems
+
+
+def test_the_profile_hint_names_the_projects_profiles_with_the_right_article(
+        conn, tmp_path, monkeypatch):
+    make_project(conn, FILED)
+    monkeypatch.setattr(planner_tools, "PROFILES_DIR",
+                        str(_profiles_with_one_scoped_to(tmp_path, FILED)))
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT,
+        "profiles": {"test": "testwritter", "implementation": "implementr"}})
+
+    test_hint = [p for p in problems if "the test profiles that exist" in p]
+    assert test_hint and "testwriter-own" in test_hint[0], problems
+    impl_hint = [p for p in problems if "implementation profiles that exist" in p]
+    assert impl_hint and "is not an implementation profile" in impl_hint[0], problems
+
+
+def test_with_an_unknown_project_only_what_needs_no_project_is_said(
+        conn, tmp_path, monkeypatch):
+    """A selector and a project's own profile depend on the project the Planner
+    meant; with a slug no project has, neither is refused for that project's
+    sake — the slug is the problem, beside what needs no project."""
+    make_project(conn, FILED)
+    monkeypatch.setattr(planner_tools, "PROFILES_DIR",
+                        str(_profiles_with_one_scoped_to(tmp_path, FILED)))
+
+    problems = filing_problems(conn, "create_task", {
+        "project": "trivia-gmae", "title": "t", "goal": "",
+        "test_paths": ["tests/test_x.py"], "impl_paths": ["src/x.py"],
+        "selector": "tests/test_x.py", "profiles": {"test": "testwriter-own"}})
+
+    assert any("unknown project 'trivia-gmae'" in p for p in problems), problems
+    assert planner_tools.required_refusal("goal") in problems, problems
+    assert not any("Acceptance convention" in p for p in problems), problems
+    assert not any("scoped to" in p for p in problems), problems
+    assert not any("profiles that exist" in p for p in problems), problems
+
+
+def test_preview_task_of_a_retired_project_names_it_unknown(conn):
+    project_id = make_project(conn, FILED)
+    make_project(conn, OTHER)
+    conn.execute("UPDATE projects SET retired_at = now() WHERE id = %s",
+                 (project_id,))
+    conn.commit()
+
+    problems = filing_problems(conn, "preview_task",
+                               {"project": FILED, **VALID_INTENT})
+
+    line = [p for p in problems if f"unknown project {FILED!r}" in p]
+    assert line and line[0].endswith(f"the projects are: {OTHER}"), problems
+
+
+@pytest.mark.parametrize("name", ["create_task", "preview_task"])
+def test_an_unknown_kind_is_one_of_the_problems(conn, name):
+    make_project(conn, FILED)
+    problems = filing_problems(conn, name, {"project": FILED, **VALID_INTENT,
+                                            "kind": "poem", "title": ""})
+    assert any("`kind` must be one of code, docs, got 'poem'" in p
+               for p in problems), problems
+    assert planner_tools.required_refusal("title") in problems, problems
