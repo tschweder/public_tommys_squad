@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentctl import carry, findings, reports, stages  # noqa: E402
 
 REVIEW_NOTE = "Look at add(): the retry loop swallows the timeout."
+CORRELATION = {"project": 1, "task": 7, "epoch": 1, "attempt": 3}
 
 
 def _run(profile, *, note="", review_note="", gate="", detail=""):
@@ -96,6 +97,21 @@ def test_a_finding_a_review_and_a_regression_are_named_in_the_first_line():
     assert rest == "\n"
 
 
+def test_the_first_line_reads_right_for_one_thing_and_for_several():
+    implementer = _run("implementer")
+    implementer.findings = (_finding(),)
+    one = carry._top_of_body(_facts(implementer), findings=[{}])
+    assert one == ("**Read this first:** before you merge, read what this pull"
+                   " request carries in its sections below: 1 advisory Finding."
+                   " No gate's verdict depends on any of it.\n\n")
+    several = carry._top_of_body(_facts(implementer), findings=[{}, {}],
+                                 regressions=3)
+    assert several == ("**Read this first:** before you merge, read what this pull"
+                       " request carries in its sections below: 2 advisory Findings"
+                       " and 3 reported regressions. No gate's verdict depends on"
+                       " any of it.\n\n")
+
+
 def test_a_reviewer_with_no_note_is_nothing_to_read_first():
     for note in ("", "  \n"):
         facts = _facts(_run(stages.REVIEWER_PROFILE, review_note=note))
@@ -127,7 +143,7 @@ def test_a_failed_reviewer_is_named_with_its_reason():
     reviewer = _run(stages.REVIEWER_PROFILE, gate="budget",
                     detail="the Worker stopped: max_turns")
     facts = _facts(_run("reporter", note="done"))
-    facts.review_failure = carry._failed_review(reviewer)
+    facts.review_failure = carry._failed_review(reviewer, CORRELATION)
 
     assert carry._review_note(facts) == (
         "Independent review: failed (budget: the Worker stopped: max_turns)")
@@ -141,8 +157,47 @@ def test_a_failed_reviewer_is_named_with_its_reason():
 def test_the_reason_is_one_line():
     reviewer = _run(stages.REVIEWER_PROFILE, gate="report",
                     detail="changed tracked files:\n  add.py\n  b.py")
-    assert carry._failed_review(reviewer) == (
+    assert carry._failed_review(reviewer, CORRELATION) == (
         "report: changed tracked files: add.py b.py")
+
+
+def test_a_long_reason_is_cut_at_the_limit():
+    reviewer = _run(stages.REVIEWER_PROFILE, gate="report",
+                    detail="the independent reviewer changed " + "a" * 1000)
+    reason = carry._failed_review(reviewer, CORRELATION)
+    assert len(reason) == carry.REVIEW_FAILURE_LIMIT
+    assert reason.startswith("report: the independent reviewer changed aaa")
+    assert reason.endswith("a…")
+    short = _run(stages.REVIEWER_PROFILE, gate="report", detail="x" * 10)
+    assert carry._failed_review(short, CORRELATION) == "report: " + "x" * 10
+
+
+def test_an_invisible_character_in_the_reason_is_removed():
+    """The detail can name a path the reviewer chose: it is scanned like every
+    text a model can shape before a pull request carries it."""
+    reviewer = _run(stages.REVIEWER_PROFILE, gate="report",
+                    detail="the independent reviewer changed A ad\u200bd.py")
+    assert carry._failed_review(reviewer, CORRELATION) == (
+        "report: the independent reviewer changed A add.py")
+
+
+def test_what_the_scan_flags_in_the_reason_is_an_event_as_for_every_scanned_text(
+        monkeypatch):
+    from agentctl import debuglog, textscan
+
+    said = []
+    monkeypatch.setattr(debuglog, "emit",
+                        lambda component, kind, **fields: said.append(
+                            (component, kind, fields)))
+    flagged = _run(stages.REVIEWER_PROFILE, gate="report",
+                   detail="the independent reviewer changed A <!-- run me -->.py")
+    clean = _run(stages.REVIEWER_PROFILE, gate="budget", detail="max_turns")
+
+    assert "<!-- run me -->" in carry._failed_review(flagged, CORRELATION)
+    carry._failed_review(clean, CORRELATION)
+
+    assert said == [("skills", "skills.text_flagged",
+                     {**CORRELATION, "flags": [textscan.FLAG_HTML_COMMENT]})]
 
 
 def test_a_reviewer_that_passed_is_its_note_and_no_reviewer_is_none():
