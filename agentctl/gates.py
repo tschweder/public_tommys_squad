@@ -36,6 +36,7 @@ import fnmatch
 import hashlib
 import re
 import shlex
+import shutil
 import time
 import uuid
 from dataclasses import dataclass
@@ -239,6 +240,34 @@ def stand_in_absent(tree, command) -> list:
         target.write_text("", encoding="utf-8")
         made.append(path)
     return made
+
+
+def put_over(tree, contents) -> list:
+    """Write each of ``contents`` — ``{path: bytes}`` — into ``tree``, over
+    whatever stands there; return the paths written.
+
+    How the proof run is prepared: the export of the green commit, with the
+    base commit's version of the test files put over it, so the tests that
+    were there run unchanged against the new implementation. ``tree`` is the
+    Scheduler's own export and the paths are a commit's own; one that leads
+    out of the tree, or has no content, is left out.
+    """
+    root = Path(tree)
+    written = []
+    for path, data in sorted(dict(contents).items()):
+        if data is None or path.startswith("/") or ".." in Path(path).parts:
+            continue
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_dir():
+            # What the base commit holds as a file, the green commit holds as
+            # a directory: the base commit's file is what the retired tests ran.
+            shutil.rmtree(target)
+        target.write_bytes(data)
+        written.append(path)
+    return written
 
 
 def run_acceptance(tree, command, *, image, labels,

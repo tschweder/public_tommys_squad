@@ -393,11 +393,138 @@ def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
                  " in the file", "only the entries the new rule changes, each in its"
                  " place", "a new entry at the end", "you cannot change one case"):
         assert said in note, said
-    assert f"{note} {briefing.EDIT_NOTE}" in text
+    # What it is told of the proof run stands beside it, before how to edit.
+    assert f"{note} {briefing.PROOF_RUN_NOTE} {briefing.EDIT_NOTE}" in text
     for other in ("feature", "protected", None):
         plain = briefing.worker_briefing({**TASK, "task_type": other}, PLAN, stage,
                                          stage["workers"][0])
         assert briefing.EXISTING_TESTS_NOTE in plain and note not in plain
+
+
+def test_a_test_worker_that_may_retire_a_test_is_told_of_the_proof_run_up_front():
+    """Every test briefing of a Task that may retire tests says, before the
+    Worker starts, that a test it changes or removes is run unchanged against
+    the finished implementation and that the Task fails if it still passes
+    there. The test files are frozen by then: this Worker is the only one that
+    can prevent it."""
+    stage = PLAN["stages"][0]
+    note = briefing.PROOF_RUN_NOTE
+    for said in ("every test you change or remove", "as it was before this Task",
+                 "against the finished implementation", "must fail there",
+                 "still passes", "the whole Task fails", "exactly as it was"):
+        assert said in note, said
+
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0])
+    # Beside what it is told of the tests that were there.
+    assert f"{briefing.EXISTING_TESTS_NOTE_CHANGE} {note}" in text
+    # The compact form says it too: it is a rule of the Stage, not a comfort.
+    assert note in briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                            stage["workers"][0], compact=True)
+    # A Task that may retire no test is told nothing of a run it never meets …
+    for other in ("feature", "protected", None):
+        assert note not in briefing.worker_briefing(
+            {**TASK, "task_type": other}, PLAN, stage, stage["workers"][0])
+    # … unless the project's matrix only reports, and a changed test is then
+    # retired all the same: the Scheduler says so.
+    held = briefing.worker_briefing(TASK, PLAN, stage, stage["workers"][0], proof_run=True)
+    assert f"{briefing.EXISTING_TESTS_NOTE} {note}" in held
+    # No other Stage's Worker decides which tests are retired.
+    for number in (1, 2):
+        later = PLAN["stages"][number]
+        assert note not in briefing.worker_briefing(
+            {**TASK, "task_type": "change"}, PLAN, later, later["workers"][0],
+            proof_run=True)
+
+
+def test_the_test_worker_of_a_requeued_task_reads_what_the_proof_run_refused():
+    """The execution before this one was refused by the proof run: the test
+    Worker of the next one is told which tests, in the gate's own sentences,
+    under a heading of their own and in both forms of the briefing."""
+    stage = PLAN["stages"][0]
+    said = ["tests.test_geld::test_k3_float_gesamt_abgelehnt still passes unchanged on"
+            " the new implementation — keep it as it was",
+            "tests.test_geld::test_k1_summe_bleibt still passes unchanged on the new"
+            " implementation — keep it as it was"]
+    task = {**TASK, "task_type": "change"}
+
+    plain = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0])
+    assert briefing.PREVIOUS_EXECUTION_HEADING not in plain
+
+    for compact in (False, True):
+        text = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0],
+                                        previous_execution=said, compact=compact)
+        section = text[text.index(briefing.PREVIOUS_EXECUTION_HEADING):]
+        assert briefing.PREVIOUS_EXECUTION_NOTE in section
+        assert all(f"- {sentence}" in section for sentence in said)
+    # It stands before the report of this execution's own previous attempt.
+    both = briefing.worker_briefing(task, PLAN, stage, stage["workers"][0],
+                                    previous_execution=said, failure="gate: red\n")
+    assert both.index(briefing.PREVIOUS_EXECUTION_HEADING) < both.index(
+        "## Previous attempt")
+    # The implementation Worker cannot change a frozen test: it is not told.
+    later = PLAN["stages"][1]
+    assert briefing.PREVIOUS_EXECUTION_HEADING not in briefing.worker_briefing(
+        task, PLAN, later, later["workers"][0], previous_execution=said)
+
+
+def _refused(count: int) -> list:
+    return [f"tests.test_geld::test_k{number}_eine_regel_die_bleibt still passes"
+            f" unchanged on the new implementation — keep it as it was"
+            for number in range(count)]
+
+
+def _previous_execution(text: str) -> list:
+    """The list items under the heading, as the briefing carries them."""
+    section = text[text.index(briefing.PREVIOUS_EXECUTION_HEADING):]
+    section = section.split("\n## ", 1)[0]
+    return [line for line in section.splitlines() if line.startswith("- ")]
+
+
+def test_the_full_briefing_carries_a_stated_number_of_the_gates_sentences():
+    """However many tests the proof run refused, the briefing carries the
+    first of the gate's sentences, says how many more there are and where all
+    of them stand."""
+    stage = PLAN["stages"][0]
+    task = {**TASK, "task_type": "change"}
+    limit = briefing.PREVIOUS_EXECUTION_SENTENCES
+    assert limit == 20
+
+    few = _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=_refused(limit)))
+    assert few == [f"- {sentence}" for sentence in _refused(limit)]
+
+    many = _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=_refused(limit + 7)))
+    assert many[:limit] == [f"- {sentence}" for sentence in _refused(limit)]
+    assert many[limit:] == ["- … and 7 more: the Failure Report of that execution"
+                            " holds them all."]
+
+
+def test_the_compact_briefing_cuts_the_gates_sentences_at_a_line():
+    """Within the compact form's bound, and no sentence — and so no test's
+    name — cut in the middle: whole sentences, then how many more there are."""
+    stage = PLAN["stages"][0]
+    task = {**TASK, "task_type": "change"}
+    said = _refused(40)
+
+    items = _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=said, compact=True))
+
+    kept = len(items) - 1
+    assert 0 < kept < briefing.PREVIOUS_EXECUTION_SENTENCES
+    assert items[:kept] == [f"- {sentence}" for sentence in said[:kept]]
+    assert items[-1] == (f"- … and {40 - kept} more: the Failure Report of that"
+                         f" execution holds them all.")
+    assert len("\n".join(items)) <= briefing.COMPACT_FAILURE_CHARS
+    assert "chars elided" not in "\n".join(items)
+    # One more whole sentence would not have fitted.
+    assert len("\n".join([*items[:kept], f"- {said[kept]}", items[-1]])) > \
+        briefing.COMPACT_FAILURE_CHARS
+    # A few short sentences are carried whole, with no word of more.
+    assert _previous_execution(briefing.worker_briefing(
+        task, PLAN, stage, stage["workers"][0], previous_execution=said[:3],
+        compact=True)) == [f"- {sentence}" for sentence in said[:3]]
 
 
 # --- How a test Worker changes a file it did not create -------------------------
