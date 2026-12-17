@@ -517,6 +517,99 @@ def test_the_planners_notices_retries_and_refused_filing_calls_are_counted(conn)
         "refused_filing_calls": 0, "refused_share": None}
 
 
+def _filing(conn, session, seq, name, arguments, result) -> None:
+    """One filing call of the Planner and the result that answered it, as the
+    Planner's harness records both."""
+    call = f"call_{seq}_0"
+    planner_event(conn, session, seq, "tool_call",
+                  {"id": call, "name": name, "arguments": arguments}, at(seq))
+    planner_event(conn, session, seq + 1, "tool_result",
+                  {"id": call, "content": result}, at(seq + 1))
+
+
+class FiledForARule:
+    """The Planner's filings of one plan whose order replaces a rule.
+
+    It filed Task A as a `change`; then a plan with B (no type: a feature),
+    C (a `change`) and D (a docs Task); then updated B to a `change`, so B's
+    type now is `change` and its first was not. Task E sits in the session
+    with no filing call that created it. A refused call and a duplicate
+    created nothing.
+    """
+
+    def __init__(self, conn, slug="bd-first"):
+        self.project = make_project(conn, slug)
+        self.session = s = make_session(conn, self.project)
+        self.a = make_task(conn, self.project, s, "done", task_type="change")
+        self.b = make_task(conn, self.project, s, "done", task_type="change")
+        self.c = make_task(conn, self.project, s, "failed", task_type="change")
+        self.d = make_task(conn, self.project, s, "done")
+        self.e = make_task(conn, self.project, s, "done")
+        planner_event(conn, s, 1, "user", {"content": "the order"}, at(0))
+        _filing(conn, s, 2, "create_task", {"title": "x", "type": "feature"},
+                "error: the board refused the Task")
+        _filing(conn, s, 4, "create_task", {"title": "a", "type": "change"},
+                f"Task {self.a} created in project {slug} — it stays parked.")
+        _filing(conn, s, 6, "create_plan", {"project": slug, "tasks": [
+            {"ref": "b", "title": "b"},
+            {"ref": " c ", "title": "c", "type": "change"},
+            {"ref": "d", "kind": "docs", "title": "d"}]},
+            json.dumps({"project": slug, "created": {"b": self.b, "c": self.c,
+                                                      "d": self.d},
+                        "blocking": []}))
+        _filing(conn, s, 8, "update_parked_task", {"task": self.b, "type": "change"},
+                f"Task {self.b} updated in project {slug} — it stays parked.")
+        _filing(conn, s, 10, "create_task",
+                {"title": "a", "type": "feature", "planner_key": "k"},
+                f"Task {self.a} already exists in project {slug} — it was filed"
+                f" for planner_key 'k', so this call created nothing.")
+
+
+def test_the_type_of_a_tasks_first_filing_is_read_from_the_call_that_created_it(conn):
+    """The type a Task has now may come from a later update; the type of its
+    first filing is the one the call that created it gave, and only that call
+    records it."""
+    filed = FiledForARule(conn)
+    other = make_session(conn, filed.project, "another plan")
+    _filing(conn, other, 1, "create_task", {"title": "e", "type": "change"},
+            f"Task {filed.e} created in project bd-first — it stays parked.")
+    types = facts.first_types(conn, [filed.session])
+    assert types == {filed.a: "change", filed.b: "feature", filed.c: "change",
+                     filed.d: "docs"}
+    tasks = facts.tasks_of(conn, [filed.session])
+    assert facts.first_filing(tasks, types) == {
+        "tasks": 3, "change": 2, "not_recorded": 1, "share": 0.6667}
+    assert facts.first_types(conn, []) == {}
+    assert facts.first_filing([], {}) == {"tasks": 0, "change": 0,
+                                          "not_recorded": 0, "share": None}
+
+
+def test_the_suite_marks_the_waves_whose_order_replaces_a_rule():
+    marked = {(project.key, wave.number) for project in STANDING.projects
+              for wave in project.waves if wave.replaces_rule}
+    assert marked == {("zins", 2), ("abgleich", 2), ("termine", 2)}
+
+
+def test_the_first_filing_of_a_rule_replacing_wave_is_in_the_report(conn, tmp_path):
+    seeded = Seeded(conn)
+    run = a_run(tmp_path, seeded)
+    filed = FiledForARule(conn, "bd-zins-w2")
+    actions.append(run.actions, kind="order", project="zins", wave=2,
+                   session=filed.session, at=BASE.timestamp() + 6000)
+    arm = facts.arm_document(conn, run, STANDING, PRICES)
+    plans = {(plan["project"], plan["wave"]): plan for plan in arm["plans"]}
+    assert plans[("zins", 2)]["first_filing"] == {
+        "tasks": 3, "change": 2, "not_recorded": 1, "share": 0.6667}
+    assert plans[("zins", 1)]["first_filing"] is None, "wave 1 replaces no rule"
+    assert arm["totals"]["first_filing"] == {
+        "tasks": 3, "change": 2, "not_recorded": 1, "share": 0.6667}
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert "| Code Tasks filed | Filed as `change` | Not recorded | Share |" in text
+    assert "| zins | 2 | 3 | 2 | 1 | 67 % |" in text
+    assert "| **all** |  | 3 | 2 | 1 | 67 % |" in text
+
+
 def test_the_mutation_score_is_read_where_the_scheduler_records_it(conn):
     seeded = Seeded(conn)
     other = make_task(conn, seeded.project, seeded.session)

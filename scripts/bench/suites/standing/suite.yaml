@@ -81,7 +81,12 @@
 #                       where the run of 2026-12-14 protected it) and `waves`.
 #   waves[]             `number` (1, 2, … in order), `title`, `kind` (`order`
 #                       or `task`), `commit`, `task`, `hidden`, `reference`,
-#                       `refusals`, `baseline`.
+#                       `refusals`, `baseline`, `replaces_rule`.
+#   replaces_rule       true for a wave whose order replaces a rule that
+#                       existing tests hold (wave 2 of `zins`, `abgleich` and
+#                       `termine`); the report counts how many of its Tasks
+#                       the Planner filed as `change` at the first filing.
+#                       Absent is false.
 #   commit              the owner's commit before the order: `files` (the
 #                       directory that holds them), `message`, and `replaces`
 #                       (directories of the repository the commit replaces
@@ -160,6 +165,7 @@ projects:
   - number: 2
     title: The rounding rule is replaced and February counts as 30 days
     kind: order
+    replaces_rule: true
     commit:
       files: wave2
       message: 'Änderung 2: anders runden, Februar wie 30 Tage (Vertrag Fassung 2)'
@@ -202,6 +208,7 @@ projects:
   - number: 2
     title: A tolerance and a distance in days replace the exact match
     kind: order
+    replaces_rule: true
     commit:
       files: wave2
       message: 'Änderung 2: Bankspesen und Buchungstage (Vertrag Fassung 2)'
@@ -244,6 +251,7 @@ projects:
   - number: 2
     title: The end of a booking becomes exclusive and opening hours are added
     kind: order
+    replaces_rule: true
     commit:
       files: wave2
       message: 'Änderung 2: Ende exklusiv, Öffnungszeiten (Vertrag Fassung 2)'

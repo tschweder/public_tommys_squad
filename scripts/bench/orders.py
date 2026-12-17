@@ -63,7 +63,7 @@ _SETTINGS_KEYS = ("concurrency_limit", "docs", "architecture", "regression",
 _ACCEPTANCE_KEYS = ("runner", "test_dir", "command")
 _PROJECT_KEYS = ("key", "title", "note", "decisions", "protected_paths", "waves")
 _WAVE_KEYS = ("number", "title", "kind", "commit", "task", "hidden", "reference",
-              "refusals", "baseline")
+              "refusals", "baseline", "replaces_rule")
 _COMMIT_KEYS = ("files", "message", "replaces")
 _HIDDEN_KEYS = ("kind", "directory", "points", "files", "seed_tests", "cases",
                 "cases_sha256")
@@ -112,6 +112,7 @@ class Wave:
     reference: Path | None    # the Reference Solution; None: change nothing
     refusals: tuple
     baseline: dict            # {arm: (points, maximum)} of 2026-12-14
+    replaces_rule: bool = False   # the order replaces a rule existing tests hold
 
 
 @dataclass(frozen=True)
@@ -418,6 +419,10 @@ def _wave(raw, directory: Path, seed: Path, where: str) -> Wave:
         raise SuiteError(f"{where}: the squad's order names its repository as"
                          f" {PLACEHOLDER}")
 
+    replaces_rule = raw.get("replaces_rule", False)
+    if not isinstance(replaces_rule, bool):
+        raise SuiteError(f"{where}: `replaces_rule` is true or false")
+
     hidden = _hidden(raw.get("hidden"), directory, number, where)
     refusals = _refusals(raw.get("refusals"), hidden, seed, where)
 
@@ -438,7 +443,8 @@ def _wave(raw, directory: Path, seed: Path, where: str) -> Wave:
     return Wave(number=number, title=title, kind=kind, commit=commit,
                 commit_message=message, commit_replaces=replaces, orders=orders,
                 task=task, hidden=hidden, reference=reference, refusals=refusals,
-                baseline=_wave_baseline(raw.get("baseline"), hidden.points, where))
+                baseline=_wave_baseline(raw.get("baseline"), hidden.points, where),
+                replaces_rule=replaces_rule)
 
 
 def _project(raw, suite: Path) -> Project:
