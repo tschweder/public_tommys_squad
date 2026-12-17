@@ -252,6 +252,48 @@ def test_a_package_cannot_claim_the_rule_it_was_not_read_by(
         assert points["matrix"].verdict == verify.REFUTED, forge
 
 
+# A test with a mistake of its own: it calls a function nobody defines. It is
+# collected and crashes before the implementation exists — which is red — and
+# crashes with the same words once the implementation is there.
+BROKEN = PROVEN + ("\n\ndef test_add_twice():\n"
+                   "    import add\n"
+                   "    assert add_twice(1, 2) == 6\n")
+SAME_WAY = ("this test fails the same way with and without the implementation;"
+            " the test itself may be wrong")
+
+
+def test_a_test_that_fails_the_same_way_with_and_without_the_implementation_is_named(
+        conn, forge_root, tmp_path, image, model_server):
+    """A broken test passes the test gate now and is found at the green gate:
+    the Failure Report says so in one sentence, and the verdict is the gate's."""
+    outcome, _, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                       _files(BROKEN))
+
+    assert outcome == "failed"
+    assert [(row["stage"], row["outcome"]) for row in attempts][0] == ("test", "pass")
+    refused = [row for row in attempts if row["stage"] == "implementation"]
+    assert refused and all(row["outcome"] == "fail" for row in refused)
+    assert all(row["reason"].startswith("green: ") for row in refused)
+    assert f"tests.test_add::test_add_twice: {SAME_WAY}" in refused[0]["failure_report"]
+    assert "tests.test_add::test_add:" not in refused[0]["failure_report"]
+    assert f"tests.test_add::test_add_twice: {SAME_WAY}" in forge.created[0]["body"]
+
+
+def test_a_green_gate_that_fails_otherwise_says_nothing_of_the_kind(
+        conn, forge_root, tmp_path, image, model_server):
+    """The implementation is wrong, not the test: it fails another way."""
+    wrong = IMPL_SOURCE.replace("return a + b", "return a - b")
+    assert wrong != IMPL_SOURCE
+    outcome, _, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                       _files(PROVEN, wrong))
+
+    assert outcome == "failed"
+    refused = [row for row in attempts if row["stage"] == "implementation"]
+    assert refused and refused[0]["reason"].startswith("green: ")
+    assert SAME_WAY not in refused[0]["failure_report"]
+    assert SAME_WAY not in forge.created[0]["body"]
+
+
 def test_a_forged_matrix_row_is_refuted(conn, forge_root, tmp_path, image,
                                         model_server):
     from test_evidence_carry import _reseal

@@ -261,3 +261,27 @@ def test_the_red_run_note_is_only_written_where_a_red_run_had_errors(tmp_path,
 
     table = (tmp_path / ".tomsquad" / "facts.md").read_text(encoding="utf-8")
     assert carry.RED_ERRORS_NOTE not in table
+
+
+# --- A test that fails the same way with and without the implementation -------
+
+
+def test_the_failure_report_names_a_test_that_failed_alike_in_one_sentence():
+    """A crash before the implementation is red, so a broken test is found at
+    the green gate: the Scheduler's facts name it, among themselves."""
+    body = reports.failure_report({**FAILURE_FACTS,
+                                   "failing_alike": ["tests.test_add::test_twice"]})
+    facts, words = body.split(NOTE_HEADING)
+
+    assert ("tests.test_add::test_twice: this test fails the same way with and"
+            " without the implementation; the test itself may be wrong") in facts
+    assert "itself may be wrong" not in words
+
+
+def test_without_such_a_test_the_failure_report_reads_as_it_did():
+    plain = reports.failure_report(FAILURE_FACTS)
+
+    assert plain == reports.failure_report({**FAILURE_FACTS, "failing_alike": []})
+    assert "itself may be wrong" not in plain
+    assert ("Acceptance command: python3 -m pytest -q --junitxml=$TOMSQUAD_JUNIT tests"
+            "\n\nLast 50 lines of output:") in plain

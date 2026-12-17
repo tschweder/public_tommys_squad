@@ -746,3 +746,35 @@ def test_the_rule_before_writes_error_and_counts_only_an_assertion():
         "tests.test_x::crash failed in the stubbed run, but not at an assertion"
         f" ({CRASH})"]
 
+
+# --- the same failure with and without the implementation ------------------------
+#
+# Since a crash is red, a broken test — a call with a wrong argument, a name it
+# never defined — passes the test gate and is found at the green gate. Where a
+# test of the Task ends the green run with the very exception text it had in a
+# red run, the implementation changed nothing about it: the test may be wrong.
+
+
+def test_a_test_that_fails_the_same_way_with_and_without_the_implementation_is_named():
+    base = details(("old", "passed"))
+    red = details(("old", "passed"), ("broken", "failure", "NameError: name 'x'"),
+                  ("fixed", "failure", "NameError: name 'y'"),
+                  ("asserts", "failure", ASSERT))
+    green = details(("old", "failure", "NameError: name 'x'"),
+                    ("broken", "failure", "NameError: name 'x'"),
+                    ("fixed", "passed"), ("asserts", "failure", "assert 2 == 3"))
+
+    rows = matrix.build(base, red, green)
+
+    assert matrix.failing_alike(rows, green) == ["tests.test_x::broken"]
+
+
+def test_the_stubbed_run_s_text_counts_as_the_red_run_s():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("broken", "failure", "FileNotFoundError: rules.json"))
+    green = details(("broken", "failure", "FileNotFoundError: rules.json"))
+
+    rows = matrix.build({}, plain, green, stubbed=stubbed)
+
+    assert matrix.failing_alike(rows, green) == ["tests.test_x::broken"]
+    assert matrix.failing_alike(rows, details(("broken", "passed"))) == []

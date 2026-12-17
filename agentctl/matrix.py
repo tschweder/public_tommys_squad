@@ -454,6 +454,31 @@ def green_problems(rows) -> list:
     return problems
 
 
+def failing_alike(rows, green) -> list:
+    """The new and changed tests that end ``green`` as they ended a red run.
+
+    ``green`` is ``junit.details`` of a run of the implementation. A test of
+    the Task that fails or errs there with the very text it failed with in the
+    plain red run or the stubbed one fails the same way with and without the
+    implementation: the test itself may be wrong. Since a crash is red, a
+    broken test passes the test gate and is found here. It is a hint for the
+    Failure Report and decides nothing.
+    """
+    said = getattr(rows, "said", {})
+    stub_said = getattr(rows, "stub_said", {})
+    found = []
+    for row in rows:
+        name = row["test"]
+        detail = (green or {}).get(name)
+        if row["kind"] == EXISTING or not detail \
+                or detail["outcome"] not in ("failure", "error"):
+            continue
+        now = _said(detail)
+        if now and now in (said.get(name), stub_said.get(name)):
+            found.append(name)
+    return found
+
+
 def summary(rows) -> dict:
     """The matrix in numbers; ``problems`` counts tests, not sentences.
 

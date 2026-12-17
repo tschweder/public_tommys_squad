@@ -382,6 +382,10 @@ class _Run:
     # name what the gate saw — the size gate's limit, its count and the ten
     # paths it recorded. Empty for every error that is not a StageFailure.
     gate_facts: dict = field(default_factory=dict)
+    # The Task's tests that ended a refused green run with the very text they
+    # failed with in their red run (matrix.failing_alike): the Failure Report
+    # says each may be wrong. Empty for every other refusal.
+    failing_alike: list = field(default_factory=list)
     # What the model endpoint answered when a request of this attempt ended
     # in an error status — ``status``, ``body`` and the request's ``shape`` —
     # or empty. The endpoint's words and the Scheduler's own counts, never a
@@ -2407,13 +2411,19 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 _record_report(facts, run, acceptance)
                 summary = acceptance.junit
                 _offline(facts, run, acceptance)
-                _check(facts, run, "green",
-                       lambda: gates.verdict_green(
-                           acceptance, queue.red_tests(conn, task_id, epoch),
-                           red_skipped=queue.red_skipped(conn, task_id, epoch),
-                           max_new_skips=_settings_of(facts).get(
-                               "gates.green.max_new_skips")),
-                       detail=_tests_detail(run.tests))
+                def green():
+                    try:
+                        gates.verdict_green(
+                            acceptance, queue.red_tests(conn, task_id, epoch),
+                            red_skipped=queue.red_skipped(conn, task_id, epoch),
+                            max_new_skips=_settings_of(facts).get(
+                                "gates.green.max_new_skips"))
+                    except gates.StageFailure:
+                        # A hint for the Failure Report; the verdict is the
+                        # gate's.
+                        run.failing_alike = _failing_alike(facts, acceptance)
+                        raise
+                _check(facts, run, "green", green, detail=_tests_detail(run.tests))
                 # Green again, as often as the project asks: a test that
                 # ends differently on the same commit proves nothing.
                 _green_again(facts, run, tree, acceptance,
@@ -2959,6 +2969,29 @@ def _red_proof(facts) -> str | None:
             and "pytest" in str((facts.plan or {}).get("acceptance") or "")):
         return "python-stub"
     return None
+
+
+def _failing_alike(facts: _Facts, acceptance) -> list:
+    """The Task's tests that end a refused green run as they ended a red run
+    (:func:`matrix.failing_alike`), read from the Scheduler's own reports;
+    ``[]`` where the matrix read no red run. A test with a mistake of its own
+    crashes before the implementation exists, which is red, and crashes the
+    same way after it: the Failure Report names it, and nothing else changes."""
+    if "red" not in facts.matrix:
+        return []
+    try:
+        green = _details(acceptance)
+        cross = (facts.matrix.get("cross") or {}).get("details")
+        red = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"), cross,
+                                 facts.matrix.get("base"))
+               if cross else facts.matrix["red"])
+        rows = matrix.build(facts.matrix.get("base"), red, green,
+                            stubbed=facts.matrix.get("stubbed"),
+                            pattern=_assertion(facts), **facts.matrix["told"])
+    except ValueError:
+        # A report the parser refuses is the gate's to say; a hint says nothing.
+        return []
+    return matrix.failing_alike(rows, green)
 
 
 def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
@@ -4900,6 +4933,7 @@ def _failure_text(run: _Run) -> str:
     and this function renders the text that scan is applied to.
     """
     lines = [f"gate: {run.gate}", f"detail: {run.detail}",
+             *(f"{name}: {reports.SAME_FAILURE}" for name in run.failing_alike),
              *_endpoint_lines(run),
              f"stage: {run.stage['type']}", f"worker: {run.worker['ordinal']}",
              f"attempt: {_budget_status(run)}", f"note: {run.note or '(none)'}",
@@ -4984,6 +5018,9 @@ def _failure_facts(facts: _Facts, run: _Run) -> dict:
             "acceptance": facts.plan["acceptance"], "output": run.output,
             "changes": run.changes if paths is None else paths,
             "limit": size.get("limit"), "changed": size.get("changed"),
+            # The Task's tests that fail the same way with and without the
+            # implementation, from the Scheduler's own reports.
+            "failing_alike": run.failing_alike,
             # the frozen files with their hashes, from the queue
             "frozen": _frozen(facts), "note": run.note,
             # The Findings of the attempts that reached the branch, and of

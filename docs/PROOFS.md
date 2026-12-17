@@ -201,7 +201,10 @@ with advice to catch the error and call `pytest.fail`, which the blind review
 of 2026-12-09 marked down. Whether a crash comes from the code under test or
 from the test itself cannot be decided — a wrong argument raises at the test's
 own line — so it is not asked. The price is that a broken test now passes the
-test gate and is found at the green gate.
+test gate and is found at the green gate: where a test of the Task ends the
+green run with the very text it failed with in its red run, the Failure Report
+says in one sentence that it fails the same way with and without the
+implementation and may itself be wrong. That sentence changes no verdict.
 
 A package sealed before a crash was red holds `error` where `crashed` stands
 now, and no word of its rule; `verify` rebuilds and reads its matrix by the
