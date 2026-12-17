@@ -431,6 +431,9 @@ def test_a_plan_is_approved_and_released_with_one_action_each(
                            (test_journey.SLUG,)).fetchone()[0]
     tasks = [make_task(conn, project, session=session, title=title)
              for title in ("read the amount", "write the booking")]
+    # The second Task replaces a rule: it is of type `change`.
+    conn.execute("SELECT tomsquad_set_task_type(%s, 'change', 'panel')", (tasks[1],))
+    conn.commit()
     rail = page.get_by_role("complementary", name="Tasks this session filed")
     rail.get_by_role("button", name="Refresh", exact=True).click()
 
@@ -451,6 +454,13 @@ def test_a_plan_is_approved_and_released_with_one_action_each(
             expect(sheet.get_by_text(title, exact=True)).to_be_visible()
             expect(sheet.get_by_text(
                 f"sha256 {spec.state(conn, task_id)['sha256']}")).to_be_visible()
+        # The sheet of the `change` Task says in words what its type allows;
+        # the feature's sheet says nothing of the kind.
+        says = "This Task may change or remove existing tests"
+        expect(dialog.get_by_role("region", name=f"Task {tasks[1]}", exact=True)
+               .get_by_text(says, exact=True)).to_be_visible()
+        expect(dialog.get_by_role("region", name=f"Task {tasks[0]}", exact=True)
+               .get_by_text(says, exact=False)).to_have_count(0)
         dialog.get_by_role("button", name="Approve these 2 specifications",
                            exact=True).click()
         expect(page.get_by_text("2 specifications approved", exact=False)

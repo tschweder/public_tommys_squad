@@ -89,14 +89,20 @@ class StagesError(RuntimeError):
 PLAN_STAGE_TYPES = ("test", "implementation", "report")
 
 #: The Task types, and the Stages each one's plan holds. A `feature` is proven
-#: by tests written first; a `refactor` changes no test file, so it has no test
-#: Stage; a `protected` Task changes a Protected Path, with tests of its own or
-#: without. What each must prove beyond its plan is ``docs/PROOFS.md``.
-TASK_TYPES = ("feature", "refactor", "protected")
+#: by tests written first, and leaves every existing test as it is; a `change`
+#: replaces a rule: it has the Stages of a feature and is the one type that may
+#: change or remove an existing test; a `refactor` changes no test file, so it
+#: has no test Stage; a `protected` Task changes a Protected Path, with tests
+#: of its own or without. What each must prove beyond its plan is
+#: ``docs/PROOFS.md``.
+TASK_TYPES = ("feature", "change", "refactor", "protected")
 DEFAULT_TASK_TYPE = "feature"
+#: The types whose plan is the three Stages, tests first.
+TESTED_TASK_TYPES = ("feature", "change")
 UNTESTED_STAGE_TYPES = ("implementation", "report")
 PLAN_SHAPES = {
     "feature": (PLAN_STAGE_TYPES,),
+    "change": (PLAN_STAGE_TYPES,),
     "refactor": (UNTESTED_STAGE_TYPES,),
     "protected": (PLAN_STAGE_TYPES, UNTESTED_STAGE_TYPES),
 }
@@ -104,6 +110,10 @@ PLAN_SHAPES = {
 #: What each type must prove, in the words a preview and a briefing carry.
 TYPE_PROVES = {
     "feature": "new tests that fail before the change and pass after it",
+    "change": "what a feature proves — new tests that fail before the change"
+              " and pass after it — and it may change or remove an existing"
+              " test that asks for the rule it replaces: a changed test must"
+              " fail before the change and pass after it",
     "refactor": "no test file changes, the whole suite is green before and"
                 " after, the public interface of the changed files stays the"
                 " same, and the mutation score does not fall",
@@ -459,7 +469,7 @@ def _plan_entries(stages, task_type=DEFAULT_TASK_TYPE) -> tuple:
     if shapes is None:
         raise StagesError(
             f"the Task's type must be one of {', '.join(TASK_TYPES)}, got {task_type!r}")
-    if task_type == DEFAULT_TASK_TYPE:
+    if task_type in TESTED_TASK_TYPES:
         if not isinstance(stages, list):
             raise StagesError("the Task plan's `stages` must be a list of three Stages")
         if len(stages) != len(PLAN_STAGE_TYPES):
@@ -942,7 +952,7 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
         test_paths = []
     size = _intent_size(intent, problems)
     review = _intent_review(intent, problems, defaults)
-    tested = task_type == "feature" or bool(test_paths)
+    tested = task_type in TESTED_TASK_TYPES or bool(test_paths)
     crosscheck = _intent_crosscheck(intent, problems, defaults)
     if crosscheck and not tested:
         if intent.get("crosscheck"):
@@ -955,7 +965,7 @@ def plan_from_intent(intent, *, profiles_dir, convention=None, project=None,
         crosscheck = False
     overrides = _intent_profiles(intent, problems)
     acceptance = _intent_acceptance(intent, convention, problems)
-    if task_type == "feature" and acceptance:
+    if task_type in TESTED_TASK_TYPES and acceptance:
         _intent_changes_run_tests(impl_paths, acceptance, problems,
                                   also=test_paths)
 

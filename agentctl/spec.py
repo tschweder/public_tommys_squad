@@ -20,8 +20,8 @@ from . import evidence
 # debug: exempt — reads and hashes; the approval's own event is queue.py's
 
 #: The Task types and what each must prove (``docs/PROOFS.md``).
-FEATURE, REFACTOR, PROTECTED = "feature", "refactor", "protected"
-TYPES = (FEATURE, REFACTOR, PROTECTED)
+FEATURE, CHANGE, REFACTOR, PROTECTED = "feature", "change", "refactor", "protected"
+TYPES = (FEATURE, CHANGE, REFACTOR, PROTECTED)
 
 
 def of(task, plan) -> dict:
