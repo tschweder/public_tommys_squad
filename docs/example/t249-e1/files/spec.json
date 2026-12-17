@@ -1,0 +1,46 @@
+{
+  "acceptance": "python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=$TOMSQUAD_JUNIT tests/test_csvexport_de.py",
+  "body": "## Goal\n\nDie Steuerberaterin öffnet den Journal-Export in Excel mit deutschen Einstellungen, und die Beträge landen in zwei Spalten. ledger.csvexport.export_journal(journal, out=None) braucht einen Parameter dialect=\"de\" (Signatur: export_journal(journal, out=None, dialect=None)), der eine Datei für deutsche Tabellenkalkulation schreibt. Ohne Dialekt bleibt der Export exakt wie heute. Betroffen ist nur ledger/csvexport.py; CLI, Berichte, Store und alles andere bleiben unverändert. Der Export bekommt keine Währungsspalte; die Spalten sind genau number;day;text;account;amount.\\n\\nBetragsformat: so, wie die Berichte dieses Pakets Beträge schreiben, also ledger.money.format_de (500000 -> \"5.000,00\", -5 -> \"-0,05\"), ohne Währungszeichen.\\n\\n## How it is accepted\\n\\nDer Inhaber nimmt mit eigenen, uns unbekannten Prüfungen ab, die aus den Bedingungen (docs/AENDERUNG-2.md, Abschnitt 1) abgeleitet sind, und mit den bestehenden Tests in tests/ in ihrer heutigen Fassung. Die Anforderung ist verbindlich. Wichtig: der Standardexport bleibt Byte für Byte gleich; im Dialekt \"de\" ist nur die Betragsspalte anders formatiert, number, day, text und account sind wie im Standardexport.\n\n## Acceptance criteria\n\n- K1: export_journal(journal) without a dialect, and with dialect=None, returns exactly the text it returns today (header 'number,day,text,account,cents', amounts as ints, ',' separator, '\\n' line ends)\n- K2: export_journal(journal, dialect=\"de\") separates the columns with ';' and its first line is 'number;day;text;account;amount'\n- K3: in dialect \"de\" the amount column holds ledger.money.format_de of the line's cents, e.g. 500000 is written 5.000,00 and -500000 is written -5.000,00 and -5 is written -0,05\n- K4: in dialect \"de\" the columns number, day, text and account hold the same values as in the default export\n- K5: in dialect \"de\" an entry text that contains ';' is quoted, so that reading the output with csv.reader(delimiter=';') gives every row exactly five columns and the original text\n- K6: in dialect \"de\" the export still has one row per line plus the header, and ends rows with '\\n'\n- K7: export_journal(journal, out, dialect=\"de\") writes the same text to the stream out and returns it\n- K8: any other dialect value (for example 'en', 'DE', '' ) raises ValueError\n- K9: all existing tests in tests/ keep passing\n",
+  "kind": "code",
+  "skills": [],
+  "stages": [
+    {
+      "type": "test",
+      "workers": [
+        {
+          "paths": [
+            "tests/test_csvexport_de.py"
+          ],
+          "profile": "testwriter"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "workers": [
+        {
+          "paths": [
+            "ledger/csvexport.py"
+          ],
+          "profile": "implementer-small"
+        }
+      ]
+    },
+    {
+      "type": "report",
+      "workers": [
+        {
+          "paths": [],
+          "profile": "crosscheck"
+        },
+        {
+          "paths": [],
+          "profile": "reporter"
+        }
+      ]
+    }
+  ],
+  "task": 249,
+  "title": "CSV-Export im deutschen Dialekt (dialect=\"de\")",
+  "type": "feature"
+}

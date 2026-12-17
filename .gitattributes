@@ -1,0 +1,2 @@
+# The example Evidence Package is checked by its hashes: git must keep its bytes as they are.
+docs/example/t249-e1/** -text

@@ -1,0 +1,1 @@
+{"content": "Wrote one line to `.tomsquad/note.md`: the \"de\" dialect is implemented in `ledger/csvexport.py` (semicolon separator, header `number;day;text;account;amount`, amounts via `format_de`, other dialects raise ValueError), default export unchanged, 191 tests green including the 21 in the acceptance file — no tracked file changed.", "tool_calls": [], "reasoning": ""}

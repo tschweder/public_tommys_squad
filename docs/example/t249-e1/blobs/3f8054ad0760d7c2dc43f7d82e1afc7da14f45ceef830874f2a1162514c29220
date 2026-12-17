@@ -1,0 +1,1 @@
+[{"tool": "run", "result": "exit 0\nFAILED tests/test_csvexport_de.py::test_k8_bad_dialect_writes_nothing_to_the_stream\nFAILED tests/test_csvexport_de.py::test_k9_existing_default_export_behaviour_survives_the_new_parameter\n17 failed in 0.05s\n"}]
