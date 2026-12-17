@@ -1457,3 +1457,140 @@ def _validate_docs_covers(value, number: int, path: str):
                 f" '..' component")
         covers.append(text)
     return covers
+
+
+# --- new Documentation Units a code Task names ------------------------------------
+#
+# A code Task that adds a module makes no unit stale, because no unit covers the
+# new files. The Planner names the new unit in the Task instead: its path under
+# the project's docs directory and the globs it covers. The list is rendered
+# into the Task's body under its own heading, so it is part of the
+# Specification the owner approves and its hash; the Scheduler reads it back
+# from the body it runs, and the docs Worker of that code Task writes each unit
+# it names and no other.
+
+#: The heading the new units stand under in a code Task's body.
+NEW_UNITS_HEADING = "## New documentation units"
+
+# One rendered line: the path and each glob as a code span.
+_NEW_UNIT_LINE = re.compile(r"^- `(?P<path>[^`]+)` covers (?P<covers>`[^`]+`(?:, `[^`]+`)*)\s*$")
+_CODE_SPAN = re.compile(r"`([^`]+)`")
+# A path or a glob is written in a code span on one line: a backtick or a line
+# break would end it.
+_UNSPANNABLE = re.compile(r"[`\r\n]")
+
+
+def validate_new_units(units, *, docs_dir) -> list[dict]:
+    """Validate the new units one code Task names; return them normalised.
+
+    ``units`` is the Planner's JSON: absent, or a list of ``{"path", "covers"}``
+    mappings. Every ``path`` is a Markdown file under ``docs_dir`` and not under
+    ``docs_dir/changes/``, as a docs Task's are, and is named once; ``covers``
+    is required, a non-empty list of relative globs, because nothing else could
+    say what a unit that does not exist yet documents. Every problem is
+    collected and raised once as :class:`StagesError`. Whether a path exists
+    already is the caller's question: nothing here reads a repository.
+    """
+    if units is None:
+        return []
+    if not isinstance(units, list):
+        raise StagesError("must be a list of {\"path\", \"covers\"} mappings")
+    directory = (docs_dir or "").strip().strip("/") or DEFAULT_DOCS_DIR
+    prefix = directory + "/"
+    changes = f"{prefix}{DOCS_CHANGES_DIR}/"
+    problems: list[str] = []
+    seen: set[str] = set()
+    normalised: list[dict] = []
+    for number, entry in enumerate(units, 1):
+        if not isinstance(entry, dict):
+            problems.append(f"unit {number}: expected a mapping, got"
+                            f" {type(entry).__name__}")
+            continue
+        try:
+            path = _validate_docs_path(entry.get("path"), number, directory, prefix,
+                                       changes)
+            if _UNSPANNABLE.search(path):
+                raise StagesError(f"unit {number}: path {path!r} may not hold a"
+                                  f" backtick or a line break")
+            if path in seen:
+                raise StagesError(f"unit {number}: path {path!r} is named twice")
+            if entry.get("covers") is None:
+                raise StagesError(f"unit {number} ({path}): `covers` is required —"
+                                  f" the globs of the source paths the new unit"
+                                  f" documents")
+            covers = _validate_docs_covers(entry.get("covers"), number, path)
+            for cover in covers:
+                if _UNSPANNABLE.search(cover):
+                    raise StagesError(f"unit {number} ({path}): cover {cover!r} may"
+                                      f" not hold a backtick or a line break")
+        except StagesError as error:
+            problems.extend(error.problems)
+            continue
+        seen.add(path)
+        normalised.append({"path": path, "covers": covers})
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return normalised
+
+
+def with_new_units(body, units) -> str:
+    """``body`` with its new-units section replaced by one listing ``units``.
+
+    Any section the body already holds is taken out first, so the section is
+    written once and last; an empty ``units`` leaves the body without one. The
+    rest of the body is unchanged byte for byte.
+    """
+    kept = _without_new_units(body or "")
+    if not units:
+        return kept
+    lines = [NEW_UNITS_HEADING, ""]
+    lines += [f"- `{unit['path']}` covers "
+              + ", ".join(f"`{cover}`" for cover in unit["covers"])
+              for unit in units]
+    return kept.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n"
+
+
+def new_units_of(body) -> list[dict]:
+    """The new units a Task's body names, as :func:`with_new_units` wrote them.
+
+    Only the lines of the section's own form are read; anything else under the
+    heading is not a unit. A body with no section names none.
+    """
+    found: list[dict] = []
+    inside = False
+    for line in (body or "").splitlines():
+        if line.strip() == NEW_UNITS_HEADING:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            continue
+        match = _NEW_UNIT_LINE.match(line)
+        if match is None:
+            continue
+        path = match.group("path")
+        if any(unit["path"] == path for unit in found):
+            continue
+        found.append({"path": path,
+                      "covers": _CODE_SPAN.findall(match.group("covers"))})
+    return found
+
+
+def _without_new_units(body: str) -> str:
+    """``body`` with its new-units section, heading to the next heading, removed."""
+    lines = body.splitlines(keepends=True)
+    if not any(line.strip() == NEW_UNITS_HEADING for line in lines):
+        return body
+    kept: list[str] = []
+    inside = False
+    for line in lines:
+        if line.strip() == NEW_UNITS_HEADING:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            kept.append(line)
+    text = "".join(kept)
+    return text.rstrip("\n") + "\n" if text.strip() else text

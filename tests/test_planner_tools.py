@@ -1470,3 +1470,172 @@ def test_an_unknown_kind_is_one_of_the_problems(conn, name):
     assert any("`kind` must be one of code, docs, got 'poem'" in p
                for p in problems), problems
     assert planner_tools.required_refusal("title") in problems, problems
+
+
+# ---------------------------------------------------------------------------
+# New Documentation Units a code Task names. A code Task that adds a module
+# makes no unit stale, so the Planner names the new unit in the Task: its path
+# under the project's docs directory and the globs it covers. The list is
+# rendered into the body, so the owner approves it with the Specification, and
+# the docs Worker of that Task writes it. A unit that exists already, a path
+# outside the docs directory and a project without documentation are refused,
+# in a sentence that names the argument.
+# ---------------------------------------------------------------------------
+
+#: One new unit, as the Planner names it.
+NEW_UNIT = {"path": "docs/thing.md", "covers": ["src/thing/**"]}
+
+
+def body_of(conn, task: int) -> str:
+    as_owner(conn)
+    body = conn.execute("SELECT body FROM tasks WHERE id = %s", (task,)).fetchone()[0]
+    conn.commit()
+    return body
+
+
+def filed(result) -> int:
+    """The id of the Task a filing call answered."""
+    import re
+    return int(re.search(r"Task (\d+)", planner_tools._tool_result_text(result)).group(1))
+
+
+@pytest.mark.parametrize("name", ["create_task", "preview_task", "update_parked_task"])
+def test_the_filing_tools_take_an_optional_list_of_new_units(name):
+    schema = schema_of(name)
+    field = schema["properties"]["new_doc_units"]
+    assert field["type"] == "array"
+    assert field["items"]["required"] == ["path", "covers"]
+    assert "new_doc_units" not in schema.get("required", [])
+
+
+def test_a_plans_tasks_take_the_new_units_too():
+    item = schema_of("create_plan")["properties"]["tasks"]["items"]
+    assert item["properties"]["new_doc_units"]["items"]["required"] == ["path", "covers"]
+
+
+def test_a_new_unit_is_rendered_into_the_body_the_owner_approves(conn):
+    make_project(conn, FILED, docs=True)
+
+    task = filed(call_as_planner(conn, "create_task", project=FILED, **VALID_INTENT,
+                                 new_doc_units=[NEW_UNIT]))
+
+    body = body_of(conn, task)
+    assert "## New documentation units" in body
+    assert "- `docs/thing.md` covers `src/thing/**`" in body
+    # What the Scheduler reads back is what the Planner named.
+    assert stages.new_units_of(body) == [NEW_UNIT]
+    # The body is part of the Specification, so its hash covers the units.
+    from agentctl import spec as specs
+    plain = specs.digest({"body": stages.render_body("g", [])})
+    assert specs.digest({"body": body}) != plain
+
+
+def test_a_unit_outside_the_docs_directory_is_refused_naming_the_argument(conn):
+    make_project(conn, FILED, docs=True)
+    before = table_row_counts(conn)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT,
+        "new_doc_units": [{"path": "src/thing.md", "covers": ["src/thing/**"]}]})
+
+    assert problems == ["`new_doc_units`: unit 1: path 'src/thing.md' is not under"
+                        " the project's docs directory docs/"], problems
+    assert table_row_counts(conn) == before
+
+
+def test_a_unit_that_exists_already_is_refused_naming_the_argument(conn):
+    project_id = make_project(conn, FILED, docs=True)
+    conn.execute("INSERT INTO doc_units (project_id, path, status, stamp)"
+                 " VALUES (%s, 'docs/known.md', 'fresh', 'x')", (project_id,))
+    conn.commit()
+    make_outline(conn, project_id, rendered={
+        **RENDERED_OUTLINE, "files": [{"path": "docs/written.md", "bytes": 3}]})
+
+    for path in ("docs/known.md", "docs/written.md"):
+        problems = filing_problems(conn, "create_task", {
+            "project": FILED, **VALID_INTENT,
+            "new_doc_units": [{"path": path, "covers": ["src/**"]}]})
+        assert problems == [f"`new_doc_units`: {path} exists already — a Task names"
+                            f" a new unit only; a docs Task rewrites one that"
+                            f" exists"], problems
+
+
+def test_a_project_without_documentation_is_refused_with_the_reason(conn):
+    make_project(conn, FILED, docs=False)
+
+    problems = filing_problems(conn, "preview_task", {
+        "project": FILED, **VALID_INTENT, "new_doc_units": [NEW_UNIT]})
+
+    assert problems == [f"`new_doc_units`: project {FILED!r} has not opted into"
+                        f" documentation, so no docs Worker would write a new"
+                        f" unit"], problems
+
+
+def test_a_unit_without_covers_is_refused(conn):
+    make_project(conn, FILED, docs=True)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT,
+        "new_doc_units": [{"path": "docs/thing.md"}]})
+
+    assert len(problems) == 1 and problems[0].startswith(
+        "`new_doc_units`: unit 1 (docs/thing.md): `covers` is required"), problems
+
+
+def test_a_plan_refuses_a_task_whose_new_unit_exists_already(conn):
+    project_id = make_project(conn, FILED, docs=True)
+    conn.execute("INSERT INTO doc_units (project_id, path, status, stamp)"
+                 " VALUES (%s, 'docs/thing.md', 'fresh', 'x')", (project_id,))
+    conn.commit()
+
+    problems = filing_problems(conn, "create_plan", {
+        "project": FILED,
+        "tasks": [{"ref": "a", **VALID_INTENT, "new_doc_units": [NEW_UNIT]}]})
+
+    assert any("`new_doc_units`: docs/thing.md exists already" in problem
+               for problem in problems), problems
+
+
+def test_a_docs_task_names_its_units_in_units_and_not_here(conn):
+    make_project(conn, FILED, docs=True)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, "kind": "docs", "title": "t", "body": "b",
+        "units": [{"path": "docs/a.md", "covers": ["src/**"]}],
+        "new_doc_units": [NEW_UNIT]})
+
+    assert any(problem.startswith("`new_doc_units` is a code Task's")
+               for problem in problems), problems
+
+
+def test_an_update_names_new_units_and_keeps_them_when_the_body_is_rendered_again(conn):
+    make_project(conn, FILED, docs=True)
+    task = filed(call_as_planner(conn, "create_task", project=FILED, **VALID_INTENT))
+    assert stages.new_units_of(body_of(conn, task)) == []
+
+    call_as_planner(conn, "update_parked_task", task=task, new_doc_units=[NEW_UNIT])
+    assert stages.new_units_of(body_of(conn, task)) == [NEW_UNIT]
+
+    # A new goal and new criteria render the body again; the units stay.
+    call_as_planner(conn, "update_parked_task", task=task, goal="another goal",
+                    acceptance_criteria=["it works"])
+    body = body_of(conn, task)
+    assert "another goal" in body
+    assert stages.new_units_of(body) == [NEW_UNIT]
+
+    # An empty list takes them out.
+    call_as_planner(conn, "update_parked_task", task=task, new_doc_units=[])
+    assert "## New documentation units" not in body_of(conn, task)
+
+
+def test_an_update_refuses_a_unit_outside_the_docs_directory(conn):
+    make_project(conn, FILED, docs=True)
+    task = filed(call_as_planner(conn, "create_task", project=FILED, **VALID_INTENT))
+    before = body_of(conn, task)
+
+    problems = filing_problems(conn, "update_parked_task", {
+        "task": task, "new_doc_units": [{"path": "README.md", "covers": ["**"]}]})
+
+    assert any("`new_doc_units`: unit 1: path 'README.md'" in problem
+               for problem in problems), problems
+    assert body_of(conn, task) == before
