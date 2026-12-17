@@ -317,7 +317,9 @@ drive grade --run cp1 --project zins --wave 1       # and the other four: 0, 0, 
 
 `create` makes the run's directory, stores the Owner Policy in it with its
 hash, and writes one finished project file per project under `projects/`:
-slug `<prefix><project>`, the acceptance convention, the Protected Paths, the
+slug `<prefix><project>`, the acceptance convention, the Protected Paths
+(for `zins`, `abgleich` and `termine` the Decision Record's `DECISIONS.md`
+among them, as the project files of the run of 2026-12-14 had it), the
 Decision Record on where the seed holds a `DECISIONS.md`, and **documentation
 and the Architecture Model written out as off** — the five projects run
 without both, so that their numbers stay comparable with the baseline. An Arm
