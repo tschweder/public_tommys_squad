@@ -771,10 +771,13 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "type": "string",
             "enum": list(stages.TASK_TYPES),
             "default": stages.DEFAULT_TASK_TYPE,
-            "description": "\"feature\": tests first. \"refactor\": behaviour"
-                           " stays — no `test_paths`, `acceptance` runs the"
-                           " whole suite. \"protected\": `impl_paths` names a"
-                           " Protected Path the owner must allow",
+            "description": "\"feature\": tests first; existing tests stay as"
+                           " they are. \"change\": a feature that replaces a"
+                           " rule, so it may change or remove existing tests."
+                           " \"refactor\": behaviour stays — no `test_paths`,"
+                           " `acceptance` runs the whole suite. \"protected\":"
+                           " `impl_paths` names a Protected Path the owner must"
+                           " allow",
         },
         "goal": {
             "type": "string",

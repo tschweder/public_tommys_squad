@@ -89,7 +89,7 @@ The owner's action that stores a parked Task's Specification whole, with its has
 _Avoid_: release (the next step), sign-off, accept
 
 **Task Type**:
-What a Task must prove: a `feature` by tests written first, a `refactor` by an unchanged suite, interface and mutation score with no test file touched, a `protected` Task by changing exactly the Protected Paths its Approval names.
+What a Task must prove: a `feature` by tests written first, with every existing test left as it is; a `change` — a Task that replaces a rule — by what a `feature` proves, and it is the one type that may retire an existing test; a `refactor` by an unchanged suite, interface and mutation score with no test file touched; a `protected` Task by changing exactly the Protected Paths its Approval names.
 _Avoid_: kind (that is code or docs), category, label
 
 **Release**:
