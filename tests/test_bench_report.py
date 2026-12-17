@@ -121,6 +121,16 @@ def test_every_failed_attempt_is_counted_under_the_gate_or_budget_that_ended_it(
     assert listed[0]["share_tokens"] == round(5000 / 6180, 4)
 
 
+def test_the_stalls_of_a_run_are_counted_by_their_kind():
+    """The engine writes a stall's kind after it in brackets."""
+    rows = [attempt("fail", "stalled: stalled (re-read)", tokens_in=50),
+            attempt("fail", "stalled: stalled (re-read)", tokens_in=30),
+            attempt("fail", "stalled: stalled (same-call)", tokens_in=20),
+            attempt("fail", "stalled: stalled", tokens_in=10)]
+    assert [(row["cause"], row["attempts"]) for row in facts.failures(rows)] == [
+        ("stalled (re-read)", 2), ("stalled (same-call)", 1), ("stalled", 1)]
+
+
 # --- the limits table -------------------------------------------------------------------
 
 
@@ -911,3 +921,28 @@ def test_a_model_without_a_price_reads_not_priced_and_never_0(conn, tmp_path):
     assert "| zins | 1 | not priced | not priced | not priced |" in text
     assert "| Workers | `cheap` | 5 | 200000 | 500 | not priced |" in text
     assert "0.0000 (not priced)" not in text
+
+
+def test_aged_tool_results_and_warnings_before_a_stall_are_counted_from_the_events(
+        conn, tmp_path):
+    seeded = Seeded(conn)
+    for task, kind, payload in ((seeded.a, "agent.aged", {"results": 3}),
+                                (seeded.b, "agent.aged", {"results": 2}),
+                                (seeded.b, "agent.warned", {"tool": "read_file"}),
+                                (seeded.b, "agent.warned", {"tool": "read_file"})):
+        conn.execute("INSERT INTO events (component, kind, task_id, payload)"
+                     " VALUES ('agent', %s, %s, %s::jsonb)",
+                     (kind, task, json.dumps(payload)))
+    conn.commit()
+    assert facts.agent_events(conn, [seeded.a, seeded.b]) == {
+        "aged_results": 5, "aged_events": 2, "warned": 2}
+    assert facts.agent_events(conn, []) == {"aged_results": 0, "aged_events": 0,
+                                            "warned": 0}
+    arm = facts.arm_document(conn, a_run(tmp_path, seeded), STANDING, PRICES)
+    assert arm["totals"]["agent"] == {"aged_results": 5, "aged_events": 2,
+                                      "warned": 2}
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert ("- Tool results aged out of a Worker's context: 5, in 2 agings"
+            " (`agent.aged`).") in text
+    assert "- Warnings given before a stall: 2 (`agent.warned`)." in text

@@ -899,6 +899,30 @@ def test_a_merge_is_one_pull_request_with_the_owners_token_and_one_line(world):
     assert world.tokens == 1, "the token is read when it is needed, once"
 
 
+def test_the_lines_of_a_plans_task_actions_carry_the_plans_session(world):
+    """Every line of an action on a plan's Task names the session the plan
+    lives in. The owner's commit begins a Wave before its session exists
+    and carries none."""
+    owner, session = ordered(world)
+    world.panel.tasks[11].update(state="reviewing", pr_number=5)
+    world.panel.tasks[12].update(state="failed", failure_reason="matrix: x")
+    world.panel.task(13, session, state="building", epoch=2)
+    world.panel.task(14, session)
+    lines = [owner.merge("zins", 1, 5), owner.requeue("zins", 1, 12),
+             owner.stop("zins", 1, 13), owner.cancel("zins", 1, 14)]
+    assert [(line["kind"], line["session"]) for line in lines] == [
+        ("merge", session), ("requeue", session), ("stop", session),
+        ("cancel", session)]
+
+
+def test_the_document_says_what_left_means_on_a_give_up_and_why_a_commit_has_no_session():
+    text = " ".join((ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8").split())
+    assert ("under `left` only the Tasks left as they are because a ready pull"
+            " request of theirs waits for the owner's merge") in text
+    assert "a failed Task among them, whose draft pull request its cancel closes" in text
+    assert "The one line without a session is the owner's `commit`" in text
+
+
 def test_a_refused_merge_is_logged_with_the_guards_reason(world):
     owner, _session = ordered(world)
     world.panel.tasks[11].update(state="failed", pr_number=5)

@@ -657,6 +657,13 @@ def _waste_section(doc) -> list[str]:
         lines += [f"| `{row['cause']}` | {row['attempts']} | {row['tokens_in']} |"
                   f" {_percent(row['share_tokens'])} | {_number(row['seconds'])} |"
                   for row in arm["totals"]["failures"]] or ["| none | 0 | 0 | — | 0 |"]
+        agent = arm["totals"].get("agent")
+        if agent is not None:
+            lines += ["", f"- Tool results aged out of a Worker's context:"
+                          f" {agent['aged_results']}, in {agent['aged_events']}"
+                          f" agings (`agent.aged`).",
+                      f"- Warnings given before a stall: {agent['warned']}"
+                      f" (`agent.warned`)."]
     return lines
 
 

@@ -244,6 +244,31 @@ def _planner_totals(plans) -> dict:
     return total
 
 
+def agent_events(conn, task_ids) -> dict:
+    """What a Worker's loop recorded about its own context and its stalls.
+
+    ``aged_results`` is how many tool results were stubbed out of a Worker's
+    context, summed over the ``agent.aged`` events (``aged_events``), and
+    ``warned`` how many warnings the loop gave before a stall
+    (``agent.warned``), for the Tasks ``task_ids``.
+    """
+    found = {"aged_results": 0, "aged_events": 0, "warned": 0}
+    if not task_ids:
+        return found
+    rows = conn.execute(
+        "SELECT kind, count(*), COALESCE(sum(CASE WHEN jsonb_typeof(payload->'results')"
+        " = 'number' THEN (payload->>'results')::bigint ELSE 0 END), 0)"
+        " FROM events WHERE kind IN ('agent.aged', 'agent.warned')"
+        " AND task_id = ANY(%s) GROUP BY kind", (list(task_ids),)).fetchall()
+    conn.commit()
+    for kind, count, results in rows:
+        if kind == "agent.aged":
+            found.update(aged_events=count, aged_results=int(results))
+        else:
+            found["warned"] = count
+    return found
+
+
 def mutation(conn, task_ids) -> dict:
     """The mutation score of the changed lines, per scored Task's last
     measurement. The Worker that turns surviving mutants into tests is a later
@@ -370,6 +395,10 @@ def cause(attempt: dict) -> str | None:
     gate, _, detail = reason.partition(":")
     if gate == "budget":
         return f"budget: {detail.strip().split()[0]}" if detail.strip() else "budget"
+    if gate == "stalled":
+        # The engine writes the stall's kind after it in brackets —
+        # `stalled: stalled (re-read)` — and each kind is a cause of its own.
+        return detail.strip() or "stalled"
     return gate.strip()
 
 
@@ -826,6 +855,7 @@ def arm_document(conn, run, suite, prices) -> dict:
             "tasks": {key: sum(plan["tasks"][key] for plan in ordered)
                       for key in ("filed", "merged", "failed", "cancelled", "open")},
             "waste": total_waste, "failures": failures(every_attempt),
+            "agent": agent_events(conn, [task["id"] for task in every_task]),
             "limits_totals": limit_totals, "crashes": crashes(every_attempt),
             "cost": {"usd": _money(usd),
                      "tasks_usd": _money(sum(Decimal(str(plan["cost"]["tasks"]["usd"]))

@@ -515,7 +515,17 @@ with `harness:` when a step of the harness stood in:
 A go on a plan that holds a Replacement — a parked Task that names the Task
 it replaces — is logged as `go-replacement`: the product's release ends the
 replaced Task and moves its dependents in the same action.
-`give-up` is `cancel-plan` with its cause recorded.
+`give-up` is `cancel-plan` with its cause recorded. The line of either names
+the Tasks it `cancelled` — a failed Task among them, whose draft pull request
+its cancel closes — the running ones it `stopped`, and under `left` only the
+Tasks left as they are because a ready pull request of theirs waits for the
+owner's merge. An empty `left` says that no such pull request was there, not
+that no draft pull request was.
+
+Every line about a plan carries the plan's Planner session, the lines of a
+merge, a requeue, a cancel, a stop and a single approval included. The one
+line without a session is the owner's `commit`: it begins the Wave, before
+the Wave's session exists.
 
 The routes are looked for at the paths in `ROUTES` of
 `scripts/bench/owner.py`: go (`POST /api/planning/sessions/<id>/go`) and
@@ -660,7 +670,8 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | The cost of the run: each paid step's own figure — before, after, spent — as the provider counts it | `money.json` |
 | Cost and tokens per model, the Planner apart. A model without a price in `config/prices.yaml` reads "not priced", never 0; the price list is a deployment's knowledge and is completed there | `model.response` events and `planner_events`, priced; the provider's own figure per plan from the Money Guard's readings, marked as overlapping where plans ran at the same time — such figures are never added up |
 | Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
-| Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them | `attempts` (outcome, reason, tokens_in, duration_ms) |
+| Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them, a stall by its kind (`stalled (re-read)`, …) | `attempts` (outcome, reason, tokens_in, duration_ms) |
+| How many tool results were aged out of a Worker's context, and how many warnings a Worker's loop gave before a stall | `agent.aged` events (their `results`), `agent.warned` events |
 | Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
 | Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
 | Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |

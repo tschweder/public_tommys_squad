@@ -177,6 +177,12 @@ class Owner:
                 if line["kind"] == kind and line.get("ok", True)
                 and all(line.get(key) == value for key, value in match.items())]
 
+    def _plan_session(self, project: str, wave: int) -> str:
+        """The session the plan lives in, for a line about one of its Tasks;
+        empty before the plan has one."""
+        found = actions.sessions(self._log(), project, wave)
+        return found[-1] if found else ""
+
     def _session(self, project: str, wave: int) -> str:
         found = actions.sessions(self._log(), project, wave)
         if not found:
@@ -310,6 +316,8 @@ class Owner:
             self._push(checkout, place)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        # The commit begins the Wave, before the Wave's session exists: its
+        # line carries no session.
         return self._line("commit", project, wave, via=VIA_COMMIT,
                           detail={"commit": sha[:12],
                                   "message": its_wave.commit_message})
@@ -571,6 +579,7 @@ class Owner:
         if not _ok(status):
             detail["error"] = _error(status, body)
         return self._line("approve-protected", project, wave, task=task,
+                          session=self._plan_session(project, wave),
                           via=VIA_APPROVE, ok=_ok(status), detail=detail)
 
     # --- the merge ---------------------------------------------------------------------------
@@ -595,11 +604,13 @@ class Owner:
                 raise Refused(str(refusal)) from None
             except MergeRefused as refusal:
                 return self._line("merge", project, wave, pull=pull, task=task,
+                                  session=self._plan_session(project, wave),
                                   ok=False, via=VIA_MERGE,
                                   detail={"error": str(refusal)})
         finally:
             conn.close()
-        return self._line("merge", project, wave, pull=pull, task=task, via=VIA_MERGE)
+        return self._line("merge", project, wave, pull=pull, task=task,
+                          session=self._plan_session(project, wave), via=VIA_MERGE)
 
     # --- a failed Task -------------------------------------------------------------------------
 
@@ -607,7 +618,7 @@ class Owner:
         status, answer = self.deps.panel.call(
             "POST", f"/api/tasks/{task}/{action}", body)
         return self._line(kind, project, wave, task=task, via=VIA_TASK_ACTION,
-                          ok=_ok(status),
+                          session=self._plan_session(project, wave), ok=_ok(status),
                           detail={} if _ok(status)
                           else {"error": _error(status, answer)})
 
@@ -660,6 +671,12 @@ class Owner:
                                  {"gave_up": True, "cause": cause.strip()})
 
     def _cancel_plan(self, project: str, wave: int, extra: dict) -> dict:
+        """The line's ``cancelled`` are the Tasks cancelled — a failed Task
+        among them, whose draft pull request its cancel closes; ``stopped``
+        the running ones a Stop Request was filed for; ``left`` only the
+        Tasks left as they are because a ready pull request of theirs waits
+        for the owner's merge. An empty ``left`` says that no such pull
+        request was there, not that no draft pull request was."""
         session = self._session(project, wave)
         self._begin("cancel-plan", project, wave)
         panel = self.deps.panel
