@@ -776,7 +776,8 @@ def test_the_report_names_every_measure_beside_the_baseline(conn, tmp_path):
     assert "| `testwriter` | `cheap` | 4 | 1 |" in text
     assert "carry-failure" in text and "filed as a defect" in text
     assert "Thomas" in text and "cap 8 USD" in text
-    assert text.count("not recorded by this version") >= 5
+    # The proof run's refusals and the hints are recorded; four places are not.
+    assert text.count("not recorded by this version") >= 4
     # The proof run's refusals are recorded by this version, per run.
     assert ("- " in text and "0 refusals in 0 Tasks, 0 input tokens in the"
             " implementation attempts they ended." in text)
