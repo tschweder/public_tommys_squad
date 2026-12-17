@@ -512,3 +512,39 @@ def test_a_draft_on_the_rail_offers_approve_and_an_approved_one_release(
     expect(card.get_by_role("button", name="Release", exact=True)).to_be_visible()
     expect(card.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
     assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_only_a_reply_handed_over_is_drawn_as_the_planners_answer(
+        page, panel, expect, sign_in, open_view, titles):
+    """A `reply` whose result says it was delivered is the Planner's bubble; one
+    answered "not run" — after a refused call, or a second `reply` — stays a
+    tool card, because the owner was never handed that message."""
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    page.evaluate(
+        """(events) => {
+            const box = document.createElement('div');
+            box.id = 'transcript-under-test';
+            for (const node of window.TS.planningTranscript(events)) box.appendChild(node);
+            document.getElementById('content').appendChild(box);
+        }""",
+        [
+            {"kind": "tool_call", "payload": {"id": "c1", "name": "reply",
+                                              "arguments": {"message": "Held back."}}},
+            {"kind": "tool_result", "payload": {
+                "id": "c1", "content": "not run: an earlier call in this reply"
+                                       " was refused — read its result first"}},
+            {"kind": "tool_call", "payload": {"id": "c2", "name": "reply",
+                                              "arguments": {"message": "Handed over."}}},
+            {"kind": "tool_result", "payload": {
+                "id": "c2", "content": "your message was handed to the owner;"
+                                       " this turn has ended",
+                "delivered": True}},
+        ])
+    box = page.locator("#transcript-under-test")
+    expect(box.locator(".planning-msg-assistant")).to_have_count(1)
+    expect(box.locator(".planning-msg-assistant")).to_contain_text("Handed over.")
+    expect(box.locator("summary", has_text="reply")).to_have_count(1)
+    expect(box.locator(".planning-msg-assistant", has_text="Held back.")).to_have_count(0)
+    assert page.page_errors == [], "the planning view threw"
