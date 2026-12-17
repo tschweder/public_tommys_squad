@@ -74,7 +74,8 @@ def bundle(**changes) -> dict:
 #: that the bundle carries *that* sentence and not a rewording of it.
 BAD_FIELDS = [
     ("allowed_tools", ["read_file", "network"],
-     "unknown tool 'network': the tools are read_file, write_file, list_dir, run"),
+     "unknown tool 'network': the tools are read_file, write_file, edit_file,"
+     " list_dir, run"),
     ("stage", "deployment",
      "stage 'deployment' must be one of test, implementation, report, docs"),
     ("max_turns", 500, "max_turns 500 must be 1 to 200"),

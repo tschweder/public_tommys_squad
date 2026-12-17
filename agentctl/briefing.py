@@ -156,6 +156,14 @@ EXISTING_TESTS_NOTE = ("A test already in a file you change keeps its name — "
                        "goal names it under \"Tests it may remove\"; a test you "
                        "change must fail now, like one you add.")
 
+# What a test Worker is told about how to change a file that is there, beside
+# the note above and apart from it: a Worker that writes a whole test file back
+# to add one test can drop or rename the tests around it, while an edit of one
+# passage cannot. Said only to a Worker whose profile offers `edit_file`.
+EDIT_NOTE = ("Change a passage of a file that exists with `edit_file`, and "
+             "create a new file with `write_file`: an edit leaves the tests "
+             "around the passage as they were.")
+
 # What a test Worker is told about the red/green matrix: the
 # Scheduler reads the red run test by test, and a test that only failed to
 # import, or that would pass on an implementation that does nothing, is not
@@ -412,6 +420,19 @@ class BriefingError(RuntimeError):
 
 
 # --- the Worker briefing ------------------------------------------------------
+
+
+def _offers(profile, tool: str) -> bool:
+    """Whether this attempt's Worker has ``tool``.
+
+    True without a profile — every caller that has not resolved one briefs the
+    shipped profiles, which carry it — and otherwise whether the profile's own
+    ``allowed_tools`` names it: a custom profile a human approved before the tool
+    existed keeps the tools it has, and its Worker is not sent to another.
+    """
+    if not profile:
+        return True
+    return tool in (profile.get("allowed_tools") or ())
 
 
 def _bullets(paths) -> str:
@@ -682,6 +703,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
         if criteria.of_body(task.get("body")):
             stage_line = f"{stage_line} {CRITERIA_NOTE}"
         stage_line = f"{stage_line} {EXISTING_TESTS_NOTE}"
+        if _offers(profile, "edit_file"):
+            stage_line = f"{stage_line} {EDIT_NOTE}"
     if stage_type == "crosscheck" and criteria.of_body(task.get("body")):
         stage_line = f"{stage_line} {CROSSCHECK_CRITERIA_NOTE}"
     if stage_type == "implementation" and after_crosscheck:

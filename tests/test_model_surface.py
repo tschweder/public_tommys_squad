@@ -197,7 +197,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: `maxItems`), and `read_file` that every piece names the whole file's size.
 #: → 43,630: the new `propose_decision` tool, whose description lists every
 #: refusal so the Planner does not file an entry the builder turns away.
-BOARD_TOOLS_RECORDED = 43630
+#: → 43,654: `propose_worker` names `edit_file` among the five Sandbox tools a
+#: proposed profile may carry, the vocabulary every profile is validated against.
+BOARD_TOOLS_RECORDED = 43654
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
