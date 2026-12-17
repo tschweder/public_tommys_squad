@@ -6,10 +6,11 @@ reads the queue and the Planner's session and returns as soon as something
 waits for the owner, naming each thing in one line:
 
 - the Planner asked a question, or its turn ended and nobody answered — and
-  how it ended: an answer, an error, a limit, a stop, or the step limit
-  reached after the same refused call again and again;
-- the Planner's turn has produced no event for a stated time although nothing
-  else of the plan runs: no end was recorded, and none may come;
+  how it ended: an answer, one cut off at the output limit, an error, a
+  limit, a stop, or the step limit reached after refused calls of one tool
+  again and again;
+- the Planner's turn has produced no event for a stated time, no end of it is
+  recorded and no Task of the plan is claimed or building: it may be dead;
 - drafts wait for the go (never while the Planner's turn is still running;
   always when no turn was ever asked of the session, as for the pre-written
   Task the harness files itself);
@@ -75,6 +76,7 @@ RUNNING = ("claimed", "building")
 
 #: How a turn ended, in the words the watcher says it with.
 HOW = {"answered": "the Planner answered",
+       "cut_off": "the Planner's answer was cut off at the output limit",
        "error": "the turn ended in an error",
        "max_steps": "the turn ended at its step limit",
        "deadline": "the turn ended at its time limit",
@@ -158,7 +160,7 @@ def turn_state(events) -> dict:
         if event.get("kind") in TURN_STARTS:
             start = index + 1
     ended, how, answer, question, outside = False, None, None, None, False
-    plain = None
+    plain, cut = None, False
     replies: dict = {}
     for event in events[start:]:
         if ended:
@@ -188,11 +190,14 @@ def turn_state(events) -> dict:
         elif kind == "notice":
             if payload.get("cause") == "no_tool_call":
                 plain = None
+            elif plain is not None and str(payload.get("content") or "").startswith(
+                    _CUT_OFF):
+                cut = True
             else:
                 how = _notice_end(payload)
                 ended = how is not None
     if not ended and plain is not None:
-        ended, how, answer = True, "answered", plain
+        ended, how, answer = True, "cut_off" if cut else "answered", plain
     return {"ended": ended, "question": question,
             "last_seq": events[-1].get("seq") or 0, "replied": not ended,
             "how": how if ended else None, "answer": answer if ended else None,
@@ -346,10 +351,11 @@ def silent(tasks, turn: dict, *, quiet: float, since: float, now: float) -> list
         return []
     return [{"what": "silent", "how": "silent",
              "say": f"the Planner's turn has produced no event for {gone:.0f} s (the"
-                    f" last is session event {turn.get('last_seq')}) and nothing else"
-                    f" of the plan runs: no end was recorded and nothing is running —"
-                    f" read it with `events`; a turn that died is ended with"
-                    f" `archive`, and the Order given again with `reorder`"}]
+                    f" last is session event {turn.get('last_seq')}), no end of it is"
+                    f" recorded, and no Task of the plan is claimed or building. It"
+                    f" may still be waiting on a slow endpoint or a retry, which"
+                    f" write no event: read it with `events`; if it is dead,"
+                    f" `archive` ends it, and `reorder` gives the Order again"}]
 
 
 def watch(deps: Deps, *, project: str, wave: int, max_seconds: float,

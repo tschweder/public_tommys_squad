@@ -673,6 +673,18 @@ def test_an_answer_cut_off_at_the_output_limit_has_still_ended_the_turn():
     assert (found["ended"], found["answer"]) == (True, "The plan is")
 
 
+def test_a_cut_off_answer_is_said_to_be_cut_off():
+    turn = watch.turn_state(_turn(
+        ("assistant", {"content": "The plan is"}),
+        ("notice", {"content": "the answer was cut off at the output limit after"
+                               " 4096 output tokens"})))
+    assert turn["how"] == "cut_off"
+    item, = watch.waiting([], turn)
+    assert item["how"] == "cut_off"
+    assert "the Planner's answer was cut off at the output limit" in item["say"]
+    assert "the Planner answered" not in item["say"]
+
+
 def test_an_error_ends_the_turn():
     found = watch.turn_state(_turn(("error", {"content": "the endpoint refused"})))
     assert (found["ended"], found["how"]) == (True, "error")
@@ -864,6 +876,12 @@ def test_a_turn_that_has_produced_nothing_for_the_stated_time_is_named():
     assert found[0]["how"] == "silent"
     assert "no event for 600 s" in found[0]["say"]
     assert "session event 5" in found[0]["say"]
+    # What was seen, and the way out: not a claim that nothing runs, since an
+    # endpoint may take longer than that and a retry writes no event.
+    assert "nothing is running" not in found[0]["say"]
+    assert "nothing else of the plan runs" not in found[0]["say"]
+    assert "no Task of the plan is claimed or building" in found[0]["say"]
+    assert "if it is dead, `archive` ends it" in found[0]["say"]
     assert world.now == 600, "named as soon as the stated time has passed"
 
 

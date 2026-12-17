@@ -449,7 +449,8 @@ turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
 
 What `watch` says, in more detail:
 
-- **How the Planner's turn ended**: the Planner answered, asked a question,
+- **How the Planner's turn ended**: the Planner answered (or its answer was
+  cut off at the output limit, which is said), asked a question,
   ended in an error (the error's words follow), reached its step limit or its
   time limit, or was stopped. A turn that reached its step limit with three
   or more refused calls of one tool, whatever words the refusals had, has
@@ -466,9 +467,11 @@ What `watch` says, in more detail:
   ended, its session has produced no event for `--quiet-seconds` (600 by
   default: twice the model client's default request timeout, so one slow
   request alone does not trip it) and no Task of the plan is claimed or
-  building, `watch` returns and says so: no end was recorded and nothing is
-  running. Read the session with `events`; a turn that died is ended with
-  `archive`, and the Order is given again with `reorder`.
+  building, `watch` returns and says what it saw: no event for that long and
+  no recorded end. That does not prove that nothing runs: an endpoint may be
+  allowed a request of more than 300 s, and the model client retries a busy
+  endpoint without writing a session event. Read the session with `events`;
+  if the turn is dead, `archive` ends it and `reorder` gives the Order again.
 - **Drafts wait for the go** once the Planner's turn has ended — and always in
   a session no turn was ever asked of, which is where the harness files the
   pre-written Task of Wave 2 of `ledger-refactor`.
