@@ -1689,6 +1689,14 @@ a.id:hover { color: var(--accent-fg); }
   border-bottom: 1px solid var(--border);
 }
 .planning-conv-title { font-weight: 650; }
+.planning-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--border);
+}
 .planning-messages {
   flex: 1 1 auto;
   min-height: 0;
