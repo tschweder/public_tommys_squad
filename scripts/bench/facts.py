@@ -51,8 +51,8 @@ WITH_PULL_REQUEST = ("reviewing", "needs_rebase", "done")
 FINISHED = ("pass", "fail", "infra_error")
 
 UNEQUAL_CONDITIONS = (
-    "The arm that runs Claude Code alone is told that nobody answers questions;"
-    " the Planner of a squad arm gets answers from the order, the contract and"
+    "The Arm that runs Claude Code alone is told that nobody answers questions;"
+    " the Planner of a squad Arm gets answers from the Order, the contract and"
     " the examples.",
     "Claude Code has no turn limit; every Worker of the squad runs under the"
     " limits of its Agent Profile.",

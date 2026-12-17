@@ -168,11 +168,11 @@ def test_the_policy_is_stored_with_the_run_before_it_starts(tmp_path):
 
 def test_the_shipped_policy_says_what_the_decision_asks_of_the_owner():
     text = " ".join(record.POLICY.read_text(encoding="utf-8").split())
-    for sentence in ("only from the order, the contract and the examples",
+    for sentence in ("only from the Order, the contract and the examples",
                      "gives go to a plan as proposed",
                      "merges each pull request by itself",
                      "requeues a failed Task once",
-                     "gives up a wave after the third failed attempt at the same cause",
+                     "gives up a Wave after the third failed attempt at the same cause",
                      "does not weaken a gate", "does not write a test",
                      "does not raise a limit"):
         assert sentence in text, sentence

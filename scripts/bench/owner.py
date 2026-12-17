@@ -670,5 +670,5 @@ class Owner:
         remember = getattr(self.guard, "paused", None)
         if remember is not None:
             remember(paused)
-        return self._line("halt", "", None, via="harness: the money guard",
+        return self._line("halt", "", None, via="harness: the Money Guard",
                           detail={"reason": reason, "paused": paused})

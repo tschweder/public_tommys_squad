@@ -392,7 +392,7 @@ def _set_running(run, slugs, step: str) -> None:
     panel = panels.Panel()
     for slug in slugs:
         panel.call("POST", f"/api/builder/{slug}/control", {"desired": "running"})
-    actions.append(run.actions, kind="resume", via="harness: the money guard",
+    actions.append(run.actions, kind="resume", via="harness: the Money Guard",
                    detail={"resumed": list(slugs), "step": step})
 
 
@@ -742,8 +742,8 @@ def _owner_command(args, run, guard, owner) -> int:
         return 0
     if command == "watch":
         if guard.step() is None:
-            raise Refused("no paid step is open: the watcher reads the money"
-                          " guard after every Task, and without a step there is"
+            raise Refused("no paid step is open: the watcher reads the Money"
+                          " Guard after every Task, and without a step there is"
                           " nothing to read against — it watches nothing and"
                           " pauses nothing")
         blind = []
@@ -761,7 +761,7 @@ def _owner_command(args, run, guard, owner) -> int:
                 return guard.check(when, **where)
             except money.Refused as unread:
                 blind.append(str(unread))
-                return {"stopped": True, "reason": f"the money guard cannot read"
+                return {"stopped": True, "reason": f"the Money Guard cannot read"
                         f" a usage figure ({unread}): the run's projects are paused"}
 
         found = watch.watch(

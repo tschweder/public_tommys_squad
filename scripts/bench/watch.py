@@ -150,7 +150,7 @@ def watch(deps: Deps, *, project: str, wave: int, max_seconds: float,
             status = deps.check(when, project=project, wave=wave, task=task_id)
             if status.get("stopped"):
                 return [{"what": "guard", "say": status.get("reason") or
-                         "the money guard stopped the step"}]
+                         "the Money Guard stopped the step"}]
         states = now
         settled = dict(turn)
         if turn.get("ended") and not turn.get("question") and last_seq != turn.get(

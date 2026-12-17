@@ -258,6 +258,9 @@ def _one_session(deps: Deps, arm: dict, *, name: str, tree: Path, home: Path,
                  readonly: bool = False) -> dict:
     """Run one session and read what it reported.
 
+    ``order`` is what the session is given on standard input: a Wave's Order,
+    or, for the reviewer, the suite's review prompt.
+
     A session that wrote nothing at all never started — a wrong image, a key
     file that cannot be read — and is a refusal with the container's own
     complaint: nothing was spent and nothing is recorded. One that started and

@@ -1085,7 +1085,7 @@ def test_a_halt_for_an_unreadable_figure_has_a_way_back(tmp_path, monkeypatch, c
     assert "cannot read a usage figure" in capsys.readouterr().out
     assert set(panel.control.values()) == {"paused"}
     step = json.loads(run.money.read_text())["steps"][0]
-    assert step["halted"]["reason"].startswith("the money guard cannot read")
+    assert step["halted"]["reason"].startswith("the Money Guard cannot read")
     assert step["stopped"] is None
     # Nothing spends, and the step cannot be resumed, while the figure is unread.
     assert drive.main(["yes", *plan, "--text", "Ja."]) == 3

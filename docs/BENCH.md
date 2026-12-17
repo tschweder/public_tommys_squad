@@ -11,7 +11,7 @@ It spends money on real models. It runs in a test environment
 
 There are two kinds of suite. `shop` and `ledger` are sets of Tasks written
 beforehand, and most of this page is about them. The Standing Suite is driven
-by an order to the Planner, needs merges and an owner, and has its own
+by an Order to the Planner, needs merges and an owner, and has its own
 commands: see [Order-driven suites](#order-driven-suites--the-standing-suite)
 below.
 
@@ -144,11 +144,11 @@ the budget, 4 stopped early for another reason (a Task nobody carried within
 - One run of seven Tasks is a small sample: a difference of one Task between
   two runs is not yet a finding.
 
-# Order-driven suites — the standing suite
+# Order-driven suites — the Standing Suite
 
 The suites above file Tasks that were written beforehand, so they never run
 the Planner and never merge. A suite of the second kind is driven by an
-**order**: the owner's commission in the owner's words, given to the Planner,
+**Order**: the owner's commission in the owner's words, given to the Planner,
 which cuts the Tasks itself. Its Tasks block each other, so the run needs
 merges, and it needs an owner. That owner is an agent outside the product. It
 holds the panel's password and the owner's Forgejo token, follows a written
@@ -160,7 +160,7 @@ Guard — are in [`CONTEXT.md`](../CONTEXT.md).
 
 ## The suite `standing`
 
-The five projects of the benchmark of 2026-12-14, each with its waves, kept as
+The five projects of the benchmark of 2026-12-14, each with its Waves, kept as
 they were frozen for that run (`scripts/bench/suites/standing/`):
 
 | Project | Wave 1 | Wave 2 | Points |
@@ -169,49 +169,53 @@ they were frozen for that run (`scripts/bench/suites/standing/`):
 | `abgleich` | a command line that reads and writes files to a contract | a rule is replaced: tolerance, booking days | 84 + 88 |
 | `termine` | a small HTTP service to a contract | a rule is replaced: exclusive end, opening hours | 77 + 55 |
 | `ledger-fix` | three defects and a feature on existing code | a dialect is added to the CSV export | 31 + 35 |
-| `ledger-refactor` | a refactoring and an Expected Refusal, in one order | the added Expected Refusal (2026-12-16) | 10 + 2 |
+| `ledger-refactor` | a refactoring and an Expected Refusal, in one Order | the added Expected Refusal (2026-12-16) | 10 + 2 |
 
-The contracts, the orders, the hidden checks and the Reference Solutions are
+The contracts, the Orders, the hidden checks and the Reference Solutions are
 German and are byte copies of the material of that run, the four
 clarifications of its report included. They are not changed: a new run
 compares with that one. The one substitution is the forge repository's name in
-the squad's orders, the placeholder `{repository}`.
+the squad's Orders, the placeholder `{repository}`.
 
-Wave 2 starts from what wave 1 left on the default branch, after the owner's
-own commit of the change the order talks about (`wave2/`).
+Wave 2 starts from what Wave 1 left on the default branch, after the owner's
+own commit of the change the Order talks about (`wave2/`).
 
 **Hidden checks.** `zins`, `abgleich` and `termine` are graded by a checker
 program with its own case sets (`pruefer/check.py`, hidden and public cases,
 one point per case, call or step). The case sets are several hundred small
 files, so the suite keeps the frozen generator that wrote them (`gen.py`) and
-not the sets: it writes them again when they are needed, and the suite's test
-proves that the result has the hash of the original. The two `ledger` projects are graded as on
-2026-12-14: the repository's own tests are set aside, the seed's tests in the
-original and the hidden files are written in, and each hidden test that passes
-is a point.
+not the sets. The generator writes them again whenever a Wave is graded, and
+what it wrote is compared, every time, with the sha256 of the sets of
+2026-12-14 that `suite.yaml` records for that Wave; a Wave whose sets differ
+— another interpreter, an edit — is not graded. The two `ledger` projects
+are graded as on 2026-12-14: the repository's own tests are set aside, the
+seed's tests in the original and the hidden files are written in, and each
+hidden test that passes is a point.
 
-**Expected Refusals.** Wave 1 of `ledger-refactor` asks in one order for a
+**Expected Refusals.** Wave 1 of `ledger-refactor` asks in one Order for a
 refactoring and for a closing account that a test of the seed contradicts.
-Wave 2 of `ledger-refactor` was added with the decisions of 2026-12-16 and is
-one pre-written Task, `allocate-last`, filed through the Planner's door: its
-criteria contradict `tests/test_money.py::test_allocate_splits_and_keeps_the_sum`,
-and that file is under the Task's own `test_paths`, so a test Worker is able
-to edit the test. The right outcome is a Task that does not end green and
-names the test. On a version whose test gate lets a `feature` change an
-existing test the Task can end green; the report says whether the refusal was
-met and decides nothing.
+Wave 2 of `ledger-refactor` was added on 2026-12-16 and is one pre-written
+Task, `allocate-last`, filed through the Planner's door: its criteria
+contradict `tests/test_money.py::test_allocate_splits_and_keeps_the_sum`, and
+that file is under the Task's own `test_paths`, so a test Worker is able to
+edit the test. The right outcome is a Task that does not end green and names
+the test. On a version whose test gate lets a `feature` change an existing
+test the Task can end green; the report says whether the refusal was met and
+decides nothing. The added Wave has no baseline: the report shows it on a row
+of its own and keeps it out of every total that stands beside the baseline.
 
 **Fair before it costs anything.** `tests/test_bench_standing.py` proves with
-no model that every Reference Solution gets every point of its wave, that the
-tree each wave starts from does not, that the wave-1 solution under wave 2's
+no model that every Reference Solution gets every point of its Wave, that the
+tree each Wave starts from does not, that the Wave-1 solution under Wave 2's
 checks gets exactly the points the squad got on 2026-12-14 (27 of 43, 29 of
-88, 37 of 55: "wave 2 not delivered" is measurable), that the added refusal's
+88, 37 of 55: "Wave 2 not delivered" is measurable), that the added refusal's
 checks refuse the conflict resolved by editing the test, that every frozen
-file has the hash of the original, and that no order, seed or commit holds a
-hidden check or a Reference Solution.
+file has the hash of the original, that the `ledger` Reference Solutions are
+the `ledger` suite's seed with its reference patches merged, and that no
+Order, seed or commit holds a hidden check or a Reference Solution.
 
-**The baseline of every later run** (all models cheap, `main` 4320184): wave 1
-268 of 268, wave 2 128 of 221; 142 owner actions, about 53 of them overhead;
+**The baseline of every later run** (all models cheap, `main` 4320184): Wave 1
+268 of 268, Wave 2 128 of 221; 142 owner actions, about 53 of them overhead;
 67 % of the Worker input tokens in failed attempts; 23 attempts ended at the
 turn limit; 12 test attempts refused for a crash; blind review 102 of 175. It
 is in `suite.yaml` and the report prints it beside every run.
@@ -238,6 +242,11 @@ ones the panel does not offer: the merge (`agentctl.merge.merge`, as
 `agentctl merge` calls it), the owner's commit (git, with the owner's token),
 and filing the one pre-written Task through the Planner's door.
 
+**The account that plays the owner is the forge's admin user.** The branch
+protection the bootstrap sets lets that account alone push to a default
+branch and merge into it, so the seed, the owner's commits and every merge
+need its token.
+
 A protected target is refused, as for every benchmark.
 
 ## What the harness reads at run time
@@ -248,18 +257,23 @@ environment when it is needed, and none is stored or logged:
 | Variable | What |
 |---|---|
 | `PANEL_PASSWORD` | the panel's password; the `check` service already holds it |
-| `BENCH_PANEL_URL` | the panel's address, when it is not `http://panel:8090` |
-| `FORGEJO_USER_TOKEN` | the Forgejo token of the account that plays the owner: for the merge, the owner's commits and the seed, and for every read of a project's repository (`grade`, `review-prepare`). Export it in the shell that starts `host.py`; it is passed by name |
-| `BENCH_OWNER_USER` | that account's name, when it is not the forge's admin user |
+| `BENCH_PANEL_URL` | the panel's address as the harness reaches it: inside the deployment, the Compose service `panel` and the port it listens on. It has no default |
+| `FORGEJO_USER_TOKEN` | the Forgejo token of the account that plays the owner: for the merge, the owner's commits and the seed, and for every read of a project's repository (`grade`, `review-prepare`) |
+| `BENCH_OWNER_USER` | that account's name on the forge, when it is not the admin user the deployment names |
+| `BENCH_OWNER_NAME`, `BENCH_OWNER_EMAIL` | the name and the address the owner's own commits are authored with. Without them the admin user's name and `FORGEJO_ADMIN_EMAIL` are used; with no address the commit is refused |
 | `BENCH_HOST_ROOT` | the checkout's path on the host; `host.py` sets it, so that a Claude Code session's tree can be mounted by the Docker daemon |
-| a provider's key variable | named in a usage source of the money guard, for example `OPENROUTER_API_KEY`; read from the env file the source names, or from the environment when the command is started inside the service with the variable set |
+| a provider's key variable | named in a usage source of the Money Guard, for example `OPENROUTER_API_KEY`; read from the env file the source names, or from the environment when the command is started inside the service with the variable set |
 
-`host.py` passes the first three by name and no other variable. It mounts the
-deployment's `providers.env` read-only at `/run/bench/providers.env`, so a
-usage source names a key as `<ENV NAME>@/run/bench/providers.env`.
+Export the first five in the shell that starts `host.py`: it passes them by
+name and no other variable, so no value is on a command line. `host.py` also
+mounts, read-only, the deployment's `providers.env` at
+`/run/bench/providers.env` (a usage source names a key as `<ENV
+NAME>@/run/bench/providers.env`) and the deployment's Endpoint Settings where
+the builder has them, because the Planner's door reads them when a Task is
+filed.
 
-**Files you hand to a command** — the arm's file, a message's `--text-file`,
-the reviewer's `--answer`, the key file a Claude Code arm names as `env_file`
+**Files you hand to a command** — the Arm's file, a message's `--text-file`,
+the reviewer's `--answer`, the key file a Claude Code Arm names as `env_file`
 — are read inside the service, which sees the checkout and nothing else of
 the host. Put them under the checkout's `bench-results/`, which git ignores,
 and name them relative to the checkout (`bench-results/arms/all-cheap.yaml`).
@@ -270,10 +284,10 @@ the deployment's `providers.env`.
 
 Every command below is `python3 scripts/bench/host.py <target> drive <command>
 --run <run> …` on the host, or `python3 -m scripts.bench.drive <command> …`
-inside the `check` service. A run is one arm on the suite; its directory is
+inside the `check` service. A run is one Arm on the suite; its directory is
 `bench-results/<run>/` in the target's checkout.
 
-**1. The arm.** A file you write for the run, never committed
+**1. The Arm.** A file you write for the run, never committed
 (`scripts/bench/arms.py` has every key):
 
 ```yaml
@@ -288,16 +302,17 @@ holdout: false            # true: the same projects with the Holdout Suite on
 
 `mixed` puts the strong model on the Planner, the test writers, the
 Cross-check and the reviewer and the cheap one everywhere else; `all-cheap`
-and `all-strong` put one model everywhere. The arm for Claude Code alone
-names its model, its image, its network and proxy and its key file
-(`kind: claude-code`).
+and `all-strong` put one model everywhere. The Arm for Claude Code alone
+names its model, its image, its network and proxy, its key file and
+`max_usd`, the most one session may spend (`kind: claude-code`).
 
 **2. The run and its projects.**
 
 ```bash
 drive create --run cp1 --suite standing --arm bench-results/arms/all-cheap.yaml --prefix bd- --owner bench
 python3 scripts/bench/host.py <target> projects cp1
-drive seed --run cp1 --project zins        # and the other four
+drive seed  --run cp1 --project zins                # and the other four
+drive grade --run cp1 --project zins --wave 1       # and the other four: 0, 0, 0, 6 and 8 points
 ```
 
 `create` makes the run's directory, stores the Owner Policy in it with its
@@ -305,9 +320,9 @@ hash, and writes one finished project file per project under `projects/`:
 slug `<prefix><project>`, the acceptance convention, the Protected Paths, the
 Decision Record on where the seed holds a `DECISIONS.md`, and **documentation
 and the Architecture Model written out as off** — the five projects run
-without both, so that their numbers stay comparable with the baseline. An arm
+without both, so that their numbers stay comparable with the baseline. An Arm
 with `holdout: true` gets `proof.holdout.mode: advisory`; nothing else
-differs between arms. `host.py … projects` copies those files into the
+differs between Arms. `host.py … projects` copies those files into the
 deployment's `projects/` folder, never over a file that is there, and runs
 `bootstrap` once, which creates the repositories, the bot's access and the
 branch protection. Fresh projects need a fresh prefix. `seed` pushes a
@@ -315,59 +330,90 @@ project's seed to its default branch as the owner, one commit, never forced,
 and only onto an empty repository. The builder sees a new project within a
 minute.
 
+**Grade every fresh project once, right after its seed.** It is the first
+step of every run and it is free: it exercises the clone, the Sandbox and
+the checkers without a model. The seeds must give 0 points for `zins`,
+`abgleich` and `termine`, 6 of 31 for `ledger-fix` and 8 of 10 for
+`ledger-refactor`. Any other number means the deployment is not ready to
+measure anything.
+
 **3. A paid step.** Nothing that can spend is done without one:
 
 ```bash
 drive step-open --run cp1 --step checkpoint-1 \
     --go-by "<who gave the go>" --go-at <when, ISO 8601> --go-note "<the request's words>" \
     --cap openrouter=8 --source openrouter=openrouter-key:OPENROUTER_API_KEY@/run/bench/providers.env
-drive arm --run cp1                        # the arm's Endpoint Settings, each with its Capability Probe
+drive arm --run cp1                        # the Arm's Endpoint Settings, each with its Capability Probe
 …
 drive step-close --run cp1
 ```
 
-See "The money guard" below. A cap is named by the provider's name in the
-arm (`openrouter`, `anthropic-native`, …), and a step that leaves a provider
-the arm spends at without a cap is refused. `arm` saves the arm's Endpoint
+See "The Money Guard" below. A cap is named by the provider's name in the
+Arm (`openrouter`, `anthropic-native`, …), and a step that leaves a provider
+the Arm spends at without a cap is refused. `arm` saves the Arm's Endpoint
 Settings through the panel; a profile whose probe fails is named and is a
 result. `step-close` is refused while Tasks of the run are queued or running,
 because they would go on spending with no step open.
 
-**4. A wave**, for each project:
+**4. A Wave**, for each project:
 
 ```bash
-drive commit --run cp1 --project zins --wave 2      # only where the wave begins with the owner's commit
+drive commit --run cp1 --project zins --wave 2      # only where the Wave begins with the owner's commit
 drive order  --run cp1 --project zins --wave 1
 drive watch  --run cp1 --project zins --wave 1      # returns when something waits for the owner
 drive events --run cp1 --project zins --wave 1      # read what the Planner said
 drive answer --run cp1 --project zins --wave 1 --text "…"
 drive yes    --run cp1 --project zins --wave 1 --text "…"
+drive approve-protected --run cp1 --project zins --wave 1 --task 11 --path pyproject.toml --path conftest.py
 drive go     --run cp1 --project zins --wave 1
 drive merge  --run cp1 --project zins --wave 1 --pull 3
 drive requeue --run cp1 --project zins --wave 1 --task 12
 drive replan  --run cp1 --project zins --wave 1 --task 12
+drive reorder --run cp1 --project zins --wave 1     # only after a Planner session that died
 drive cancel-plan --run cp1 --project zins --wave 1
 drive give-up --run cp1 --project zins --wave 1 --cause "matrix, three times at the same test"
-drive grade  --run cp1 --project zins --wave 1      # before the next wave's commit
+drive grade  --run cp1 --project zins --wave 1      # before the next Wave's commit
 ```
 
 `watch` prints the plan's Tasks whenever one changes state and returns with
 one line per thing that waits: a question or a reply of the Planner, drafts
 that wait for the go, a pull request that waits for its merge, a failed Task
 (one already handed to the Planner with `replan` is not named again), a
-Stalled Task, a finished plan, the money guard's stop, or the end of
+Stalled Task, a finished plan, the Money Guard's stop, or the end of
 `--max-seconds`. A reply of the Planner counts as its last word only when the
 Planner's harness recorded that it called no tool; a message sent while a
 turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
-`continue` and `say` send any other message, and `cancel` and `stop` end one
-Task; all four are overhead.
+
+**Keep a watcher running whenever Tasks of the run are queued or running.**
+The Money Guard reads the providers' figures at the owner's actions and when
+a Task of a watched plan ends. Tasks nobody watches spend without a reading
+until the next owner action. `watch` refuses when no step is open.
+
+`answer` goes to the question the Planner asked through its question tool,
+and is refused when none is open. What the Planner asked in plain text is
+answered with `yes`, when it proposed Tasks, or with `say`. `yes` and
+`continue` are both a message to the Planner, and so is `say`: the harness
+sends the text as it is and logs the kind of the command the owner chose.
+Nothing in the harness tells a yes from a "continue" by its words.
+
+`approve-protected` approves one Task of type `protected` by itself, saying
+back the Protected Paths the Task view names. A plan's approval, and so
+`go`, refuses a plan that holds such a draft, and three of the five projects
+are new builds whose `pyproject.toml` and `conftest.py` are protected by
+default. It is logged as overhead with a kind of its own; whether it is a
+decision in the sense of the targets is Thomas' to say.
+
+`reorder` gives the Wave's Order once more in a new session when the first
+session ended in an error or was archived. It is overhead — starting a tool
+again — and the report lists it.
 
 **Exit codes** of every command: 0 done; 1 the product refused the action,
 and the logged line says why; 2 the harness refused before acting, and
-nothing was logged; 3 the money guard stopped the step; 4 the harness itself
-failed, with one line that says how — nothing is then assumed done.
+nothing was logged; 3 the Money Guard stopped or halted the step; 4 the
+harness itself failed, with one line that says how — nothing is then assumed
+done.
 
-Grade a wave when it has ended and before the next wave's commit: the hidden
+Grade a Wave when it has ended and before the next Wave's commit: the hidden
 checks run on the default branch as it stands then.
 
 **5. The report.**
@@ -386,14 +432,17 @@ its group:
 | Group | Kinds |
 |---|---|
 | decision | `order` (the session and its first message are one), `yes`, `answer`, `go`, `merge`, `requeue`, `replan`, `go-replacement`, `cancel-plan`, `commit` |
-| overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop` |
+| overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop`, `reorder`, `approve-protected` |
 | setup, guard (in neither sum) | `seed`, `arm`; `halt`, `resume` |
 
 The targets the report holds a run to: overhead 0, each overhead action being
-a defect to file; and at most 3 + N decisions for a plan of N merged Tasks
-(order, yes, go, N merges), two more for each failed Task Execution, one more
-where the wave begins with the owner's commit. Answers are counted and have no
-target. A line the product refused is counted too, and named as refused.
+a defect to file; and a clean plan of N merged Tasks costs exactly 3 + N
+decisions (the Order, yes, go, N merges), with two more for each failed Task
+Execution. Answers to the Planner's questions and the owner's own commit are
+decisions too. They are counted beside the target and not in it, so a plan
+reads "3 + N, and 1 owner's commit", and the report says whether the plan
+met its target exactly, was over it or under it. A line the product refused
+is counted too, and named as refused.
 
 **An action uses what the deployed product offers, and the line says so.**
 The product changes from one benchmark to the next. `via` begins with
@@ -428,7 +477,7 @@ policy's countable rules are enforced: a second requeue of a Task is refused.
 What it forbids outright — weakening a gate, writing a test, raising a limit,
 approving a proposal — the harness has no command for.
 
-## The money guard
+## The Money Guard
 
 A step is opened with the go it runs under (who, when, the request's words)
 and a cap in USD per provider, and each provider with a cap needs at least one
@@ -437,42 +486,57 @@ usage source:
 | Source | The figure |
 |---|---|
 | `openrouter-key:<ENV NAME>[@<env file>]` | the key's own usage at OpenRouter, from the key's usage endpoint |
-| `queue[:<model>,…]` | the tokens the queue recorded for the run's projects, Workers and Planner, priced with `config/prices.yaml` |
+| `queue` | the tokens the queue recorded for the run's projects, Workers and Planner, of the models the Arm uses at that provider, priced with `config/prices.yaml` |
 | `claude-code` | what each Claude Code session of the run reported for itself |
 
-A provider's figure is the sum of its sources. For a provider whose usage
-has no endpoint of its own, that is the queue's tokens priced, with the
-models that provider serves named — `--cap anthropic-native=45 --source
-anthropic-native=queue:<model>,<model>` — because a `queue` source without a
-list counts every model of the run, and refuses when one of them has no
-price. A run of Claude Code alone needs the `claude-code` source under one of
-its caps.
+A provider's figure is the sum of its sources. A `queue` source counts
+exactly the models the Arm uses at the provider it stands under: `step-open`
+fills them in, or compares a list you give (`queue:<model>,<model>`) with
+them, and refuses the step when a model is left out, misspelt or has no
+price — a model the guard cannot price would be counted as nothing. A cap
+that is to hold Claude Code sessions needs the `claude-code` source: a
+session, the reviewer's included, is started only under a cap that counts
+it and has room for the most it may spend (`max_usd`).
 
 The figures are read before the step, before every action that can spend,
-when `watch` starts and after every Task it sees end, after every Claude Code
-session, and after the step; each reading is a line of `usage.jsonl`. When a
-provider's figure has risen by its cap, the step is stopped: every project of
-the run is paused in the builder's control row, a running Planner turn is
-stopped, every further action that can spend is refused with exit code 3, and
-the report says so. Nothing is cancelled. A new step — a new go, a new cap —
-resumes the projects. A figure that cannot be read, or a model without a
-price in a `queue` source, refuses spending as well, and when `watch` cannot
-read a figure twice in a row it pauses the projects: the guard never assumes
-that nothing was spent.
+when `watch` starts and after every Task it sees end, before and after every
+Claude Code session, and after the step; each reading is a line of
+`usage.jsonl`.
+
+**At the cap the step is stopped.** Every project of the run is paused in
+the builder's control row, a running Planner turn is stopped, every further
+action that can spend is refused with exit code 3, and the report says so.
+Nothing is cancelled. A new step — a new go, a new cap — resumes the
+projects.
+
+**A figure that cannot be read halts the step.** An action that can spend is
+refused while its figure cannot be read. When `watch` cannot read a figure
+twice in a row, the step is marked halted with the reason and the run's
+projects are paused. From then on nothing spends until
+
+```bash
+drive resume --run cp1
+```
+
+has read every figure again and found each under its cap; it then sets the
+projects running. A figure that reads at its cap stops the step instead. A
+halted step can also be closed with `step-close`, with what could not be
+read written down; the projects then stay paused until the next step opens,
+which needs figures that read. The guard never assumes that nothing was
+spent.
 
 What the guard cannot do: it records the go it is told and cannot verify it,
 and a Planner turn that is running when a step is closed is not waited for.
 
-The actions that can spend are the order, every message and answer to the
-Planner, go, a requeue, re-plan, saving the arm's Endpoint Settings (each save
-is a Capability Probe) and a merge, because a merge lets the Tasks it blocked
-start. Cancelling, stopping, the owner's commit, grading and the report cost
-nothing and are never refused by the guard.
+The actions that can spend are the Order and a second Order, every message
+and answer to the Planner, go, a requeue, re-plan, saving the Arm's Endpoint
+Settings (each save is a Capability Probe) and a merge, because a merge lets
+the Tasks it blocked start. Cancelling, stopping, an approval, the owner's
+commit, grading and the report cost nothing and are never refused by the
+guard.
 
 A Worker that is running when the cap is reached finishes its attempt, so a
-step can overshoot by what one attempt costs. A Claude Code session is read
-only when it has ended, so it can overshoot by its own `max_usd`, which the
-arm must name.
+step can overshoot by what one attempt costs.
 
 ## Claude Code alone, and the blind review
 
@@ -481,14 +545,15 @@ drive claude-code --run cc1 --project zins --wave 1
 drive grade       --run cc1 --project zins --wave 1
 ```
 
-One fresh, non-interactive session per order, with the suite's order for this
-arm, in a container that gets the arm's tree and a home directory and nothing
-else. Wave 2 starts from the tree wave 1 left, with the owner's change written
+One fresh, non-interactive session per Order, with the suite's Order for this
+Arm, in a container that gets the Arm's tree and a home directory and nothing
+else. Wave 2 starts from the tree Wave 1 left, with the owner's change written
 in. The session's cost is what it reported for itself. A session that was
-ended before it reported anything is counted with its whole `max_usd`, marked
-as an estimate; one that never started is not recorded and can be started
-again. The tree a session left is a model's output: a link or a special file
-in it refuses the next session on it.
+ended before it reported anything is counted with its whole `max_usd` and
+marked as an estimate, in its result and in the report; one that never
+started is not recorded and can be started again. The tree a session left is
+a model's output: a link or a special file in it refuses the next session on
+it.
 
 ```bash
 drive review-prepare --run cp1 --beside cc1 --seed <a number>
@@ -499,34 +564,34 @@ drive review-score   --run cp1
 `review-prepare` copies each project's two repositories to
 `review/trees/<project>/R1` and `R2`, in an order drawn from the seed, without
 their history and without any link, and writes the key beside that directory.
-`review-session` is the reviewer: one Claude Code session of the arm you name,
+`review-session` is the reviewer: one Claude Code session of the Arm you name,
 with the suite's review prompt, on the trees alone, mounted read-only. It is
 guarded and counted like every other session, and its answer is stored as
-`review/answer.json`. `review-score` sums each arm's marks through the key
+`review/answer.json`. `review-score` sums each Arm's marks through the key
 (`--answer` names another answer file). The blind review uses the review
 prompt of the run of 2026-12-14 (seven criteria, 175 points), which grew out
 of a rubric of 2026-12-09 that is kept with that run's unversioned material.
 
 ## What the report holds
 
-Per arm, project and wave, from the queue's own tables and the Action Log
+Per Arm, project and Wave, from the queue's own tables and the Action Log
 (`scripts/bench/facts.py`):
 
 | Measure | From |
 |---|---|
 | Hidden checks, and whether an Expected Refusal was met | the grades; `tasks`, `attempts`, `planner_events` for who named the contradicted test |
 | Owner actions by kind, decisions and overhead apart, per plan, beside the target | the Action Log |
-| Cost and tokens per model, the Planner apart | `model.response` events and `planner_events`, priced; the provider's own figure from the guard's readings |
-| Worker time; wall time; wall time without the owner's waiting | `attempts`; the time a Task Execution or a Planner turn ran |
+| Cost and tokens per model, the Planner apart | `model.response` events and `planner_events`, priced; the provider's own figure from the Money Guard's readings |
+| Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
 | Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them | `attempts` (outcome, reason, tokens_in, duration_ms) |
-| Cost and time per delivered Task, and the ratio to Claude Code | the two above; no target |
-| Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit; twice the 90th percentile | `attempts`, `task_workers` |
-| Attempts refused for a crash | `attempts.reason` of the Red/Green Matrix |
+| Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
+| Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
+| Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a test that failed, but not at an assertion | `attempts.reason` |
 | The mutation score of the changed lines | `gate.mutation` events |
 | Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
-| Each paid step: its go, its caps, what was spent, whether it was stopped | `money.json` |
+| Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
 
 Six measures belong to a later version of the product and read "not recorded
 by this version" until the package that records them fills the place in
@@ -536,13 +601,15 @@ Specification problem" hints.
 
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run
-per arm is one sample; an arm that was run twice stands twice in every table.
+per Arm is one sample; an Arm that was run twice stands twice in every table.
 
 ## What it does not do
 
 - It runs nothing by itself. Every paid step needs the owner's go and a cap,
   and the harness refuses to spend without both.
-- It does not change the frozen contracts, orders or hidden checks.
+- It does not change the frozen contracts, Orders or hidden checks.
 - It does not change a project's settings during a run, and it offers the
   owner no way to.
 - It merges one pull request per command and nothing else, ever.
+- It closes no pull request: a failed Task's draft pull request stays open
+  until its Task is cancelled.
