@@ -137,7 +137,7 @@ CATALOG = (
             "Tokens one Task Execution may spend before a refused attempt is no longer retried; empty means no ceiling.",
             low=1, high=1_000_000_000, nullable=True),
     Setting("limits.planner_reads", "int", 60,
-            "How many files one Planner session may read in this project; a read that was refused counts too.",
+            "How many reads one Planner session may make in this project; one read is at most 16,384 bytes of one file, so a longer file costs one read per piece, and a read that was refused counts too.",
             low=1, high=500),
     Setting("sandbox.cpus", "cpus", "2",
             "CPUs one Sandbox may use.", low=0.25, high=32),

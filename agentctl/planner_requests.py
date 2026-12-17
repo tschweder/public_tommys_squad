@@ -5,8 +5,9 @@ and the Project Outline it reads holds a project's structure and no
 file body — so its test paths and its Acceptance Command stayed a guess. The
 human chose **capped reads** (2026-10-21): one file at a time, at most 16 KiB of
 text per answer (a longer file, up to :data:`READ_TOTAL_LIMIT_BYTES`, in pieces
-the request names), at most 20 per Planner session, and a refusal for ``.git/``, the exchange
-directory, the project's Protected Paths and every path ``.gitignore`` or
+the request names), at most the project's ``limits.planner_reads`` reads per
+Planner session (60 unless the project sets another number; each piece of
+16 KiB is one read), and a refusal for ``.git/``, the exchange directory, the project's Protected Paths and every path ``.gitignore`` or
 ``.plannerignore`` matches.
 
 A read is therefore a **row the builder answers**, the same pattern as the

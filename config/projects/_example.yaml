@@ -101,7 +101,7 @@ allow_remote_source: false
 #   limits:
 #     acceptance_timeout: 600   # seconds the Acceptance Command may take
 #     task_tokens: 400000       # after this many tokens a refused attempt is not retried
-#     planner_reads: 60         # files one Planner session may read; a refused read counts too
+#     planner_reads: 60         # reads one Planner session may make; one read is at most 16 KiB of one file, and a refused read counts too
 #   sandbox:
 #     cpus: "2"
 #     memory: 2g
