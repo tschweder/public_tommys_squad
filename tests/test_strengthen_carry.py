@@ -79,6 +79,11 @@ NOTICES_NOTHING = ("\n\ndef test_adds_again():\n"
 # Asks for what the implementation does not do.
 WRONG = ("\n\ndef test_above_one_hundred_adds():\n"
          "    assert add(500, 1) == 501\n")
+# Passes once, and crashes in any later run that shares its Sandbox.
+LEAVES_STATE = ("\n\ndef test_leaves_a_directory_behind():\n"
+                "    import os\n"
+                "    os.mkdir('left_behind')\n"
+                "    assert add(1, 1) == 2\n")
 # Nothing no test would notice is left in it.
 STRONG = "def add(a, b):\n    return a + b\n"
 NOTE = "Added add() and its tests.\n"
@@ -546,13 +551,19 @@ REFUSED = [
      "was changed above its end — the Mutation Worker appends"),
     (None, TESTS + FOUND + "\n\ndef test_k1_adds():\n    assert True\n", "append: ",
      "defines test_k1_adds again"),
+    # Passes in a fresh Sandbox and crashes wherever an earlier run left its
+    # directory behind: each run against a mutant starts as fresh as the green
+    # run, so it notices none of them.
+    (LEAVES_STATE, None, "mutants: ",
+     "passes against each of the 3 surviving mutants: it notices none of them"),
 ]
 
 
 @requires_docker
 @pytest.mark.parametrize("appended,whole,gate,word", REFUSED,
                          ids=["fails-on-the-implementation", "kills-no-mutant",
-                              "rewrites-a-test", "defines-a-test-again"])
+                              "rewrites-a-test", "defines-a-test-again",
+                              "leaves-state-behind"])
 def test_a_refused_attempt_appends_nothing_and_leaves_the_task_green_and_unchanged(
         conn, forge_root, tmp_path, image, monkeypatch, events, appended, whole, gate,
         word):
@@ -731,6 +742,13 @@ def test_verify_refutes_changed_numbers_and_a_test_that_kills_no_mutant(
     def worse_before(found, _manifest):
         found["before"]["killed"], found["before"]["score"] = 2, 33.3
     assert refuted(worse_before)["strengthen"].verdict == verify.REFUTED
+
+    # Survivors and a score before with no measurement they came from, in a
+    # package that renews none.
+    def unmeasured(_found, manifest):
+        manifest["tests"]["mutation"] = None
+    assert refuted(unmeasured)["strengthen"].verdict == verify.REFUTED
+    assert "holds no mutation measurement" in refuted(unmeasured)["strengthen"].detail
 
     # An appended test with no run in which it fails: it kills no mutant.
     def kills_nothing(found, manifest):

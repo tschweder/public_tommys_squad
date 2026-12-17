@@ -966,10 +966,19 @@ def _strengthened(package, manifest) -> Point:
     if not numbers:
         return Point("strengthen", REFUTED,
                      "the numbers are not the ones the stored runs give")
+    if not measured and not manifest.get("previous"):
+        # Only a package the merge queue renewed may name survivors without
+        # the measurement that found them: its measurement is in the package
+        # it renews.
+        return Point("strengthen", REFUTED,
+                     "the package holds no mutation measurement for the survivors and"
+                     " the score before to come from")
     return Point("strengthen", CONFIRMED,
                  f"{len(added)} appended tests, each passes on the implementation and"
                  f" fails against a surviving mutant; {len(killed)} mutants now"
-                 f" killed, {len(left)} left")
+                 f" killed, {len(left)} left"
+                 + ("" if measured else "; the score before and the survivors are the"
+                                       " ones of the package this one renews"))
 
 
 def record_points(package, manifest) -> list:

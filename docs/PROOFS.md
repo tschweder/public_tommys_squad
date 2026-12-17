@@ -800,8 +800,8 @@ all mean no attempt.
      apart the same way. One that fails, crashes or is skipped is refused;
   3. **every appended test fails against at least one surviving mutant**
      (`mutants`): the Acceptance Command runs again against each survivor —
-     the same mutant generated again from the commit, its file put in place —
-     with the new tests, and the report is read test by test by the red rule:
+     the same mutant generated again from the commit, its file put in place,
+     in a fresh Sandbox of its own as the green run had — with the new tests, and the report is read test by test by the red rule:
      a collected test that ended in a failure or an error, at an assertion or
      by a crash, noticed the mutant; one that passed, was skipped, or sits in a
      file the run could not collect did not, and a run that timed out or wrote
@@ -833,7 +833,8 @@ The score after counts the measurement's own mutants: no mutant is added.
 `verify` reads all three parts again from the stored reports — the green run
 against the run on the new commit, and each killed mutant's run — and holds
 the numbers to them: the score before and the survivors are the measurement's
-in the same package, the mutants killed are the ones whose runs show it, and
+in the same package (a package that holds none is refuted, unless the merge
+queue renewed it), the mutants killed are the ones whose runs show it, and
 the score after follows from them. It checks the append and the frozen hashes
 against git (at the implementation commit the earlier record, at the head the
 newer one), and it makes the run on the new commit and the run against every
