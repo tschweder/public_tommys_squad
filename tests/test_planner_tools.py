@@ -1651,3 +1651,231 @@ def test_a_new_unit_named_by_a_pattern_is_refused(conn):
 
     assert len(problems) == 1 and problems[0].startswith(
         "`new_doc_units`: unit 1: path 'docs/*.md' is a pattern"), problems
+
+
+# ---------------------------------------------------------------------------
+# The intended architecture a code Task states. The model on the default
+# branch holds only what was merged, so what a Task is meant to add lives in
+# the Task: the elements (identifier, the element it stands in, the path globs
+# it maps) and the relationships (their two ends). It is rendered into the
+# body, so every Worker reads it and the owner approves it with the
+# Specification. An existing element it names must be in the project's latest
+# Architecture Snapshot; otherwise the call is refused with the identifiers
+# that do exist, in a sentence that names the argument.
+# ---------------------------------------------------------------------------
+
+INTENDED = "intended_architecture"
+
+#: The latest snapshot's graph: one system with two containers.
+SNAPSHOT_GRAPH = {
+    "elements": [
+        {"id": "1", "kind": "softwareSystem", "name": "Shop", "technology": "",
+         "description": "", "parent": None, "paths": []},
+        {"id": "2", "kind": "container", "name": "Web", "technology": "",
+         "description": "", "parent": "1", "paths": ["src/web/**"]},
+        {"id": "3", "kind": "container", "name": "Store", "technology": "",
+         "description": "", "parent": "1", "paths": ["src/store/**"]}],
+    "relationships": [{"source": "2", "destination": "3", "description": "Reads",
+                       "technology": ""}]}
+
+#: What a Task is meant to add: a container in the system, used by the web app.
+STATEMENT = {"elements": [{"identifier": "Calc", "parent": "Shop",
+                           "paths": ["src/calc/**"]}],
+             "relationships": [{"from": "Web", "to": "Calc"}]}
+
+
+def make_snapshot(conn, project_id: int, *, status: str = "valid",
+                  graph=None) -> None:
+    """One Architecture Snapshot of a default-branch head, as the builder
+    records it (a fixture, written as the owner)."""
+    as_owner(conn)
+    conn.execute(
+        "INSERT INTO architecture_snapshots (project_id, commit_sha, dsl_sha256,"
+        " status, graph, errors) VALUES (%s, 'abc', %s, %s, %s::jsonb, %s)",
+        (project_id, "0" * 64, status,
+         json.dumps(SNAPSHOT_GRAPH if graph is None else graph)
+         if status == "valid" else None,
+         None if status == "valid" else "Expected: softwareSystem"))
+    conn.commit()
+
+
+def modelled_project(conn, slug: str = FILED, **snapshot) -> int:
+    project_id = make_project(conn, slug, architecture=True)
+    make_snapshot(conn, project_id, **snapshot)
+    return project_id
+
+
+@pytest.mark.parametrize("name", ["create_task", "preview_task", "update_parked_task"])
+def test_the_filing_tools_take_an_optional_intended_architecture(name):
+    schema = schema_of(name)
+    field = schema["properties"][INTENDED]
+    assert field["type"] == "object"
+    element = field["properties"]["elements"]["items"]
+    assert set(element["properties"]) == {"identifier", "parent", "paths"}
+    assert element["required"] == ["identifier", "paths"]
+    relationship = field["properties"]["relationships"]["items"]
+    assert relationship["required"] == ["from", "to"]
+    assert INTENDED not in schema.get("required", [])
+
+
+def test_a_plans_tasks_take_the_intended_architecture_too():
+    item = schema_of("create_plan")["properties"]["tasks"]["items"]
+    assert item["properties"][INTENDED]["properties"]["relationships"]["items"][
+        "required"] == ["from", "to"]
+
+
+def test_an_intended_architecture_is_rendered_into_the_body_the_owner_approves(conn):
+    modelled_project(conn)
+
+    task = filed(call_as_planner(conn, "create_task", project=FILED, **VALID_INTENT,
+                                 intended_architecture=STATEMENT))
+
+    body = body_of(conn, task)
+    assert "## Intended architecture" in body
+    assert "- element `Calc` in `Shop` covers `src/calc/**`" in body
+    assert "- relationship `Web` -> `Calc`" in body
+    # What the Scheduler reads back is what the Planner stated.
+    assert stages.intended_of(body) == {
+        "elements": [{"identifier": "Calc", "parent": "Shop", "paths": ["src/calc/**"]}],
+        "relationships": [{"from": "Web", "to": "Calc"}]}
+    # The body is part of the Specification, so its hash covers the statement.
+    from agentctl import spec as specs
+    plain = specs.digest({"body": stages.render_body("g", [])})
+    assert specs.digest({"body": body}) != plain
+
+
+def test_an_unknown_existing_element_is_refused_at_filing_with_those_that_exist(conn):
+    modelled_project(conn)
+    before = table_row_counts(conn)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT, INTENDED: {
+            "elements": [{"identifier": "Calc", "parent": "Shopp",
+                          "paths": ["src/calc/**"]}],
+            "relationships": [{"from": "Calc", "to": "Stor"}]}})
+
+    assert problems == [
+        "`intended_architecture`: element 1 (Calc): its parent `Shopp` is neither an"
+        " element of this statement nor one the latest Architecture Snapshot holds;"
+        " the elements it holds are: Shop, Store, Web",
+        "`intended_architecture`: relationship 1: its end `Stor` is neither an"
+        " element of this statement nor one the latest Architecture Snapshot holds;"
+        " the elements it holds are: Shop, Store, Web"], problems
+    assert table_row_counts(conn) == before
+
+
+def test_an_element_the_model_holds_already_is_refused(conn):
+    modelled_project(conn)
+
+    problems = filing_problems(conn, "preview_task", {
+        "project": FILED, **VALID_INTENT, INTENDED: {
+            "elements": [{"identifier": "Web", "parent": "Shop", "paths": []}]}})
+
+    assert problems == ["`intended_architecture`: element 1 (Web) stands in `Shop`"
+                        " in the latest Architecture Snapshot already — a statement"
+                        " names what the Task adds"], problems
+
+
+def test_a_project_without_an_architecture_model_is_refused_with_the_reason(conn):
+    make_project(conn, FILED, architecture=False)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT, INTENDED: STATEMENT})
+
+    assert problems == [f"`intended_architecture`: project {FILED!r} has not opted"
+                        f" into the architecture model, so no Model Worker would add"
+                        f" what it states"], problems
+
+
+@pytest.mark.parametrize("status", ["invalid", None])
+def test_without_a_valid_snapshot_no_existing_element_can_be_named(conn, status):
+    if status is None:
+        make_project(conn, FILED, architecture=True)
+    else:
+        modelled_project(conn, status=status)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT, INTENDED: STATEMENT})
+
+    said = ("the latest Architecture Snapshot is invalid and holds no element"
+            if status else "the project has no Architecture Snapshot yet, so it"
+                           " holds no element")
+    assert f"`intended_architecture`: element 1 (Calc): its parent `Shop` is" \
+           f" neither an element of this statement nor one the latest Architecture" \
+           f" Snapshot holds; {said}" in problems, problems
+    # A statement that names no existing element needs none.
+    alone = {"elements": [{"identifier": "Billing", "paths": ["billing/**"]},
+                          {"identifier": "Invoices", "parent": "Billing",
+                           "paths": ["billing/invoices/**"]}],
+             "relationships": [{"from": "Invoices", "to": "Billing"}]}
+    assert filing_problems(conn, "preview_task", {
+        "project": FILED, **VALID_INTENT, INTENDED: alone}) == []
+
+
+def test_a_statement_of_the_wrong_shape_is_refused_naming_the_argument(conn):
+    modelled_project(conn)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT, INTENDED: {
+            "elements": [{"identifier": "Calc", "parent": "Shop"}]}})
+
+    assert len(problems) == 1 and problems[0].startswith(
+        "`intended_architecture`: element 1 (Calc): `paths` is required"), problems
+
+
+def test_a_plan_refuses_a_task_whose_statement_names_an_unknown_element(conn):
+    modelled_project(conn)
+
+    problems = filing_problems(conn, "create_plan", {
+        "project": FILED,
+        "tasks": [{"ref": "a", **VALID_INTENT, INTENDED: {
+            "relationships": [{"from": "Web", "to": "Nowhere"}]}}]})
+
+    assert any("`intended_architecture`: relationship 1: its end `Nowhere`" in problem
+               for problem in problems), problems
+
+
+def test_a_docs_task_states_no_intended_architecture(conn):
+    project_id = make_project(conn, FILED, docs=True, architecture=True)
+    make_snapshot(conn, project_id)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, "kind": "docs", "title": "t", "body": "b",
+        "units": [{"path": "docs/a.md", "covers": ["src/**"]}], INTENDED: STATEMENT})
+
+    assert any(problem.startswith("`intended_architecture` is a code Task's")
+               for problem in problems), problems
+
+
+def test_an_update_states_the_intended_architecture_and_keeps_it(conn):
+    modelled_project(conn)
+    task = filed(call_as_planner(conn, "create_task", project=FILED, **VALID_INTENT))
+    assert not stages.states_intended(stages.intended_of(body_of(conn, task)))
+
+    call_as_planner(conn, "update_parked_task", task=task, intended_architecture=STATEMENT)
+    stated = stages.intended_of(body_of(conn, task))
+    assert stages.intended_identifiers(stated) == ["Calc"]
+
+    # A new goal and new criteria render the body again; the statement stays.
+    call_as_planner(conn, "update_parked_task", task=task, goal="another goal",
+                    acceptance_criteria=["it works"])
+    body = body_of(conn, task)
+    assert "another goal" in body
+    assert stages.intended_of(body) == stated
+
+    # An empty statement takes it out.
+    call_as_planner(conn, "update_parked_task", task=task, intended_architecture={})
+    assert "## Intended architecture" not in body_of(conn, task)
+
+
+def test_an_update_refuses_an_unknown_existing_element(conn):
+    modelled_project(conn)
+    task = filed(call_as_planner(conn, "create_task", project=FILED, **VALID_INTENT))
+    before = body_of(conn, task)
+
+    problems = filing_problems(conn, "update_parked_task", {
+        "task": task, INTENDED: {"relationships": [{"from": "Web", "to": "Mars"}]}})
+
+    assert any("`intended_architecture`: relationship 1: its end `Mars`" in problem
+               and "Shop, Store, Web" in problem for problem in problems), problems
+    assert body_of(conn, task) == before
