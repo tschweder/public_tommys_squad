@@ -422,6 +422,7 @@ def test_the_tool_refuses_a_call_that_names_nothing(conn):
     assert "nothing to change" in text_of(result), text_of(result)
     # The refusal names every kind of field a call may give, the new units too.
     assert "`new_doc_units`" in text_of(result), text_of(result)
+    assert "`intended_architecture`" in text_of(result), text_of(result)
     assert "\n" not in text_of(result)
     as_owner(conn)
     assert row_of(conn, task) == before
@@ -549,7 +550,7 @@ def test_both_tools_are_served_with_the_schema_the_model_reads():
     assert set(update["properties"]) == {
         "task", "title", "type", "goal", "acceptance_criteria", "test_paths",
         "impl_paths", "size", "review", "crosscheck", "acceptance", "profiles", "skills",
-        "priority", "replaces", "new_doc_units"}
+        "priority", "replaces", "new_doc_units", "intended_architecture"}
     # The three things an update may not change are not arguments at all.
     assert not {"project", "kind", "planner_key"} & set(update["properties"])
 
