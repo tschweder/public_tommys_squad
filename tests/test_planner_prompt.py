@@ -27,6 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import json  # noqa: E402
+
 from agentctl import planner_tools  # noqa: E402
 from agentctl.tph import tools as tph_tools  # noqa: E402
 from scripts import check_prompts  # noqa: E402
@@ -277,6 +279,36 @@ def test_the_prompt_has_one_example_per_type_a_re_cut_and_the_re_plan_turn():
         assert examples.count(label) == 1, label
         if value:
             assert value in examples, value
+
+
+def _examples() -> list[dict]:
+    """Every whole Task the examples show, as JSON: the inline ones and the
+    fenced one. The re-cut is a fragment (it ends in "…") and says so."""
+    import re
+    examples = section_of("Examples")
+    found = [json.loads(match) for match in re.findall(r"`(\{.*?\})`", examples)
+             if "…" not in match]
+    found += [json.loads(block) for block in
+              re.findall(r"```json\n(.*?)\n```", examples, re.S)]
+    return found
+
+
+def test_each_example_holds_every_field_its_type_requires_or_says_it_is_left_out():
+    """A Planner copies an example as it stands: a field the filing tools
+    require that an example lacks is refused, unless the sentence before the
+    examples names it as one they leave out."""
+    examples = section_of("Examples")
+    lead = examples.strip().splitlines()[0]
+    shown = _examples()
+    assert len(shown) == 5, shown
+    for example in shown:
+        kind = example.get("kind") or "code"
+        task_type = example.get("type") or "feature"
+        missing = planner_tools._missing(
+            example, ("project", *planner_tools.INTENT_REQUIRED),
+            kind=kind, task_type=task_type)
+        for name in missing:
+            assert f"`{name}`" in lead, (example.get("title"), name, lead)
 
 
 def test_the_change_example_replaces_a_rule_only_where_the_owner_said_so():

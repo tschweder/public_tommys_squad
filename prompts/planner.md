@@ -75,7 +75,7 @@ A change — only where the owner said the rule is replaced; otherwise ask:
 {"type": "change", "title": "Round interest once a year", "goal": "Interest is rounded once a year.\n\n## Rule it replaces\n\n- As it is: rounded every month.\n- As it shall be: rounded once, at the end of the year.\n- Where the owner said so: the order, \"round only once a year\".", "test_paths": ["tests/test_interest.py"], "impl_paths": ["bank/interest.py"]}
 ```
 
-A refactor: `{"type": "refactor", "title": "Move CSV parsing out of the CLI", "impl_paths": ["shop/cli.py", "shop/csvio.py"], "acceptance": "python3 -m pytest -q --junitxml=$TOMSQUAD_JUNIT"}`
+A refactor: `{"type": "refactor", "title": "Move CSV parsing out of the CLI", "goal": "The CLI parses CSV inline; the parsing belongs in its own module.", "impl_paths": ["shop/cli.py", "shop/csvio.py"], "acceptance": "python3 -m pytest -q --junitxml=$TOMSQUAD_JUNIT"}`
 
 A protected Task: `{"type": "protected", "title": "Register the slow marker", "goal": "A test marked slow warns: pytest.ini does not register the marker.", "impl_paths": ["pytest.ini"]}`
 
