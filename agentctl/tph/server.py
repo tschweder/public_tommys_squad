@@ -22,6 +22,7 @@ panel session already passed (``planner_panel/proxy.py``).
 - ``POST /sessions/<id>/answers``  ``{id, content}`` — resumes a turn that asked
 - ``POST /sessions/<id>/archive``                   — ``{"id", "archived_at"}``
 - ``POST /sessions/<id>/stop``                      — ``{"id", "stopping": true}``
+- ``POST /tasks/<id>/replan``                       — the owner's re-plan of a failed Task
 
 A message or an answer appends its own event (``agentctl/tph/sessions.py``)
 and then runs one ``agentctl.tph.loop.run_turn`` in a
@@ -31,6 +32,21 @@ Exactly one turn may run per session at a time: a second message or answer
 while one is already running is refused ``409`` before anything is appended,
 because ``run_turn`` is the only writer of a session's events while it runs
 and two at once would interleave them.
+
+**The owner's re-plan of a failed Task** (``agentctl/replan.py``) is the one
+turn that starts from a message the system writes: ``POST /tasks/<id>/replan``
+carries nothing but the Task's id. TPH reads, under the Planner's role, whether
+the Task may be re-planned — failed, filed by a Planner session, no
+Replacement of it waiting for the owner's go — and, in the Task's own session,
+that no turn is running and no question of the Planner is open; each refusal is
+``409`` (``404`` for a Task the Queue does not hold) with its sentence, and
+nothing is appended. An archived session is not reopened: the turn runs in a new
+session of the same project, and the answer says so (``created``). The message
+is stored as one ``user`` event marked ``"by": "system"`` with ``"action":
+"re-plan"`` and the Task, and the turn runs exactly as a message's turn does —
+the same profile, tools and prompt. Only the panel's route and the command line
+call this route (``planner_panel/proxy.py`` refuses it to the browser): they
+record the owner's decision once TPH answered that the turn started.
 
 **The human can stop a running turn**: ``POST /sessions/<id>/stop`` sets the
 turn's own stop flag, which ``run_turn`` asks before every step and before it
@@ -69,7 +85,7 @@ import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import config, db, debuglog, decision_store, health, profiles
+from .. import config, db, debuglog, decision_store, health, profiles, replan
 from ..agent.model import ModelClient
 from ..endpoints import Resolver
 from . import loop as tph_loop
@@ -398,6 +414,9 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
             if parts == ["sessions"]:
                 self._create_session(body)
                 return
+            if len(parts) == 3 and parts[0] == "tasks" and parts[2] == "replan":
+                self._post_replan(parts[1])
+                return
             if len(parts) == 3 and parts[0] == "sessions":
                 raw_id, action = parts[1], parts[2]
                 if action == "messages":
@@ -562,6 +581,70 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
             debuglog.emit(COMPONENT, "turn.stop_requested",
                           session=str(session_id), by="human")
             self._write_json(200, {"id": str(session_id), "stopping": True})
+
+        def _post_replan(self, raw_task: str) -> None:
+            """Start the owner's re-plan turn of one failed Task (the module
+            docstring). The body is not read: the Task's id is all it takes."""
+            if not (raw_task.isascii() and raw_task.isdigit()):
+                self._refuse(404, f"no such Task: {raw_task}")
+                return
+            task_id = int(raw_task)
+            key = None
+            started = False
+            conn = conn_factory()
+            try:
+                problem = replan.refusal(conn, task_id)
+                if problem is not None:
+                    self._refuse(*problem)
+                    return
+                found = replan.session_of(conn, task_id)
+                created = found["archived"]
+                if created:
+                    try:
+                        session_id = sessions.create(
+                            conn, found["project"],
+                            replan.SESSION_TITLE.format(task=task_id))
+                    except sessions.SessionError as error:
+                        self._refuse(409, str(error))
+                        return
+                    key = str(session_id)
+                    start_turn(key)
+                else:
+                    session_id = _parse_uuid(found["session"])
+                    if session_id is None:
+                        self._refuse(409, f"Task {task_id} names no session TPH holds")
+                        return
+                    key = str(session_id)
+                    if not start_turn(key):
+                        key = None
+                        self._refuse(409, "a turn is running in the Planner session of"
+                                          f" Task {task_id} — wait for it to end, or"
+                                          " stop it, then re-plan")
+                        return
+                    problem = replan.open_question(conn, task_id)
+                    if problem is not None:
+                        self._refuse(*problem)
+                        return
+                content = replan.message(replan.facts(conn, task_id))
+                sessions.append(conn, session_id, "user",
+                                replan.event_payload(task_id, content))
+                started = True
+            except Exception as error:
+                debuglog.emit(COMPONENT, "http.error", error=_one_line(error))
+                self._refuse(500, "internal error")
+                return
+            finally:
+                conn.close()
+                if key is not None and not started:
+                    finish_turn(key)
+
+            debuglog.emit(COMPONENT, "replan.started", project=found["project_id"],
+                          task=task_id, session=key, created=created,
+                          chars=len(content))
+            self._spawn_turn(session_id, key)
+            self._write_json(200, {"ok": True, "task": task_id, "session": key,
+                                   "created": created,
+                                   "project": found["project_id"]})
 
         def _begin_turn(self, raw_id: str, body: bytes, *, kind: str, extract) -> None:
             session_id = _parse_uuid(raw_id)
