@@ -287,6 +287,30 @@ def test_a_project_with_architecture_enabled_offers_its_tools_in_every_turn(
         fake.stop()
 
 
+def test_the_architecture_tools_wait_while_the_starter_pull_request_holds_the_model_back(
+        conn, planner_conn_factory, tph_servers):
+    """A project whose starter pull request is not merged works without the
+    model, as its Tasks and the Filing Hints do: the group is not offered."""
+    from agentctl import starter
+    make_project(conn, "groups-game")
+    project_id = conn.execute("SELECT id FROM projects WHERE slug = 'groups-game'"
+                              ).fetchone()[0]
+    conn.execute("UPDATE projects SET architecture_enabled = true,"
+                 " architecture_path = 'docs/architecture.dsl' WHERE id = %s",
+                 (project_id,))
+    conn.commit()
+    starter.request(conn, project_id)
+    conn.commit()
+    server = tph_servers(conn_factory=planner_conn_factory, profile=COMMITTED)
+    session_id = _session(server)
+
+    answer = server.request("GET", f"/sessions/{session_id}/groups")[1]
+
+    assert answer["architecture"] is False
+    assert "architecture" not in answer["groups"]
+    assert not set(answer["tools"]) & ARCHITECTURE
+
+
 def test_a_group_the_profile_does_not_offer_is_refused(conn, planner_conn_factory,
                                                        tph_servers):
     make_project(conn, "groups-game")

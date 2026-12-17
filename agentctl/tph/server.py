@@ -54,7 +54,8 @@ record the owner's decision once TPH answered that the turn started.
 
 **The tool groups of a session** (``agentctl/tph/tools.py``): every turn
 offers the profile's default set, ``architecture`` when the session's project
-has ``architecture.enabled``, and the groups the owner switched on for this
+has ``architecture.enabled`` and whose starter pull request does not hold the
+model back, and the groups the owner switched on for this
 session in the Planning view, each one of the profile's ``switchable``.
 ``POST /sessions/<id>/groups`` takes the whole list the owner wants on — an
 empty list switches every one off — and stores it as one ``notice`` event of
@@ -105,7 +106,7 @@ import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import config, db, debuglog, decision_store, health, profiles, replan
+from .. import config, db, debuglog, decision_store, health, profiles, replan, starter
 from ..agent.model import ModelClient
 from ..endpoints import Resolver
 from . import loop as tph_loop
@@ -299,10 +300,31 @@ def _decision_record(conn, session_id):
         return None, None
 
 
+def _model_waits(conn, session_id) -> bool:
+    """Whether the session's project's starter pull request still holds the
+    Architecture Model back: the project then works without the model, as its
+    Tasks and the Filing Hints do. A state that cannot be read holds nothing
+    back, as the Planner's own tools read it."""
+    try:
+        row = conn.execute("SELECT project_id FROM planner_sessions WHERE id = %s",
+                           (str(session_id),)).fetchone()
+        conn.commit()
+        return bool(row) and bool(starter.waiting_for(conn, row[0])["architecture"])
+    except Exception as error:  # noqa: BLE001 — a turn is never held back by it
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        debuglog.emit(COMPONENT, "starter.unread", session=str(session_id),
+                      error=_one_line(error))
+        return False
+
+
 def _session_groups(conn, session_id, profile) -> tuple[list[str], list[str], bool]:
     """``(groups, switched, architecture)`` for one session's next turn.
 
-    ``architecture`` is the session's project's ``architecture.enabled``;
+    ``architecture`` is the session's project's ``architecture.enabled``, while
+    its starter pull request does not hold the model back;
     ``switched`` the groups the owner switched on, read from the session's own
     events; ``groups`` what :func:`agentctl.tph.tools.session_groups` makes of
     the two and the profile.
@@ -312,7 +334,7 @@ def _session_groups(conn, session_id, profile) -> tuple[list[str], list[str], bo
         " JOIN projects p ON p.id = ps.project_id WHERE ps.id = %s",
         (str(session_id),)).fetchone()
     conn.commit()
-    architecture = bool(row and row[0])
+    architecture = bool(row and row[0]) and not _model_waits(conn, session_id)
     switched = tph_tools.switched_of(sessions.events(conn, session_id))
     return (tph_tools.session_groups(profile, architecture=architecture,
                                      switched=switched),
