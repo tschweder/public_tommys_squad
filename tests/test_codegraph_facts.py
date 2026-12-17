@@ -105,10 +105,10 @@ THE PIN, AND THE PROVISIONAL DELTA
     is the tree's, not the prompt's; the delta is the measurement.
 
     On 2026-12-17 the tree's own ``git ls-files`` counted **959** files, **631**
-    of them source files as ``_source_files`` counts them. The tree had grown
-    past half the cap and was about to pass 1,000, where the cap would no longer
-    keep its stated headroom. ``MAX_FILES`` is doubled to 4000, so that it keeps
-    at least twice this repository's tree, and ``MEASURED_FILES`` and
+    of them source files as ``_source_files`` counts them. The tree was about
+    to pass 1,000 files, half the cap, where the cap would no longer keep its
+    stated headroom. ``MAX_FILES`` is doubled to 4000 before it did, so that it
+    keeps at least twice this repository's tree, and ``MEASURED_FILES`` and
     ``MEASURED_SOURCE_FILES`` move to 959 and 631, the record of that day. No
     relation below changed, and nothing changed in what the cases count. The
     other four ``MEASURED_*`` counts stay the module's measurement of
@@ -153,7 +153,7 @@ from agentctl import architecture, repomap
 REPO = Path(__file__).resolve().parent.parent
 
 #: The tree's file cap. 959 tracked files on 2026-12-17, 4.2× headroom; it was
-#: 2000 until the tree grew past half of it.
+#: 2000 until the tree was about to pass half of it.
 MAX_FILES = 4000
 
 #: A path's byte cap. The longest tracked path here is 102 bytes; 4096 is the
