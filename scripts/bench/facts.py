@@ -299,6 +299,45 @@ def mutation_worker(conn, task_ids) -> dict:
             "tokens_out_per_task": round(tokens_out / tasks) if tasks else None}
 
 
+#: The three lists of planned against built, in the order the report names them.
+PLANNED_LISTS = (("planned_and_built", "planned and built"),
+                 ("built_not_planned", "built but not planned"),
+                 ("planned_not_built", "planned but not built"))
+
+
+def planned_against_built(conn, task_ids) -> dict:
+    """Planned against built, read from the Model Worker's attempts'
+    ``evidence``: in how many Tasks it kept the three lists, and how many
+    elements and relationships each list holds over those Tasks. A Task's lists
+    are its last such attempt's."""
+    rows = []
+    if task_ids:
+        rows = conn.execute(
+            "SELECT task_id, evidence -> 'model' -> 'planned' FROM attempts"
+            " WHERE task_id = ANY(%s) AND evidence -> 'model' ? 'planned'"
+            " ORDER BY id", (list(task_ids),)).fetchall()
+        conn.commit()
+    last: dict = {}
+    for task, planned in rows:
+        if isinstance(planned, dict):
+            last[task] = planned
+    found = {"tasks": len(last)}
+    for key, _words in PLANNED_LISTS:
+        found[key] = sum(len((planned.get(key) or {}).get(kind) or ())
+                         for planned in last.values()
+                         for kind in ("elements", "relationships"))
+    return found
+
+
+def _planned_words(found: dict) -> str:
+    if not found["tasks"]:
+        return "the Model Worker kept no lists"
+    counts = ", ".join(f"{found[key]} {words}" for key, words in PLANNED_LISTS)
+    return (f"the Model Worker kept the lists in {found['tasks']}"
+            f" Task{'' if found['tasks'] == 1 else 's'}: {counts}, elements and"
+            f" relationships together")
+
+
 def _mutation_worker_words(found: dict) -> str:
     if not found["tasks"]:
         return "it ran in no Task"
@@ -393,14 +432,15 @@ def _proof_run_words(found: dict) -> str:
             f" they ended")
 
 
-def later(attempts=None, worker=None) -> dict:
+def later(attempts=None, worker=None, planned=None) -> dict:
     """The measures a later version of the product records. Each has its place
     in the report now; the package that records it replaces the value.
 
     The proof run's refusals are recorded: given a run's ``attempts`` they are
     counted from the queue's own reasons; without any, the place says so. The
     Mutation Worker is recorded: given ``worker``, what :func:`mutation_worker`
-    read, its place says it in words."""
+    read, its place says it in words. Planned against built is recorded: given
+    ``planned``, what :func:`planned_against_built` read, likewise."""
     return {
         "proof_run_refusals": {
             "what": "proof-run refusals",
@@ -417,7 +457,8 @@ def later(attempts=None, worker=None) -> dict:
             "value": NOT_RECORDED,
             "what": "what the docs Worker cost inside code Tasks"},
         "planned_against_built": {
-            "what": "planned against built", "value": NOT_RECORDED},
+            "what": "planned against built",
+            "value": NOT_RECORDED if planned is None else _planned_words(planned)},
         "specification_problem_hints": {
             "value": NOT_RECORDED,
             "what": 'every "possible Specification problem" hint, marked right'
@@ -908,7 +949,8 @@ def arm_document(conn, run, suite, prices) -> dict:
         holdout=holdout(every_attempt),
         documentation=documentation(
             conn, [run.project(project.key)["slug"] for project in suite.projects]),
-        later=later(every_attempt, mutated["mutation_worker"]),
+        later=later(every_attempt, mutated["mutation_worker"],
+                    planned_against_built(conn, task_ids)),
         configuration={profile: sorted(models)
                        for profile, models in sorted(configuration.items())})
     return doc

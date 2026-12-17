@@ -595,16 +595,17 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Proof-run refusals: the implementation attempts the gate `proof-run` refused, in how many Tasks, and the input tokens those attempts spent | `attempts` (outcome, reason, tokens_in) |
 | The mutation score of the changed lines | `gate.mutation` events |
 | The Mutation Worker: in how many Tasks it ran and appended tests, the median mutation score of those Tasks before and after it, its tokens per Task | its own `attempts` (`evidence.strengthen`) |
+| Planned against built: in how many Tasks the Model Worker kept the three lists, and how many elements and relationships are planned and built, built but not planned, and planned but not built | its own `attempts` (`evidence.model.planned`), each Task's last |
 | Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
 | Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
 
-Four measures belong to a later version of the product and read "not recorded
+Three measures belong to a later version of the product and read "not recorded
 by this version" until the package that records them fills the place in
-(`facts.later`): the model Worker, the docs Worker inside code Tasks, planned
-against built, and the "possible Specification problem" hints. The mutation
-Worker's place is filled from its attempts.
+(`facts.later`): the model Worker, the docs Worker inside code Tasks, and the
+"possible Specification problem" hints. The mutation Worker's place and planned
+against built are filled from their attempts.
 
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run
