@@ -91,8 +91,16 @@ def test_every_filing_call_takes_replaces_and_none_requires_it(tool):
     properties = (schema["properties"]["tasks"]["items"]["properties"]
                   if tool == "create_plan" else schema["properties"])
     assert properties["replaces"]["type"] == "integer"
-    assert "replaces" in properties["replaces"]["description"] or \
-        "replace" in properties["replaces"]["description"]
+    # `preview_task` and a plan's entry take `create_task`'s arguments and say
+    # so; `create_task` describes each one once, so a model reads it once.
+    described = (_schema("create_task")["properties"]["replaces"]
+                 if tool in ("preview_task", "create_plan")
+                 else properties["replaces"])["description"]
+    assert "replaces" in described or "replace" in described
+    if tool in ("preview_task", "create_plan"):
+        [entry] = [entry for entry in planner_tools.definitions("planner")
+                   if entry["name"] == tool]
+        assert "`create_task` describes each argument" in entry["description"]
     assert "replaces" not in schema.get("required", [])
     assert "replaces" not in planner_tools.REQUIREMENTS
 
