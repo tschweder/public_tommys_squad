@@ -1075,8 +1075,8 @@ def test_the_continuation_is_one_by_default():
 # one notice, and a malformed reply is sent once more
 # ---------------------------------------------------------------------------
 #
-# Found with the DeepSeek run of 2026-12-15: a reply with no tool call ended
-# the turn as "answered", so a weak Planner that wrote "Let me read …" and
+# Found in a benchmark run with a weaker Planner model: a reply with no tool
+# call ended the turn as "answered", so a weak Planner that wrote "Let me read …" and
 # stopped had ended its turn, four times, and the owner wrote "continue" five
 # times; one malformed reply ended a turn as an error after twelve minutes.
 

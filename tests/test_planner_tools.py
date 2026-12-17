@@ -1080,7 +1080,7 @@ def test_both_doors_file_the_same_bundle_and_refuse_the_same_way(conn):
 # of the call, and a name that does not exist is answered with what does
 # ---------------------------------------------------------------------------
 #
-# Found with the DeepSeek run of 2026-12-15: half of the weak Planner's filing
+# Found in a benchmark run with a weaker Planner model: half of its filing
 # calls were refused — `create_task` 10 of 18, `create_plan` 6 of 15 — for
 # "`goal` is required", "a test Worker needs at least one path", "the
 # Acceptance Command is empty" and "unknown project 'bench/bd-abgleich'", one

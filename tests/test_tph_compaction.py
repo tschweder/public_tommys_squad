@@ -636,6 +636,17 @@ def _wait_for_assistant(conn, session_id, *, timeout=10.0):
     raise AssertionError("the turn never reached an assistant event")
 
 
+def _wait_for_kind_count(conn, session_id, kind, count, *, timeout=10.0):
+    """Wait until the session holds ``count`` events of ``kind``."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if sum(1 for row in sessions.events(conn, session_id)
+               if row["kind"] == kind) >= count:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"the session never reached {count} {kind} events")
+
+
 def _wait_for_assistant_count(conn, session_id, count, *, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -716,7 +727,10 @@ def test_an_answer_over_the_paste_limit_is_never_an_attachment(
     conn.commit()
     long_answer = "y" * (tph_server.PASTE_LIMIT + 1)
 
-    fake = FakeModel(lambda request: _reply(content="noted"))
+    # Each turn ends with `reply`; a plain answer would earn a notice and a
+    # second step while the test already posts the answer.
+    fake = FakeModel(lambda request: _reply(tool_calls=[
+        {"name": "reply", "arguments": {"message": "noted"}}]))
     base_url = fake.start()
     server = TPH(conn_factory=planner_conn_factory,
                  client=ModelClient(None, timeout=10),
@@ -731,7 +745,7 @@ def test_an_answer_over_the_paste_limit_is_never_an_attachment(
             "POST", f"/sessions/{session_id}/messages",
             body=json.dumps({"content": "a question first"}).encode())
         assert status == 200
-        _wait_for_assistant(planner, session_id)
+        _wait_for_kind_count(planner, session_id, "tool_result", 1)
 
         status, _answer = server.request(
             "POST", f"/sessions/{session_id}/answers",
