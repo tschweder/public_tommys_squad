@@ -165,22 +165,33 @@ def test_the_hardware_is_what_the_system_reports(tmp_path):
     (gpus / "information").write_text("Model: \t\t Made-up GPU 24GB\nIRQ: 1\n",
                                       encoding="utf-8")
 
-    found = trial.machine(proc=proc, sys_root=tmp_path / "sys", nvidia_smi=None)
+    found = trial.machine(proc=proc, nvidia_smi=None)
 
     assert found == {"cpu": "Made-up CPU 9000 @ 3.00GHz", "cpu_threads": 2,
                      "ram_gib": 62.5, "gpus": ["Made-up GPU 24GB"]}
 
 
+def test_graphics_that_no_model_runs_on_are_no_gpu(tmp_path):
+    """The display controllers `/sys/class/drm` lists — an integrated one, a
+    management controller's — are not a GPU a model runs on: none is found,
+    and the tester names the GPU in the issue."""
+    for card, vendor in (("card0", "0x8086"), ("card1", "0x1a03")):
+        device = tmp_path / "class" / "drm" / card / "device"
+        device.mkdir(parents=True)
+        (device / "vendor").write_text(vendor + "\n", encoding="utf-8")
+    found = trial.machine(proc=tmp_path, nvidia_smi=None)
+    assert found["gpus"] == []
+
+
 def test_a_gpu_the_driver_tool_names_comes_with_its_memory(tmp_path):
-    found = trial.machine(proc=tmp_path, sys_root=tmp_path,
+    found = trial.machine(proc=tmp_path,
                           nvidia_smi=lambda: "Made-up GPU A, 24576 MiB\n")
     assert found["gpus"] == ["Made-up GPU A, 24576 MiB"]
     assert found["cpu"] is None and found["ram_gib"] is None
 
 
 def test_a_machine_with_no_gpu_says_none():
-    found = trial.machine(proc=Path("/nonexistent"), sys_root=Path("/nonexistent"),
-                          nvidia_smi=None)
+    found = trial.machine(proc=Path("/nonexistent"), nvidia_smi=None)
     assert found["gpus"] == []
 
 
@@ -250,7 +261,8 @@ def a_document(**changes) -> dict:
                 "finished_at": "2026-12-17T13:00:00Z", "stopped": None},
         "squad": {"commit": "0" * 40, "modified": False},
         "preset": {"name": "cpu", "tasks_at_once": 1, "timeout_factor": 2,
-                   "role_timeouts": {"testwriter-small": 3600}},
+                   "role_timeouts": {"testwriter-small": 3600},
+                   "concurrency": "as set, not verified"},
         "machine": {"cpu": "Made-up CPU", "cpu_threads": 8, "ram_gib": 31.2,
                     "gpus": []},
         "endpoints": [{"profile": "testwriter-small", "provider": "llama-cpp",
@@ -349,7 +361,7 @@ def test_the_markdown_carries_the_row_for_the_table_of_reported_runs():
     text = trial.markdown(a_document())
 
     assert text.startswith("# Local Trial")
-    assert "| Made-up CPU, 8 threads, 31.2 GiB RAM, no GPU | made-up-7b (Q4_K_M)," \
+    assert "| Made-up CPU, 8 threads, 31.2 GiB RAM, no GPU found | made-up-7b (Q4_K_M)," \
            " llama.cpp b9999-madeup | 0 of 1 | stalled (re-read) |" in text
     assert "`re-read`" in text
 
@@ -706,6 +718,52 @@ def test_a_value_found_only_after_the_run_that_looks_like_an_address_is_left_out
     assert code == 0
     doc = json.loads((directory / "result.json").read_text())
     assert {a["model"] for a in doc["attempts"]} == {None}
+
+
+def test_an_endpoint_of_the_deployment_provider_is_refused_for_what_it_is(
+        tester, world, conn):
+    path = tester["deps"].root / "profiles" / "endpoints" / "reporter-small.yaml"
+    path.write_text(yaml.safe_dump({"provider": "deployment", "locality": "local"}),
+                    encoding="utf-8")
+
+    with pytest.raises(trial.Refused) as refusal:
+        a_trial(tester)
+
+    said = str(refusal.value)
+    assert "reporter-small" in said and "deployment" in said
+    assert "without a Capability Probe" in said and "which sends the probe" not in said
+
+
+def test_a_broken_project_file_beside_the_trials_is_refused_in_words(tester, world):
+    """The queue's copy is refreshed from every file, as the bootstrap does: a
+    broken one is named, before the trial's own file is changed."""
+    (tester["folder"] / "other.yaml").write_text(
+        "slug: other\nowner: x\nrepo: y\ndefault_branch: main\nconcurrency_limit: 0\n",
+        encoding="utf-8")
+    before = (tester["folder"] / "bench-shop.yaml").read_text(encoding="utf-8")
+
+    with pytest.raises(trial.Refused) as refusal:
+        a_trial(tester, preset="gpu")
+
+    assert "other.yaml" in str(refusal.value)
+    assert (tester["folder"] / "bench-shop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_the_file_says_whether_the_builder_read_the_presets_concurrency(
+        tester, world, conn):
+    directory, _code = a_trial(tester)
+    doc = json.loads((directory / "result.json").read_text())
+    assert doc["preset"]["concurrency"] == "as set, not verified"
+
+    conn.execute(
+        "INSERT INTO events (component, kind, project_id, created_at, payload)"
+        " SELECT 'builder', 'project_loop.started', id, now() + interval '1 hour',"
+        " '{}' FROM projects WHERE slug = 'bench-shop'")
+    conn.commit()
+    directory, _code = trial.run_shop(tester["deps"], preset=trial.PRESETS["cpu"],
+                                      run_id="20261217-130000")
+    doc = json.loads((directory / "result.json").read_text())
+    assert doc["preset"]["concurrency"] == "verified"
 
 
 def test_named_profiles_are_the_ones_tested(tester, world):

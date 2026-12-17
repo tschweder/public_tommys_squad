@@ -207,11 +207,15 @@ Raise it on a machine that can serve two.
 
 **The result file** is JSON of a versioned schema (`"version": 1`, the
 schema in `scripts/bench/trial.py`), with a Markdown rendering beside it. It
-holds the CPU, its threads, the RAM and the GPUs as the system reports them;
+holds the CPU, its threads, the RAM and the GPUs as the system reports them
+(a GPU as NVIDIA's driver names it; where none is found, name yours in the
+issue);
 per profile the model's name and quantisation, the server and its version (a
 server declared `locality: local` is asked: llama.cpp, Ollama or vLLM), the
 context window the probe read and how the probe's tool call came back; the
-squad's commit; the preset; per attempt the profile, the outcome, the gate or
+squad's commit; the preset, and whether the builder started the project's
+loop since the preset was written ("verified") or not ("as set, not
+verified"); per attempt the profile, the outcome, the gate or
 budget that ended it, the stall kind, turns, seconds, tokens in and out,
 output tokens per second of model time, and how often old tool results were
 aged; per Task whether it ended green, its hidden checks and what `verify` said

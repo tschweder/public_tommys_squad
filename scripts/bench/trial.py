@@ -68,7 +68,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
@@ -123,14 +123,14 @@ class Preset:
     tasks_at_once: int
     #: What every role's own `timeout` is multiplied by, through `roles.*.timeout`.
     timeout_factor: int
-    text: str
 
 
-PRESETS = {
-    "gpu": Preset("gpu", 2, 1, "two Tasks at once, every role under its profile's own"
-                               " time limit"),
-    "cpu": Preset("cpu", 1, 2, "one Task at a time, every role's timeout doubled"),
-}
+PRESETS = {"gpu": Preset("gpu", 2, 1), "cpu": Preset("cpu", 1, 2)}
+
+#: What the result file says of the preset's concurrency: whether the builder
+#: has started the project's loop since its file was last written.
+VERIFIED = "verified"
+NOT_VERIFIED = "as set, not verified"
 
 
 def worker_profiles(profile_dir: Path = profiles.PROFILE_DIR) -> dict:
@@ -188,13 +188,19 @@ def _project_file(directory, slug) -> Path:
 
 
 def apply_preset(directory, slugs, preset: Preset, roles: dict) -> list:
-    """Write ``preset`` into each project's file; the slugs whose concurrency changed."""
+    """Write ``preset`` into each project's file; the slugs whose concurrency changed.
+
+    A change of concurrency is followed by the bootstrap's refresh of the
+    queue's copy from every project file, so every file must load first: a
+    broken one is named before anything is written.
+    """
+    loaded = {slug: _load(directory, slug) for slug in slugs}
+    if any(project["concurrency_limit"] != preset.tasks_at_once
+           for project in loaded.values()):
+        _load_all(directory)
     changed = []
     for slug in slugs:
-        try:
-            project = projects.load_project(_project_file(directory, slug))
-        except ValueError as error:
-            raise Refused(str(error)) from None
+        project = loaded[slug]
         if holds(project, preset, roles):
             continue
         try:
@@ -206,13 +212,53 @@ def apply_preset(directory, slugs, preset: Preset, roles: dict) -> list:
     return changed
 
 
+def _load(directory, slug) -> dict:
+    try:
+        return projects.load_project(_project_file(directory, slug))
+    except ValueError as error:
+        raise Refused(str(error)) from None
+
+
+def _load_all(directory) -> list:
+    try:
+        return projects.load_all(directory)
+    except ValueError as error:
+        raise Refused(f"the project files could not all be read: {error}") from None
+
+
 def _sync(deps) -> None:
     """The queue's copy of the project files, refreshed as the bootstrap does."""
+    found = _load_all(deps.projects)
     conn = deps.owner()
     try:
-        projects.sync_projects(conn, projects.load_all(deps.projects))
+        projects.sync_projects(conn, found)
     finally:
         conn.close()
+
+
+def concurrency_seen(deps, slugs) -> str:
+    """Whether the builder started each project's loop since its file was written.
+
+    The builder reads a project's concurrency when its loop starts, and says
+    so with the event ``project_loop.started``. A loop started after the file's
+    last write runs under what the file says; anything else is not known here.
+    """
+    conn = deps.bench.human()
+    try:
+        for slug in slugs:
+            written = _project_file(deps.projects, slug).stat().st_mtime
+            row = conn.execute(
+                "SELECT 1 FROM events e JOIN projects p ON p.id = e.project_id"
+                " WHERE p.slug = %s AND e.kind = 'project_loop.started'"
+                " AND e.created_at >= to_timestamp(%s) LIMIT 1",
+                (slug, written)).fetchone()
+            if row is None:
+                conn.commit()
+                return NOT_VERIFIED
+        conn.commit()
+    finally:
+        conn.close()
+    return VERIFIED
 
 
 def _restart(deps, slugs) -> None:
@@ -251,6 +297,12 @@ def saved_endpoints(root, names=None) -> dict:
 
 def probed(conn, profile: str, settings: dict) -> dict:
     """What the newest passed Capability Probe of exactly ``settings`` learned."""
+    if settings.get("provider") == "deployment":
+        raise Refused(
+            f"profile {profile} is saved with the provider deployment, which is saved"
+            f" without a Capability Probe, and the trial tests only settings a probe"
+            f" passed. Save the profile's own provider and model in the panel"
+            f" (Endpoints); that save sends the probe")
     row = conn.execute(
         "SELECT capabilities FROM endpoint_probes WHERE profile = %s"
         " AND state = 'passed' AND settings = %s ORDER BY id DESC LIMIT 1",
@@ -386,9 +438,6 @@ def _plain_name(name) -> str:
 # --- the machine ------------------------------------------------------------------------
 
 
-_VENDORS = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
-
-
 def _nvidia_smi():
     tool = shutil.which("nvidia-smi")
     if tool is None:
@@ -409,8 +458,7 @@ def _read(path: Path) -> str:
         return ""
 
 
-def machine(proc: Path = Path("/proc"), sys_root: Path = Path("/sys"),
-            nvidia_smi=_nvidia_smi) -> dict:
+def machine(proc: Path = Path("/proc"), nvidia_smi=_nvidia_smi) -> dict:
     """The CPU, its threads, the RAM and the GPUs, as the system reports them."""
     cpuinfo = _read(Path(proc) / "cpuinfo")
     names = [line.split(":", 1)[1].strip() for line in cpuinfo.splitlines()
@@ -427,14 +475,10 @@ def machine(proc: Path = Path("/proc"), sys_root: Path = Path("/sys"),
             model = re.search(r"^Model:\s*(.+)$", _read(information), re.MULTILINE)
             if model:
                 gpus.append(model.group(1).strip())
-    if not gpus:
-        for card in sorted(Path(sys_root).glob("class/drm/card*")):
-            if not re.fullmatch(r"card\d+", card.name):
-                continue
-            vendor = _read(card / "device" / "vendor").strip()
-            device = _read(card / "device" / "device").strip()
-            if vendor:
-                gpus.append(f"{_VENDORS.get(vendor, vendor)} GPU (device {device or '?'})")
+    # `/sys/class/drm` is not read: it lists every display controller, an
+    # integrated one and a management controller's too, and no model runs on
+    # those. A GPU the driver tool does not name is "none found", and the
+    # tester names it in the issue.
     return {"cpu": names[0] if names else None, "cpu_threads": threads or None,
             "ram_gib": round(int(total.group(1)) / 1048576, 1) if total else None,
             "gpus": gpus}
@@ -570,7 +614,7 @@ SCHEMA_V1 = {
             "finished_at": str, "stopped": (str, NONE)},
     "squad": {"commit": (str, NONE), "modified": (bool, NONE)},
     "preset": {"name": str, "tasks_at_once": int, "timeout_factor": int,
-               "role_timeouts": MapOf(int)},
+               "role_timeouts": MapOf(int), "concurrency": str},
     "machine": {"cpu": (str, NONE), "cpu_threads": (int, NONE),
                 "ram_gib": (*NUMBER, NONE), "gpus": [str]},
     "endpoints": [{"profile": str, "provider": (str, NONE), "locality": (str, NONE),
@@ -648,6 +692,10 @@ def validate(doc) -> list:
         return problems + [f"version: {version!r} is not a version this reader knows"
                            f" ({known})"]
     problems += _check(doc, schema, "")
+    concurrency = (doc.get("preset") or {}).get("concurrency") \
+        if isinstance(doc.get("preset"), dict) else None
+    if isinstance(concurrency, str) and concurrency not in (VERIFIED, NOT_VERIFIED):
+        problems.append(f"preset.concurrency: neither {VERIFIED!r} nor {NOT_VERIFIED!r}")
     for index, attempt in enumerate(doc.get("attempts") or []):
         kind = attempt.get("stall_kind") if isinstance(attempt, dict) else None
         if kind is not None and kind not in STALL_KINDS:
@@ -729,7 +777,7 @@ def _hardware(machine_facts: dict) -> str:
         parts.append(f"{machine_facts['cpu_threads']} threads")
     if machine_facts.get("ram_gib") is not None:
         parts.append(f"{machine_facts['ram_gib']} GiB RAM")
-    parts.append(", ".join(machine_facts.get("gpus") or []) or "no GPU")
+    parts.append(", ".join(machine_facts.get("gpus") or []) or "no GPU found")
     return ", ".join(parts)
 
 
@@ -760,6 +808,7 @@ def markdown(doc: dict) -> str:
              f"Suite `{run_['suite']}`, Tasks "
              + (", ".join(f"`{key}`" for key in run_["tasks"]) or "none")
              + f"; preset `{preset['name']}` ({preset['tasks_at_once']} Task(s) at once,"
+               f" the builder's concurrency {preset['concurrency']},"
                f" every role's timeout × {preset['timeout_factor']});"
                f" {run_['started_at']} – {run_['finished_at']}.",
              f"The squad at `{(doc['squad']['commit'] or 'an unknown commit')[:12]}`"
@@ -915,7 +964,9 @@ def _document(deps: Deps, *, run_fields: dict, preset: Preset, roles: dict,
             "squad": known["squad"],
             "preset": {"name": preset.name, "tasks_at_once": preset.tasks_at_once,
                        "timeout_factor": preset.timeout_factor,
-                       "role_timeouts": role_timeouts(preset, roles)},
+                       "role_timeouts": role_timeouts(preset, roles),
+                       "concurrency": concurrency_seen(
+                           deps, sorted({task["slug"] for task in tasks}))},
             "machine": known["machine"], "endpoints": known["endpoints"],
             "attempts": tried, "tasks": entries, "totals": totals(entries, tried)}
 
@@ -1040,8 +1091,7 @@ def run_standing(deps: Deps, *, preset: Preset, run: str, profiles=None) -> tupl
                    f" over the run's Tasks.")
         return None, 2 if changed else 0
     differ = [slug for slug in slugs
-              if not holds(projects.load_project(_project_file(deps.projects, slug)),
-                           preset, roles)]
+              if not holds(_load(deps.projects, slug), preset, roles)]
     if differ:
         raise Refused(f"the projects {', '.join(differ)} of run {run} do not hold the"
                       f" preset {preset.name}: their Tasks ran under other settings,"
