@@ -215,6 +215,9 @@ class AttemptResult:
     junit: object | None
     changed_paths: tuple
     verdict: str
+    # What a stalled Worker repeated — the loop's stall kind — and "" for every
+    # other stop. The stop reason beside it stays ``stalled``.
+    stall_kind: str = ""
 
 
 class AttemptCancelled(Exception):
@@ -231,6 +234,19 @@ def stop_gate(stop_reason: str) -> str:
     failure, whatever it is called.
     """
     return "stalled" if stop_reason == "stalled" else "budget"
+
+
+def stop_detail(stop_reason: str, stall_kind: str = "") -> str:
+    """The detail a Worker's own stop is recorded with, beside its gate.
+
+    The stop reason itself — so every reader of ``stalled``, ``max_turns`` and
+    ``deadline`` reads what it always read before a space — and a stall's kind
+    after it in brackets: ``stalled (re-read)``, so an attempt's reason reads
+    ``stalled: stalled (re-read)``.
+    """
+    if stop_reason == "stalled" and stall_kind:
+        return f"{stop_reason} ({stall_kind})"
+    return stop_reason
 
 
 def lost_lease_cancellation(signal, task, epoch) -> Callable[[str], None]:
@@ -368,7 +384,8 @@ def run_attempt(request: AttemptRequest, *, hooks: AttemptHooks) -> AttemptResul
             hooks.output(tree_out)
         if worker.stop_reason != DONE:
             result = _result(worker, changed=(), gate=AttemptGate(
-                verdict=stop_gate(worker.stop_reason), detail=worker.stop_reason))
+                verdict=stop_gate(worker.stop_reason),
+                detail=stop_detail(worker.stop_reason, _stall_kind(worker))))
             _finished(request, correlation, result)
             return result
         checkout.import_tree(tree_out)
@@ -395,7 +412,12 @@ def _result(worker, *, changed, gate: AttemptGate) -> AttemptResult:
         tokens_out=worker.tokens_out, stop_reason=worker.stop_reason,
         usage=dict(worker.usage or {}), models=tuple(worker.models or ()),
         exit_code=gate.exit_code, junit=gate.junit, changed_paths=changed,
-        verdict=gate.verdict)
+        verdict=gate.verdict, stall_kind=_stall_kind(worker))
+
+
+def _stall_kind(worker) -> str:
+    """The loop's stall kind, or "" for a stop that is no stall."""
+    return getattr(worker, "stall_kind", "") or ""
 
 
 def _finished(request, correlation, result: AttemptResult) -> None:
@@ -410,6 +432,7 @@ def _finished(request, correlation, result: AttemptResult) -> None:
                   worker=request.worker.get("ordinal"),
                   turns=result.turns, tokens_in=result.tokens_in,
                   tokens_out=result.tokens_out, stop_reason=result.stop_reason,
+                  stall_kind=result.stall_kind or None,
                   verdict=result.verdict, changed=len(result.changed_paths))
 
 

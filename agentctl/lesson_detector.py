@@ -388,10 +388,13 @@ def _stop_reason(reason: str) -> str:
 
     A Worker that stopped before it finished is recorded with the loop's stop
     reason as the detail of its gate — ``stalled: stalled``, ``budget:
-    max_turns`` — so the detail is the stop reason.
+    max_turns`` — so the detail is the stop reason. A stall's kind stands after
+    it in brackets (``stalled: stalled (re-read)``) and is not part of it: every
+    kind of stall is the one ``stalled`` lesson, and the reason that names the
+    kind is the lesson's evidence.
     """
     parsed = _reason(reason)
-    return parsed[1] if parsed is not None else ""
+    return parsed[1].split(" (", 1)[0] if parsed is not None else ""
 
 
 def _reason_text(attempt: dict) -> str:

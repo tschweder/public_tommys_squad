@@ -148,7 +148,9 @@ def test_the_request_and_the_result_carry_the_contract_s_fields():
     assert is_dataclass(attempt.AttemptResult)
     assert [field.name for field in fields(attempt.AttemptResult)] == [
         "turns", "tokens_in", "tokens_out", "stop_reason", "usage", "models",
-        "exit_code", "junit", "changed_paths", "verdict"]
+        "exit_code", "junit", "changed_paths", "verdict",
+        # A stall's kind, last and optional, beside the stop reason.
+        "stall_kind"]
 
 
 def test_the_seam_defines_no_engine_of_its_own():
@@ -189,6 +191,15 @@ def test_a_stop_is_recorded_under_the_loop_s_own_gate():
     assert attempt.stop_gate("stalled") == "stalled"
     assert attempt.stop_gate("max_turns") == "budget"
     assert attempt.stop_gate("deadline") == "budget"
+
+
+def test_a_stall_is_recorded_with_its_kind_beside_the_stop_reason():
+    """The stop reason stays ``stalled``; the detail names the kind beside it,
+    so the attempt's reason reads ``stalled: stalled (re-read)``."""
+    assert attempt.stop_detail("stalled", "re-read") == "stalled (re-read)"
+    assert attempt.stop_detail("stalled", "") == "stalled"
+    assert attempt.stop_detail("max_turns", "") == "max_turns"
+    assert attempt.stop_detail("deadline", "") == "deadline"
 
 
 # --- the two paths, over one repository -----------------------------------------
@@ -735,6 +746,37 @@ def test_a_sandbox_the_watchdog_destroyed_ends_at_the_deadline_not_in_the_infra(
     assert result.stop_reason == "deadline" and result.verdict == "budget"
     assert result.turns == 3 and result.changed_paths == ()
     assert checkout.head() == base_sha
+
+
+@docker
+def test_a_stalled_worker_comes_back_with_its_kind(conn, fresh_db, forge_root,
+                                                   tmp_path, image, monkeypatch):
+    """The loop's stall kind reaches the seam's facts and the gate's detail:
+    the gate is still ``stalled``, and nothing of the Worker is imported."""
+    from agentctl.agent.loop import WorkerResult
+
+    root, base_sha = forge_root
+    checkout = workspace.Checkout.create(
+        tmp_path / "stalled-checkout",
+        clone_url=str(root / OWNER / f"{REPO_NAME}.git"), username="tester",
+        token="not-a-credential", default_branch=DEFAULT_BRANCH,
+        branch="attempt/4", correlation={"task": 7, "epoch": 1})
+    finished = []
+    real_emit = debuglog.emit
+    monkeypatch.setattr(debuglog, "emit", lambda component, kind, **fields: (
+        finished.append(fields) if kind == "attempt.finish" else None)
+        or real_emit(component, kind, **fields))
+    monkeypatch.setattr(attempt, "run_worker", lambda **kwargs: WorkerResult(
+        3, 300, 30, False, "stalled", ["m"], usage={}, stall_kind="re-read"))
+
+    result = attempt.run_attempt(_direct_request(checkout, base_sha),
+                                 hooks=attempt.AttemptHooks(checkout=checkout,
+                                                            client=None))
+
+    assert result.stop_reason == "stalled" and result.verdict == "stalled"
+    assert result.stall_kind == "re-read"
+    assert result.changed_paths == () and checkout.head() == base_sha
+    assert finished and finished[-1]["stall_kind"] == "re-read"
 
 
 @docker

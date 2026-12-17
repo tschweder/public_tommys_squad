@@ -1564,7 +1564,9 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                 # recorded its own gate and detail for a refusal.
                 failure = "model"
                 if result.stop_reason != attempt.DONE:
-                    run.gate, run.detail = result.verdict, result.stop_reason
+                    run.gate = result.verdict
+                    run.detail = attempt.stop_detail(
+                        result.stop_reason, getattr(result, "stall_kind", ""))
             else:
                 if stage_type in ("test", "implementation", CROSSCHECK):
                     # The commit about to be pushed, on the queue's record as it
