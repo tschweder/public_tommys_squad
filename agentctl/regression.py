@@ -21,12 +21,12 @@ the implementation attempt with the names, ``advisory`` (the default) records
 them for the pull request, the Evidence Package and ``verify``, and ``off``
 does not run the suite.
 
-What is here is pure, except :func:`reported`, the one read the follow-merge
-makes: whether a Task's execution reported a regression.
+What is here is pure, except :func:`reported`, one read-only query: whether a
+Task's execution reported a regression.
 """
 
-# debug: exempt — pure functions and one read-only query; carry, verify and the
-# follow-merge that call them emit
+# debug: exempt — pure functions and one read-only query; carry and verify,
+# which call them, emit
 
 from __future__ import annotations
 

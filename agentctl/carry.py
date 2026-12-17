@@ -4841,7 +4841,7 @@ def _evidence_facts(run: _Run) -> dict:
         return {}
     kept = {"findings": _findings_fact(run)}
     if run.regression is not None:
-        # What the follow-merge reads (``regression.reported``).
+        # What ``regression.reported`` reads.
         kept["regression"] = run.regression
     return {"evidence": kept}
 

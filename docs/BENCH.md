@@ -472,7 +472,7 @@ its `run.json` under `routes`.
 calls the human's own merge tool, `agentctl.merge.merge`, behind its guard,
 with the owner's token. A forge that is busy right after another merge is
 asked again a few times for the same pull request. There is no command that
-merges a plan, and the follow-merge is never used.
+merges a plan, and the product has none either.
 
 **The Owner Policy** (`scripts/bench/OWNER-POLICY.md`) is copied into the
 run's directory by `create`, and its sha256 is in `run.json` and in the

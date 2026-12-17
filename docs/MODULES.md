@@ -72,7 +72,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.mcp_servers` | `agentctl/mcp_servers.py` | the MCP servers the Planner has |
 | `agentctl.matrix` | `agentctl/matrix.py` | the red/green matrix of one Task, test by test |
 | `agentctl.measures` | `agentctl/measures.py` | read-only counts for the panel's `/api/measures` route and `scripts/measures.py`: how often each Finding rule fired and over how many attempts, and the skill measures (proposals pending, versions injected, hash mismatches, cap warnings), each with its denominator |
-| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard; the follow-merge over a plan |
+| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard: one pull request, named by its number |
 | `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns |
 | `agentctl.outline` | `agentctl/outline.py` | the Project Outline |
 | `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current |

@@ -21,6 +21,7 @@ forge and no panel, that
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import http.server
 import json
@@ -929,11 +930,54 @@ def test_the_merge_step_goes_through_the_humans_own_merge_tool():
 BENCH = ROOT / "scripts" / "bench"
 
 
+#: The names through which the harness merges: the step, the owner's action
+#: that calls it, the human's own tool and the owner's dependency for it.
+_MERGING = {"merge_one", "default_merge", "merge"}
+
+
+def _merges_in_a_loop(source: str) -> list:
+    """The lines where a call of a merging name sits inside a loop or a
+    comprehension — a walk over a plan's pull requests that merges each."""
+    found = []
+
+    def name_of(func):
+        if isinstance(func, ast.Name):
+            return func.id
+        if isinstance(func, ast.Attribute):
+            return func.attr
+        return None
+
+    def visit(node, looped):
+        if (looped and isinstance(node, ast.Call)
+                and name_of(node.func) in _MERGING):
+            found.append(node.lineno)
+        inner = looped or isinstance(node, (
+            ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
+            ast.DictComp, ast.GeneratorExp))
+        for child in ast.iter_child_nodes(node):
+            visit(child, inner)
+
+    visit(ast.parse(source), False)
+    return found
+
+
+def test_the_loop_check_finds_a_walk_over_a_plans_pull_requests():
+    walk = ("def merge_plan(owner, pulls):\n"
+            "    for pull in pulls:\n"
+            "        owner.merge('zins', 1, pull)\n")
+    assert _merges_in_a_loop(walk) == [3]
+    assert _merges_in_a_loop("[merge_step.merge_one(c, f, p, n, token=t)"
+                             " for n in numbers]\n") == [1]
+    assert _merges_in_a_loop("while pulls:\n    send(c, f, p, pulls.pop(),"
+                             " token=t)\n    merge(c, f, p, 7, token=t)\n") == [3]
+
+
 def test_nothing_in_the_harness_merges_a_plan_or_sends_its_own_merge_request():
     for path in sorted(BENCH.glob("*.py")):
         text = path.read_text(encoding="utf-8")
-        for needle in ("merge.follow", "plan_order", "--follow", "/pulls/"):
-            assert needle not in text, f"{path.name} names {needle}"
+        assert "/pulls/" not in text, f"{path.name} names /pulls/"
+        assert _merges_in_a_loop(text) == [], (
+            f"{path.name} merges inside a loop: one pull request per command")
     step = (BENCH / "merge_step.py").read_text(encoding="utf-8")
     assert re.findall(r"^\s*def (\w+)\(", step, flags=re.M) == [
         "default_merge", "merge_one"], (
