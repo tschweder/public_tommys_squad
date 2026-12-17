@@ -274,6 +274,66 @@ def test_the_message_is_bounded_whatever_the_queue_holds():
     assert "not listed" in text
 
 
+def test_the_bound_is_at_or_under_tphs_own_paste_limit():
+    """A long paste is kept out of every later request by TPH's paste limit;
+    the system's message keeps to the same bound."""
+    from agentctl.tph import server as tph_server
+    assert replan.MESSAGE_LIMIT <= tph_server.PASTE_LIMIT
+
+
+def _ticks(size: int) -> str:
+    """Text of backtick runs: the quote around it has to be longer than it."""
+    return ("`" * 9 + "a") * (size // 10)
+
+
+def test_quoted_values_of_backticks_keep_the_bound_and_the_closing_part():
+    big = _ticks(20_000)
+    attempts = [{"epoch": 1, "position": "2.1", "stage": "implementation",
+                 "attempt_no": n, "outcome": "fail", "reason": REASON + big,
+                 "budget": big} for n in range(1, 40)]
+    text = replan.message(a_facts(
+        task={"id": 41, "title": big, "type": "feature",
+              "failure_reason": REASON + big, "acceptance": big, "pr_number": 12},
+        attempts=attempts,
+        report={"tests": [5, 2, 0], "changes": [f"M src/{n}{big}" for n in range(60)],
+                "note": big, "output": big},
+        hint={**HINT, "text": HINT_TEXT + big},
+        waiting=[{"id": n, "title": big, "state": "queued"} for n in range(60)]))
+    assert len(text) <= replan.MESSAGE_LIMIT
+    outside = _outside_fences(text)
+    # Every heading of the system stands outside every quote, the closing one
+    # last, and the reason and the hint are kept.
+    for heading in replan.HEADINGS:
+        assert outside.count(heading) == 1, heading
+    assert outside[-1].startswith("You may file the re-cut")
+    task_part = text[text.index(replan.HEADINGS[0]):text.index(replan.HEADINGS[1])]
+    assert REASON in task_part
+    hint_part = text[text.index(replan.HEADINGS[3]):text.index(replan.HEADINGS[4])]
+    assert "Possibly a problem of the Specification" in hint_part
+    # What was left out is said, with where it is.
+    assert "left out" in text and "Failure Report" in text
+
+
+def test_a_message_too_long_drops_the_output_first_and_says_where_it_is():
+    long = "y" * 900
+    text = replan.message(a_facts(
+        attempts=[{"epoch": 1, "position": "2.1", "stage": "implementation",
+                   "attempt_no": n, "outcome": "fail", "reason": long,
+                   "budget": BUDGET} for n in range(1, 9)],
+        report={"tests": [5, 2, 0], "changes": [f"M src/{n}{long}" for n in range(12)],
+                "note": NOTE, "output": OUTPUT + long},
+        waiting=[{"id": n, "title": long, "state": "queued"} for n in range(8)]))
+    assert len(text) <= replan.MESSAGE_LIMIT
+    assert OUTPUT not in text
+    assert "draft pull request" in text and "left out" in text
+
+
+def test_a_message_that_fits_keeps_every_part():
+    text = replan.message(a_facts())
+    assert OUTPUT in text and NOTE in text and "Print the invoice" in text
+    assert "left out" not in text
+
+
 def test_endpoint_lines_never_fall_into_the_note():
     """A detail of two lines that holds "note: " does not pull the endpoint's
     lines, the model id among them, into the Worker's note."""

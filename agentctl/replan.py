@@ -59,11 +59,17 @@ AUTHOR = "system"
 #: The title of the session a re-plan opens when the Task's own one is archived.
 SESSION_TITLE = "Re-plan of Task {task}"
 
-#: The bound on the whole message. Each part has its own bound below, and they
-#: add up to less than this; the message is cut here only if they did not.
-MESSAGE_LIMIT = 12_000
+#: The bound on the whole message: TPH's own paste limit
+#: (``agentctl.tph.server.PASTE_LIMIT``), which keeps a long text from crowding
+#: every later request of the session. A message over it leaves out whole
+#: parts, the least important first — the output's last lines, the Worker's
+#: note, the changed files, the waiting Tasks' titles, the older attempts — and
+#: says what it left out and where it is. The Task, its reason, the hint and
+#: the closing part are always kept: with every part at its own bound they
+#: need about half of this.
+MESSAGE_LIMIT = 8_000
 
-#: The bounds of the parts, in characters.
+#: The bounds of the parts, in characters as rendered, quotes included.
 TITLE_CHARS = 160
 REASON_CHARS = 240
 BUDGET_CHARS = 120
@@ -311,12 +317,14 @@ def _clean(text) -> str:
 
 
 def _cut(text: str, limit: int, *, tail: bool = False) -> str:
+    """``text`` at most ``limit`` characters, the cut said in the text itself."""
     if len(text) <= limit:
         return text
+    marker = f" (… {len(text)} characters, the rest left out)"
+    keep = max(0, limit - len(marker))
     if tail:
-        return f"(… {len(text) - limit} characters before this are left out)\n" \
-               + text[-limit:]
-    return text[:limit] + f" (… {len(text) - limit} characters left out)"
+        return marker.strip() + "\n" + text[len(text) - keep:]
+    return text[:keep] + marker
 
 
 def _longest_run(text: str) -> int:
@@ -324,8 +332,26 @@ def _longest_run(text: str) -> int:
     return max((len(run) for run in runs), default=0)
 
 
+#: What stands in for a value no quote of the bound can hold.
+TOO_LONG = "(left out: too long to quote here)"
+
+
+def _bounded(render, text: str, limit: int) -> str:
+    """``render(text cut to n)`` for the largest ``n`` whose rendering — the
+    quote included, which grows with the backticks inside — keeps to
+    ``limit``."""
+    budget = limit
+    while budget > 0:
+        rendered = render(budget)
+        if len(rendered) <= limit:
+            return rendered
+        budget -= max(1, len(rendered) - limit)
+    return TOO_LONG
+
+
 def span(text, limit: int) -> str:
-    """One value as data: cleaned, on one line, bounded, between backticks.
+    """One value as data: cleaned, on one line, between backticks, at most
+    ``limit`` characters as rendered.
 
     The quote is one backtick longer than any run of backticks in the value, so
     the value cannot close it; a value that starts or ends with a backtick is
@@ -336,17 +362,32 @@ def span(text, limit: int) -> str:
     one = " ".join(_clean(text).split())
     if not one:
         return "(none)"
-    one = _cut(one, limit)
-    fence = "`" * (_longest_run(one) + 1)
-    pad = " " if one.startswith("`") or one.endswith("`") else ""
-    return f"{fence}{pad}{one}{pad}{fence}"
+
+    def render(budget):
+        shown = _cut(one, budget)
+        fence = "`" * (_longest_run(shown) + 1)
+        pad = " " if shown.startswith("`") or shown.endswith("`") else ""
+        return f"{fence}{pad}{shown}{pad}{fence}"
+
+    return _bounded(render, one, limit)
 
 
 def block(text, limit: int, *, tail: bool = False) -> str:
-    """A text of several lines as data, in a fenced block it cannot close."""
-    body = _cut(_clean(text).strip("\n"), limit, tail=tail)
-    fence = "`" * max(3, _longest_run(body) + 1)
-    return f"{fence}text\n{body}\n{fence}"
+    """A text of several lines as data, in a fenced block it cannot close, at
+    most ``limit`` characters as rendered."""
+    body = _clean(text).strip("\n")
+
+    def render(budget):
+        shown = _cut(body, budget, tail=tail)
+        fence = "`" * max(3, _longest_run(shown) + 1)
+        return f"{fence}text\n{shown}\n{fence}"
+
+    return _bounded(render, body, limit)
+
+
+#: Where what a shorter message leaves out of the Failure Report is.
+REPORT_HOLDS = ("the Failure Report on the Task's draft pull request holds it, and"
+                " `get_task` reads it")
 
 
 def _task_part(task: dict) -> list[str]:
@@ -362,11 +403,11 @@ def _task_part(task: dict) -> list[str]:
     return lines
 
 
-def _attempts_part(attempts: list, earlier: int) -> list[str]:
+def _attempts_part(attempts: list, earlier: int, shown_at_most: int) -> list[str]:
     lines = [HEADINGS[1], ""]
-    shown = attempts[-ATTEMPTS_SHOWN:]
+    shown = attempts[-shown_at_most:] if shown_at_most else []
     left = earlier + len(attempts) - len(shown)
-    if not shown:
+    if not attempts:
         lines.append("No failed attempt is recorded.")
     for entry in shown:
         line = (f"- Execution e{entry.get('epoch')}, Worker {entry.get('position')}"
@@ -379,11 +420,11 @@ def _attempts_part(attempts: list, earlier: int) -> list[str]:
         lines.append(line)
     if left:
         lines.append(f"- {left} earlier failed attempt{'s are' if left != 1 else ' is'}"
-                     f" not listed; `get_task` reads them.")
+                     f" not listed here; `get_task` reads them.")
     return lines
 
 
-def _report_part(report: dict | None) -> list[str]:
+def _report_part(report: dict | None, keep: dict) -> list[str]:
     lines = [HEADINGS[2], ""]
     if not report:
         return lines + ["No Failure Report is recorded."]
@@ -396,23 +437,37 @@ def _report_part(report: dict | None) -> list[str]:
     else:
         lines.append("- Tests: no test run is recorded")
     changes = list(report.get("changes") or ())
-    if changes:
+    if not changes:
+        lines.append("- Files the attempt changed: none")
+    elif not keep["files"]:
+        lines.append(f"- Files the attempt changed: {len(changes)}, left out here to"
+                     f" keep this message short; {REPORT_HOLDS}")
+    else:
         named = ", ".join(span(entry, PATH_CHARS) for entry in changes[:FILES_SHOWN])
         more = len(changes) - FILES_SHOWN
         if more > 0:
-            named += f" and {more} more, not listed"
+            named += f" and {more} more, not listed here"
         lines.append(f"- Files the attempt changed: {named}")
-    else:
-        lines.append("- Files the attempt changed: none")
-    note, output = report.get("note"), report.get("output")
-    if (note and note.strip()) or (output and output.strip()):
+    note = report.get("note")
+    note = note if note and note.strip() and note.strip() != "(none)" else None
+    output = report.get("output")
+    output = output if output and output.strip() else None
+    quoted = [(what, text, limit, tail) for what, text, limit, tail, kept in (
+        ("The Worker's note", note, NOTE_CHARS, False, keep["note"]),
+        ("The last lines the Acceptance Command printed", output, OUTPUT_CHARS, True,
+         keep["output"])) if text and kept]
+    left = [what for what, text, kept in (
+        ("the Worker's note", note, keep["note"]),
+        ("the last lines the Acceptance Command printed", output, keep["output"]))
+        if text and not kept]
+    if quoted:
         lines += ["", "### Written by a model or by the repository's tests", "",
                   planner_tools.UNTRUSTED_HEADER]
-        if note and note.strip() and note.strip() != "(none)":
-            lines += ["", "The Worker's note:", "", block(note, NOTE_CHARS)]
-        if output and output.strip():
-            lines += ["", "The last lines the Acceptance Command printed:", "",
-                      block(output, OUTPUT_CHARS, tail=True)]
+        for what, text, limit, tail in quoted:
+            lines += ["", f"{what}:", "", block(text, limit, tail=tail)]
+    if left:
+        lines += ["", f"Left out here to keep this message short: {' and '.join(left)};"
+                      f" {REPORT_HOLDS}."]
     return lines
 
 
@@ -426,40 +481,65 @@ def _hint_part(hint: dict | None) -> list[str]:
         " data.", "", block(hint["text"], HINT_CHARS)]
 
 
-def _waiting_part(waiting: list) -> list[str]:
+def _waiting_part(waiting: list, titles: bool) -> list[str]:
     lines = [HEADINGS[4], ""]
     if not waiting:
         return lines + ["No Task waits on it."]
     for entry in waiting[:WAITING_SHOWN]:
-        lines.append(f"- Task {int(entry['id'])}: {span(entry.get('title'), TITLE_CHARS)}"
-                     f" ({span(entry.get('state'), 20)})")
+        title = f": {span(entry.get('title'), TITLE_CHARS)}" if titles else ""
+        lines.append(f"- Task {int(entry['id'])}{title} ({span(entry.get('state'), 20)})")
     more = len(waiting) - WAITING_SHOWN
     if more > 0:
-        lines.append(f"- {more} more Tasks wait on it, not listed; `get_task` and"
+        lines.append(f"- {more} more Tasks wait on it, not listed here; `get_task` and"
                      f" `board_status` read them.")
+    if not titles:
+        lines.append("Their titles are left out here to keep this message short;"
+                     " `get_task` reads them.")
     return lines
 
 
-def message(found: dict) -> str:
-    """The turn's message, from :func:`facts`. Pure: no database, no clock."""
+#: How a message over :data:`MESSAGE_LIMIT` is made shorter, step by step: each
+#: step leaves out one more whole part, the least important first. Nothing is
+#: ever cut in the middle of a quote, and the closing part is never left out.
+SHORTER = (
+    {},
+    {"output": False},
+    {"output": False, "note": False},
+    {"output": False, "note": False, "files": False},
+    {"output": False, "note": False, "files": False, "titles": False},
+    {"output": False, "note": False, "files": False, "titles": False, "attempts": 3},
+    {"output": False, "note": False, "files": False, "titles": False, "attempts": 1},
+)
+
+
+def _render(found: dict, step: dict) -> str:
+    keep = {"output": True, "note": True, "files": True, "titles": True,
+            "attempts": ATTEMPTS_SHOWN, **step}
     task = found["task"]
     parts = [
         OPENING.format(task=int(task["id"])),
         "\n".join(_task_part(task)),
         "\n".join(_attempts_part(list(found.get("attempts") or ()),
-                                 int(found.get("earlier") or 0))),
-        "\n".join(_report_part(found.get("report"))),
+                                 int(found.get("earlier") or 0), keep["attempts"])),
+        "\n".join(_report_part(found.get("report"), keep)),
         "\n".join(_hint_part(found.get("hint"))),
-        "\n".join(_waiting_part(list(found.get("waiting") or ()))),
+        "\n".join(_waiting_part(list(found.get("waiting") or ()), keep["titles"])),
         "\n".join([HEADINGS[5], "", MAY.format(task=int(task["id"]))]),
     ]
-    text = "\n\n".join(parts) + "\n"
-    if len(text) > MESSAGE_LIMIT:
-        # The parts' own bounds keep it under; this only holds the promise.
-        may = parts[-1]
-        head = "\n\n".join(parts[:-1])
-        room = MESSAGE_LIMIT - len(may) - 80
-        text = head[:room] + "\n\n(… the rest is left out)\n\n" + may + "\n"
+    return "\n\n".join(parts) + "\n"
+
+
+def message(found: dict) -> str:
+    """The turn's message, from :func:`facts`. Pure: no database, no clock.
+
+    At most :data:`MESSAGE_LIMIT` characters: the first of :data:`SHORTER`'s
+    steps whose message keeps to it. Every value keeps to its own bound as it is
+    rendered, so the last step always does.
+    """
+    for step in SHORTER:
+        text = _render(found, step)
+        if len(text) <= MESSAGE_LIMIT:
+            return text
     return text
 
 
