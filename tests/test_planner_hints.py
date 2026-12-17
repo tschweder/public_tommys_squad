@@ -306,6 +306,26 @@ def test_a_project_without_a_model_has_no_hint(conn, tmp_path):
     assert "Architecture Model" not in said
 
 
+def test_a_section_the_starter_pull_request_holds_back_has_no_hint(conn, tmp_path):
+    """While the starter pull request waits, documentation and the model are
+    off for the Planner, as for the project's Tasks: no hint names them."""
+    from agentctl import starter
+    project_id = documented(conn, tmp_path, "hints-starter")
+    conn.execute("UPDATE projects SET architecture_enabled = true WHERE id = %s",
+                 (project_id,))
+    conn.commit()
+    make_snapshot(conn, project_id)
+    starter.request(conn, project_id)
+    conn.commit()
+
+    said = messages(warnings_of(conn, "preview_task", {
+        "project": "hints-starter", **intent(impl_paths=["shop/money.py", "src/calc/x.py"])}))
+
+    assert "Documentation Unit" not in said and "Architecture Model" not in said
+    # The code graph's hint is not a section's: it stays.
+    assert "tests/test_money.py" in said
+
+
 # --- the longest chain of a plan ------------------------------------------------------
 
 

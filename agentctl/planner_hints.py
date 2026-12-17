@@ -19,13 +19,13 @@ The hints, and exactly what each reads:
   this Task's type is `change`"; for a ``change`` Task it is the list of tests
   the test Worker may have to retire.
 - **New paths no Documentation Unit covers.** Only for a project with
-  documentation enabled: each path of ``impl_paths`` that is neither a file the
+  documentation enabled and not held back by its starter pull request: each path of ``impl_paths`` that is neither a file the
   latest Project Outline lists nor a pattern or a directory — a file the Task
   creates — that no unit's ``covers`` (the queue's ``doc_units``) and no new
   unit the Task names in ``new_doc_units`` covers.
 - **Paths no element of the Architecture Model covers.** Only for a project
-  with ``architecture.enabled`` whose latest Architecture Snapshot is
-  ``valid``: each path of ``impl_paths`` that no element of that graph maps and
+  with ``architecture.enabled``, not held back by its starter pull request,
+  whose latest Architecture Snapshot is ``valid``: each path of ``impl_paths`` that no element of that graph maps and
   no element of the Task's intended architecture maps.
 - **A long chain in a plan.** The longest chain of the plan's own Blocking
   Relations, when it links three Tasks or more.
@@ -46,7 +46,8 @@ from __future__ import annotations
 
 import json
 
-from . import architecture, codegraph, codegraph_store, conflicts, gates, outline, stages
+from . import (architecture, codegraph, codegraph_store, conflicts, gates, outline,
+               stages, starter)
 
 #: How many paths one hint names before it says how many more there are.
 SHOWN = 10
@@ -127,6 +128,12 @@ def _project(conn, project_id):
         "SELECT docs_enabled, architecture_enabled FROM projects WHERE id = %s",
         (project_id,)).fetchone()
     return None if row is None else {"docs": bool(row[0]), "architecture": bool(row[1])}
+
+
+@_quiet
+def _waiting(conn, project_id):
+    """The sections the project's starter pull request still holds back."""
+    return starter.waiting_for(conn, project_id)
 
 
 @_quiet
@@ -232,7 +239,13 @@ def for_task(conn, project_id, data: dict) -> list[dict]:
                 "message": (f"existing test files import or call the modules under"
                             f" `impl_paths`: {_listed(tests)} — {CHANGE_SENTENCE}")})
 
-    facts = _project(conn, project_id) or {}
+    facts = dict(_project(conn, project_id) or {})
+    # A section the starter pull request still holds back is off for the
+    # Planner, as it is for the project's Tasks: no hint names it.
+    waiting = _waiting(conn, project_id) or {}
+    for section in ("docs", "architecture"):
+        if waiting.get(section):
+            facts[section] = False
     body = data.get("body") or ""
     if facts.get("docs") and files is not None:
         covers = _unit_covers(conn, project_id)
