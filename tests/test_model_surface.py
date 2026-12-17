@@ -250,7 +250,9 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: its own rules — and the descriptions no longer repeat what a refusal or an
 #: answer says; the research, specialist and settings rules moved from the
 #: Planner's prompt into the descriptions of the tools of their groups.
-BOARD_TOOLS_RECORDED = 40059
+#: → 39,713: `update_parked_task` no longer lists the profiles or the rules a
+#: rebuilt plan is validated by, which `create_task` and the refusals say.
+BOARD_TOOLS_RECORDED = 39713
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
