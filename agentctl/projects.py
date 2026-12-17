@@ -788,10 +788,13 @@ FILE_SETTINGS = (
      "help": "Globs no Worker of this project may change, beside the engine's own."},
     {"key": "docs.enabled", "kind": "bool", "default": False, "nullable": False,
      "help": "Whether this project keeps documentation: a changelog fragment per"
-             " Task and the Docs Worker for the units a Task made stale."},
+             " Task and the Docs Worker for the units a Task made stale. Switched"
+             " on here, its docs directory is yours to commit."},
     {"key": "architecture.enabled", "kind": "bool", "default": False, "nullable": False,
      "help": "Whether this project keeps an Architecture Model: a snapshot at each"
-             " claim, its excerpt in every briefing and the Model Worker."},
+             " claim, its excerpt in every briefing and the Model Worker. Switched"
+             " on here, the model's file is yours to commit; until it is there each"
+             " Task reports it missing."},
 )
 _FILE_KEYS = tuple(item["key"] for item in FILE_SETTINGS)
 #: The file keys of :data:`FILE_SETTINGS` that switch one section of the file:

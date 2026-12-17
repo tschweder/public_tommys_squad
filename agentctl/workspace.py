@@ -158,9 +158,14 @@ class Checkout:
             return None
         return hashlib.sha256(proc.stdout).hexdigest()
 
-    def has_path(self, path: str, ref: str = "HEAD") -> bool:
-        """Whether `ref` holds `path`, as a file or as a directory."""
-        return self._run("cat-file", "-e", f"{ref}:{path}", check=False).returncode == 0
+    def paths_under(self, prefix: str, ref: str = "HEAD") -> list:
+        """The files `ref` holds at or under `prefix`, by repository path."""
+        proc = self._run("ls-tree", "-r", "-z", "--name-only", ref, "--", prefix,
+                         check=False)
+        if proc.returncode != 0:
+            return []
+        return sorted(name.decode("utf-8", "surrogateescape")
+                      for name in proc.stdout.split(b"\0") if name)
 
     def export_tree(self, dest, ref: str = "HEAD") -> Path:
         """Write every blob of `ref` under `dest`, at its repository path.

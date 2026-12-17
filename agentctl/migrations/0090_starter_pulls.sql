@@ -1,5 +1,9 @@
 -- 0090_starter_pulls.sql — the starter pull request of a new project.
 --
+-- The number stands above every migration other branches of this round took;
+-- whoever merges them renumbers it, and EXPECTED_SCHEMA_VERSION follows the
+-- highest file.
+--
 -- A project created from now on keeps documentation and an Architecture Model,
 -- and it needs their files: the docs directory and one Structurizr workspace at
 -- the model's path. Creating the project asks for one pull request that adds

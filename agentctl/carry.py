@@ -1234,7 +1234,7 @@ def _starter_waiting(conn, project, checkout, base, docs, correlation) -> dict:
     """
     try:
         return starter.at_claim(
-            conn, project.id, lambda path: checkout.has_path(path, base), docs,
+            conn, project.id, lambda prefix: checkout.paths_under(prefix, base), docs,
             _architecture_config(conn, project.id), correlation)
     except Exception as error:
         try:

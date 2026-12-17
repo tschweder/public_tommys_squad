@@ -222,7 +222,15 @@ def refresh(conn, project, checkout_root) -> int | None:
     try:
         tree = export(project, head, work)
         if starter_at is not None:
-            waiting = starter.read_head(conn, project, tree, head)
+            try:
+                waiting = starter.read_head(conn, project, tree, head)
+            except Exception as error:  # the outline is not held back by it
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                _failed(project, head, error)
+                waiting = {"docs": True, "architecture": True}
             model_at = None if waiting["architecture"] else model_at
             docs_at = None if waiting["docs"] else docs_at
         if outline_due:
@@ -350,7 +358,7 @@ def _without_waiting(conn, project, head, model_at, docs_at) -> tuple:
         except Exception:
             pass
         _failed(project, head, error)
-        return None, None
+        return model_at, docs_at
     if waiting is None:
         return model_at, docs_at
     return (None if waiting["architecture"] else model_at,

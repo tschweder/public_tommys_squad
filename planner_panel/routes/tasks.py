@@ -330,9 +330,22 @@ def _view_handler(deps):
 
 
 def _starter_view(connection, project_id) -> dict | None:
-    """What the Task view says about the project's starter pull request, or None."""
-    docs, architecture = starter.sections(connection, project_id)
-    return starter.notice(starter.record(connection, project_id), docs, architecture)
+    """What the Task view says about the project's starter pull request, or None.
+
+    A read that fails says nothing rather than taking the Task view down.
+    """
+    try:
+        docs, architecture = starter.sections(connection, project_id)
+        return starter.notice(starter.record(connection, project_id), docs,
+                              architecture)
+    except Exception as error:  # noqa: BLE001 — the view stands without it
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        debuglog.emit(COMPONENT, "panel.starter_unread", project=project_id,
+                      error=f"{type(error).__name__}: {error}")
+        return None
 
 
 def _protected_named(connection, task_id, slug) -> list[str]:

@@ -102,21 +102,35 @@ def test_the_files_are_those_of_the_sections_the_project_keeps():
     assert starter.files(OFF_DOCS, OFF_ARCH) == {}
 
 
+def lister(*files):
+    """``paths_under`` over a tree holding exactly ``files``."""
+    def paths_under(prefix):
+        return sorted(path for path in files
+                      if path == prefix or path.startswith(prefix.rstrip("/") + "/"))
+    return paths_under
+
+
 def test_a_section_is_there_when_its_file_is_and_one_switched_off_awaits_nothing():
-    held = {"docs", "docs/README.md", MODEL}
-    assert starter.present(held.__contains__, DOCS, ARCH) == {"docs": True,
-                                                              "architecture": True}
-    assert starter.present({"docs", "docs/README.md"}.__contains__, DOCS, ARCH) == {
+    assert starter.present(lister("docs/README.md", MODEL), DOCS, ARCH) == {
+        "docs": True, "architecture": True}
+    assert starter.present(lister("docs/README.md"), DOCS, ARCH) == {
         "docs": True, "architecture": False}
     # The model's own directory is not the documentation's.
-    assert starter.present({"docs", MODEL}.__contains__, DOCS, ARCH) == {
+    assert starter.present(lister(MODEL, "docs/architecture/notes.md"), DOCS, ARCH) == {
         "docs": False, "architecture": True}
+    # Any other file in the docs directory is documentation: a unit, a fragment.
+    assert starter.present(lister(MODEL, "docs/area.md"), DOCS, ARCH) == {
+        "docs": True, "architecture": True}
+    assert starter.present(lister("docs/changes/7.md"), DOCS, ARCH)["docs"] is True
     # A docs directory of its own counts once the model lives elsewhere.
-    assert starter.present({"handbook"}.__contains__,
+    assert starter.present(lister("handbook/x.md"),
                            {"enabled": True, "directory": "handbook"}, ARCH) == {
         "docs": True, "architecture": False}
-    assert starter.present(set().__contains__, OFF_DOCS, OFF_ARCH) == {
+    assert starter.present(lister(), OFF_DOCS, OFF_ARCH) == {
         "docs": True, "architecture": True}
+    # What is found is found whatever the switches say.
+    assert starter.found(lister(), OFF_DOCS, ARCH) == {"docs": False,
+                                                        "architecture": False}
 
 
 #: Asks the pinned service to parse the starter workspace and prints its answer.
@@ -255,15 +269,14 @@ def test_a_project_that_asked_waits_for_each_section_its_start_lacks(conn, event
     project_id = _project(conn)
     _asked(conn, project_id)
 
-    assert starter.at_claim(conn, project_id, set().__contains__, DOCS, ARCH) == {
+    assert starter.at_claim(conn, project_id, lister(), DOCS, ARCH) == {
         "docs": True, "architecture": True}
-    assert starter.at_claim(conn, project_id, {"docs", "docs/README.md"}.__contains__,
+    assert starter.at_claim(conn, project_id, lister("docs/README.md"),
                             DOCS, ARCH) == {"docs": False, "architecture": True}
-    assert starter.at_claim(conn, project_id,
-                            {"docs", "docs/README.md", MODEL}.__contains__,
+    assert starter.at_claim(conn, project_id, lister("docs/README.md", MODEL),
                             DOCS, ARCH) == {"docs": False, "architecture": False}
     # A section switched off awaits nothing.
-    assert starter.at_claim(conn, project_id, set().__contains__, OFF_DOCS, ARCH) == {
+    assert starter.at_claim(conn, project_id, lister(), OFF_DOCS, ARCH) == {
         "docs": False, "architecture": True}
     assert any(kind == "starter.waiting" for _c, kind, _f in events)
 
@@ -337,7 +350,8 @@ def test_the_builder_opens_one_pull_request_with_both_files(world, events):
     pulls = world.deps.forge.created
     assert len(pulls) == 1
     assert pulls[0]["base"]["ref"] == BRANCH and pulls[0]["head"]["ref"] == starter.BRANCH
-    assert pulls[0]["title"] == starter.TITLE
+    assert pulls[0]["title"] == ("Starter: the documentation directory and an empty"
+                                 " Architecture Model")
     assert f"`{MODEL}`" in pulls[0]["body"] and "`docs/README.md`" in pulls[0]["body"]
     assert "Nothing in tommy's squad merges it" in pulls[0]["body"]
     remote = world.forge.remote
@@ -362,6 +376,9 @@ def test_a_file_the_default_branch_holds_is_left_as_it_is(world):
     assert _file_at(remote, starter.BRANCH, MODEL) == "workspace {}\n"
     assert _file_at(remote, starter.BRANCH, "docs/README.md") == starter.DOCS_README
     assert f"`{MODEL}`" not in world.deps.forge.created[0]["body"]
+    # It says only what it adds, and what a Task runs without until then.
+    assert world.deps.forge.created[0]["title"] == "Starter: the documentation directory"
+    assert "Model Worker" not in world.deps.forge.created[0]["body"]
 
 
 def test_a_default_branch_that_holds_both_gets_no_pull_request(world):
@@ -400,6 +417,31 @@ def test_a_pull_request_closed_unmerged_is_recorded(world, events):
     assert starter.record(world.builder, world.project.id)["state"] == starter.CLOSED
     assert any(kind == "starter.closed" for _c, kind, _f in events)
     # Closed is final: nothing more is asked of the forge.
+    assert starter.answer(world.builder, world.deps, world.project,
+                          now=10 * starter.WATCH_S) is None
+
+
+def test_a_pull_request_opened_again_is_watched_as_open(world):
+    starter.answer(world.builder, world.deps, world.project, now=0.0)
+    world.deps.forge.pulls[0].update(state="closed", merged=False)
+    starter.answer(world.builder, world.deps, world.project, now=starter.WATCH_S)
+    world.deps.forge.pulls[0].update(state="open")
+
+    assert starter.answer(world.builder, world.deps, world.project,
+                          now=2 * starter.WATCH_S) == starter.OPENED
+    assert starter.record(world.builder, world.project.id)["state"] == starter.OPENED
+
+
+def test_nothing_is_watched_once_the_files_were_read_on_the_default_branch(
+        world, monkeypatch, tmp_path):
+    starter.answer(world.builder, world.deps, world.project, now=0.0)
+    refresh_at(world, monkeypatch, tmp_path, "e" * 40,
+               {MODEL: starter.WORKSPACE, "docs/README.md": starter.DOCS_README}, [])
+
+    def unasked(*args, **kwargs):
+        raise AssertionError("the forge was asked")
+
+    world.deps.forge.get_pull = unasked
     assert starter.answer(world.builder, world.deps, world.project,
                           now=10 * starter.WATCH_S) is None
 
@@ -469,6 +511,28 @@ def test_each_new_head_is_read_and_nothing_is_recorded_while_the_files_are_missi
     assert world.conn.execute("SELECT path FROM doc_units").fetchall() == [
         ("docs/source.md",)]
     assert any(kind == "starter.read" for _c, kind, _f in events)
+
+
+def test_a_section_switched_on_after_its_head_was_read_waits_at_once(
+        world, monkeypatch, tmp_path):
+    """The reading holds what the tree holds, not what the switches said."""
+    _project(world.conn, docs=True, architecture_=False)
+    refresh_at(world, monkeypatch, tmp_path, "f" * 40,
+               {"docs/README.md": starter.DOCS_README}, [])
+    assert starter.read_at(world.builder, world.project, "f" * 40) == {
+        "docs": False, "architecture": False}
+
+    _project(world.conn, docs=True, architecture_=True)
+
+    assert starter.read_at(world.builder, world.project, "f" * 40) == {
+        "docs": False, "architecture": True}
+    row = starter.record(world.builder, world.project.id)
+    assert starter.notice(row, DOCS, ARCH) is not None
+
+
+def test_the_task_view_says_nothing_when_the_files_were_there_before_any_read():
+    row = {"state": starter.PRESENT, "read_commit": None, "pr_number": None}
+    assert starter.notice(row, DOCS, ARCH) is None
 
 
 def test_a_project_that_never_asked_is_read_as_before(conn, fresh_db, monkeypatch,
@@ -588,7 +652,7 @@ def test_the_task_view_says_the_starter_pull_request_is_waiting(world, fresh_db)
     assert said["state"] == starter.OPENED and said["pr_number"] == 1
     assert said["pr_url"].endswith("/pulls/1")
     assert "is waiting" in said["title"]
-    assert "no Model Worker, no Docs Worker" in said["text"]
+    assert "no Model Worker" in said["text"] and "no Docs Worker" in said["text"]
 
 
 def test_the_task_view_says_the_starter_pull_request_was_closed_unmerged(
@@ -601,7 +665,7 @@ def test_the_task_view_says_the_starter_pull_request_was_closed_unmerged(
     said = _view(fresh_db, task_id)["starter"]
     assert said["state"] == starter.CLOSED
     assert "closed without being merged" in said["title"]
-    assert "switch `docs.enabled` and `architecture.enabled` off" in said["text"]
+    assert "switch docs.enabled and architecture.enabled off" in said["text"]
 
 
 def test_the_task_view_says_nothing_once_the_files_are_on_the_default_branch(
