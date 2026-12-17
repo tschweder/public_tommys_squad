@@ -280,6 +280,48 @@ and name them relative to the checkout (`bench-results/arms/all-cheap.yaml`).
 A key file for Claude Code holds that session's key alone; never point it at
 the deployment's `providers.env`.
 
+**A wrapper sets these values from files, so that no agent handles a token.**
+The person who runs a checkpoint keeps each value in a file of its own,
+readable by that person alone and outside every checkout, and writes one small
+script that exports them and starts `host.py`. The agents that play the owner
+call the script; the token is on no command line, in no prompt and in no
+answer of theirs. An example, every value a placeholder:
+
+```bash
+#!/usr/bin/env bash
+# bench-drive — one harness command, with the deployment's values read from files.
+set -euo pipefail
+values=<a directory outside every checkout, readable by you alone>
+export FORGEJO_USER_TOKEN="$(cat "$values/owner-token")"
+export BENCH_OWNER_USER="$(cat "$values/owner-user")"
+export BENCH_OWNER_NAME="$(cat "$values/owner-name")"
+export BENCH_OWNER_EMAIL="$(cat "$values/owner-email")"
+export BENCH_PANEL_URL="$(cat "$values/panel-url")"   # http://panel:<the panel's port>
+exec python3 <the target's checkout>/scripts/bench/host.py <target> drive "$@"
+```
+
+An owner then runs `bench-drive merge --run cp1 --project zins --wave 1 --pull 3`
+and never sees the token.
+
+**Reading a pull request as the owner, before merging it.** Owner Policy
+rule 4 asks the owner to read each pull request before its merge. The harness
+has no command for that: the owner reads it through the forge's API, with
+the owner's own token, read from its file in the same way — for example in a
+second script beside the wrapper (placeholders again):
+
+```bash
+#!/usr/bin/env bash
+# bench-read-pull <repository> <number> — what the owner reads before a merge.
+set -euo pipefail
+token="$(cat <the directory of your values>/owner-token)"
+api=<the forge's address>/api/v1/repos/<the projects' owner>/$1/pulls/$2
+curl -fsS -H "Authorization: token $token" "$api"         # title, body, draft, base and head
+curl -fsS -H "Authorization: token $token" "$api/files"   # the files it changes
+curl -fsS -H "Authorization: token $token" "$api.diff"    # the change itself
+```
+
+A draft pull request carries a Failure Report and is never merged (rule 4).
+
 ## A run, step by step
 
 Every command below is `python3 scripts/bench/host.py <target> drive <command>
@@ -472,6 +514,20 @@ done.
 
 Grade a Wave when it has ended and before the next Wave's commit: the hidden
 checks run on the default branch as it stands then.
+
+**The five projects may run side by side.** Their Waves do not depend on
+each other, so an owner — or one owner agent per project — may give all five
+Orders and keep one `watch` per plan running at once; only the Waves of one
+project run in order. The Money Guard serves them all from one step: its
+file is locked per reading, and every reading counts the whole provider.
+What that does to the numbers: the time totals of an Arm count a moment
+once, however many plans ran in it; but a plan's own provider figure — what
+the provider's usage rose by between that plan's first and last reading —
+then holds what the other plans spent meanwhile. The report marks such
+figures as overlapping and never adds them up; the five per-plan figures of
+the first paid checkpoint added up to more than its step spent. The cost of
+the run is the step's own figure (before, after, spent), which the report
+gives first.
 
 **5. The report.**
 
