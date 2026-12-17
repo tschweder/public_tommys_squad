@@ -350,22 +350,32 @@ class Owner:
         return self._line(kind, project, wave, session=session, via=via, **fields)
 
     def answer(self, project: str, wave: int, text: str) -> dict:
-        """Answer the Planner: its open question by the question's id, or —
-        when it asked in plain text — as a message. One decision either way."""
+        """Answer the Planner's open question, by the question's id.
+
+        A question is open until an answer with its id follows it in the
+        session: the Planner's harness numbers a question by the step of its
+        turn, so the same id returns in a later turn, and only the order of
+        the events says which one is open. With no open question nothing is
+        sent and nothing is logged — a message that answers nothing the
+        Planner asked through its question tool is no decision.
+        """
         if not (text or "").strip():
             raise Refused("an answer has a text")
         session = self._session(project, wave)
         self._begin("answer", project, wave)
-        answered = set()
         question = None
         for event in self.events(project, wave):
             payload = event.get("payload") or {}
-            if event.get("kind") == "answer":
-                answered.add(payload.get("id"))
-            elif event.get("kind") == "question":
+            if event.get("kind") == "question":
                 question = payload.get("id")
-        if question is None or question in answered:
-            return self._send("answer", project, wave, session, text, via=VIA_MESSAGE)
+            elif event.get("kind") == "answer" and payload.get("id") == question:
+                question = None
+        if question is None:
+            raise Refused(
+                f"{project}, wave {wave}: the Planner has no open question. What"
+                f" it asked in plain text is answered with `say` (or `yes`, when"
+                f" it proposed Tasks); `answer` is for a question it asked"
+                f" through its question tool")
         status, body = self.deps.panel.call(
             "POST", f"/tph/sessions/{session}/answers",
             {"id": question, "content": text})

@@ -507,20 +507,53 @@ def test_say_takes_no_kind_that_is_not_a_message(world):
             owner.say("zins", 1, "x", kind=kind)
 
 
+def _asked(world, session, question):
+    events = world.panel.sessions[session]["events"]
+    events.append({"seq": len(events) + 1, "kind": "question",
+                   "payload": {"id": question, "name": "ask_user_question",
+                               "arguments": {}}})
+
+
 def test_an_answer_goes_to_the_open_question_by_its_id(world):
     owner, session = ordered(world)
-    world.panel.sessions[session]["events"].append(
-        {"seq": 2, "kind": "question",
-         "payload": {"id": "call_7_0", "name": "ask_user_question", "arguments": {}}})
+    _asked(world, session, "call_7_0")
     line = owner.answer("zins", 1, "Zwei Tasks wie empfohlen.")
     assert world.panel.posts()[-1] == (
         f"/tph/sessions/{session}/answers",
         {"id": "call_7_0", "content": "Zwei Tasks wie empfohlen."})
     assert (line["kind"], line["group"]) == ("answer", "decision")
-    # The question is answered: the next answer finds none open and is a message.
-    owner.answer("zins", 1, "Nachtrag.")
-    assert world.panel.posts()[-1][0] == f"/tph/sessions/{session}/messages"
-    assert [row["kind"] for row in world.log()][-2:] == ["answer", "answer"]
+    assert line["detail"] == {"question": "call_7_0"}
+
+
+def test_a_question_is_open_until_an_answer_with_its_id_follows_it(world):
+    """The Planner's harness numbers a question by the step of its turn, and
+    every turn starts at step 0: the same id comes back in a later turn. An
+    answer given to the first must not make the second look answered."""
+    owner, session = ordered(world)
+    _asked(world, session, "call_3_0")
+    owner.answer("zins", 1, "Erstens.")
+    _asked(world, session, "call_3_0")
+    line = owner.answer("zins", 1, "Zweitens.")
+    assert world.panel.posts()[-1] == (
+        f"/tph/sessions/{session}/answers",
+        {"id": "call_3_0", "content": "Zweitens."})
+    assert line["ok"] and line["via"] == owners.VIA_ANSWER
+    kinds = [event["kind"] for event in world.panel.sessions[session]["events"]]
+    assert kinds[-4:] == ["question", "answer", "question", "answer"]
+
+
+def test_an_answer_with_no_open_question_is_refused_and_nothing_is_logged(world):
+    owner, session = ordered(world)
+    posts, lines = len(world.panel.posts()), len(world.log())
+    with pytest.raises(owners.Refused, match="no open question.*`say`"):
+        owner.answer("zins", 1, "Nachtrag.")
+    _asked(world, session, "call_1_0")
+    owner.answer("zins", 1, "Ja.")
+    with pytest.raises(owners.Refused, match="no open question"):
+        owner.answer("zins", 1, "Noch etwas.")
+    assert len(world.panel.posts()) == posts + 1
+    assert [row["kind"] for row in world.log()][lines:] == ["answer"], (
+        "nothing is logged as a decision that was not one")
 
 
 # --- go ------------------------------------------------------------------------------------
@@ -619,6 +652,7 @@ def test_a_message_sent_into_a_running_turn_was_not_sent_and_is_not_logged(world
             return 409, {"error": "a turn is already running for this session"}
         return real(method, path, body)
 
+    _asked(world, session, "call_1_0")
     world.panel.call = busy
     for act in (lambda: owner.say("zins", 1, "Ja.", kind="yes"),
                 lambda: owner.answer("zins", 1, "Zwei.")):
