@@ -646,7 +646,7 @@ One Compose project, one <code>docker compose up</code>. No model runs inside
     <tr><td><span class="pill building">building</span></td><td>Stages are running. Workers work; the Scheduler gates each Stage.</td><td>Green → reviewing. Red and out of budget → failed.</td></tr>
     <tr><td><span class="pill reviewing">reviewing</span></td><td>The pull request is open and <b>waits for you</b>.</td><td>You merge → done. Or you cancel it.</td></tr>
     <tr><td><span class="pill done">done</span></td><td>Merged. The builder marked it done from the pull request's own state.</td><td>Terminal.</td></tr>
-    <tr><td><span class="pill failed">failed</span></td><td>It did not reach green. A <b>draft</b> pull request carries the Failure Report.</td><td>You requeue it, or cancel it.</td></tr>
+    <tr><td><span class="pill failed">failed</span></td><td>It did not reach green. A <b>draft</b> pull request carries the Failure Report.</td><td>You requeue it, re-plan it (when a Planner session filed it), or cancel it.</td></tr>
     <tr><td><span class="pill cancelled">cancelled</span></td><td>You stopped it.</td><td>Terminal.</td></tr>
   </tbody>
 </table>
@@ -950,7 +950,7 @@ and this is how the project reaches the queue:</p>
     <tr><td><span class="pill claimed">Claimed</span></td><td>A builder holds it under a lease. You may <b>Stop</b> it.</td></tr>
     <tr><td><span class="pill building">Building</span></td><td>Stages are running. Open the Task to watch attempts arrive live. <b>Stop</b> ends it at the next Worker boundary: the Worker that runs finishes its turn, no further Worker starts, and the Task is cancelled with no pull request.</td></tr>
     <tr><td><span class="pill reviewing">Reviewing</span></td><td><b>The pull request waits for you.</b> Open it, review it, merge it — or cancel the Task.</td></tr>
-    <tr><td><span class="pill failed">Failed</span></td><td>Something went wrong. Read the reason, then <b>Requeue</b> (try again from the same commit) or <b>Cancel</b>.</td></tr>
+    <tr><td><span class="pill failed">Failed</span></td><td>Something went wrong. Read the reason, then <b>Requeue</b> (try again from the same commit), <b>Re-plan</b> in the Task view (hand the failure to the Planner that filed it) or <b>Cancel</b>.</td></tr>
     <tr><td><span class="pill done">Done</span></td><td>Merged. Each card carries its <code>PR #n</code> link.</td></tr>
     <tr><td><span class="pill cancelled">Cancelled</span></td><td>Stopped by you. Kept for the record.</td></tr>
   </tbody>
@@ -1703,12 +1703,18 @@ Blocked: nothing.</code></pre>
       <td>anything not terminal</td>
       <td>Stops the Task. It is the only way to stop a Task that is <em>currently building</em> — pausing the builder waits for a boundary.</td>
     </tr>
+    <tr>
+      <td><b>Re-plan</b></td>
+      <td><span class="pill failed">failed</span>, filed by a Planner session</td>
+      <td>Hands the failure to the Planner: one turn starts in the session that filed the Task (a new one when that is archived), and the system — not you — writes its first message: the Task, how each failed attempt ended in the Scheduler's words, the Failure Report's facts, the hint "possible Specification problem" where there is one, and the Tasks that wait on it. The Planner may file the re-cut as drafts that replace the Task, without asking you for a yes first. It moves no Task: the failed Task is cancelled only by your go on its replacement. It is refused while a turn of that session runs, while the Planner waits for your answer, or while a replacement already waits for your go.</td>
+    </tr>
   </tbody>
 </table>
 
 <pre><code><span class="p">$</span> docker compose run --rm cli release 73
 <span class="p">$</span> docker compose run --rm cli requeue 109
-<span class="p">$</span> docker compose run --rm cli cancel 133</code></pre>
+<span class="p">$</span> docker compose run --rm cli cancel 133
+<span class="p">$</span> docker compose run --rm cli replan 109</code></pre>
 
 <h3 id="builderops" class="anchor">6.3 · Pausing the builder</h3>
 
