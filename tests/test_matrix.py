@@ -61,19 +61,20 @@ def test_details_keeps_what_a_failure_said():
     ("AssertionError: totals differ", "assertion"),
     ("Failed: DID NOT RAISE <class 'ValueError'>", "assertion"),
     ("AssertionError", "assertion"),
-    ("ModuleNotFoundError: No module named 'add'", "error"),
-    ("ImportError: cannot import name 'total'", "error"),
-    ("AttributeError: module 'shop' has no attribute 'tax'", "error"),
-    ("TypeError: unsupported operand", "error"),
-    ("", "error"),
+    ("ModuleNotFoundError: No module named 'add'", "crashed"),
+    ("ImportError: cannot import name 'total'", "crashed"),
+    ("AttributeError: module 'shop' has no attribute 'tax'", "crashed"),
+    ("TypeError: unsupported operand", "crashed"),
+    ("", "crashed"),
 ])
 def test_a_failure_is_an_assertion_only_when_it_says_so(message, kind):
     assert matrix.red_kind({"outcome": "failure", "message": message, "type": ""}) == kind
 
 
-def test_a_collection_error_is_never_an_assertion():
-    """JUnit's ``<error>`` is a test that never ran: whatever it says."""
-    assert matrix.red_kind({"outcome": "error", "message": ASSERT, "type": ""}) == "error"
+def test_an_error_is_never_an_assertion():
+    """JUnit's ``<error>`` is a test that did not reach its own body — a
+    fixture or a collection failed — whatever it says: it crashed."""
+    assert matrix.red_kind({"outcome": "error", "message": ASSERT, "type": ""}) == "crashed"
     assert matrix.red_kind({"outcome": "passed", "message": "", "type": ""}) == "passed"
     assert matrix.red_kind({"outcome": "skipped", "message": "", "type": ""}) == "skipped"
     assert matrix.red_kind(None) == "missing"
@@ -82,7 +83,7 @@ def test_a_collection_error_is_never_an_assertion():
 def test_a_project_may_spell_its_own_assertions():
     jest = {"outcome": "failure", "message": "expect(received).toBe(expected)", "type": ""}
 
-    assert matrix.red_kind(jest) == "error"
+    assert matrix.red_kind(jest) == "crashed"
     assert matrix.red_kind(jest, pattern=r"expect\(") == "assertion"
 
 
@@ -106,12 +107,13 @@ def test_the_matrix_names_every_test_new_or_existing_and_each_run():
     assert matrix.green_problems(rows) == []
 
 
-def test_a_new_test_that_only_failed_to_import_is_not_red():
+def test_a_collected_new_test_that_crashed_is_red():
+    """It was collected and ended in a failure that is not an assertion: red,
+    by a crash. The matrix keeps the kind."""
     rows = matrix.build({}, details(("new", "failure", IMPORT)), None)
 
-    (problem,) = matrix.red_problems(rows)
-    assert "tests.test_x::new" in problem
-    assert "not at an assertion" in problem and "ModuleNotFoundError" in problem
+    assert by_test(rows)["new"]["red"] == "crashed"
+    assert matrix.red_problems(rows) == []
 
 
 def test_a_new_test_that_passes_before_the_implementation_is_not_red():
@@ -136,10 +138,10 @@ def test_the_stubbed_run_may_prove_what_the_plain_run_could_not():
 
     rows = matrix.build({}, red, None, stubbed=stubbed)
 
-    assert by_test(rows)["new"]["red"] == "error"
+    assert by_test(rows)["new"]["red"] == "crashed"
     assert by_test(rows)["new"]["stubbed"] == "assertion"
-    (problem,) = matrix.red_problems(rows)
-    assert "tests.test_x::still" in problem
+    assert by_test(rows)["still"]["stubbed"] == "crashed"
+    assert matrix.red_problems(rows) == []
 
 
 def test_a_test_the_stub_satisfies_asserts_nothing_the_implementation_must_do():
@@ -196,8 +198,8 @@ def test_the_summary_counts_what_a_pull_request_states():
     summary = matrix.summary(matrix.build(base, red, green, stubbed=stubbed))
 
     assert summary == {"new": 2, "changed": 0, "existing": 1, "removed": 0,
-                       "red_by_assertion": 2, "red_by_stub": 1, "green": 3,
-                       "problems": 0}
+                       "red_by_assertion": 2, "red_by_stub": 1, "red_by_crash": 0,
+                       "green": 3, "problems": 0}
 
 
 def test_the_table_for_a_pull_request_is_bounded():
@@ -335,8 +337,8 @@ def test_the_tests_of_a_red_attempt_are_read_from_both_runs():
 
 
 def test_pytest_fail_in_an_except_is_red_at_an_assertion():
-    """What the briefing tells a Worker whose test calls existing code that
-    raises before the fix: catch it, call pytest.fail — red at an assertion."""
+    """A Worker need not catch an error any more, but one that does and calls
+    pytest.fail has written an assertion ("Failed: …")."""
     failed = {"outcome": "failure", "message": "Failed: load raised KeyError: 'sku'",
               "type": ""}
     assert matrix.red_kind(failed) == "assertion"
@@ -354,26 +356,32 @@ def test_pytest_fail_in_an_except_is_red_at_an_assertion():
 ISINSTANCE = "TypeError: isinstance() arg 2 must be a type, a tuple of types, or a union"
 
 
-def test_a_test_only_the_stubbed_run_reached_is_refused_in_that_run_s_words():
+def test_a_test_only_the_stubbed_run_reached_and_that_crashed_there_is_red():
+    """The stubbed run collected it, and it ended in a failure: red by a crash,
+    as in the plain run."""
     plain = {"::tests.test_x": COLLECTION}
     stubbed = details(("test_reads", "failure", ASSERT),
                       ("test_kind", "failure", ISINSTANCE))
 
     rows = matrix.build({}, plain, None, stubbed=stubbed)
 
-    (problem,) = matrix.red_problems(rows)
-    assert problem.startswith("tests.test_x::test_kind failed in the stubbed run,"
-                              " but not at an assertion")
-    assert "isinstance() arg 2 must be a type" in problem
-    assert "is not in the red run" not in problem
+    assert by_test(rows)["test_kind"]["red"] == "missing"
+    assert by_test(rows)["test_kind"]["stubbed"] == "crashed"
+    assert matrix.red_problems(rows) == []
+
+
+def _uncollected(raised: str) -> dict:
+    """The pseudo-test of a file the run could not collect, as ``junit.details``
+    reads pytest's report of it."""
+    return {"::tests.test_x": {**COLLECTION, "raised": raised}}
 
 
 def test_where_both_runs_failed_the_stubbed_run_is_the_one_quoted():
     """The plain run only says the module is missing; the stubbed run says why
-    the test still did not reach its assertion."""
-    red = details(("new", "error", "collection failure"))
-    stubbed = details(("new", "failure", "FileNotFoundError: [Errno 2] No such file"
-                                         " or directory: '/workspace/rules.json'"))
+    the file still could not be collected."""
+    red = _uncollected("ModuleNotFoundError: No module named 'rules'")
+    stubbed = _uncollected("FileNotFoundError: [Errno 2] No such file"
+                           " or directory: '/workspace/rules.json'")
 
     (problem,) = matrix.red_problems(matrix.build({}, red, None, stubbed=stubbed))
 
@@ -402,7 +410,7 @@ def test_a_test_no_red_run_reached_is_still_not_in_the_red_run():
 
 def test_what_the_stubbed_run_said_is_cut_to_one_bounded_line():
     plain = {"::tests.test_x": COLLECTION}
-    stubbed = details(("new", "failure", "TypeError: " + "x" * 400))
+    stubbed = _uncollected("TypeError: " + "x" * 400)
 
     (problem,) = matrix.red_problems(matrix.build({}, plain, None, stubbed=stubbed))
 
@@ -464,8 +472,7 @@ def test_without_the_cross_check_run_its_tests_were_never_red():
 
     problems = matrix.green_problems(matrix.build({}, red, green))
 
-    assert problems == ["tests.test_x::k4_prefix is green but was never red at an"
-                        " assertion"]
+    assert problems == ["tests.test_x::k4_prefix is green but was never red"]
 
 
 def test_a_cross_check_that_shows_what_it_should_has_no_problem():
@@ -485,11 +492,10 @@ def test_a_cross_check_test_that_passes_shows_nothing():
 
     problems = matrix.cross_problems(before, cross, added)
 
+    # A crash is red here as at the test gate: k4_typo is not refused.
     assert problems == [
         "tests.test_x::k4_fine passes on the implementation as it is: it shows"
-        " nothing the implementation gets wrong",
-        "tests.test_x::k4_typo failed, but not at an assertion (NameError: name"
-        " 'aus_txt' is not defined)"]
+        " nothing the implementation gets wrong"]
 
 
 def test_a_cross_check_may_not_disturb_a_test_that_was_green():
@@ -542,9 +548,9 @@ def test_a_collection_failure_in_the_stubbed_run_is_quoted_from_its_exception():
 
 
 def test_an_error_quotes_the_last_exception_of_its_report_text():
-    """The text's last ``E`` block is the exception that ended the test; its
-    first line is what the refusal quotes, bounded like every quote."""
-    xml = (b'<testsuite><testcase classname="tests.test_x" name="k1">'
+    """The text's last ``E`` block is the exception that ended the collection;
+    its first line is what the refusal quotes, bounded like every quote."""
+    xml = (b'<testsuite><testcase classname="" name="tests.test_x">'
            b'<error message="collection failure">tests/test_x.py:3: in &lt;module&gt;\n'
            b"E   ModuleNotFoundError: No module named 'shop'\n"
            b"During handling of the above exception, another exception occurred:\n"
@@ -555,7 +561,7 @@ def test_an_error_quotes_the_last_exception_of_its_report_text():
     (problem,) = matrix.red_problems(matrix.build({}, junit.details(xml), None))
 
     assert detail["raised"] == "ValueError: the rules file is empty"
-    assert problem == ("tests.test_x::k1 failed, but not at an assertion"
+    assert problem == ("::tests.test_x failed, but not at an assertion"
                        " (ValueError: the rules file is empty)")
     long = xml.replace(b"the rules file is empty", b"x" * 400)
     (problem,) = matrix.red_problems(matrix.build({}, junit.details(long), None))
@@ -592,6 +598,210 @@ def test_a_family_whose_cases_do_not_pair_keeps_its_sentences():
 
     problems = matrix.green_problems(matrix.build({}, {}, green, stubbed=stubbed))
 
-    assert problems == ["tests.test_x::k1[add] is green but was never red at an assertion",
+    assert problems == ["tests.test_x::k1[add] is green but was never red",
                         "tests.test_x::k1[f0] is missing in the green run",
                         "tests.test_x::k1[f1] is missing in the green run"]
+
+
+# --- the red rule: a crash of a collected test is red --------------------------
+#
+# Twelve of the 46 test attempts the matrix refused in the benchmark runs read
+# on 2026-12-16 were tests that crashed instead of failing an assertion, and about
+# ten of them were ordinary tests: a parameter existing code did not have yet,
+# a stub used as a value before the assertion. Whether a crash comes from the
+# code under test cannot be decided — a wrong argument raises at the test's own
+# line — so a new or changed test is red when a red run collected it and it
+# ended in a failure or an error. What is still refused is what proves nothing:
+# a test that passed, one that passes on the stub, one that was skipped, and a
+# file no run could collect.
+
+CRASH = "TypeError: balance() got an unexpected keyword argument 'currency'"
+
+
+def _one(red, stubbed=None, *, base=None, changed=()):
+    """The one row of a new test ``t`` (or a changed one), and the red problems."""
+    rows = matrix.build(base or {}, red, None, stubbed=stubbed, changed=changed)
+    return {row["test"]: row for row in rows}, matrix.red_problems(rows)
+
+
+@pytest.mark.parametrize("end, kind", [
+    (("t", "failure", ASSERT), "assertion"),
+    (("t", "failure", CRASH), "crashed"),
+    (("t", "error", "fixture 'ledger' not found"), "crashed"),
+    (("t", "passed"), "passed"),
+    (("t", "skipped"), "skipped"),
+])
+def test_red_kind_reads_any_junit_outcome(end, kind):
+    """Asked of any run's report, not only inside the red rule."""
+    (detail,) = details(end).values()
+    assert matrix.red_kind(detail) == kind
+    assert matrix.red_kind(None) == "missing"
+
+
+def test_a_new_test_red_at_an_assertion_is_red():
+    rows, problems = _one(details(("t", "failure", ASSERT)))
+    assert rows["tests.test_x::t"]["red"] == "assertion" and problems == []
+
+
+def test_a_new_test_that_crashed_in_a_collected_run_is_red():
+    rows, problems = _one(details(("t", "failure", CRASH)))
+    assert rows["tests.test_x::t"]["red"] == "crashed" and problems == []
+    rows, problems = _one(details(("t", "error", "fixture 'ledger' not found")))
+    assert rows["tests.test_x::t"]["red"] == "crashed" and problems == []
+
+
+def test_a_new_test_that_passed_before_the_implementation_is_still_refused():
+    _, problems = _one(details(("t", "passed")))
+    assert problems == ["tests.test_x::t passed before the implementation exists"]
+
+
+def test_a_new_test_that_was_skipped_is_still_refused():
+    _, problems = _one(details(("t", "skipped")))
+    assert problems == ["tests.test_x::t was skipped, so it proves nothing"]
+
+
+def test_a_file_no_run_collected_is_still_refused():
+    _, problems = _one({"::tests.test_x": COLLECTION},
+                       _uncollected("ImportError: cannot import name 'Zeile'"))
+    assert problems == ["::tests.test_x failed in the stubbed run, but not at an"
+                        " assertion (ImportError: cannot import name 'Zeile')"]
+    _, problems = _one(_uncollected("ModuleNotFoundError: No module named 'shop'"))
+    assert problems == ["::tests.test_x failed, but not at an assertion"
+                        " (ModuleNotFoundError: No module named 'shop')"]
+
+
+def test_a_crash_that_fails_an_assertion_under_the_stub_is_an_assertion():
+    rows, problems = _one(details(("t", "failure", IMPORT)),
+                          details(("t", "failure", ASSERT)))
+    row = rows["tests.test_x::t"]
+
+    assert (row["red"], row["stubbed"]) == ("crashed", "assertion") and problems == []
+    counted = matrix.summary(matrix.build({}, details(("t", "failure", IMPORT)), None,
+                                          stubbed=details(("t", "failure", ASSERT))))
+    assert (counted["red_by_assertion"], counted["red_by_stub"],
+            counted["red_by_crash"]) == (1, 1, 0)
+
+
+def test_a_test_that_passes_in_the_stubbed_run_is_refused_whatever_the_plain_run_said():
+    """It asserts nothing the implementation has to provide."""
+    for plain in (("t", "failure", CRASH), ("t", "failure", ASSERT)):
+        _, problems = _one(details(plain), details(("t", "passed")))
+        assert problems == ["tests.test_x::t passes on an implementation that does"
+                            " nothing"]
+
+
+def test_a_crash_the_stubbed_run_skipped_is_refused_as_skipped():
+    _, problems = _one(details(("t", "failure", CRASH)), details(("t", "skipped")))
+    assert problems == ["tests.test_x::t was skipped in the stubbed run, so it"
+                        " proves nothing"]
+
+
+# The cells where the two runs disagree, each pinned by name: a pass in either
+# run refuses, an assertion in either run is red, a skip refuses only where no
+# assertion was reached.
+
+
+def test_cell_passed_in_the_plain_run_and_an_assertion_under_the_stub_is_refused():
+    _, problems = _one(details(("t", "passed")), details(("t", "failure", ASSERT)))
+    assert problems == ["tests.test_x::t passed before the implementation exists"]
+
+
+def test_cell_skipped_in_the_plain_run_and_an_assertion_under_the_stub_is_red():
+    rows, problems = _one(details(("t", "skipped")), details(("t", "failure", ASSERT)))
+    assert problems == []
+    assert matrix.summary(matrix.Rows(rows.values()))["red_by_assertion"] == 1
+
+
+def test_cell_an_assertion_in_the_plain_run_and_skipped_under_the_stub_is_red():
+    rows, problems = _one(details(("t", "failure", ASSERT)), details(("t", "skipped")))
+    assert problems == []
+    assert matrix.summary(matrix.Rows(rows.values()))["red_by_assertion"] == 1
+
+
+def test_cell_skipped_in_the_plain_run_and_a_crash_under_the_stub_is_refused_as_skipped():
+    _, problems = _one(details(("t", "skipped")), details(("t", "failure", CRASH)))
+    assert problems == ["tests.test_x::t was skipped, so it proves nothing"]
+
+
+def test_a_changed_test_that_crashed_is_red():
+    base = details(("t", "passed"))
+    rows, problems = _one(details(("t", "failure", CRASH)), base=base,
+                          changed=["tests.test_x::t"])
+    assert rows["tests.test_x::t"]["kind"] == "changed" and problems == []
+
+
+def test_the_summary_and_the_table_name_both_kinds_of_red():
+    red = details(("a", "failure", ASSERT), ("b", "failure", CRASH))
+    green = details(("a", "passed"), ("b", "passed"))
+    rows = matrix.build({}, red, green)
+
+    assert matrix.summary(rows) == {
+        "new": 2, "changed": 0, "existing": 0, "removed": 0, "red_by_assertion": 1,
+        "red_by_stub": 0, "red_by_crash": 1, "green": 2, "problems": 0}
+    assert "| `tests.test_x::b` | new | — | crashed | passed |" in matrix.table(rows)
+    assert matrix.green_problems(rows) == []
+
+
+def test_a_test_the_cross_check_appends_is_red_by_an_assertion_or_a_crash():
+    """A crash on an input the Specification allows is what a cross-check is for."""
+    before = details(("k1", "passed"))
+    cross = details(("k1", "passed"), ("k4_sign", "failure", ASSERT),
+                    ("k4_empty", "failure", "IndexError: list index out of range"),
+                    ("k4_later", "skipped"))
+    added = matrix.cross_added(details(("k1", "failure", ASSERT)), None, cross)
+
+    assert matrix.cross_problems(before, cross, added) == [
+        "tests.test_x::k4_later was skipped, so it shows nothing"]
+
+
+# --- a package sealed before the rule ------------------------------------------
+#
+# A package's matrix is rebuilt by `verify` from its stored reports and compared
+# row by row. One sealed while only an assertion was red holds `error` where a
+# crash is, and was judged by that rule; it is read by it still.
+
+
+def test_the_rule_before_writes_error_and_counts_only_an_assertion():
+    red = details(("crash", "failure", CRASH), ("asserted", "failure", ASSERT))
+    stubbed = details(("crash", "failure", CRASH), ("asserted", "passed"))
+
+    rows = matrix.build({}, red, None, stubbed=stubbed, crash_is_red=False)
+
+    assert [(row["red"], row["stubbed"]) for row in rows] == [
+        ("assertion", "passed"), ("error", "error")]
+    assert matrix.red_problems(rows) == [
+        "tests.test_x::crash failed in the stubbed run, but not at an assertion"
+        f" ({CRASH})"]
+
+
+# --- the same failure with and without the implementation ------------------------
+#
+# Since a crash is red, a broken test — a call with a wrong argument, a name it
+# never defined — passes the test gate and is found at the green gate. Where a
+# test of the Task ends the green run with the very exception text it had in a
+# red run, the implementation changed nothing about it: the test may be wrong.
+
+
+def test_a_test_that_fails_the_same_way_with_and_without_the_implementation_is_named():
+    base = details(("old", "passed"))
+    red = details(("old", "passed"), ("broken", "failure", "NameError: name 'x'"),
+                  ("fixed", "failure", "NameError: name 'y'"),
+                  ("asserts", "failure", ASSERT))
+    green = details(("old", "failure", "NameError: name 'x'"),
+                    ("broken", "failure", "NameError: name 'x'"),
+                    ("fixed", "passed"), ("asserts", "failure", "assert 2 == 3"))
+
+    rows = matrix.build(base, red, green)
+
+    assert matrix.failing_alike(rows, green) == ["tests.test_x::broken"]
+
+
+def test_the_stubbed_run_s_text_counts_as_the_red_run_s():
+    plain = {"::tests.test_x": COLLECTION}
+    stubbed = details(("broken", "failure", "FileNotFoundError: rules.json"))
+    green = details(("broken", "failure", "FileNotFoundError: rules.json"))
+
+    rows = matrix.build({}, plain, green, stubbed=stubbed)
+
+    assert matrix.failing_alike(rows, green) == ["tests.test_x::broken"]
+    assert matrix.failing_alike(rows, details(("broken", "passed"))) == []

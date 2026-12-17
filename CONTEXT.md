@@ -225,11 +225,11 @@ The sealed record of one Task Execution, whatever its end: every model request a
 _Avoid_: log, audit trail, debug dump (that is the sink's), proof (on its own)
 
 **Red/Green Matrix**:
-One row per test of a Task: whether the Task added it, changed its definition or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new or changed test is red at an assertion, a new or changed test is green, an existing test is green before and after, an existing test stays unless the Specification names it under "Tests it may remove" — where the red and green verdicts only count.
+One row per test of a Task: whether the Task added it, changed its definition or left it as it was, and how it ended on the base commit, in the red run, in the stubbed red run and in the green run. Read by four rules — a new or changed test is red (a run collected it and it ended in a failure or an error: at an assertion or by a crash, and the row keeps which; one that passed in either run, was skipped and failed no assertion in the other, or sits in a file no run could collect is not), a new or changed test is green, an existing test is green before and after, an existing test stays unless the Specification names it under "Tests it may remove" — where the red and green verdicts only count.
 _Avoid_: test report, coverage, results table
 
 **Stubbed Red Run**:
-The red run made once more with the implementation's missing modules and names stubbed, so a test that could not import reaches its assertion. It proves red and never green.
+The red run made once more with the implementation's missing modules and names stubbed, when the plain red run left a new test uncollected or crashed: a file that could not import is collected, a test that passes on an implementation that does nothing is found, and a test that crashed in the plain run and fails an assertion here counts as red at an assertion. It proves red and never green.
 _Avoid_: mock run, dry run
 
 **Criterion**:
@@ -241,7 +241,7 @@ A second set of tests for one Task, written from the specification by a Worker t
 _Avoid_: hidden tests (for the benchmark's), second review, acceptance tests
 
 **Cross-check**:
-A Worker of a code Task's report Stage, named by its profile and standing before the reviewer and the Reporter, that runs once the implementation is green: it tries inputs the Specification allows against the running implementation and appends what the implementation gets wrong, as tests, to the Task's own test files. Each appended test must fail at an assertion on the implementation as it is; the files then freeze as they stand, and the implementation Stage's Workers run once more. One round. A Cross-check that does not finish refuses nothing; an implementation that cannot pass its tests refuses the Task.
+A Worker of a code Task's report Stage, named by its profile and standing before the reviewer and the Reporter, that runs once the implementation is green: it tries inputs the Specification allows against the running implementation and appends what the implementation gets wrong, as tests, to the Task's own test files. Each appended test must fail on the implementation as it is, at an assertion or by a crash — a crash on an input the Specification allows is what it is for; the files then freeze as they stand, and the implementation Stage's Workers run once more. One round. A Cross-check that does not finish refuses nothing; an implementation that cannot pass its tests refuses the Task.
 _Avoid_: Gegenprobe (the working name it was decided under), holdout (that suite is hidden and advisory), second review, probe (that is the Acceptance Probe)
 
 **Merge Queue**:

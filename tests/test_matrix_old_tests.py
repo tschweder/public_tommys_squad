@@ -263,14 +263,15 @@ def test_an_unchanged_existing_test_needs_no_red_and_a_changed_one_does():
                                       "changed": ["tests.test_geld::test_k4_rest"]}
 
 
-def test_a_changed_test_is_not_red_by_an_error():
+def test_a_changed_test_is_red_by_a_crash_as_a_new_one_is():
+    """verteilen() does not take the new argument yet: the changed test was
+    collected and crashed, which is red."""
     base = {"tests.test_geld::test_k4_rest": PASS}
     rows = _rows(base, {"tests.test_geld::test_k4_rest": ERROR},
                  changed=["tests.test_geld::test_k4_rest"])
 
-    assert matrix.red_problems(rows) == [
-        "tests.test_geld::test_k4_rest was changed and failed, but not at an"
-        " assertion (TypeError: verteilen() takes 2)"]
+    assert rows[0]["red"] == "crashed"
+    assert matrix.red_problems(rows) == []
 
 
 def test_a_test_changed_after_its_red_run_is_refused_at_green():
@@ -656,7 +657,7 @@ def test_task_111_extends_its_test_file_changes_one_old_test_and_removes_one(
     # The pull request shows the tests that were there apart: removed, changed.
     body = world.forge.created[0]["body"]
     removed = body.index("Existing tests removed — the Specification names each")
-    changed = body.index("Existing tests changed — each red at an assertion, then green")
+    changed = body.index("Existing tests changed — each red, then green")
     assert "`tests.test_geld::test_k3_float_gesamt_abgelehnt`" in body[removed:changed]
     assert "`tests.test_geld::test_k2_rest_an_letzte_zeile`" in body[changed:]
 

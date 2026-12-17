@@ -129,6 +129,7 @@ def failure_report(facts: dict) -> str:
         tests_errors=_text(facts, "tests_errors"),
         duration=_text(facts, "duration"),
         acceptance=_text(facts, "acceptance"),
+        failing_alike=_alike_lines(facts.get("failing_alike")),
         output_tail=_tail(facts.get("output")) or DASH,
         changes=_change_lines(facts.get("changes")) or DASH,
         frozen=_frozen_lines(facts.get("frozen")) or DASH,
@@ -136,6 +137,36 @@ def failure_report(facts: dict) -> str:
         review=_text(facts, "review", NONE),
         note=_text(facts, "note", NONE),
     )
+
+
+#: What the Failure Report says of a test of the Task that ended the green run
+#: with the very text it failed with in its red run.
+SAME_FAILURE = ("this test fails the same way with and without the implementation;"
+                " the test itself may be wrong")
+
+
+#: How many of those tests the report names; the rest are counted.
+SAME_FAILURE_SHOWN = 5
+
+
+def same_failure_lines(names) -> list:
+    """One sentence per test that fails the same way with and without the
+    implementation, the first :data:`SAME_FAILURE_SHOWN` of them, and a line
+    that counts the rest — what the attempt's Failure Report and the draft
+    pull request both carry."""
+    names = list(names or ())
+    lines = [f"{name}: {SAME_FAILURE}" for name in names[:SAME_FAILURE_SHOWN]]
+    if len(names) > SAME_FAILURE_SHOWN:
+        lines.append(f"… and {len(names) - SAME_FAILURE_SHOWN} more tests that fail"
+                     f" the same way")
+    return lines
+
+
+def _alike_lines(names) -> str:
+    """:func:`same_failure_lines` set apart by blank lines; ``""`` when there
+    is none, so the report reads as it always did."""
+    lines = same_failure_lines(names)
+    return "\n" + "\n".join(lines) + "\n" if lines else ""
 
 
 def _worker_rows(workers) -> str:

@@ -178,7 +178,7 @@ def test_attempts_refused_for_a_crash_are_read_from_the_matrix_refusals_own_word
     assert facts.crashes(rows) == {"attempts": 2, "tokens_in": 1000}
 
 
-def _matrix_row(test, kind="new", red="error", stubbed="error", base="missing"):
+def _matrix_row(test, kind="new", red="crashed", stubbed="crashed", base="missing"):
     return {"test": test, "kind": kind, "base": base, "red": red,
             "stubbed": stubbed, "green": None}
 
@@ -196,11 +196,21 @@ def test_the_crash_count_reads_the_sentences_the_matrix_itself_writes():
     instead of quietly turning the count into 0."""
     from agentctl import matrix
 
-    crashed = matrix.Rows([_matrix_row("tests.t::a"),
-                           _matrix_row("tests.t::b", stubbed=None)])
-    crashed.stub_said = {"tests.t::a": "TypeError: both arguments; really"}
-    crashed.said = {"tests.t::b": "FileNotFoundError: out.csv"}
+    # A crash of a collected test is red: no refusal, nothing to count.
+    assert matrix.red_problems(matrix.Rows([_matrix_row("tests.t::d"),
+                                            _matrix_row("tests.t::e", stubbed=None)])) == []
+    # What is still refused for a crash: a test file no run could collect.
+    crashed = matrix.Rows([_matrix_row("::tests.t"),
+                           _matrix_row("::tests.u", stubbed=None)])
+    crashed.stub_said = {"::tests.t": "TypeError: both arguments; really"}
+    crashed.said = {"::tests.u": "FileNotFoundError: out.csv"}
     in_stub, plain = matrix.red_problems(crashed)
+    # The runs before a crash was red were refused for every crash, in the
+    # same words; the matrix writes them so for a package sealed then.
+    before, = matrix.red_problems(matrix.build(
+        {}, {"tests.t::f": {"outcome": "failure", "message": "TypeError: x"}}, None,
+        crash_is_red=False))
+    assert facts.refused_for_a_crash(_matrix_reason([before]))
     passed, = matrix.red_problems(matrix.Rows([_matrix_row("tests.t::c",
                                                            red="passed")]))
     changed, = matrix.red_problems(matrix.Rows([

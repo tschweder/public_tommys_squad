@@ -389,6 +389,10 @@ class _Run:
     # name what the gate saw — the size gate's limit, its count and the ten
     # paths it recorded. Empty for every error that is not a StageFailure.
     gate_facts: dict = field(default_factory=dict)
+    # The Task's tests that ended a refused green run with the very text they
+    # failed with in their red run (matrix.failing_alike): the Failure Report
+    # says each may be wrong. Empty for every other refusal.
+    failing_alike: list = field(default_factory=list)
     # What the model endpoint answered when a request of this attempt ended
     # in an error status — ``status``, ``body`` and the request's ``shape`` —
     # or empty. The endpoint's words and the Scheduler's own counts, never a
@@ -2423,13 +2427,19 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                 _record_report(facts, run, acceptance)
                 summary = acceptance.junit
                 _offline(facts, run, acceptance)
-                _check(facts, run, "green",
-                       lambda: gates.verdict_green(
-                           acceptance, queue.red_tests(conn, task_id, epoch),
-                           red_skipped=queue.red_skipped(conn, task_id, epoch),
-                           max_new_skips=_settings_of(facts).get(
-                               "gates.green.max_new_skips")),
-                       detail=_tests_detail(run.tests))
+                def green():
+                    try:
+                        gates.verdict_green(
+                            acceptance, queue.red_tests(conn, task_id, epoch),
+                            red_skipped=queue.red_skipped(conn, task_id, epoch),
+                            max_new_skips=_settings_of(facts).get(
+                                "gates.green.max_new_skips"))
+                    except gates.StageFailure:
+                        # A hint for the Failure Report; the verdict is the
+                        # gate's.
+                        run.failing_alike = _failing_alike(facts, acceptance)
+                        raise
+                _check(facts, run, "green", green, detail=_tests_detail(run.tests))
                 # Green again, as often as the project asks: a test that
                 # ends differently on the same commit proves nothing.
                 _green_again(facts, run, tree, acceptance,
@@ -2914,10 +2924,13 @@ def _implementation_paths(facts: _Facts) -> list:
 def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict) -> None:
     """Read the red run test by test, stubbing the implementation when needed.
 
-    Called after the red verdict passed. A new test whose failure was not an
-    assertion gets a second chance in the stubbed run (``agentctl/redstub.py``)
-    — made only then, in a Sandbox of its own, on the same tree. What the two
-    runs said is kept for the green matrix only when this attempt passes.
+    Called after the red verdict passed. When a new test was left uncollected
+    or crashed, the stubbed run (``agentctl/redstub.py``) is made — only then,
+    in a Sandbox of its own, on the same tree: it collects a file that could
+    not import, tells a test that passes on an implementation that does
+    nothing, and reads a crash that fails an assertion under the stub as an
+    assertion. What the two runs said is kept for the green matrix only when
+    this attempt passes.
     """
     mode = _settings_of(facts).get("gates.matrix.mode")
     if mode == "off":
@@ -2933,7 +2946,8 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
             "removable": matrix.removable(facts.task.get("body"))}
     rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
-    unreached = any(row["kind"] == matrix.NEW and row["red"] == "error" for row in rows)
+    unreached = any(row["kind"] == matrix.NEW and row["red"] == matrix.CRASHED
+                    for row in rows)
     if unreached and paths and _settings_of(facts).get("gates.matrix.stub") == "python":
         redstub.write(tree)
         again = gates.run_acceptance(
@@ -2971,6 +2985,38 @@ def _red_proof(facts) -> str | None:
             and "pytest" in str((facts.plan or {}).get("acceptance") or "")):
         return "python-stub"
     return None
+
+
+def _failing_alike(facts: _Facts, acceptance) -> list:
+    """The Task's tests that end a refused green run as they ended a red run
+    (:func:`matrix.failing_alike`), read from the Scheduler's own reports;
+    ``[]`` where the matrix read no red run. A test with a mistake of its own
+    crashes before the implementation exists, which is red, and crashes the
+    same way after it: the Failure Report names it, and nothing else changes.
+
+    A test the Cross-check appended is left out: its red run was made with the
+    implementation there, so failing as it did is what the round after the
+    Cross-check is for, not a sign that the test is wrong. Its red run is not
+    merged in, and its name is dropped besides.
+
+    It runs inside the green gate's refusal and is a hint: whatever it meets —
+    a report the parser refuses, facts it cannot read — it raises nothing and
+    names nothing, and the verdict and the rest of the report are the gate's."""
+    try:
+        if "red" not in facts.matrix:
+            return []
+        green = _details(acceptance)
+        rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"], green,
+                            stubbed=facts.matrix.get("stubbed"),
+                            pattern=_assertion(facts), **facts.matrix["told"])
+        appended = set((facts.matrix.get("cross") or {}).get("added") or ())
+        return [name for name in matrix.failing_alike(rows, green)
+                if name not in appended]
+    except Exception as error:  # noqa: BLE001 — a hint never reaches a verdict
+        debuglog.emit(COMPONENT, "scheduler.hint_failed",
+                      **getattr(facts, "correlation", {}), hint="failing_alike",
+                      error=f"{type(error).__name__}: {error}")
+        return []
 
 
 def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
@@ -3168,8 +3214,9 @@ def _proofs_section(facts: _Facts) -> str:
 # implementation gets wrong it appends, as tests, to the Task's test files.
 #
 # Its tests are held to what a test Worker's are, read against real code
-# instead of a stub: each fails at an assertion on the implementation as it is,
-# and nothing that was green is disturbed. The files then freeze as they stand
+# instead of a stub: each fails on the implementation as it is — at an assertion
+# or by a crash, as at the test gate — and nothing that was green is
+# disturbed. The files then freeze as they stand
 # — the bytes that were frozen stay a prefix of them — and the implementation
 # Stage's Workers run once more. One round: what a second look would find is
 # the next Task's.
@@ -3276,7 +3323,8 @@ def _judge_crosscheck(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGa
                  matrix.cross_added(before, None, now))
         _advise(facts, run, CROSSCHECK,
                 matrix.cross_problems(before, now, added, pattern=_assertion(facts)),
-                "required", detail=f"{len(added)} tests added, each red at an assertion")
+                "required", detail=f"{len(added)} tests added, each red on the"
+                                   f" implementation as it is")
         known = criteria.of_body(facts.task.get("body"))
         mode = _settings_of(facts).get("gates.criteria.mode")
         if known and mode != "off":
@@ -3387,7 +3435,8 @@ def _crosscheck_section(facts: _Facts) -> str:
         return head + "- no test added: the cross-check found nothing.\n"
     rests = cross.get("rests_on") or {}
     lines = [f"- {len(added)} tests appended to {', '.join(cross.get('files') or [])};"
-             f" each was red at an assertion and is green now. What each rests on"
+             f" each was red on the implementation before it and is green now. What"
+             f" each rests on"
              f" is the cross-check's own words — read them against the"
              f" specification:"]
     for test in added[:40]:
@@ -3672,6 +3721,10 @@ def _matrix_fact(facts: _Facts):
     reports = proof.reports if proof is not None else {}
     return {"rows": rows, "summary": matrix.summary(facts.matrix.get("rows_read") or rows),
             "assertion": _assertion(facts),
+            # The red rule the rows were read by: a crash of a collected test
+            # is red. A package without the key was sealed when only an
+            # assertion was, and `verify` reads it by that rule.
+            "crash_is_red": True,
             "mode": _settings_of(facts).get("gates.matrix.mode"),
             "stub_paths": facts.matrix.get("stub_paths"),
             "base": reports.get("base"),
@@ -3720,7 +3773,8 @@ def _matrix_section(facts: _Facts) -> str:
     line = (f"{counted['new']} new tests, {counted['changed']} changed,"
             f" {counted['red_by_assertion']} red at an"
             f" assertion ({counted['red_by_stub']} of them with the implementation"
-            f" stubbed); {counted['existing']} existing tests,"
+            f" stubbed) and {counted['red_by_crash']} red by a crash;"
+            f" {counted['existing']} existing tests,"
             f" {counted['removed']} of them removed;"
             f" {counted['green']} of {len(rows)} green")
     return (f"\n\nRed/green matrix — {line}:\n\n{matrix.table(rows)}\n"
@@ -3730,14 +3784,14 @@ def _matrix_section(facts: _Facts) -> str:
 def _old_tests_section(rows) -> str:
     """The tests that were there and are not as they were: the ones the Task
     removed — each named by its Specification — and the ones it changed, each
-    red at an assertion before the implementation. Apart from the table, where
+    red before the implementation. Apart from the table, where
     a reader would have to find them."""
     old = matrix.old_tests(rows)
     parts = []
     for key, heading in (("removed", "Existing tests removed — the Specification"
                                      " names each under \"Tests it may remove\""),
-                         ("changed", "Existing tests changed — each red at an"
-                                     " assertion, then green")):
+                         ("changed", "Existing tests changed — each red, then"
+                                     " green")):
         names = old[key]
         if not names:
             continue
@@ -4911,6 +4965,7 @@ def _failure_text(run: _Run) -> str:
     and this function renders the text that scan is applied to.
     """
     lines = [f"gate: {run.gate}", f"detail: {run.detail}",
+             *reports.same_failure_lines(run.failing_alike),
              *_endpoint_lines(run),
              f"stage: {run.stage['type']}", f"worker: {run.worker['ordinal']}",
              f"attempt: {_budget_status(run)}", f"note: {run.note or '(none)'}",
@@ -4995,6 +5050,9 @@ def _failure_facts(facts: _Facts, run: _Run) -> dict:
             "acceptance": facts.plan["acceptance"], "output": run.output,
             "changes": run.changes if paths is None else paths,
             "limit": size.get("limit"), "changed": size.get("changed"),
+            # The Task's tests that fail the same way with and without the
+            # implementation, from the Scheduler's own reports.
+            "failing_alike": run.failing_alike,
             # the frozen files with their hashes, from the queue
             "frozen": _frozen(facts), "note": run.note,
             # The Findings of the attempts that reached the branch, and of

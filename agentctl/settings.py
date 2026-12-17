@@ -163,7 +163,7 @@ CATALOG = (
             "How many times the green run is made; a test that does not end the same way every time refuses the attempt as flaky.",
             low=1, high=20),
     Setting("gates.matrix.mode", "choice", "required",
-            "Whether every new test must be red at an assertion and every test green: required refuses the attempt, advisory only reports, off does not look.",
+            "Whether every new or changed test must be red, at an assertion or by a crash, and every test green: required refuses the attempt, advisory only reports, off does not look.",
             choices=("required", "advisory", "off")),
     Setting("gates.matrix.assertion", "pattern", None,
             "The regular expression a failure's message matches when it is an assertion; empty means pytest's and unittest's wording.",

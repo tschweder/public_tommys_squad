@@ -829,11 +829,21 @@ def _matrix(package, manifest, held) -> Point:
             return Point("matrix", REFUTED,
                          "the tests it may remove are not the ones the stored"
                          " Specification names")
+        # The red rule the package was sealed under: one that does not say
+        # was sealed while only an assertion was red, and its rows say
+        # `error` for a crash. It is read by that rule; one that says is read
+        # by the rule it names. A marker dropped from a package with a
+        # `crashed` cell is refuted by the row comparison below; a package
+        # with no `crashed` cell rebuilds the same rows under both rules, and
+        # what keeps its marker is the seal: the marker is in the manifest,
+        # the chain's last entry holds the manifest's hash, and the root is
+        # the one the pull request names.
         rows = matrix.build(
             base, red, _stored(package, tests.get("green")), stubbed=stubbed,
             pattern=held.get("assertion") or matrix.ASSERTION,
             changed=held.get("changed") or (), altered=held.get("altered") or (),
-            removable=removable if "removable" in held else ())
+            removable=removable if "removable" in held else (),
+            crash_is_red=bool(held.get("crash_is_red")))
     except (OSError, ValueError, KeyError) as error:
         return Point("matrix", REFUTED, f"a stored report cannot be read: {error}")
     if list(rows) != held.get("rows"):

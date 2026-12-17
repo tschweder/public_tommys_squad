@@ -286,7 +286,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         paths = [path for position in positions if position["stage"] == "implementation"
                  for path in position.get("paths") or ()]
         if (mode != "off" and paths and resolved.get("gates.matrix.stub") == "python"
-                and any(row["kind"] == matrix.NEW and row["red"] == "error"
+                and any(row["kind"] == matrix.NEW and row["red"] == matrix.CRASHED
                         for row in rows)):
             stub_run = at(test, redstub.command(acceptance, paths), redstub.write)
             keep("stubbed", stub_run, test)
@@ -306,7 +306,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             added = matrix.cross_added(red, stubbed, cross, base)
             judged.problems("crosscheck", matrix.cross_problems(
                 details(before_run), cross, added, pattern=pattern), "required",
-                detail=f"{len(added)} cross-check tests, each red at an assertion")
+                detail=f"{len(added)} cross-check tests, each red on the"
+                       f" implementation as it is")
 
         known = criteria.of_body((previous.get("spec_body") or ""))
         if known and resolved.get("gates.criteria.mode") != "off":
@@ -347,7 +348,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                             pattern=pattern, altered=altered, **told)
         judged.problems("matrix", matrix.green_problems(rows), mode)
         held = {"rows": list(rows), "summary": matrix.summary(rows),
-                "assertion": pattern, "mode": mode, "stub_paths": stub_paths,
+                "assertion": pattern, "crash_is_red": True, "mode": mode,
+                "stub_paths": stub_paths,
                 "base": reports.get("base"), "stubbed": reports.get("stubbed"),
                 "cross": reports.get("cross"),
                 "changed": told["changed"], "altered": altered,
