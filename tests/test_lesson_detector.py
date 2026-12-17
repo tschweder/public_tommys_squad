@@ -6,12 +6,15 @@ over the Queue's own facts — ``pass_records`` joined to ``tasks`` and
 ``attempts`` — that produce one lesson per ``(case, gate, signature)`` at no
 token cost, and that decide nothing.
 
-Five rules, and no more: ``gate`` (an attempt that failed a named gate),
+Seven rules, and no more: ``gate`` (an attempt that failed a named gate),
 ``stalled`` (a stop reason of ``stalled`` or ``max_turns``), ``grade`` (a case
 graded ``not-solved`` or ``regressed`` while its own gates were green — the most
 valuable lesson the pass produces), ``cost`` (a case above the pass's own median
-by the documented factor) and ``unknown`` (a failure whose reason matches no
-rule, which is itself a finding about the software).
+by the documented factor), ``unknown`` (a failure whose reason matches no
+rule, which is itself a finding about the software), and the two of planned
+against built: ``built-not-planned`` and ``planned-not-built``, read from the
+lists the Task's last Model Worker attempt kept, with the Task, the Planner's
+model and the Worker's model as evidence.
 
 Everything here is offline, reads only the throwaway database ``conn`` gives each
 test, and costs nothing.
@@ -301,6 +304,119 @@ def test_a_running_attempt_is_not_a_failure(conn):
     _attempt(conn, task_id, outcome="running", reason=None)
 
     assert lesson_detector.detect(conn, PASS) == []
+
+
+# --- planned against built ---------------------------------------------------------
+
+
+def _planned(planned_and_built=((), ()), built_not_planned=((), ()),
+             planned_not_built=((), ())) -> dict:
+    """Planned against built, as a Model Worker's attempt keeps it."""
+    def one(pair):
+        return {"elements": list(pair[0]), "relationships": list(pair[1])}
+    return {"planned_and_built": one(planned_and_built),
+            "built_not_planned": one(built_not_planned),
+            "planned_not_built": one(planned_not_built)}
+
+
+def _filed_by(conn, task_id: int, model: str) -> None:
+    """The Planner session that filed the Task, its turn answered by ``model``."""
+    session = conn.execute(
+        "INSERT INTO planner_sessions (project_id, title)"
+        " SELECT project_id, 'a plan' FROM tasks WHERE id = %s RETURNING id",
+        (task_id,)).fetchone()[0]
+    conn.execute(
+        "INSERT INTO planner_events (session, seq, kind, payload, model_id, created_at)"
+        " VALUES (%s, 1, 'assistant', '{}'::jsonb, %s, now() - interval '1 hour')",
+        (session, model))
+    conn.execute("UPDATE tasks SET planner_session = %s WHERE id = %s",
+                 (str(session), task_id))
+    conn.commit()
+
+
+def _model_attempt(conn, task_id: int, planned: dict, *, outcome: str = "pass",
+                   model: str = "worker-model", epoch: int = 1) -> int:
+    """A Model Worker's attempt: no Stage, no Worker, its lists in ``evidence``."""
+    import json
+    attempt_id = conn.execute(
+        "INSERT INTO attempts (task_id, epoch, attempt_no, outcome, reason, model_id,"
+        " evidence) VALUES (%s, %s, 1, %s, %s, %s, %s::jsonb) RETURNING id",
+        (task_id, epoch, outcome, None if outcome == "pass" else "model-additive: x",
+         model, json.dumps({"model": {"updated": outcome == "pass",
+                                      "planned": planned}}))).fetchone()[0]
+    conn.commit()
+    return attempt_id
+
+
+def test_built_but_not_planned_is_a_lesson_with_the_task_and_both_models(conn):
+    task_id = _case(conn, "case-unplanned")
+    _filed_by(conn, task_id, "planner-model")
+    _model_attempt(conn, task_id, _planned(
+        planned_and_built=(["Calc"], []),
+        built_not_planned=(["Cache"], ["Web -> Cache"])), epoch=3)
+
+    (lesson,) = lesson_detector.detect(conn, PASS)
+
+    assert set(lesson) == LESSON_KEYS
+    assert lesson["gate"] == lesson_detector.BUILT_NOT_PLANNED
+    assert lesson["reason"] == "built but not planned"
+    assert lesson["signature"] == lessons.signature(lesson_detector.BUILT_NOT_PLANNED,
+                                                    "built but not planned")
+    assert (lesson["task_id"], lesson["epoch"], lesson["stage"]) == (task_id, 3, None)
+    assert f"Task {task_id}" in lesson["evidence"]
+    assert "the Planner's model planner-model" in lesson["evidence"]
+    assert "the Worker's model worker-model" in lesson["evidence"]
+    assert "elements `Cache`; relationships `Web -> Cache`" in lesson["evidence"]
+
+
+def test_planned_but_not_built_is_a_lesson_with_the_task_and_both_models(conn):
+    task_id = _case(conn, "case-unbuilt")
+    _filed_by(conn, task_id, "planner-model")
+    _model_attempt(conn, task_id, _planned(planned_not_built=(["Audit"], [])))
+
+    (lesson,) = lesson_detector.detect(conn, PASS)
+
+    assert lesson["gate"] == lesson_detector.PLANNED_NOT_BUILT
+    assert lesson["reason"] == "planned but not built"
+    assert "the Planner's model planner-model" in lesson["evidence"]
+    assert "the Worker's model worker-model" in lesson["evidence"]
+    assert "elements `Audit`" in lesson["evidence"]
+
+
+def test_a_task_built_as_planned_teaches_nothing(conn):
+    task_id = _case(conn, "case-as-planned")
+    _model_attempt(conn, task_id, _planned(planned_and_built=(["Calc"], ["Web -> Calc"])))
+
+    assert lesson_detector.detect(conn, PASS) == []
+
+
+def test_the_lists_of_the_last_model_worker_attempt_are_the_ones_read(conn):
+    """A refused attempt built nothing; the attempt after it, which passed, is
+    what the Task ended with. A Task the Planner did not file names no
+    Planner's model."""
+    task_id = _case(conn, "case-retried")
+    _model_attempt(conn, task_id, _planned(planned_not_built=(["Calc"], [])),
+                   outcome="fail")
+    _model_attempt(conn, task_id, _planned(planned_and_built=(["Calc"], []),
+                                           built_not_planned=(["Cache"], [])))
+
+    found = [lesson for lesson in lesson_detector.detect(conn, PASS)
+             if lesson["gate"] in (lesson_detector.BUILT_NOT_PLANNED,
+                                   lesson_detector.PLANNED_NOT_BUILT)]
+    assert [lesson["gate"] for lesson in found] == [lesson_detector.BUILT_NOT_PLANNED]
+    assert "the Planner's model unknown" in found[0]["evidence"]
+
+
+def test_both_lessons_of_two_cases_share_their_signatures(conn):
+    for slug in ("case-one", "case-two"):
+        task_id = _case(conn, slug)
+        _model_attempt(conn, task_id, _planned(built_not_planned=([slug], []),
+                                               planned_not_built=(["Audit"], [])))
+
+    found = lesson_detector.detect(conn, PASS)
+
+    assert len(found) == 4
+    assert len({lesson["signature"] for lesson in found}) == 2
 
 
 # --- evidence is data, and capped ----------------------------------------------

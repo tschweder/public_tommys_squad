@@ -640,7 +640,8 @@ def test_the_migration_declares_the_function_and_its_grants():
                      "0066_planner_unlinks_parked.sql",
                      "0067_replace_and_cancel_plan.sql",
                      "0068_specification_hint.sql",
-                     "0069_missing_programs.sql"]
+                     "0069_missing_programs.sql",
+                     "0070_lesson_planner_model.sql"]
 
 
 def test_the_schema_version_is_thirty_seven(conn):
