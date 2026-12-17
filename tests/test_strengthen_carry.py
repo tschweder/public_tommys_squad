@@ -663,3 +663,229 @@ def test_no_survivors_the_setting_off_or_a_foreign_mutator_no_attempt(
                if kind == "strengthen.skipped"]
     assert len(skipped) == 1 and why in skipped[0]
 
+
+# ---------------------------------------------------------------------------
+# verify
+
+
+def _verified(world, manifest=None):
+    manifest = manifest or evidence.read_manifest(world.package)
+    points = verify.verify(world.package, repo=world.remote,
+                           root=manifest["chain"]["root"])
+    return {point.name: point for point in points}, points
+
+
+@requires_docker
+def test_verify_confirms_the_package_and_makes_the_runs_again(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch, **QUICK)
+    assert world.outcome == "reviewing", world.attempts[-1]
+
+    named, points = _verified(world)
+
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+    for name in ("diff strengthen 3.1", "paths strengthen 3.1", "append strengthen 3.1",
+                 "frozen at implementation", "frozen at head", "matrix", "strengthen",
+                 # Made again in a Sandbox: the run with the appended tests, and
+                 # the run against the mutant they kill.
+                 "strengthen run", "mutant 3 run", "green run"):
+        assert named[name].verdict == verify.CONFIRMED, (name, sorted(named))
+    assert "1 appended tests, each passes on the implementation and fails against" \
+        " a surviving mutant" in named["strengthen"].detail
+
+
+def _rewrite(world, manifest) -> None:
+    """Write a changed manifest back, as someone who edits a package would."""
+    (world.package / evidence.MANIFEST).write_text(json.dumps(manifest),
+                                                   encoding="utf-8")
+
+
+@requires_docker
+def test_verify_refutes_changed_numbers_and_a_test_that_kills_no_mutant(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch, **QUICK)
+    assert world.outcome == "reviewing", world.attempts[-1]
+    honest = evidence.read_manifest(world.package)
+
+    def refuted(change) -> dict:
+        manifest = json.loads(json.dumps(honest))
+        change(manifest["tests"]["strengthen"], manifest)
+        points = verify.record_points(world.package, manifest)
+        return {point.name: point for point in points}
+
+    # A better score than the runs give.
+    def better(found, _manifest):
+        found["after"] = {"run": 6, "killed": 6, "survived": 0, "score": 100.0}
+    assert refuted(better)["strengthen"].verdict == verify.REFUTED
+    assert "the numbers are not the ones the stored runs give" in \
+        refuted(better)["strengthen"].detail
+
+    # A mutant said to be killed that the package holds no run against.
+    def one_more(found, _manifest):
+        found["killed"].append({**found["left"].pop(), "tests": [NEW], "report": None})
+    assert refuted(one_more)["strengthen"].verdict == verify.REFUTED
+
+    # A lower score before, so that the gain looks larger.
+    def worse_before(found, _manifest):
+        found["before"]["killed"], found["before"]["score"] = 2, 33.3
+    assert refuted(worse_before)["strengthen"].verdict == verify.REFUTED
+
+    # An appended test with no run in which it fails: it kills no mutant.
+    def kills_nothing(found, manifest):
+        found["left"] += [{key: value for key, value in entry.items()
+                           if key not in ("tests", "report")}
+                          for entry in found["killed"]]
+        found["killed"] = []
+        found["after"] = dict(found["before"])
+        manifest["tests"]["matrix"]["strengthen"]["mutants"] = []
+    named = refuted(kills_nothing)
+    assert named["strengthen"].verdict == verify.REFUTED
+    assert f"{NEW} fails against no surviving mutant" in named["strengthen"].detail
+    assert named["matrix"].verdict == verify.REFUTED
+
+    # And a report that says the test failed where it does not: the run, made
+    # again, ends otherwise than the package says.
+    forged = json.loads(json.dumps(honest))
+    found = forged["tests"]["strengthen"]
+    kept = found["left"][0]
+    stored = world.package / evidence.FILES / found["killed"][0]["report"]["file"]
+    found["killed"] = [{**kept, "tests": [NEW], "report": found["killed"][0]["report"]}]
+    found["left"] = [entry for entry in honest["tests"]["strengthen"]["left"][1:]] + [
+        {key: value for key, value in honest["tests"]["strengthen"]["killed"][0].items()
+         if key not in ("tests", "report")}]
+    assert stored.is_file()
+    points = verify.rerun_points(world.package, forged,
+                                 _repository(world, forged, tmp_path / "scratch"))
+    named = {point.name: point for point in points}
+    assert named["mutant 1 run"].verdict == verify.REFUTED
+    assert NEW in named["mutant 1 run"].detail
+
+    # A package that names no commit for the appended tests cannot have their
+    # run made again: not checked, and so not confirmed.
+    unnamed = json.loads(json.dumps(honest))
+    del unnamed["commits"]["strengthen"]
+    points = verify.rerun_points(world.package, unnamed,
+                                 _repository(world, unnamed, tmp_path / "scratch-2"))
+    named = {point.name: point for point in points}
+    assert named["strengthen run"].verdict == verify.NOT_CHECKED
+
+
+def _repository(world, manifest, directory):
+    directory.mkdir()
+    repository = verify.Repository(directory)
+    verify.commit_points(world.package, manifest, repository, repo=world.remote)
+    return repository
+
+
+# ---------------------------------------------------------------------------
+# The merge queue
+
+
+def _project_id(conn) -> int:
+    row = conn.execute("SELECT id FROM projects WHERE slug = 'demo'").fetchone()
+    conn.commit()
+    return row[0]
+
+
+def _move_main(world, tmp_path, path="CHANGES.md", text="another change\n",
+               name="elsewhere") -> str:
+    """The default branch moves on: somebody else's change is merged first."""
+    clone = tmp_path / name
+    _git("clone", str(world.remote), str(clone))
+    target = clone / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    _git("add", "-A", cwd=clone)
+    _git("-c", "user.email=owner@localhost", "-c", "user.name=owner",
+         "commit", "-m", "another change", cwd=clone)
+    _git("push", "origin", "HEAD:main", cwd=clone)
+    return _git("rev-parse", "refs/heads/main", cwd=world.remote).stdout.strip()
+
+
+def _prove(conn, fresh_db, forge_root, tmp_path, world):
+    import psycopg
+
+    from agentctl import reprove
+
+    assert queue.request_proof(conn, world.task, "panel") is not None
+    prover = reprove.Prover(lambda: psycopg.connect(fresh_db),
+                            _deps(forge_root, tmp_path / "prover", "http://unused",
+                                  world.forge))
+    assert prover.run_once() == 1
+    return queue.proofs(conn, world.task)[-1]
+
+
+@requires_docker
+def test_the_merge_queue_proves_the_appended_tests_again_on_a_new_default_branch(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """Three commits are replayed; the run with the appended tests and the run
+    against the mutant they kill are made again, and a third party confirms
+    the new package."""
+    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch, **QUICK)
+    assert world.outcome == "reviewing", world.attempts[-1]
+    first = evidence.read_manifest(world.package)
+    main = _move_main(world, tmp_path)
+
+    answer = _prove(conn, fresh_db, forge_root, tmp_path, world)
+
+    assert (answer["state"], answer["result"]) == ("done", "proven"), answer
+    package = evidence.package_dir(_project_id(conn), world.task, world.epoch, 1)
+    manifest = evidence.read_manifest(package)
+    assert manifest["outcome"] == "green"
+    assert manifest["commits"]["base"] == main
+    assert manifest["commits"]["strengthen"] != first["commits"]["strengthen"]
+    assert manifest["commits"]["strengthen"] == manifest["commits"]["head"]
+    found, before = manifest["tests"]["strengthen"], first["tests"]["strengthen"]
+    assert found["added"] == before["added"] == [NEW]
+    assert (found["before"], found["after"]) == (before["before"], before["after"])
+    assert [(entry["line"], entry["mutation"], entry["tests"])
+            for entry in found["killed"]] == [(3, "0 → 1", [NEW])]
+    assert [(entry["line"], entry["mutation"]) for entry in found["left"]] == SURVIVORS[:2]
+    assert found["commit"] == manifest["commits"]["strengthen"]
+    # The measurement itself is not made again: its numbers are the proven
+    # package's, and the renewed one says so.
+    assert manifest["tests"]["mutation"] is None
+    assert found["measured"] == "in the package this one renews"
+    rows = {row["test"]: row for row in manifest["tests"]["matrix"]["rows"]}
+    assert (rows[NEW]["red"], rows[NEW]["green"]) == ("assertion", "passed")
+    # The frozen record is the extended file's on the replayed branch too.
+    assert _file(world, TEST_PATH) == TESTS + FOUND
+
+    points = verify.verify(package, repo=world.remote, root=manifest["chain"]["root"])
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+    named = {point.name: point.verdict for point in points}
+    assert named["strengthen run"] == named["mutant 3 run"] == verify.CONFIRMED
+
+
+@requires_docker
+def test_the_merge_queue_refuses_a_branch_whose_appended_test_no_longer_kills_a_mutant(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """The default branch gained a file that makes the appended test pass
+    whatever the implementation answers: the test still passes, and it no
+    longer fails against the mutant. Nothing is pushed."""
+    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch, **QUICK)
+    assert world.outcome == "reviewing", world.attempts[-1]
+    head = _git("rev-parse", f"refs/heads/task/{world.task}", cwd=world.remote).stdout
+    # A conftest that answers nothing above one hundred whatever add.py says
+    # is contrived; what it stands for is any change on the default branch
+    # that takes the appended test's power away. Where add.py is not there
+    # yet — the test commit — it does nothing.
+    _move_main(world, tmp_path, path="tests/conftest.py", text=(
+        "try:\n    import add as module\nexcept ImportError:\n    module = None\n\n"
+        "if module is not None:\n"
+        "    _real = module.add\n\n"
+        "    def _capped(a, b):\n"
+        "        return 0 if a > 100 else _real(a, b)\n\n"
+        "    module.add = _capped\n"))
+
+    answer = _prove(conn, fresh_db, forge_root, tmp_path, world)
+
+    assert answer["result"] == "needs_rebase", answer
+    assert answer["detail"].startswith("mutants: "), answer
+    assert f"{NEW} passes against each of the 3 surviving mutants" in answer["detail"]
+    assert _git("rev-parse", f"refs/heads/task/{world.task}",
+                cwd=world.remote).stdout == head
