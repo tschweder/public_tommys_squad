@@ -407,7 +407,7 @@ def test_the_owner_switches_web_research_on_for_one_session(
 
         expect(page.get_by_text("Tools for this session: Web research switched on.")
                ).to_be_visible()
-        expect(page.get_by_text("The owner switched on more tools for this session",
+        expect(page.get_by_text("For this session the owner switched on",
                                 exact=False)).to_be_visible(timeout=15_000)
         expect(research).to_be_checked()
         expect(research).to_be_enabled()

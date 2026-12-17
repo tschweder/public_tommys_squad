@@ -159,9 +159,14 @@ def test_the_notice_tells_the_planner_which_tools_it_holds_now():
     notice = tph_tools.groups_notice(["research"], COMMITTED)
     assert notice["cause"] == tph_tools.GROUPS_CAUSE
     assert notice["groups"] == ["research"]
-    assert "`web_search`" in notice["content"] and "`web_read`" in notice["content"]
+    assert notice["content"].startswith(
+        "For this session the owner switched on: `web_search`, `web_read`.")
+    # What is off is named too, so a switch off is said as plainly as one on.
+    assert "These are off: `skill_suggestions`" in notice["content"]
     off = tph_tools.groups_notice([], COMMITTED)
-    assert off["groups"] == [] and "switched off" in off["content"]
+    assert off["groups"] == []
+    assert "switched on" not in off["content"]
+    assert "`web_search`" in off["content"] and "`propose_setting`" in off["content"]
     # The fold reads it as one more user-role message.
     assert sessions.transcript([{"seq": 1, "kind": "notice", "payload": notice}]) \
         == [{"role": "user", "content": notice["content"]}]

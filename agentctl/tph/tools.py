@@ -371,19 +371,25 @@ def switched_of(events) -> list[str]:
 
 def groups_notice(groups, profile: dict) -> dict:
     """The ``notice`` event that switches a session's groups, with the sentence
-    the Planner reads in its conversation: which tools it now holds beyond
-    the default set."""
-    names = []
-    for group in groups:
-        names += [tool["function"]["name"] for tool in definitions([group])
-                  if tool["function"]["name"] not in (REPLY, READ_ATTACHMENT)]
-    if names:
-        content = ("The owner switched on more tools for this session: "
-                   + ", ".join(f"`{name}`" for name in names) + ".")
-    else:
-        content = "The owner switched off the tools that are not in the default set."
+    the Planner reads in its conversation: every tool it holds now beyond the
+    default set, and the ones it no longer holds."""
     offered = [group for group in profile.get("switchable") or () if group in groups]
-    return {"content": content, "cause": GROUPS_CAUSE, "groups": offered}
+
+    def names(chosen):
+        found = []
+        for group in chosen:
+            found += [tool["function"]["name"] for tool in definitions([group])
+                      if tool["function"]["name"] not in (REPLY, READ_ATTACHMENT)]
+        return ", ".join(f"`{name}`" for name in found)
+
+    off = [group for group in profile.get("switchable") or () if group not in offered]
+    parts = []
+    if offered:
+        parts.append(f"For this session the owner switched on: {names(offered)}.")
+    if off:
+        parts.append(f"These are off: {names(off)}.")
+    return {"content": " ".join(parts) or "The owner switched no tools on.",
+            "cause": GROUPS_CAUSE, "groups": offered}
 
 
 def _mcp_to_openai(tool: dict) -> dict:
