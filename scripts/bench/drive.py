@@ -14,6 +14,7 @@ counted (`docs/BENCH.md` has the whole walk-through):
     step-open       a paid step: the go it runs under and its caps
     step-close      read every figure once more and close the step
     guard           a reading of the money guard, now
+    resume          take up a step that was halted for an unreadable figure
 
     commit          the owner's own commit that begins a wave
     order           the wave's order: one Planner session and its first message
@@ -125,6 +126,7 @@ def parser() -> argparse.ArgumentParser:
                       metavar="PROVIDER=SOURCE")
     add("step-close")
     add("guard")
+    add("resume")
     for name in _PLAN:
         add(name, plan=True)
     commands.choices["events"].add_argument("--after", type=int, default=0)
@@ -348,15 +350,33 @@ def _create(args) -> int:
 
 
 def _halt_once(owner, run, guard, reason: str) -> None:
-    """Halt the step the first time its cap is seen reached."""
-    step = guard.step()
-    stopped = (step or {}).get("stopped")
-    if not stopped:
+    """Pause the run's projects the first time the step is seen stopped at a
+    cap, or halted for a figure that could not be read."""
+    step = guard.step() or {}
+    since = step.get("stopped") or step.get("halted")
+    if not since:
         return
-    already = any(line["kind"] == "halt" and line["at"] >= stopped["at"]
+    already = any(line["kind"] == "halt" and line["at"] >= since["at"]
                   for line in actions.read(run.actions))
     if not already:
         owner.halt(reason)
+
+
+def _set_running(run, slugs, step: str) -> None:
+    """Set the projects a halt paused running again, and write that down."""
+    panel = panels.Panel()
+    for slug in slugs:
+        panel.call("POST", f"/api/builder/{slug}/control", {"desired": "running"})
+    actions.append(run.actions, kind="resume", via="harness: the money guard",
+                   detail={"resumed": list(slugs), "step": step})
+
+
+def _resume(run, guard) -> int:
+    resumed = guard.resume()
+    _set_running(run, resumed["paused"], resumed["step"])
+    print(f"step {resumed['step']} goes on: every figure reads under its cap, and"
+          f" {len(resumed['paused'])} projects are running again")
+    return 0
 
 
 def uncapped(arm: dict, caps: dict, sources: dict) -> list[str]:
@@ -385,7 +405,8 @@ def _open_tasks(run) -> int:
 
 def _step_close(run, guard) -> int:
     step = guard.step()
-    if step is not None and step["stopped"] is None and run.arm.get("kind") == "squad":
+    if (step is not None and step["stopped"] is None and not step.get("halted")
+            and run.arm.get("kind") == "squad"):
         waiting = _open_tasks(run)
         if waiting:
             raise Refused(
@@ -408,12 +429,9 @@ def _step_open(args, run, guard) -> int:
                            sources=sources, note=args.go_note)
     paused = before[-1].get("paused") if before else []
     if paused:
-        # The step before this one was halted at its cap: a new go resumes it.
-        panel = panels.Panel()
-        for slug in paused:
-            panel.call("POST", f"/api/builder/{slug}/control", {"desired": "running"})
-        actions.append(run.actions, kind="resume", via="harness: the money guard",
-                       detail={"resumed": paused, "step": step["name"]})
+        # The step before this one ended paused, at its cap or halted: a new
+        # go, on figures that were just read, resumes its projects.
+        _set_running(run, paused, step["name"])
     _say(step)
     return 0
 
@@ -606,6 +624,8 @@ def _run_command(args) -> int:
         return _step_open(args, run, guard)
     if command == "step-close":
         return _step_close(run, guard)
+    if command == "resume":
+        return _resume(run, guard)
     if command == "guard":
         status = guard.check("on-request")
         _say({**status, "spent": {provider: str(amount)
@@ -629,7 +649,7 @@ def _run_command(args) -> int:
     owner = owners.Owner(_owner_deps(), run, suite, guard)
     try:
         return _owner_command(args, run, guard, owner)
-    except money.CapReached as reached:
+    except (money.CapReached, money.Halted) as reached:
         _halt_once(owner, run, guard, str(reached))
         raise
 
@@ -645,6 +665,11 @@ def _owner_command(args, run, guard, owner) -> int:
         _say(owner.plan(args.project, args.wave))
         return 0
     if command == "watch":
+        if guard.step() is None:
+            raise Refused("no paid step is open: the watcher reads the money"
+                          " guard after every Task, and without a step there is"
+                          " nothing to read against — it watches nothing and"
+                          " pauses nothing")
         blind = []
 
         def check(when, **where):
@@ -672,9 +697,8 @@ def _owner_command(args, run, guard, owner) -> int:
             print("WAITS:", item["say"])
         if found and found[0]["what"] == "guard":
             if blind:
-                owner.halt(found[0]["say"])
-            else:
-                _halt_once(owner, run, guard, found[0]["say"])
+                guard.halt(found[0]["say"])
+            _halt_once(owner, run, guard, found[0]["say"])
             return 3
         return 0
     if command == "seed":
@@ -714,7 +738,7 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
         return _run_command(args)
-    except money.CapReached as reached:
+    except (money.CapReached, money.Halted) as reached:
         print(f"bench: {reached}", file=sys.stderr)
         return 3
     except REFUSALS as refusal:

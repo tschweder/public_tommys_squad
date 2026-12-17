@@ -16,7 +16,10 @@ that part of the harness instead of somebody's memory:
   so. A stopped step is not reopened by a figure that falls: a new step needs
   a new go.
 - **A figure that cannot be read refuses spending too.** The guard never
-  assumes that nothing was spent.
+  assumes that nothing was spent. When the watcher cannot read a figure, the
+  step is **halted**: marked so, with the reason, and nothing spends until
+  `resume` has read every figure again and found it under its cap. A halted
+  step can also be closed, with what could not be read written down.
 
 A usage source is named by a word, never by a key:
 
@@ -57,6 +60,11 @@ class Refused(RuntimeError):
 
 class CapReached(Refused):
     """A cap of the open step is reached: nothing more that spends is done."""
+
+
+class Halted(Refused):
+    """The open step is halted because a figure could not be read: nothing
+    that spends is done until the step is resumed on a figure that reads."""
 
 
 def _text(value: Decimal) -> str:
@@ -315,7 +323,8 @@ class Guard:
                 "before": {provider: _text(figure)
                            for provider, figure in before.items()},
                 "after": None, "spent": None, "closed_at": None,
-                "stopped": None, "refused": [], "paused": []}
+                "stopped": None, "halted": None, "halts": [], "refused": [],
+                "paused": []}
         doc["steps"].append(step)
         self._save(doc)
         for provider, figure in before.items():
@@ -372,16 +381,60 @@ class Guard:
         if step is None:
             raise Refused("no paid step is open: every paid step needs a"
                           " recorded go and a cap before anything is spent")
-        if step["stopped"] is None:
+        if step["stopped"] is None and not step.get("halted"):
             self.check("before-action", **where)
             step = self.step()
-        if step["stopped"] is not None:
+        if step["stopped"] is not None or step.get("halted"):
             with self._locked():
                 doc = self._load()
                 doc["steps"][-1]["refused"].append({"at": _stamp(self.clock()),
                                                     "kind": kind})
                 self._save(doc)
+            if step["stopped"] is not None:
+                raise CapReached(_reason(step))
+            raise Halted(
+                f"step {step['name']} is halted — {step['halted']['reason']} —"
+                f" and nothing that can spend is done: `resume` reads the figures"
+                f" again and, when they read under their caps, goes on")
+
+    def halt(self, reason: str) -> dict:
+        """Mark the open step halted: a figure could not be read."""
+        with self._locked():
+            doc = self._load()
+            step = doc["steps"][-1] if doc["steps"] else None
+            if step is None or step["closed_at"] is not None:
+                raise Refused("no paid step is open")
+            if not step.get("halted"):
+                step["halted"] = {"at": _stamp(self.clock()), "reason": reason}
+                self._save(doc)
+            return step
+
+    def resume(self) -> dict:
+        """Take a halted step up again, on figures that read under their caps.
+
+        ``{"step", "paused"}``: the projects the halt paused, for the caller
+        to set running. A figure that still cannot be read leaves the step
+        halted; one at its cap stops the step, and that needs a new go.
+        """
+        step = self.step()
+        if step is None:
+            raise Refused("no paid step is open")
+        if step["stopped"] is None and not step.get("halted"):
+            raise Refused(f"step {step['name']} is not halted")
+        if step["stopped"] is None:
+            self.check("resume")
+            step = self.step()
+        if step["stopped"] is not None:
             raise CapReached(_reason(step))
+        with self._locked():
+            doc = self._load()
+            step = doc["steps"][-1]
+            paused, step["paused"] = step.get("paused") or [], []
+            step.setdefault("halts", []).append(
+                {**step["halted"], "resumed_at": _stamp(self.clock())})
+            step["halted"] = None
+            self._save(doc)
+        return {"step": step["name"], "paused": paused}
 
     def paused(self, slugs) -> None:
         """Remember the projects the halt paused, so the report can name them."""
@@ -402,10 +455,22 @@ class Guard:
         if step is None or step["closed_at"] is not None:
             raise Refused("no paid step is open")
         now = self.clock()
-        figures = self._read(step["sources"])
-        step["after"] = {provider: _text(figure) for provider, figure in figures.items()}
-        step["spent"] = {provider: _text(figure - Decimal(step["before"][provider]))
-                         for provider, figure in figures.items()}
+        try:
+            figures = self._read(step["sources"])
+        except Refused as blind:
+            if not step.get("halted"):
+                raise
+            # A halted step is closed with what could not be read written
+            # down: its projects are paused, and the next step starts on a
+            # figure that reads or not at all.
+            figures = {}
+            step["unread"] = str(blind)
+            self._note({"at": _stamp(now), "step": step["name"],
+                        "when": "after-step", "error": str(blind)})
+        step["after"] = ({provider: _text(figure)
+                          for provider, figure in figures.items()} or None)
+        step["spent"] = ({provider: _text(figure - Decimal(step["before"][provider]))
+                          for provider, figure in figures.items()} or None)
         step["closed_at"] = _stamp(now)
         self._save(doc)
         for provider, figure in figures.items():

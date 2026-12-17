@@ -651,7 +651,7 @@ def test_hidden_checks_run_in_a_sealed_sandbox_and_the_result_is_read_as_data(tm
 def test_every_command_the_owner_needs_is_one_command():
     commands = set(drive.parser()._subparsers._group_actions[0].choices)
     assert commands >= {
-        "create", "seed", "arm", "step-open", "step-close", "guard",
+        "create", "seed", "arm", "step-open", "step-close", "guard", "resume",
         "commit", "order", "yes", "answer", "continue", "say", "go", "merge",
         "requeue", "replan", "cancel-plan", "give-up", "cancel", "stop",
         "events", "plan", "watch", "grade", "claude-code", "review-prepare",
@@ -982,3 +982,94 @@ def test_the_queues_figure_for_the_guard_is_the_runs_projects_priced(
     monkeypatch.setattr(cost, "load_prices", lambda: {"strong": PRICES["strong"]})
     assert spent([])["unpriced"] == ["cheap"]
     assert spent(["strong"])["unpriced"] == []
+
+
+# --- a halt for a figure that cannot be read, and the way back ---------------------------------------
+
+
+def _driven(tmp_path, monkeypatch):
+    """A run with fakes behind the commands; ``(panel, run, common)``."""
+    from scripts.bench import owner as owners
+    from test_bench_owner import FakePanel
+
+    panel = FakePanel()
+    common = ["--run", "cp1", "--results", str(tmp_path)]
+    assert drive.main(["create", *common, "--arm", str(_arm_file(tmp_path)),
+                       "--prefix", "bd-", "--owner", "bench"]) == 0
+    monkeypatch.setattr(drive, "_owner_deps", lambda: owners.Deps(
+        panel=panel, human=lambda: SimpleNamespace(close=lambda: None),
+        forge=lambda token: None, token=lambda: "t", clone=None, file_task=None,
+        pull_task=lambda slug, number: None))
+    monkeypatch.setattr(drive.panels, "Panel", lambda: panel)
+    monkeypatch.setattr(drive, "_open_tasks", lambda run: 2)
+    monkeypatch.setattr(drive, "_read_plan", lambda run, project, wave: (
+        [_task(1, "building")],
+        {"ended": False, "question": None, "last_seq": 1, "replied": True}))
+    monkeypatch.setattr(drive.time, "sleep", lambda seconds: None)
+    return panel, record.load(tmp_path, "cp1"), common
+
+
+STEP = ["--go-by", "Thomas", "--go-at", "2026-12-17T09:00:00Z", "--cap",
+        "openrouter=5", "--source", "openrouter=claude-code"]
+
+
+def test_the_watcher_refuses_without_an_open_step_and_pauses_nothing(
+        tmp_path, monkeypatch, capsys):
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    watching = ["watch", *common, "--project", "zins", "--wave", "1",
+                "--max-seconds", "0"]
+    assert drive.main(watching) == 2
+    assert "no paid step is open" in capsys.readouterr().err
+    assert panel.control == {} and actions.read(run.actions) == []
+
+
+def test_a_halt_for_an_unreadable_figure_has_a_way_back(tmp_path, monkeypatch, capsys):
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    plan = [*common, "--project", "zins", "--wave", "1"]
+    assert drive.main(["step-open", *common, "--step", "s1", *STEP]) == 0
+    assert drive.main(["order", *plan]) == 0
+    # A session's result that reports no cost makes the figure unreadable.
+    run.claude_code.mkdir()
+    unread = run.claude_code / "broken.json"
+    unread.write_text(json.dumps({"reported_usd": None}))
+    capsys.readouterr()
+    assert drive.main(["watch", *plan, "--max-seconds", "0"]) == 3
+    assert "cannot read a usage figure" in capsys.readouterr().out
+    assert set(panel.control.values()) == {"paused"}
+    step = json.loads(run.money.read_text())["steps"][0]
+    assert step["halted"]["reason"].startswith("the money guard cannot read")
+    assert step["stopped"] is None
+    # Nothing spends, and the step cannot be resumed, while the figure is unread.
+    assert drive.main(["yes", *plan, "--text", "Ja."]) == 3
+    assert "`resume`" in capsys.readouterr().err
+    assert drive.main(["resume", *common]) == 2
+    assert "broken.json" in capsys.readouterr().err
+    assert set(panel.control.values()) == {"paused"}
+    # The figure reads again: the named command sets the projects running.
+    unread.write_text(json.dumps({"reported_usd": 0.5}))
+    assert drive.main(["resume", *common]) == 0
+    assert set(panel.control.values()) == {"running"}
+    kinds = [line["kind"] for line in actions.read(run.actions)]
+    assert kinds == ["order", "halt", "resume"]
+    assert drive.main(["yes", *plan, "--text", "Ja."]) == 0
+
+
+def test_a_halted_step_can_be_closed_though_its_tasks_never_end(tmp_path, monkeypatch,
+                                                              capsys):
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    plan = [*common, "--project", "zins", "--wave", "1"]
+    drive.main(["step-open", *common, "--step", "s1", *STEP])
+    drive.main(["order", *plan])
+    assert drive.main(["step-close", *common]) == 2, "two Tasks can still spend"
+    run.claude_code.mkdir()
+    (run.claude_code / "broken.json").write_text(json.dumps({"reported_usd": None}))
+    assert drive.main(["watch", *plan, "--max-seconds", "0"]) == 3
+    capsys.readouterr()
+    assert drive.main(["step-close", *common]) == 0
+    closed = json.loads(run.money.read_text())["steps"][0]
+    assert closed["closed_at"] and "broken.json" in closed["unread"]
+    # The projects stay paused until a new step opens on a figure that reads.
+    assert set(panel.control.values()) == {"paused"}
+    (run.claude_code / "broken.json").write_text(json.dumps({"reported_usd": 0.5}))
+    assert drive.main(["step-open", *common, "--step", "s2", *STEP]) == 0
+    assert set(panel.control.values()) == {"running"}

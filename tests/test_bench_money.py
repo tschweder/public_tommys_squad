@@ -320,3 +320,70 @@ def test_the_claude_code_figure_is_what_each_session_reported_for_itself(tmp_pat
     with pytest.raises(money.Refused, match="abgleich-w1.json"):
         money.claude_code_reported(results)()
     assert money.claude_code_reported(tmp_path / "none")() == Decimal("0")
+
+
+# --- a halt for a figure that cannot be read -------------------------------------------------
+
+
+def test_a_halted_step_refuses_spending_until_it_is_resumed_on_a_readable_figure(
+        tmp_path):
+    usage = Usage(key="1")
+    guard = opened(tmp_path, usage)
+    halted = guard.halt("the usage endpoint answered HTTP 503")
+    assert halted["halted"]["reason"] == "the usage endpoint answered HTTP 503"
+    guard.paused(["bd-zins", "bd-termine"])
+    # Even with the figure readable again nothing spends before the resume.
+    with pytest.raises(money.Halted, match="HTTP 503.*`resume`"):
+        guard.allow("go")
+    guard.allow("cancel-plan")
+    assert guard.summary()[0]["stopped"] is None
+    assert [entry["kind"] for entry in guard.summary()[0]["refused"]] == ["go"]
+    resumed = guard.resume()
+    assert resumed == {"step": "checkpoint-1", "paused": ["bd-termine", "bd-zins"]}
+    step, = guard.summary()
+    assert step["halted"] is None and step["paused"] == []
+    assert step["halts"][0]["reason"].endswith("HTTP 503") and step["halts"][0]["resumed_at"]
+    guard.allow("go")
+
+
+def test_a_step_is_not_resumed_while_the_figure_is_still_unreadable_or_at_the_cap(
+        tmp_path):
+    usage = Usage(key="1")
+    guard = opened(tmp_path, usage)
+    with pytest.raises(money.Refused, match="not halted"):
+        guard.resume()
+    guard.halt("unreadable")
+    usage.broken = "the usage endpoint answered HTTP 503"
+    with pytest.raises(money.Refused, match="HTTP 503"):
+        guard.resume()
+    assert guard.summary()[0]["halted"] is not None
+    usage.broken = ""
+    usage.figures["key"] = Decimal("9")
+    with pytest.raises(money.CapReached, match="cap of 8 USD"):
+        guard.resume()
+    step, = guard.summary()
+    assert step["stopped"]["when"] == "resume", "a new go is needed, not a resume"
+
+
+def test_a_halted_step_can_be_closed_even_when_its_figure_cannot_be_read(tmp_path):
+    usage = Usage(key="1")
+    guard = opened(tmp_path, usage)
+    usage.broken = "the usage endpoint answered HTTP 503"
+    with pytest.raises(money.Refused, match="HTTP 503"):
+        guard.close_step()          # a step that is not halted closes on a reading
+    assert guard.step() is not None
+    guard.halt("the usage endpoint answered HTTP 503")
+    closed = guard.close_step()
+    assert closed["closed_at"] and closed["after"] is None and closed["spent"] is None
+    assert closed["unread"] == "the usage endpoint answered HTTP 503"
+    assert guard.step() is None
+    # The next step starts on a figure that reads, or not at all.
+    with pytest.raises(money.Refused, match="HTTP 503"):
+        guard.open_step("next", by="Thomas", at="2026-12-18T09:00:00Z",
+                        caps={"openrouter": Decimal("8")},
+                        sources={"openrouter": ["key"]})
+
+
+def test_halting_needs_an_open_step(tmp_path):
+    with pytest.raises(money.Refused, match="no paid step is open"):
+        a_guard(tmp_path, Usage(key="0")).halt("x")
