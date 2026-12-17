@@ -1678,6 +1678,11 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         _record_attempt_start(facts, run, endpoint)
 
         try:
+            if stage_type == DOCS_KIND and (getattr(facts, "starter", None)
+                                            or {}).get("docs"):
+                # A Docs Task of a project whose documentation waits for its
+                # starter pull request: refused before any model is asked.
+                _docs_wait(facts, run)
             if stage_type == "implementation" and _unchanged_suite(facts):
                 # A Task that must leave the suite as green as it found it
                 # needs a suite that is green to begin with. Read before any
@@ -2699,6 +2704,21 @@ def _suite_base(facts: _Facts, checkout, gate: dict) -> dict:
                                                        facts.base)
         facts.matrix["suite_base"] = _details(base)
     return facts.matrix["suite_base"]
+
+
+#: Why a Docs Task does not run while its project's documentation waits.
+DOCS_WAIT = ("this project's documentation waits for its starter pull request:"
+             " the docs directory is not on the commit this Task starts from, so"
+             " documentation is off until the owner merges that pull request."
+             " Requeue this Task once it is merged")
+
+
+def _docs_wait(facts: _Facts, run: _Run) -> None:
+    """Refuse the attempt, and every later one: documentation is not there yet."""
+    def judge():
+        run.final = True
+        raise gates.StageFailure(DOCS_WAIT, {"gate": DOCS_KIND, "detail": DOCS_WAIT})
+    _check(facts, run, DOCS_KIND, judge)
 
 
 def _suite_before(facts: _Facts, run: _Run, checkout, project) -> None:
