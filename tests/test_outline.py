@@ -426,8 +426,8 @@ def test_the_migration_is_the_table_and_its_grants_and_nothing_else():
 
 
 def test_the_schema_version_moves_to_thirty_three(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 70
-    assert db.schema_version(conn) == 70
+    assert db.EXPECTED_SCHEMA_VERSION == 92
+    assert db.schema_version(conn) == 92
 
     columns = {
         row[0]: row[1]
