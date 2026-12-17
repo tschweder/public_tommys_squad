@@ -961,6 +961,16 @@ def test_the_document_says_what_left_means_on_a_give_up_and_why_a_commit_has_no_
     assert "The one line without a session is the owner's `commit`" in text
 
 
+def test_the_documents_way_to_read_a_pull_request_puts_the_token_on_no_command_line():
+    text = (ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8")
+    script = text[text.index("# bench-read-pull"):]
+    script = script[:script.index("```")]
+    curls = [line for line in script.splitlines() if line.startswith("curl")]
+    assert len(curls) == 3
+    assert all('-H @"$header"' in line for line in curls)
+    assert "token" not in " ".join(curls) and "$token" not in script
+
+
 def test_a_refused_merge_is_logged_with_the_guards_reason(world):
     owner, _session = ordered(world)
     world.panel.tasks[11].update(state="failed", pr_number=5)

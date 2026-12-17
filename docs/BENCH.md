@@ -312,12 +312,15 @@ second script beside the wrapper (placeholders again):
 ```bash
 #!/usr/bin/env bash
 # bench-read-pull <repository> <number> — what the owner reads before a merge.
+# <the directory of your values>/owner-auth-header holds one line, mode 600:
+#   Authorization: token <the owner's token>
+# curl reads the header from that file itself, so the token is on no command line.
 set -euo pipefail
-token="$(cat <the directory of your values>/owner-token)"
+header=<the directory of your values>/owner-auth-header
 api=<the forge's address>/api/v1/repos/<the projects' owner>/$1/pulls/$2
-curl -fsS -H "Authorization: token $token" "$api"         # title, body, draft, base and head
-curl -fsS -H "Authorization: token $token" "$api/files"   # the files it changes
-curl -fsS -H "Authorization: token $token" "$api.diff"    # the change itself
+curl -fsS -H @"$header" "$api"          # title, body, draft, base and head
+curl -fsS -H @"$header" "$api/files"    # the files it changes
+curl -fsS -H @"$header" "$api.diff"     # the change itself
 ```
 
 A draft pull request carries a Failure Report and is never merged (rule 4).
