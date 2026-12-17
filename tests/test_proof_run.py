@@ -561,6 +561,54 @@ def test_the_section_is_bounded_and_says_where_the_rest_is():
             f" Package (`tests.retired`).") in text
 
 
+def test_a_section_with_no_proof_run_says_that_none_was_made():
+    """Retired tests with no proof run behind them — a package the merge queue
+    renewed with the matrix off, or one sealed before the run existed — are
+    listed all the same, and the section says that no proof run was made of
+    them instead of how they ended in it."""
+    record = _record({}, (OLD_A, "changed"), (OLD_B, "removed"))
+    text = matrix.old_tests_section(record, None)
+
+    assert text.startswith("\nExisting tests retired — 2 existing tests, changed or"
+                           " removed by the test Stage. No proof run was made of"
+                           " them.\n")
+    assert "(the proof run)" not in text and "did not fail there" not in text
+    assert f"| `{OLD_A}` | changing it | — | — |" in text
+    assert f"| `{OLD_B}` | removing it | — | — |" in text
+
+
+def test_a_failed_read_of_the_earlier_refusal_leaves_the_briefing_without_it(
+        monkeypatch):
+    """Whatever goes wrong reading what the proof run said of the execution
+    before this one, the Task runs without it: the transaction is rolled back,
+    the failure is logged, and the answer — none — is kept for the execution."""
+    class Broken:
+        calls, rolled = 0, 0
+
+        def execute(self, *args, **kwargs):
+            Broken.calls += 1
+            raise RuntimeError("the connection is gone")
+
+        def rollback(self):
+            Broken.rolled += 1
+            raise RuntimeError("and cannot roll back")
+
+    said = []
+    monkeypatch.setattr(carry.debuglog, "emit",
+                        lambda *args, **fields: said.append((args, fields)))
+    facts = SimpleNamespace(matrix={}, connection=Broken(), task={"id": 7},
+                            correlation={"task": 7, "epoch": 2})
+
+    assert carry._refused_before(facts) is None
+    assert carry._refused_before(facts) is None
+    assert (Broken.calls, Broken.rolled) == (1, 1)
+    assert facts.matrix["refused_before"] is None
+    [(args, fields)] = said
+    assert args[1] == "scheduler.hint_failed"
+    assert fields["hint"] == "refused_before"
+    assert fields["error"] == "RuntimeError: the connection is gone"
+
+
 def test_a_test_id_that_holds_a_pipe_or_a_backtick_stays_in_its_cell():
     """A test's id is the runs' and the Worker's, not the Scheduler's: one that
     holds `|` cannot end its cell, and one that holds a backtick cannot end its
