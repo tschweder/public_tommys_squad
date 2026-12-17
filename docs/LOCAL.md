@@ -195,6 +195,7 @@ them into the project's file, where the panel's project settings show them.
 | `docwriter` | 1,800 s | 3,600 s |
 | `holdout` | 900 s | 1,800 s |
 | `implementer-small` | 1,200 s | 2,400 s |
+| `modelwriter` | 1,800 s | 3,600 s |
 | `reporter` | 300 s | 600 s |
 | `reporter-small` | 300 s | 600 s |
 | `reviewer` | 600 s | 1,200 s |
