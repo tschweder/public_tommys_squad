@@ -496,6 +496,27 @@ def set_branch(conn, task_id, claimant, epoch, branch, base_sha) -> bool:
     return changed
 
 
+def set_specification_hint(conn, task_id, claimant, epoch, hint) -> bool:
+    """Store the hint "possible Specification problem" of the execution that is
+    ending failed — or None, which clears the one an earlier execution left.
+
+    Fenced like every build-state write: only the claimant of this epoch writes
+    it (``0068_specification_hint.sql``). The hint decides nothing; it is kept
+    for the Task view, the next execution's briefings and the Planner.
+    """
+    cur = conn.execute(
+        "UPDATE tasks SET specification_hint = %s"
+        " WHERE id = %s AND claimed_by = %s AND claim_epoch = %s",
+        (Jsonb(hint) if hint is not None else None, task_id, claimant, epoch),
+    )
+    changed = cur.rowcount == 1
+    conn.commit()
+    if not changed:
+        debuglog.emit(COMPONENT, "lease.lost", task=task_id, epoch=epoch,
+                      claimant=claimant, op="set_specification_hint")
+    return changed
+
+
 def set_pr(conn, task_id, claimant, epoch, pr_number, pr_url, head_sha) -> bool:
     cur = conn.execute(
         "UPDATE tasks SET pr_number = %s, pr_url = %s, head_sha = %s"

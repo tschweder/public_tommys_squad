@@ -125,8 +125,8 @@ The Worker running the final Stage of every Task. Reads the diff, the logs and t
 _Avoid_: summariser, snitch, reviewer
 
 **Failure Report**:
-The written record of a Task that did not reach green, committed to the Task's branch so it travels with the Pull Request, and handed to the next attempt of a failed Worker as context.
-_Avoid_: apology file, error log, postmortem
+The written record of a Task that did not reach green, committed to the Task's branch so it travels with the Pull Request, and handed to the next attempt of a failed Worker as context. When every failed attempt of the position whose budget ran out repeated the same pattern — a `feature` that changed or removed an existing test, every test of the Task green while the same existing tests are red, or the same Criterion without a test — the Scheduler adds the hint "possible Specification problem" in a section of its own: computed from the gates' own results with no model, stored on the Task with what it rests on, worded as a possibility that may also be a mistake the Worker repeated, and told to the Workers of the Task's next execution. It changes no retry, budget, state or class.
+_Avoid_: apology file, error log, postmortem; spec failure, Specification error (the hint is a possibility, not a class)
 
 **Success Report**:
 The form filled for a Task that reached green, used as the Pull Request body. Assembled by the Scheduler from facts it holds; the model contributes exactly one free-text line — the note.

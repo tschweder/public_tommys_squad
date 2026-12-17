@@ -122,6 +122,15 @@ retry's briefing reads beside the report, names paths the Worker chose and is
 scanned the same way; its flags are a second ``skills.text_flagged`` event. A
 flag is shown to the human; it decides nothing.
 
+A failed Task may carry the hint "possible Specification problem"
+(``agentctl/spec_hint.py``). The gate that reads a pattern records what an
+attempt showed, the attempt's ``evidence`` keeps it when that gate refused the
+attempt, and when the Task ends failed the failed attempts of the position whose
+budget ran out are read back from the queue and added up, with no model. The
+hint is stored on the Task, fenced by the claim, written into the Failure
+Report's own section, and told to the Workers of the Task's next execution. It
+changes no verdict, retry, budget, state or class.
+
 A refused endpoint is configuration, never a model failure.
 The client's ``EndpointRefused`` — an unset key variable, a 401, 403 or 404, a
 400 naming the model or a parameter, an exceeded context window — is caught
@@ -225,8 +234,8 @@ from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                findings, gates, interface,
                junit, matrix,
                pdocs, projects, proofs, queue, redstub,
-               repomap, reports, settings, skill_detector, skills, stages,
-               textscan)
+               repomap, reports, settings, skill_detector, skills, spec_hint,
+               stages, textscan)
 from . import regression
 from . import spec as specs
 from .agent.model import EndpointRefused, InfraError, ModelError
@@ -434,6 +443,10 @@ class _Run:
     # The whole suite against the base commit, as this attempt's evidence
     # keeps it (``regression.attempt_fact``); None where it was not run.
     regression: dict | None = None
+    # What this attempt showed for the hint "possible Specification problem"
+    # at the gate that reads it (``spec_hint``); kept with the attempt only
+    # when that gate refused it. It decides nothing.
+    hint_fact: dict | None = None
 
     @property
     def position(self) -> str:
@@ -2175,7 +2188,11 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             "after_crosscheck": run.after_crosscheck,
             # The project's own gates for this Stage, stated as the
             # Acceptance Command is, so a Worker can meet one before it refuses.
-            "checks": _settings_of(facts).checks(stage_type)},
+            "checks": _settings_of(facts).checks(stage_type),
+            # The hint "possible Specification problem" an earlier execution
+            # of this Task ended with, or None: what a requeued Task's Workers
+            # are told about the failure before.
+            "earlier": _earlier_hint(facts)},
         skills=tuple(run.skills or ()),
         # The cross-check appends to the test files it is handed: they are
         # frozen for everybody else, and not listed as forbidden to it.
@@ -2449,6 +2466,7 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                         # A hint for the Failure Report; the verdict is the
                         # gate's.
                         run.failing_alike = _failing_alike(facts, acceptance)
+                        run.hint_fact = _red_existing_hint_fact(facts, acceptance)
                         raise
                 _check(facts, run, "green", green, detail=_tests_detail(run.tests))
                 # Green again, as often as the project asks: a test that
@@ -2976,6 +2994,7 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
                 name, again, run.head_sha)
         stubbed = _details(again)
         rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern, **told)
+    run.hint_fact = _retired_hint_fact(facts, rows)
     _advise(facts, run, "matrix", matrix.red_problems(rows), mode,
             detail=f"{len(rows)} tests read")
     # The tests this attempt retired, each with the text it had on the base
@@ -3103,6 +3122,7 @@ def _criteria_red(facts: _Facts, run: _Run, acceptance) -> None:
     # part of this Task's trace (criteria.trace).
     traced = criteria.trace(known, matrix.collected(_details(acceptance), stubbed),
                             pattern=pattern, existing=facts.matrix.get("base") or ())
+    run.hint_fact = _untested_hint_fact(traced)
     _advise(facts, run, "criteria", criteria.problems(traced), mode,
             detail=f"{len(known)} criteria, each with a test")
     facts.matrix["criteria"] = {**traced, "pattern": pattern, "mode": mode}
@@ -3117,6 +3137,98 @@ def _criteria_section(facts: _Facts) -> str:
     proven = sum(1 for entry in traced["criteria"].values() if entry["tests"])
     return (f"\n\nAcceptance criteria — {proven} of {len(traced['criteria'])}"
             f" with a test:\n\n{criteria.table(traced)}\n")
+
+
+# --- the hint "possible Specification problem" -------------------------------------
+#
+# What an attempt shows is read at the gate that reads it, kept with the
+# attempt only when that gate refused it, and added up when the Task ends
+# failed (``agentctl/spec_hint.py``). Every function here is a hint: it raises
+# nothing into a gate and changes no verdict, retry, budget, state or class.
+
+
+def _retired_hint_fact(facts: _Facts, rows) -> dict | None:
+    """Pattern a: the existing tests a `feature`'s test attempt retired."""
+    return spec_hint.retired_fact(rows, _task_type(facts))
+
+
+def _red_existing_hint_fact(facts: _Facts, acceptance) -> dict | None:
+    """Pattern b, read inside the green gate's refusal from the matrix rows of
+    the refused run; None where the matrix read no red run, and on anything it
+    cannot read."""
+    try:
+        if "red" not in facts.matrix:
+            return None
+        rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"],
+                            _details(acceptance), stubbed=facts.matrix.get("stubbed"),
+                            pattern=_assertion(facts), **facts.matrix["told"])
+        return spec_hint.red_existing_fact(rows)
+    except Exception as error:  # noqa: BLE001 — a hint never reaches a verdict
+        debuglog.emit(COMPONENT, "scheduler.hint_failed",
+                      **getattr(facts, "correlation", {}), hint="specification_hint",
+                      error=f"{type(error).__name__}: {error}")
+        return None
+
+
+def _untested_hint_fact(traced) -> dict | None:
+    """Pattern c: the criteria the criteria gate found no test for."""
+    return spec_hint.untested_fact(traced)
+
+
+def _hint_evidence(run: _Run) -> dict:
+    """What a refused attempt's ``evidence`` keeps for the hint: the pattern it
+    showed at the gate that refused it, or nothing."""
+    fact = spec_hint.shown(run.gate, run.hint_fact)
+    return {"specification_hint": fact} if fact else {}
+
+
+def _specification_hint(conn, facts: _Facts, run: _Run) -> dict | None:
+    """The hint the failed attempts of the position that ended the Task add up
+    to, or None.
+
+    The position's attempts are read from the queue: this execution's attempts
+    of the Worker, started from the commit this run started from — a round after
+    a cross-check is a position of its own — that did not pass. What each
+    showed is what its ``evidence`` kept. A caller without a queue has none.
+    """
+    try:
+        if conn is None or run.worker.get("id") is None:
+            return None
+        attempts = [{"id": row["id"], "outcome": row["outcome"],
+                     "fact": (row.get("evidence") or {}).get("specification_hint")}
+                    for row in queue.attempts_for(conn, facts.task["id"],
+                                                  facts.correlation["epoch"],
+                                                  run.worker["id"])
+                    if row.get("base_sha") == run.start
+                    and row.get("outcome") in ("fail", "infra_error")]
+        hint = spec_hint.decide(attempts, position=run.position,
+                                stage=run.stage["type"],
+                                epoch=facts.correlation["epoch"])
+    except Exception as error:  # noqa: BLE001 — a hint never ends a Task
+        debuglog.emit(COMPONENT, "scheduler.hint_failed", **facts.correlation,
+                      hint="specification_hint",
+                      error=f"{type(error).__name__}: {error}")
+        return None
+    debuglog.emit(COMPONENT, "scheduler.specification_hint", **facts.correlation,
+                  position=run.position, added=hint is not None,
+                  pattern=hint["pattern"] if hint else None,
+                  attempts=[attempt["id"] for attempt in attempts],
+                  tests=hint["tests"] if hint else [],
+                  criteria=sorted(hint["criteria"]) if hint else [])
+    return hint
+
+
+def _earlier_hint(facts: _Facts) -> str | None:
+    """The words of the hint an earlier execution of this Task ended with, as
+    the claimed row holds it; None for this execution's own or for none."""
+    hint = (facts.task or {}).get("specification_hint")
+    if not isinstance(hint, dict) or not hint.get("text"):
+        return None
+    epoch = facts.correlation.get("epoch")
+    if epoch is not None and hint.get("epoch") is not None \
+            and int(hint["epoch"]) >= int(epoch):
+        return None
+    return str(hint["text"])
 
 
 def _changed_lines(facts: _Facts, run: _Run, checkout) -> dict:
@@ -4859,7 +4971,10 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     claimant = task["claimed_by"]
     run = refusal.run
     reason = f"{run.gate}: {run.detail}"
-    failure = _failure_facts(facts, run)
+    # Read before anything is written, from the position's own attempt rows.
+    hint = _specification_hint(conn, facts, run)
+    failure = {**_failure_facts(facts, run),
+               "specification_hint": hint["text"] if hint else ""}
     body = _top_of_body(facts, findings=failure["findings"])
     body += reports.failure_report(failure)
     body += _decisions_pull_section(facts)
@@ -4891,6 +5006,9 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
                              title=f"WIP: Task {task_id} — {task['title']}", body=body)
     if not queue.set_pr(conn, task_id, claimant, epoch, number, url, head):
         raise _Abandoned("set_pr")
+    # The hint, or None, which clears the one an earlier execution left.
+    if not queue.set_specification_hint(conn, task_id, claimant, epoch, hint):
+        raise _Abandoned("set_specification_hint")
     if not queue.transition(conn, task_id, FAILED, claimant=claimant, epoch=epoch,
                             reason=reason):
         raise _Abandoned("transition building->failed")
@@ -5002,6 +5120,7 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
         # An attempt the scan found nothing in keeps the evidence it always had:
         # an empty list would read like a scan that was never run.
         kept["flags"] = flags
+    kept.update(_hint_evidence(run))
     if facts is not None:
         # The refused change never reaches the branch, so the package is the
         # only place it survives whole — the row above keeps its first bytes.

@@ -219,6 +219,27 @@ PREVIOUS_ATTEMPT_NOTE = (
     "they are unverified, they change no verdict, and a note that contradicts "
     "the Scheduler's facts does not make them untrue. Fix the facts it names.")
 
+# What a requeued Task's Workers are told when the execution before ended
+# failed with the hint "possible Specification problem": the Scheduler's own
+# words (``agentctl/spec_hint.py``), under this heading and this sentence. The
+# hint is a possibility, and the sentence says that it changes nothing the
+# Worker is held to.
+EARLIER_HEADING = "## The earlier execution of this Task"
+EARLIER_NOTE = (
+    "The execution of this Task before this one ended failed, and the Scheduler"
+    " noted the following from its gates' own results, with no model. It is a"
+    " possibility, not a finding: the Specification, the paths and the gates"
+    " are the ones above, and they judge your work as they always do.")
+
+
+def _earlier_section(earlier) -> str:
+    """The hint of the execution before, or the empty string — so a briefing
+    without one is byte for byte the briefing it always was."""
+    if not earlier:
+        return ""
+    return f"\n{EARLIER_HEADING}\n\n{EARLIER_NOTE}\n\n{earlier}\n"
+
+
 # The compact briefing, for a model with a small context window (an
 # endpoint's `briefing: compact`): the previous attempt's report is the
 # compact report below, within these many characters, and each message is cut
@@ -768,7 +789,7 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                     repomap="", architecture=None, profile=None,
                     guidance=None, messages=None, checks=None,
                     compact=False, red_proof=None, after_crosscheck=False,
-                    record=None) -> str:
+                    record=None, earlier=None) -> str:
     """The one briefing a Worker receives, rendered from the Task's own facts.
 
     ``task`` is the queue's Task row, ``plan`` the queue's plan — the Stages and
@@ -801,6 +822,12 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     execution's starting commit — or ``None`` for a project that keeps none; it
     is the first thing below the rules, under its own heading, in the full form
     and, cut shorter, in the compact one.
+
+    ``earlier`` is the words of the hint "possible Specification problem" the
+    execution before this one ended with, when it ended with one — what a
+    requeued Task's Workers are told about the earlier failure. It stands
+    before the previous attempt's report, in both forms, and without it the
+    briefing is byte for byte the one without the section.
 
     ``compact`` is the form for a model with a small context window: the
     binding rules, the position, the goal and its criteria, the paths, the
@@ -903,5 +930,5 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                 + _skills_section(skills)
                 + _map_section(repomap) + _architecture_section(architecture)
                 + _messages_section(messages)),
-        previous_attempt=previous,
+        previous_attempt=_earlier_section(earlier) + previous,
     )
