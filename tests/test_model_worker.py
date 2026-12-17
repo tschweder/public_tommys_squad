@@ -356,10 +356,10 @@ STAGES_A = [
 ]
 
 
-def _task(conn, stages_) -> int:
+def _task(conn, stages_, body="a goal") -> int:
     task_id = conn.execute(
-        "SELECT tomsquad_create_parked_task('demo', 'triple a number', 'a goal', %s,"
-        " %s::jsonb, 0, 'planner')", (ACCEPTANCE, json.dumps(stages_))).fetchone()[0]
+        "SELECT tomsquad_create_parked_task('demo', 'triple a number', %s, %s,"
+        " %s::jsonb, 0, 'planner')", (body, ACCEPTANCE, json.dumps(stages_))).fetchone()[0]
     queue.approve(conn, task_id, "panel")
     conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
     conn.commit()
@@ -388,9 +388,10 @@ def _modelwriter_attempts(conn, task_id) -> list:
     return rows
 
 
-def _run(conn, remote, tmp_path, model_server, files, *, stages_=None, enabled=True):
+def _run(conn, remote, tmp_path, model_server, files, *, stages_=None, enabled=True,
+         body="a goal"):
     project_id = _project(conn, enabled=enabled)
-    task_id = _task(conn, stages_ or STAGES_C)
+    task_id = _task(conn, stages_ or STAGES_C, body)
     url, seen, briefings = model_server(files)
     forge = FakeForgejo()
     outcome = carry.carry(conn, _claim(conn, project_id), _project_row(conn, project_id),
@@ -954,3 +955,205 @@ def test_the_same_stand_in_with_the_snapshots_model_would_run_the_worker(
     running."""
     with pytest.raises(AssertionError, match="no Model Worker may run here"):
         _skipped(tmp_path, monkeypatch)
+
+
+# --- the intended architecture, and planned against built --------------------------------
+
+#: What the Task states it is meant to add: the calculator the Model Worker
+#: adds, a relationship to it, and an audit log nobody builds.
+STATED = {"elements": [{"identifier": "Calc", "parent": "Shop", "paths": ["src/c.py"]},
+                       {"identifier": "Audit", "parent": "Shop",
+                        "paths": ["src/audit/**"]}],
+          "relationships": [{"from": "Web", "to": "Calc"}]}
+
+
+def _stated_body(statement=STATED) -> str:
+    from agentctl import stages
+    return stages.with_intended(stages.render_body("Triple a number.", ["it triples"]),
+                                stages.validate_intended(statement))
+
+
+def _planned_block(body: str) -> str:
+    top = _top(body)
+    assert "**Planned against built**" in top, top
+    return top.split("**Planned against built**")[1]
+
+
+def _model_evidence(conn, task_id) -> list:
+    """The ``model`` evidence of this Task's modelwriter attempts, in order."""
+    prompt = briefing.instructions(select_by_name(carry.MODEL_PROFILE))["prompt_sha256"]
+    rows = conn.execute(
+        "SELECT evidence -> 'model' FROM attempts WHERE task_id = %s"
+        " AND prompt_sha256 = %s ORDER BY id", (task_id, prompt)).fetchall()
+    conn.commit()
+    return [row[0] for row in rows]
+
+
+def test_planned_against_built_stands_at_the_top_of_the_pull_request(
+        conn, remote, tmp_path, image, model_server, service):
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_c(model=[(WORKSPACE, EXTENDED_DSL)]), body=_stated_body())
+
+    assert ran["outcome"] == "reviewing"
+    expected = {
+        "planned_and_built": {"elements": ["Calc"], "relationships": ["Web -> Calc"]},
+        "built_not_planned": {"elements": [], "relationships": []},
+        "planned_not_built": {"elements": ["Audit"], "relationships": []}}
+    # The briefing carries the identifiers the Task stated, so the Worker
+    # uses them.
+    stated = ran["briefings"][0].split("## The architecture this Task states")[1]
+    assert "- element `Calc` in `Shop` covering `src/c.py`" in stated
+    assert "- relationship `Web` -> `Calc`" in stated
+
+    # The three lists stand at the top of the pull request, above the model's
+    # diff.
+    body = ran["forge"].created[0]["body"]
+    block = _planned_block(body)
+    assert "- planned and built: elements `Calc`; relationships `Web -> Calc`" in block
+    assert "- built but not planned: none" in block
+    assert "- planned but not built: elements `Audit`" in block
+    assert body.index("**Planned against built**") < body.index("The model's diff:")
+
+    # They are data: kept with the attempt in the queue and in the package.
+    assert _model_evidence(conn, ran["task"]) == [{"updated": True, "planned": expected}]
+    assert _manifest(conn, ran)["model"]["planned"] == expected
+
+
+def test_without_a_statement_every_addition_is_built_but_not_planned(
+        conn, remote, tmp_path, image, model_server, service):
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_c(model=[(WORKSPACE, EXTENDED_DSL)]))
+
+    assert ran["outcome"] == "reviewing"
+    expected = {
+        "planned_and_built": {"elements": [], "relationships": []},
+        "built_not_planned": {"elements": ["Calc"], "relationships": ["Web -> Calc"]},
+        "planned_not_built": {"elements": [], "relationships": []}}
+    assert _manifest(conn, ran)["model"]["planned"] == expected
+    assert "(none: the Task states no intended architecture)" in ran["briefings"][0]
+    block = _planned_block(ran["forge"].created[0]["body"])
+    assert "- planned and built: none" in block
+    assert ("- built but not planned: elements `Calc`; relationships `Web -> Calc`"
+            in block)
+    assert "- planned but not built: none" in block
+
+
+def test_a_stated_intended_architecture_runs_the_model_worker_on_its_own(
+        conn, remote, tmp_path, image, model_server, service):
+    """A Task whose change the model already describes, but that states an
+    intended architecture, gets the Model Worker; what it did not add is
+    planned but not built."""
+    ran = _run(conn, remote, tmp_path, model_server,
+               {"test": [(TEST_A_PATH, TEST_A)], "implementation": [("src/a.py", IMPL_A)],
+                "report": [(".tomsquad/note.md", NOTE)], "model": []},
+               stages_=STAGES_A, body=_stated_body())
+
+    assert ran["outcome"] == "reviewing"
+    assert [row[0] for row in _modelwriter_attempts(conn, ran["task"])] == ["pass"]
+    briefed = ran["briefings"][0].split(MODEL_BRIEFED)[1]
+    assert "(none)" in briefed.split("## Imports the model")[0]
+    expected = {
+        "planned_and_built": {"elements": [], "relationships": []},
+        "built_not_planned": {"elements": [], "relationships": []},
+        "planned_not_built": {"elements": ["Calc", "Audit"],
+                              "relationships": ["Web -> Calc"]}}
+    assert _model_evidence(conn, ran["task"]) == [{"updated": False,
+                                                   "planned": expected}]
+    body = ran["forge"].created[0]["body"]
+    assert "`the Model Worker left the model unchanged`" in _top(body)
+    assert ("- planned but not built: elements `Calc`, `Audit`; relationships"
+            " `Web -> Calc`" in _planned_block(body))
+
+
+def test_a_refused_model_worker_built_nothing_of_the_statement(
+        conn, remote, tmp_path, image, model_server, service):
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_c(model=[(WORKSPACE, ALTERED_DSL)]), body=_stated_body())
+
+    assert ran["outcome"] == "reviewing"
+    nothing = {
+        "planned_and_built": {"elements": [], "relationships": []},
+        "built_not_planned": {"elements": [], "relationships": []},
+        "planned_not_built": {"elements": ["Calc", "Audit"],
+                              "relationships": ["Web -> Calc"]}}
+    evidence_ = _model_evidence(conn, ran["task"])
+    assert evidence_ and all(entry == {"updated": False, "planned": nothing}
+                             for entry in evidence_)
+    assert _manifest(conn, ran)["model"]["planned"] == nothing
+
+
+def test_verify_computes_planned_against_built_again(
+        conn, remote, tmp_path, image, model_server, service):
+    """From the two graphs, bound to the model's texts in git, and the
+    statement in the Specification the package stores."""
+    from agentctl import verify
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_c(model=[(WORKSPACE, EXTENDED_DSL)]), body=_stated_body())
+    assert ran["outcome"] == "reviewing"
+    epoch = queue.task(conn, ran["task"])["claim_epoch"]
+    package = evidence.package_dir(ran["project"], ran["task"], epoch)
+    manifest = evidence.read_manifest(package)
+
+    points = verify.verify(package, repo=remote["path"], root=manifest["chain"]["root"])
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+    assert {point.name: point for point in points}[
+        "planned against built"].verdict == verify.CONFIRMED
+
+    def judged(change, *, with_package=True):
+        changed = json.loads(json.dumps(manifest))
+        change(changed)
+        with tempfile.TemporaryDirectory() as scratch:
+            repository = verify.Repository(scratch)
+            assert not repository.fetch(remote["path"], "repo")
+            points = verify.static_points(changed, repository,
+                                          package if with_package else None)
+        return {point.name: point for point in points}["planned against built"]
+
+    assert judged(lambda m: None).verdict == verify.CONFIRMED
+    # Lists that hide what was planned and not built are refuted.
+    def hidden(m):
+        m["model"]["planned"]["planned_not_built"]["elements"] = []
+    point = judged(hidden)
+    assert point.verdict == verify.REFUTED and "planned but not built" in point.detail
+    # Lists forged to claim more was built: the two graphs say otherwise.
+    def claimed(m):
+        m["model"]["planned"]["planned_and_built"]["elements"] = ["Calc", "Audit"]
+        m["model"]["planned"]["planned_not_built"]["elements"] = []
+    assert judged(claimed).verdict == verify.REFUTED
+    # Read without the Specification, nothing was planned.
+    assert judged(lambda m: None, with_package=False).verdict == verify.REFUTED
+
+
+def test_the_merge_queue_computes_planned_against_built_again(tmp_path, service):
+    """The replay parses both models again: the lists are made from those
+    graphs and the Specification's statement."""
+    from agentctl import reprove
+
+    class Checkout:
+        def export_tree(self, tree, commit):
+            text = {"start": BASE_DSL, "head": EXTENDED_DSL}[commit]
+            target = Path(tree) / WORKSPACE
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+    class Judged:
+        correlation = {"project": 1, "task": 1, "epoch": 1}
+
+        def check(self, name, judge, *, detail=""):
+            judge()
+
+    position = {"stage": carry.MODEL_KIND, "position": f"{carry.MODEL_KIND} 1",
+                "paths": [WORKSPACE], "start": "start", "head": "head",
+                "changes": [["M", WORKSPACE]]}
+    previous = {"model": {"path": WORKSPACE, "updated": True, "added_files": [C_PATH],
+                          "uncovered": [C_PATH], "planned": {}},
+                "spec_body": _stated_body()}
+
+    renewed = reprove._model_again(Judged(), Checkout(), previous, [position],
+                                   added=[C_PATH])["model"]
+    assert renewed["planned"] == {
+        "planned_and_built": {"elements": ["Calc"], "relationships": ["Web -> Calc"]},
+        "built_not_planned": {"elements": [], "relationships": []},
+        "planned_not_built": {"elements": ["Audit"], "relationships": []}}

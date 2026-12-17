@@ -83,7 +83,7 @@ import time
 from pathlib import Path
 
 from . import (architecture, criteria, debuglog, evidence, gates, interface, junit,
-               matrix, pdocs, projects, proofs, queue, redstub)
+               matrix, pdocs, projects, proofs, queue, redstub, stages)
 from .forgejo import ApiError
 from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity,
                       pinned_image)
@@ -759,7 +759,8 @@ def _model_again(judged, checkout, previous: dict, positions: list, *, base=None
     when not given) must be covered. A service that cannot be reached is no
     refusal: the proof ends in an error and the Task stays as it was. The
     renewed package keeps what the proven one said under ``model``, with the
-    texts' hashes, the graphs and what was added as the replay has them.
+    texts' hashes, the graphs, what was added and planned against built as the
+    replay has them.
     """
     held = previous.get("model")
     if not held:
@@ -823,7 +824,12 @@ def _model_again(judged, checkout, previous: dict, positions: list, *, base=None
             base={"sha256": _sha256_text(texts["start"]),
                   "graph": graphs["start"].to_json()},
             head={"sha256": _sha256_text(texts["head"]), "graph": graphs["head"].to_json()},
-            added=architecture.added(graphs["start"], graphs["head"]))
+            added=architecture.added(graphs["start"], graphs["head"]),
+            # Planned against built, from the Specification's statement and
+            # the two models as the replay has them.
+            planned=architecture.planned_against_built(
+                stages.intended_of(previous.get("spec_body")), graphs["start"],
+                graphs["head"]))
     return {"model": renewed}
 
 
