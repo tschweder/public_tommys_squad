@@ -518,7 +518,8 @@ def test_tools_list_names_exactly_the_sixteen_board_tools():
     # `kind` picks the Task's shape — a code Task's intent
     # (`goal`, `acceptance_criteria`, `test_paths`, `impl_paths`, `acceptance`)
     # or a docs Task's `body` and `units` — so only the two arguments every Task
-    # carries are required.
+    # carries are required in the schema; what a kind or a type requires besides
+    # is said at the start of each such field's description.
     assert set(schemas["create_task"]["required"]) == {"project", "title"}
     assert set(schemas["create_task"]["properties"]) >= {
         "kind", "units", "body", "goal", "acceptance_criteria", "test_paths",

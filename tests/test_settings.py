@@ -71,6 +71,24 @@ def test_the_catalog_carries_the_settings_the_engine_reads():
             "messages.enabled"} <= declared
 
 
+def test_the_planners_read_cap_is_a_project_setting_of_sixty_by_default():
+    """How many files one Planner session may read is the project's to set.
+
+    Twenty reads were the cap of every session, and a weak Planner met it in a
+    project of a handful of small files; a larger project has ten or more
+    modules, documentation and a model. The default is sixty.
+    """
+    entry = settings.entry_for("limits.planner_reads")
+    assert entry.kind == "int" and entry.default == 60
+    assert not entry.nullable
+    assert entry.low == 1 and entry.high >= 60
+    assert settings.resolve().get("limits.planner_reads") == 60
+    assert settings.resolve({"limits.planner_reads": 120}).get(
+        "limits.planner_reads") == 120
+    with pytest.raises(settings.SettingsError, match="limits.planner_reads"):
+        settings.check("limits.planner_reads", 0)
+
+
 def test_no_setting_can_name_a_sacred_gate_or_the_seal():
     """The sacred gates and the seal are not in the catalog at all."""
     for entry in settings.CATALOG:

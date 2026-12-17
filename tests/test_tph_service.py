@@ -72,6 +72,15 @@ def make_project(conn, slug: str) -> int:
         " RETURNING id", (slug, f"{slug}-repo")).fetchone()[0]
 
 
+def _done(message: str) -> dict:
+    """A reply that hands ``message`` to the owner: the call a turn ends with."""
+    return _reply(tool_calls=[{"name": "reply", "arguments": {"message": message}}])
+
+
+#: The events one step that ends with ``reply`` appends.
+REPLIED = ["assistant", "tool_call", "tool_result"]
+
+
 def _reply(content="", tool_calls=None, usage=None):
     return {"content": content, "tool_calls": tool_calls or [],
             "usage": usage or {"prompt_tokens": 10, "completion_tokens": 5}}
@@ -271,7 +280,7 @@ def test_post_messages_starts_a_turn_and_returns_at_once(conn, planner_conn_fact
 
     def responder(request):
         released.wait(timeout=10)  # the request is still "in flight"
-        return _reply(content="done")
+        return _done("done")
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -302,7 +311,7 @@ def test_post_messages_starts_a_turn_and_returns_at_once(conn, planner_conn_fact
         probe = planner_conn_factory()
         try:
             wait_until(lambda: [row["kind"] for row in sessions.events(probe, session_id)]
-                       == ["user", "assistant"],
+                       == ["user", *REPLIED],
                       what="the turn to finish", timeout=10)
         finally:
             probe.close()
@@ -322,7 +331,7 @@ def test_a_second_message_while_a_turn_runs_is_409(conn, planner_conn_factory,
     def responder(request):
         entered.set()
         released.wait(timeout=10)
-        return _reply(content="done")
+        return _done("done")
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -352,7 +361,7 @@ def test_a_second_message_while_a_turn_runs_is_409(conn, planner_conn_factory,
         probe = planner_conn_factory()
         try:
             wait_until(lambda: [row["kind"] for row in sessions.events(probe, session_id)]
-                       == ["user", "assistant"],
+                       == ["user", *REPLIED],
                       what="the first turn to finish", timeout=10)
             # the refused second call appended no event of its own
             kinds = [row["kind"] for row in sessions.events(probe, session_id)]
@@ -371,7 +380,7 @@ def test_a_second_message_after_the_turn_finished_is_accepted(
     conn.commit()
 
     def responder(request):
-        return _reply(content="done")
+        return _done("done")
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -391,7 +400,7 @@ def test_a_second_message_after_the_turn_finished_is_accepted(
         probe = planner_conn_factory()
         try:
             wait_until(lambda: [row["kind"] for row in sessions.events(probe, session_id)]
-                       == ["user", "assistant"], what="the first turn to finish")
+                       == ["user", *REPLIED], what="the first turn to finish")
         finally:
             probe.close()
 
@@ -406,7 +415,7 @@ def test_a_second_message_after_the_turn_finished_is_accepted(
         probe = planner_conn_factory()
         try:
             wait_until(lambda: [row["kind"] for row in sessions.events(probe, session_id)]
-                       == ["user", "assistant", "user", "assistant"],
+                       == ["user", *REPLIED, "user", *REPLIED],
                       what="the second turn to finish")
         finally:
             probe.close()
@@ -468,7 +477,7 @@ def test_post_answers_resumes_a_turn_that_asked(conn, planner_conn_factory,
                 "arguments": {"questions": [
                     {"id": "model-choice", "question": "cheap or fast?"}]},
             }])
-        return _reply(content="thanks, filing it now")
+        return _done("thanks, filing it now")
 
     fake = FakeModel(responder)
     base_url = fake.start()
@@ -505,7 +514,7 @@ def test_post_answers_resumes_a_turn_that_asked(conn, planner_conn_factory,
         probe = planner_conn_factory()
         try:
             wait_until(lambda: [row["kind"] for row in sessions.events(probe, session_id)]
-                       == ["user", "assistant", "question", "answer", "assistant"],
+                       == ["user", "assistant", "question", "answer", *REPLIED],
                       what="the second turn to finish")
         finally:
             probe.close()

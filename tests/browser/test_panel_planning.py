@@ -94,8 +94,10 @@ def _endpoint(base_url: str) -> Endpoint:
 
 class ScriptedPlanner:
     """A :class:`FakeModel` responder answering one fixed script, call by
-    call: a tool call then Markdown text, then a question then plain text —
-    exactly what a person sees in each test below, never guessed at."""
+    call: a tool call then a Markdown answer, then a question then a short
+    answer — exactly what a person sees in each test below, never guessed at.
+    Each answer is handed over with ``reply``, the tool a Planner's turn ends
+    with, and the view draws its message as the Planner's own bubble."""
 
     def __init__(self):
         self.calls = 0
@@ -106,7 +108,8 @@ class ScriptedPlanner:
             return {"content": None,
                     "tool_calls": [{"name": "list_projects", "arguments": {}}]}
         if self.calls == 2:
-            return {"content": ASSISTANT_MARKDOWN, "tool_calls": []}
+            return {"content": None, "tool_calls": [{
+                "name": "reply", "arguments": {"message": ASSISTANT_MARKDOWN}}]}
         if self.calls == 3:
             return {"content": None, "tool_calls": [{
                 "name": "ask_user_question",
@@ -116,7 +119,8 @@ class ScriptedPlanner:
                                {"label": OPTION_OTHER}],
                 }]},
             }]}
-        return {"content": FINAL_REPLY, "tool_calls": []}
+        return {"content": None, "tool_calls": [{
+            "name": "reply", "arguments": {"message": FINAL_REPLY}}]}
 
 
 def _wait_for_tph_turns(timeout: float = 5.0) -> None:
@@ -379,7 +383,7 @@ def test_a_web_read_card_shows_its_url_as_a_link_that_opens_a_new_tab(
     sign_in(page, panel, expect=expect)
     open_view(page, "planning", expect=expect, headings=titles)
     _open_new_session(page, expect, test_journey.SLUG)
-    # The scripted Planner answers plain text after the question, so the
+    # The scripted Planner answers with `reply` after the question, so the
     # `web_read` call the script would have to hold is never made: this file's
     # TPH offers no tools (`test_journey.TPH_PROFILE`), and the real call is
     # `tests/test_tph_research.py`'s. What is left to prove here is the card
@@ -517,4 +521,40 @@ def test_a_draft_on_the_rail_offers_approve_and_an_approved_one_release(
 
     expect(card.get_by_role("button", name="Release", exact=True)).to_be_visible()
     expect(card.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+    assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_only_a_reply_handed_over_is_drawn_as_the_planners_answer(
+        page, panel, expect, sign_in, open_view, titles):
+    """A `reply` whose result says it was delivered is the Planner's bubble; one
+    answered "not run" — after a refused call, or a second `reply` — stays a
+    tool card, because the owner was never handed that message."""
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    page.evaluate(
+        """(events) => {
+            const box = document.createElement('div');
+            box.id = 'transcript-under-test';
+            for (const node of window.TS.planningTranscript(events)) box.appendChild(node);
+            document.getElementById('content').appendChild(box);
+        }""",
+        [
+            {"kind": "tool_call", "payload": {"id": "c1", "name": "reply",
+                                              "arguments": {"message": "Held back."}}},
+            {"kind": "tool_result", "payload": {
+                "id": "c1", "content": "not run: an earlier call in this reply"
+                                       " was refused — read its result first"}},
+            {"kind": "tool_call", "payload": {"id": "c2", "name": "reply",
+                                              "arguments": {"message": "Handed over."}}},
+            {"kind": "tool_result", "payload": {
+                "id": "c2", "content": "your message was handed to the owner;"
+                                       " this turn has ended",
+                "delivered": True}},
+        ])
+    box = page.locator("#transcript-under-test")
+    expect(box.locator(".planning-msg-assistant")).to_have_count(1)
+    expect(box.locator(".planning-msg-assistant")).to_contain_text("Handed over.")
+    expect(box.locator("summary", has_text="reply")).to_have_count(1)
+    expect(box.locator(".planning-msg-assistant", has_text="Held back.")).to_have_count(0)
     assert page.page_errors == [], "the planning view threw"

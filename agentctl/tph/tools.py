@@ -34,6 +34,11 @@ one OpenAI-shaped tool list (:func:`definitions`) and dispatches
   human is not a capability this module grants, and
   ``agentctl/tph/sessions.py``'s own docstring already says why
   ("a question is an ordinary tool call to the loop").
+- **``reply``** — every turn offers it, because it is how a turn ends on
+  purpose: it takes the Planner's message to the owner and ends the turn as
+  "answered". Like the question tool it never reaches :func:`execute`:
+  ``agentctl/tph/loop.py`` acts on its name. A reply in plain text with no tool
+  call is answered once per turn with a notice that names this tool.
 - **``read_attachment``** — every turn offers it, because it reads
   the session's own ``attachment`` events (a pasted message over
   ``agentctl.tph.server.PASTE_LIMIT``), not the board: the reference the model
@@ -64,6 +69,10 @@ COMPONENT = "tph.tools"
 
 #: Calling this name never reaches :func:`execute` (see the module docstring).
 ASK_USER_QUESTION = "ask_user_question"
+
+#: The tool that ends a turn on purpose with the Planner's message to the
+#: owner. Calling it never reaches :func:`execute` either: the loop acts on it.
+REPLY = "reply"
 
 #: A message over ``agentctl.tph.server.PASTE_LIMIT`` is stored as an
 #: ``attachment`` event, and this tool reads it back. One piece is this many
@@ -129,6 +138,31 @@ _ASK_USER_QUESTION_DEFINITION = {
                 },
             },
             "required": ["questions"],
+        },
+    },
+}
+
+
+#: How a turn ends on purpose. Offered on every turn, whatever groups the
+#: profile names: a turn that could not end by a tool would have to end in
+#: plain text, and that is answered with a notice naming this tool.
+_REPLY_DEFINITION = {
+    "type": "function",
+    "function": {
+        "name": REPLY,
+        "description": (
+            "Hand your message to the owner; this ends this turn. Use it when"
+            " your work for this message is done, or when you need the owner's"
+            " word before you go on. The message is shown to the owner as"
+            " your answer, in Markdown. Any tool call after it in the same"
+            " reply is not run."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "message": {"type": "string",
+                            "description": "your message to the owner"},
+            },
+            "required": ["message"],
         },
     },
 }
@@ -286,8 +320,10 @@ def definitions(groups) -> list[dict]:
             rendered.extend(_research_definitions())
         else:  # "ask_user_question"
             rendered.append(dict(_ASK_USER_QUESTION_DEFINITION))
-    # Not a group a profile may name — every Planner session can read its
-    # own attachments, and the reference the model is shown is useless without it.
+    # Not groups a profile may name — every turn ends on purpose with
+    # `reply`, and every Planner session can read its own attachments, and the
+    # reference the model is shown is useless without it.
+    rendered.append(dict(_REPLY_DEFINITION))
     rendered.append(dict(_READ_ATTACHMENT_DEFINITION))
     return rendered
 
@@ -398,8 +434,8 @@ def _execute_read_attachment(arguments: dict, conn, ctx) -> str:
 def execute(name: str, arguments, *, conn, ctx) -> str:
     """Run one tool TPH offered this turn; always a string, never raises.
 
-    ``ask_user_question`` is never named here: ``agentctl/tph/loop.py``
-    intercepts it before dispatch. A name that is neither a board tool nor a
+    ``ask_user_question`` and ``reply`` are never named here:
+    ``agentctl/tph/loop.py`` intercepts both before dispatch. A name that is neither a board tool nor a
     Structurizr one is a defensive fallback — the loop's own offered-tools
     check already refuses it before this
     function is ever called.

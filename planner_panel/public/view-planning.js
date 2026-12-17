@@ -154,6 +154,10 @@
    * helper, so it carries `target="_blank"` and `rel="noopener noreferrer"`
    * like every other link out of the panel. */
   const RESEARCH_TOOLS = new Set(['web_search', 'web_read']);
+  /** The tool a Planner ends its turn with: its message is the answer, so it
+   * is drawn as the Planner's own bubble and not as a tool card
+   * (`agentctl/tph/loop.py`, `REPLY`). */
+  const REPLY_TOOL = 'reply';
 
   function researchArgs(args, subject) {
     const a = args || {};
@@ -394,6 +398,11 @@
   function transcriptNodes(events, onAnswer, choices, typed) {
     const nodes = [];
     const byId = new Map();
+    // The `reply` calls whose message was handed to the owner: only their
+    // result says so, and only they are drawn as the Planner's answer.
+    const delivered = new Set((events || [])
+      .filter((ev) => ev.kind === 'tool_result' && ev.payload && ev.payload.delivered === true)
+      .map((ev) => ev.payload.id));
     for (const ev of events || []) {
       const p = ev.payload || {};
       if (ev.kind === 'user') {
@@ -404,6 +413,12 @@
         nodes.push(noteBubble(ev.kind, p.content));
       } else if (ev.kind === 'attachment') {
         nodes.push(attachmentChip(p));
+      } else if (ev.kind === 'tool_call' && p.name === REPLY_TOOL
+                 && delivered.has(p.id)
+                 && p.arguments && typeof p.arguments.message === 'string') {
+        // Its result only says the message was handed over: nothing to show.
+        nodes.push(assistantBubble(p.arguments.message));
+        byId.set(p.id, { setResult() {} });
       } else if (ev.kind === 'tool_call') {
         const card = toolCard(p.name, p.arguments, p.content);
         byId.set(p.id, card);
@@ -1079,5 +1094,8 @@
   // callback does, and ``choices`` is the map a re-render carries.
   TS.planningQuestionCard = (payload, onAnswer, choices, typed) =>
     questionCard(payload, onAnswer, choices, typed);
+  // The transcript itself, from a list of session events, so a test can show
+  // which `reply` is drawn as the Planner's answer without a turn behind it.
+  TS.planningTranscript = (events) => transcriptNodes(events, () => {}, {}, {});
   TS.app.registerView(planning);
 })();

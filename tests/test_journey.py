@@ -87,10 +87,12 @@ def _tph_endpoint(base_url: str) -> endpoint_spec.Endpoint:
 
 
 def _tph_responder(request: dict) -> dict:
-    """The Planner's one scripted reply: plain text, no tool call, so the
-    turn ends ``answered`` at once and the journey's stream has one event to
-    read."""
-    return {"content": "Hello — what would you like to plan?", "tool_calls": []}
+    """The Planner's one scripted reply: its message handed over with
+    ``reply``, so the turn ends ``answered`` at once and the journey's stream
+    has the events of one step to read."""
+    return {"content": None, "tool_calls": [{
+        "name": "reply",
+        "arguments": {"message": "Hello — what would you like to plan?"}}]}
 
 
 class TrackedConnections:

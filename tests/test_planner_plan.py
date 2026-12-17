@@ -196,7 +196,8 @@ def test_preview_answers_every_problem_of_an_invalid_intent(conn):
     answer = answer_of(result)
     assert answer["valid"] is False
     problems = answer["problems"]
-    assert any("stage 1 (test)" in problem for problem in problems), problems
+    # The empty `test_paths` is refused naming the argument it leaves out.
+    assert planner_tools.required_refusal("test_paths") in problems, problems
     assert any("/etc/passwd" in problem for problem in problems), problems
     assert any(stages.JUNIT_VARIABLE in problem for problem in problems), problems
     assert answer["plan"] is None and answer["body"] is None
