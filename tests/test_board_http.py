@@ -409,14 +409,19 @@ def test_a_write_tool_is_an_unknown_tool_for_the_client(servers, tool):
 
 
 def test_a_write_tool_forced_past_the_profile_is_refused_by_the_database(
-        servers, client_connection, monkeypatch):
+        servers, client_connection, monkeypatch, conn):
     """The other half of the lock: force the tool through, and the role refuses.
 
     The profile is moved aside (the transport would never do this) and the
     connection is the External Client's own, so ``create_task`` reaches the
     database — which answers with the privilege it does not hold. The refusal is
-    asserted by the privilege, never by a sentence this repository wrote.
+    asserted by the privilege, never by a sentence this repository wrote. The
+    project the call names exists, so the call is refused by nothing before the
+    privilege: a filing call says first when its project is unknown.
     """
+    conn.execute("INSERT INTO projects (slug, owner, repo)"
+                 " VALUES (%s, 'tommy', 'x-repo')", (INTENT["project"],))
+    conn.commit()
     monkeypatch.setattr(board_http, "PROFILE", "planner")
     server = servers(conn_factory=client_connection)
 

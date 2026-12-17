@@ -437,21 +437,23 @@ def test_an_invalid_intent_is_refused_with_every_problem_and_changes_nothing(con
 
     assert result["isError"] is True
     text = text_of(result)
-    for phrase in ("stage 1 (test) worker 1", "a test Worker needs at least one path",
+    # The emptied `test_paths` is refused naming the argument (the table of
+    # what a filing call requires); the other two in the plan builder's words.
+    for phrase in (planner_tools.required_refusal("test_paths"),
                    "stage 2 (implementation) worker 1", "/etc/passwd",
                    stages.JUNIT_VARIABLE):
         assert phrase in text, (phrase, text)
 
-    # The tool carries its problems one per line; the MCP door joins them into
-    # the one-line refusal a client reads (``board_mcp``'s own rule for every
-    # tool), so the three problems are read from the tool itself.
+    # The tool carries its problems as a list, and the one-line refusal a
+    # client reads numbers them (``planner_tools.FilingRefused``), so the
+    # three problems are read from the tool itself.
     as_planner(conn)
-    with pytest.raises(planner_tools.ToolError) as caught:
+    with pytest.raises(planner_tools.FilingRefused) as caught:
         planner_tools.tool_update_parked_task(
             broken, conn, ctx=planner_tools.ToolContext("planner"))
     conn.rollback()
 
-    problems = str(caught.value).splitlines()
+    problems = caught.value.problems
     assert len(problems) >= 3, problems
     assert any("test" in problem and "path" in problem for problem in problems)
     assert any("/etc/passwd" in problem for problem in problems)
@@ -545,7 +547,7 @@ def test_both_tools_are_served_with_the_schema_the_model_reads():
     assert set(update["properties"]) == {
         "task", "title", "type", "goal", "acceptance_criteria", "test_paths",
         "impl_paths", "size", "review", "crosscheck", "acceptance", "profiles", "skills",
-        "priority"}
+        "priority", "replaces"}
     # The three things an update may not change are not arguments at all.
     assert not {"project", "kind", "planner_key"} & set(update["properties"])
 
@@ -610,8 +612,8 @@ def test_the_trigger_admits_the_one_pair_for_the_planner_alone():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 64
-    assert db.schema_version(conn) == 64
+    assert db.EXPECTED_SCHEMA_VERSION == 72
+    assert db.schema_version(conn) == 72
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 

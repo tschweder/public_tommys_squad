@@ -1202,6 +1202,54 @@ def test_a_visit_starts_on_the_home_page_and_it_says_what_the_route_says(
 
 @requires_stack
 @requires_browser
+def test_the_pull_requests_to_merge_come_blocker_first_with_what_to_read_first(
+        page, panel, expect, sign_in, open_view, titles, oracle, walked, conn):
+    """The home page's list of pull requests waiting for the owner: a blocker's
+    pull request stands before the one that waits on it, and one that carries
+    an advisory Finding says so — the words its body opens with. The list
+    shows and orders; it offers no merge."""
+    import json
+
+    from test_journey import make_project, make_task
+
+    project = make_project(conn, "ledger")
+    base = make_task(conn, project, "reviewing", title="Set up the ledger",
+                     pr_number=1, pr_url="http://forge/pulls/1", claim_epoch=1)
+    on_base = make_task(conn, project, "reviewing", title="Post the invoices",
+                        pr_number=2, pr_url="http://forge/pulls/2", claim_epoch=1)
+    conn.execute("INSERT INTO task_dependencies (blocker_id, blocked_id)"
+                 " VALUES (%s, %s)", (base, on_base))
+    conn.execute(
+        "INSERT INTO attempts (task_id, epoch, attempt_no, outcome, evidence)"
+        " VALUES (%s, 1, 1, 'pass', %s::jsonb)",
+        (base, json.dumps({"findings": [{"rule": "broad-except", "path": "a.py",
+                                         "line": 3, "text": "except Exception:"}]})))
+    conn.commit()
+
+    sign_in(page, panel, expect=expect)
+    answer = oracle("/api/home")
+    listed = answer["needs_you"]["to_merge"]
+    # The panel's own seed may hold a pull request of its own; these two keep
+    # their order whatever stands beside them.
+    assert [item["task"] for item in listed["items"]
+            if item["task"] in (base, on_base)] == [base, on_base]
+    open_view(page, "home", expect=expect, headings=titles)
+
+    with walked("home-to-merge", view="home", control="Home"):
+        home = page.locator('section[data-view="home"]')
+        expect(home.get_by_text(f"To merge ({listed['count']})")).to_be_visible()
+        rows = home.get_by_text(re.compile("^(Set up the ledger|Post the invoices)$"))
+        expect(rows).to_have_count(2)
+        assert rows.all_inner_texts() == ["Set up the ledger", "Post the invoices"]
+        expect(home.get_by_text("Read first: 1 advisory Finding")).to_be_visible()
+        expect(home.get_by_text(re.compile(rf"merge after #{base}\b")).first
+               ).to_be_visible()
+        expect(home.get_by_role("button", name=re.compile("merge", re.I))
+               ).to_have_count(0)
+
+
+@requires_stack
+@requires_browser
 def test_the_deploy_view_is_a_view_and_says_whether_a_runner_answers(
         page, panel, expect, sign_in, open_view, titles, oracle, walked):
     """The Deploy view opens by its sidebar entry, and says what the route says.

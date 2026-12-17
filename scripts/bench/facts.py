@@ -192,6 +192,58 @@ def planner_turns(conn, sessions) -> list[tuple]:
     return sorted(turns)
 
 
+#: The Planner's filing calls: what it files or rewrites on the board.
+FILING_TOOLS = ("create_task", "create_plan", "update_parked_task")
+
+
+def planner_numbers(conn, sessions) -> dict:
+    """What the Planner's harness and the board count about the Planner itself.
+
+    ``plain_reply_notices`` are the notices TPH wrote after a plain reply with
+    no tool call (cause ``no_tool_call``), ``retried_replies`` the requests it
+    sent once more after a reply it could not read (cause ``retried``), both
+    from the sessions' own rows. ``filing_calls`` are the sessions' calls of
+    :data:`FILING_TOOLS`, ``refused_filing_calls`` the ``planner.tool_refused``
+    events of these sessions for those tools, and ``refused_share`` the one
+    over the other, or ``None`` without a filing call.
+    """
+    found = {"plain_reply_notices": 0, "retried_replies": 0, "filing_calls": 0,
+             "refused_filing_calls": 0, "refused_share": None}
+    if not sessions:
+        return found
+    sessions = list(sessions)
+    notices = dict(conn.execute(
+        "SELECT payload->>'cause', count(*) FROM planner_events"
+        " WHERE session = ANY(%s::uuid[]) AND kind = 'notice'"
+        " AND payload->>'cause' IN ('no_tool_call', 'retried')"
+        " GROUP BY 1", (sessions,)).fetchall())
+    calls = conn.execute(
+        "SELECT count(*) FROM planner_events WHERE session = ANY(%s::uuid[])"
+        " AND kind = 'tool_call' AND payload->>'name' = ANY(%s)",
+        (sessions, list(FILING_TOOLS))).fetchone()[0]
+    refused = conn.execute(
+        "SELECT count(*) FROM events WHERE component = 'planner.tools'"
+        " AND kind = 'planner.tool_refused' AND payload->>'session' = ANY(%s)"
+        " AND payload->>'tool' = ANY(%s)", (sessions, list(FILING_TOOLS))).fetchone()[0]
+    conn.commit()
+    found.update(plain_reply_notices=notices.get("no_tool_call", 0),
+                 retried_replies=notices.get("retried", 0), filing_calls=calls,
+                 refused_filing_calls=refused,
+                 refused_share=round(refused / calls, 2) if calls else None)
+    return found
+
+
+def _planner_totals(plans) -> dict:
+    """The Planner's numbers summed over an arm's plans, the share recomputed."""
+    total = {key: sum(plan["planner"][key] for plan in plans)
+             for key in ("plain_reply_notices", "retried_replies", "filing_calls",
+                         "refused_filing_calls")}
+    total["refused_share"] = (round(total["refused_filing_calls"]
+                                    / total["filing_calls"], 2)
+                              if total["filing_calls"] else None)
+    return total
+
+
 def mutation(conn, task_ids) -> dict:
     """The mutation score of the changed lines, per scored Task's last
     measurement. The Worker that turns surviving mutants into tests is a later
@@ -625,6 +677,7 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
         owner=actions.plan_sums(lines, project.key, wave.number, tasks_merged=merged,
                                 failed_executions=counted["failed"]),
         executions=counted,
+        planner=planner_numbers(conn, sessions),
         refusals=_refusals(wave, grade, tasks,
                            lambda test: named(conn, sessions, task_ids, test)),
         waste=waste(rows), failures=failures(rows),
@@ -746,6 +799,7 @@ def arm_document(conn, run, suite, prices) -> dict:
         totals={
             "hidden": _hidden_totals(suite, doc["plans"]),
             "owner": actions.sums(lines),
+            "planner": _planner_totals(ordered),
             "tasks": {key: sum(plan["tasks"][key] for plan in ordered)
                       for key in ("filed", "merged", "failed", "cancelled", "open")},
             "waste": total_waste, "failures": failures(every_attempt),

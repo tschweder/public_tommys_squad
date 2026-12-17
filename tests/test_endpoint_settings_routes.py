@@ -1085,7 +1085,10 @@ def test_a_planner_turn_after_the_save_uses_the_new_model(root, conn, monkeypatc
     from agentctl.tph import sessions as tph_sessions
 
     def responder(request):
-        return {"content": "saved.", "tool_calls": []}
+        # The turn ends with `reply`, in one request: a plain answer would
+        # earn a notice and a second request.
+        return {"content": None, "tool_calls": [
+            {"name": "reply", "arguments": {"message": "saved."}}]}
 
     class Recording:
         """TPH's ``conn`` for one turn: the events it appends, kept in order."""

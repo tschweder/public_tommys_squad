@@ -31,8 +31,9 @@ The tools:
 - ``link_blocking`` — one Blocking Relation, through
   ``tomsquad_link_blocking``.
 - ``unlink_blocking`` — one Blocking Relation removed, through
-  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked or
-  queued; the function writes the audit row.
+  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked: a
+  queued Task with no blocker left would start at once, and a release is the
+  human's; the function writes the audit row.
 - ``board_status``  — what is on one project's board, read from the queue.
 - ``skill_suggestions`` — the skill evidence the Planner may draft from:
   the project's open suggestions and pending proposals, and every
@@ -75,7 +76,9 @@ The tools:
   default-branch head: the structure, capped, with its commit and age, under
   :data:`UNTRUSTED_HEADER`. It reads one table and nothing else.
 - ``read_file`` — one small file of that commit, through a queue row the builder
-  answers: at most 16 KiB of text, at most 20 reads per Planner session,
+  answers: at most 16 KiB of text, at most the project's
+  ``limits.planner_reads`` reads per Planner session (every answer says how
+  many are left),
   refused for ``.git/``, the exchange directory, the project's Protected Paths
   and anything ``.gitignore`` or ``.plannerignore`` matches — and the text comes
   back screened and redacted, under :data:`UNTRUSTED_HEADER`, with its commit.
@@ -164,6 +167,7 @@ read and an Acceptance Probe's output.
 
 from __future__ import annotations
 
+import difflib
 import inspect
 import json
 from dataclasses import dataclass, field
@@ -182,6 +186,7 @@ from . import criteria as criteria_ids
 from . import endpoints as endpoints_module
 from . import profiles as profiles_module
 from . import projects as projects_module
+from . import settings as settings_module
 
 COMPONENT = "planner.tools"
 
@@ -414,6 +419,27 @@ GLOBAL_SCOPE = "global"
 
 class ToolError(Exception):
     """A tool refused its arguments — one line, never a traceback."""
+
+
+class FilingRefused(ToolError):
+    """A filing call refused with every problem it has.
+
+    ``problems`` is the list :func:`_problems_of` hands on, so the refusal
+    event carries each problem as itself. Both doors render a refusal on one
+    line (:func:`_one_line`), so the text numbers the problems — ``(1) …
+    (2) …`` — and one never runs into the next; a refusal of one problem is
+    that problem's own sentence.
+    """
+
+    def __init__(self, problems):
+        self.problems = [" ".join(str(problem).split()) for problem in problems]
+        if len(self.problems) == 1:
+            text = self.problems[0]
+        else:
+            text = (f"{len(self.problems)} problems, and nothing was written: "
+                    + " ".join(f"({number}) {problem}" for number, problem
+                               in enumerate(self.problems, 1)))
+        super().__init__(text)
 
 
 @dataclass(frozen=True)
@@ -750,6 +776,373 @@ def _create_plan_description(profiles_by_stage: dict[str, list[str]]) -> str:
         f" The profiles that exist: {_profiles_listed(profiles_by_stage)}.")
 
 
+#: The cases in which a field is required, in the words both the refusal and
+#: the field's description say them. A requirement with no case holds for every
+#: call of the tool.
+FOR_CODE = "for a code Task"
+FOR_FEATURE = "for a code Task of type feature"
+FOR_NO_SELECTOR = "for a code Task that names no `selector`"
+FOR_DOCS = "for a docs Task"
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """One field a filing call must carry: what it must be, and when.
+
+    :meth:`refusal` is the one sentence its absence is refused in, and the
+    schema begins the field's description with it.
+    """
+
+    name: str
+    words: str
+    case: str = ""
+
+    def refusal(self) -> str:
+        case = f" {self.case}" if self.case else ""
+        return f"`{self.name}` is required{case} and must be {self.words}"
+
+
+#: What a filing call must carry, and the words its absence is refused in —
+#: the one place both read. Each schema marks as ``required`` the fields of
+#: :data:`FILING_REQUIRED` that every call needs, and begins the description of
+#: every field named there — required always or in a case — with
+#: :meth:`Requirement.refusal`; the validation refuses a missing one in those
+#: same words, in place of the plan builder's sentence about a Stage and a
+#: Worker. A field a later change makes required is added here, and the
+#: schema and the refusal follow.
+REQUIREMENTS = {requirement.name: requirement for requirement in (
+    Requirement("project",
+                "a non-empty string: the slug of a project `list_projects` names"),
+    Requirement("title", "a non-empty string: the Task's title"),
+    Requirement("goal",
+                "a non-empty string: what the Task must achieve (a docs Task"
+                " takes `body` and `units` instead)", FOR_CODE),
+    Requirement("test_paths",
+                "a non-empty list of the paths the test Worker owns",
+                FOR_FEATURE),
+    Requirement("impl_paths",
+                "a non-empty list of the paths the implementation Worker owns",
+                FOR_CODE),
+    Requirement("acceptance",
+                "the Acceptance Command, which writes its JUnit report to"
+                " $TOMSQUAD_JUNIT", FOR_NO_SELECTOR),
+    Requirement("body",
+                "a non-empty string: the docs Task's description, in place of"
+                " `goal`", FOR_DOCS),
+    Requirement("units",
+                "a non-empty list of the documentation units to rewrite, each"
+                " with its `path`", FOR_DOCS),
+    Requirement("tasks",
+                f"a non-empty list of at most {PLAN_TASKS_PER_CALL} Tasks, each"
+                f" with a `ref`"),
+    Requirement("ref", "a non-empty string: the name `blocking` calls this Task by"),
+    Requirement("task", "a whole number: the id of a parked Task you filed"),
+)}
+
+#: The fields one Task's intent may be required to carry, in schema order.
+INTENT_REQUIRED = ("title", "goal", "test_paths", "impl_paths", "acceptance",
+                   "body", "units")
+
+#: The fields each filing call may be required to carry, in the order the
+#: schema lists them. ``create_plan.tasks`` is one entry of a plan's ``tasks``.
+FILING_REQUIRED = {
+    "create_task": ("project",) + INTENT_REQUIRED,
+    "preview_task": ("project",) + INTENT_REQUIRED,
+    "create_plan": ("project", "tasks"),
+    "create_plan.tasks": ("ref",) + INTENT_REQUIRED,
+    "update_parked_task": ("task",),
+}
+
+
+def required_refusal(name: str) -> str:
+    """The sentence a missing required field is refused in, and that its
+    schema description begins with."""
+    return REQUIREMENTS[name].refusal()
+
+
+def schema_required(key: str) -> list[str]:
+    """The fields of ``key`` every call needs: what a JSON schema's
+    ``required`` can hold."""
+    return [name for name in FILING_REQUIRED[key] if not REQUIREMENTS[name].case]
+
+
+def requirement_applies(name: str, *, kind: str, task_type: str, args: dict) -> bool:
+    """Whether ``name`` is required of a call with this kind, type and
+    arguments."""
+    case = REQUIREMENTS[name].case
+    selector = args.get("selector")
+    return {
+        "": True,
+        FOR_CODE: kind == "code",
+        FOR_FEATURE: kind == "code" and task_type == "feature",
+        FOR_NO_SELECTOR: kind == "code" and not (isinstance(selector, str)
+                                                 and selector.strip()),
+        FOR_DOCS: kind == "docs",
+    }[case]
+
+
+def _absent(value) -> bool:
+    """A value a required field does not have: nothing, blank text, or an empty
+    list. A value of the wrong shape is the validation's own to name."""
+    return (value is None or (isinstance(value, str) and not value.strip())
+            or (isinstance(value, (list, tuple)) and not value))
+
+
+def _missing(args: dict, names, *, kind: str, task_type: str) -> list[str]:
+    """The fields of ``names`` this call is required to carry and does not."""
+    return [name for name in names
+            if requirement_applies(name, kind=kind, task_type=task_type,
+                                   args=args)
+            and _absent(args.get(name))]
+
+
+#: The plan builder's own sentence for each field the table refuses first:
+#: said by the table, the builder's sentence about a Stage and a Worker is
+#: left out.
+_SAID_BY_THE_TABLE = {
+    "test_paths": lambda problem: ("(test) worker" in problem
+                                   and "Worker needs at least one path" in problem),
+    "impl_paths": lambda problem: ("(implementation) worker" in problem
+                                   and "Worker needs at least one path" in problem),
+    "acceptance": lambda problem: "the Acceptance Command is empty" in problem,
+    "units": lambda problem: problem in (
+        "a docs Task names at least one unit",
+        "a docs Task's `units` must be a list of mappings"),
+}
+
+
+def _not_said_twice(problems, missing) -> list[str]:
+    """``problems`` less the builder's sentences for fields already refused
+    as missing."""
+    said = [_SAID_BY_THE_TABLE[name] for name in missing
+            if name in _SAID_BY_THE_TABLE]
+    return [problem for problem in problems
+            if not any(test(problem) for test in said)]
+
+
+def _required_schema(properties: dict, names) -> dict:
+    """``properties`` with each of ``names`` described first by its refusal —
+    a field required in a case says the case."""
+    marked = dict(properties)
+    for name in names:
+        entry = dict(marked[name])
+        rest = entry.get("description")
+        entry["description"] = (required_refusal(name)
+                                + (f"; {rest}" if rest else ""))
+        marked[name] = entry
+    return marked
+
+
+def _required_text(args: dict, name: str, problems: list) -> str | None:
+    """A required text field, stripped — or its refusal added to ``problems``."""
+    value = args.get(name)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    problems.append(required_refusal(name))
+    return None
+
+
+def _text_of(args: dict, name: str) -> str | None:
+    """A text field, stripped, or ``None`` when it is not text."""
+    value = args.get(name)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _collected(problems: list, fn: Callable, *args):
+    """``fn(*args)``, or ``None`` with every problem it refused added."""
+    try:
+        return fn(*args)
+    except (stages.StagesError, ToolError) as error:
+        problems.extend(_problems_of(error))
+        return None
+
+
+def _unknown_project(conn, slug: str) -> str:
+    """The refusal of a slug no active project has, naming the ones that exist."""
+    rows = conn.execute("SELECT slug FROM projects WHERE retired_at IS NULL"
+                        " ORDER BY slug").fetchall()
+    slugs = [row[0] for row in rows]
+    if not slugs:
+        return f"unknown project {slug!r}: this deployment holds no project yet"
+    return f"unknown project {slug!r} — the projects are: {', '.join(slugs)}"
+
+
+def _known_project(conn, slug, problems: list):
+    """The id of the active project ``slug`` names, or ``None`` with its refusal."""
+    if slug is None:
+        return None
+    row = conn.execute("SELECT id FROM projects WHERE slug = %s"
+                       " AND retired_at IS NULL", (slug,)).fetchone()
+    if row is None:
+        problems.append(_unknown_project(conn, slug))
+        return None
+    return row[0]
+
+
+def _profile_hints(pinned, project, conn) -> list[str]:
+    """For each profile a call pinned that the validation refuses for its Stage
+    in ``project``, the profiles that Stage may run there — said beside the
+    validator's own refusal.
+
+    ``stages.profile_names`` answers by applying the validator itself, for the
+    Task's project and with the queue's retirements, so a name it lists is
+    exactly a name the validation accepts: a profile scoped to the Task's own
+    project is never hinted at.
+    """
+    if not isinstance(pinned, dict):
+        return []
+    existing = stages.profile_names(PROFILES_DIR, project=project, conn=conn)
+    hints = []
+    for stage_type, name in pinned.items():
+        if stage_type not in existing or not isinstance(name, str):
+            continue
+        if name.strip() in existing[stage_type]:
+            continue
+        article = "an" if stage_type[:1] in "aeiou" else "a"
+        hints.append(
+            f"`profiles.{stage_type}`: {name.strip()!r} is not {article}"
+            f" {stage_type} profile of this project; the {stage_type} profiles"
+            f" that exist: {', '.join(existing[stage_type]) or 'none'}")
+    return hints
+
+
+#: Words of the plan builder's refusals that are true only of a project the
+#: call named: with a slug no project has, they would be said of no project at
+#: all, so they are left out beside the unknown project's own refusal.
+PROJECT_DEPENDENT = ("the project declares no Acceptance convention",
+                     "the project's Acceptance convention needs a `selector`",
+                     "a project-scoped profile runs only on Tasks of its own"
+                     " project")
+
+
+def _without_project_dependent(problems) -> list[str]:
+    """``problems`` less the ones that depend on a project the call named."""
+    return [problem for problem in problems
+            if not any(words in problem for words in PROJECT_DEPENDENT)]
+
+
+#: How close a path must be to one of the outline's to be named: a typing
+#: mistake, not merely a file in the same directory.
+CLOSE_PATH_CUTOFF = 0.8
+
+
+def _close_paths(conn, project: str, intent: dict) -> list[str]:
+    """For a refused call, the outline's paths close to one the call named.
+
+    A path the Project Outline does not hold is not a problem by itself — a Task
+    may create a file — so this is only said beside a refusal, as a hint: the
+    paths of the project's latest outline that are close to it.
+    """
+    wanted = set(OUTLINE_COLUMNS) | {"body"}
+    if not wanted <= _available_columns(conn, "project_outlines"):
+        return []
+    row = conn.execute(
+        "SELECT o.body FROM project_outlines o JOIN projects p"
+        " ON p.id = o.project_id WHERE p.slug = %s ORDER BY o.id DESC LIMIT 1",
+        (project,)).fetchone()
+    if row is None:
+        return []
+    body = row[0] if isinstance(row[0], dict) else json.loads(row[0] or "{}")
+    files = [entry.get("path") for entry in body.get("files") or ()
+             if isinstance(entry, dict) and isinstance(entry.get("path"), str)]
+    hints = []
+    for name in ("test_paths", "impl_paths"):
+        paths = intent.get(name)
+        for path in paths if isinstance(paths, list) else ():
+            if not isinstance(path, str) or not path.strip():
+                continue
+            path = path.strip()
+            directory = path.rstrip("/") + "/"
+            if path in files or any(item.startswith(directory) for item in files):
+                continue
+            close = difflib.get_close_matches(path, files, n=3,
+                                              cutoff=CLOSE_PATH_CUTOFF)
+            if close:
+                hints.append(
+                    f"`{name}`: {path} is not in the Project Outline; if you"
+                    f" meant a file that exists, the close ones are:"
+                    f" {', '.join(close)}")
+    return hints
+
+
+#: The argument a Replacement names the Task it replaces with. Optional in every
+#: filing call: nothing requires it, so it is not in :data:`REQUIREMENTS`.
+REPLACES_SCHEMA = {
+    "type": "integer",
+    "description": "when you re-cut a Task of this project, the id of the Task"
+                   " this one replaces; the owner's release ends it and moves its"
+                   " dependents here",
+}
+
+#: How many Tasks a refused ``replaces`` names, newest first.
+REPLACEABLE_SHOWN = 10
+
+
+def _replaceable(conn, project: str, *, exclude=None) -> str:
+    """The Tasks of ``project`` a ``replaces`` may name, newest first: what a
+    value that names something else is answered with."""
+    rows = conn.execute(
+        "SELECT t.id, t.state, t.title FROM tasks t JOIN projects p"
+        " ON p.id = t.project_id WHERE p.slug = %s AND t.state <> 'done'"
+        " AND t.id IS DISTINCT FROM %s ORDER BY t.id DESC LIMIT %s",
+        (project, exclude, REPLACEABLE_SHOWN)).fetchall()
+    if not rows:
+        return "this project holds no Task you may name"
+    return "the Tasks you may name: " + "; ".join(
+        f"{task_id} ({state}) {_one_line(title or '')}"
+        for task_id, state, title in rows)
+
+
+def _replaces(conn, args: dict, problems: list, *, project, known: bool = True,
+              own=None):
+    """The Task a filing call says this one replaces, or ``None``; a value
+    that cannot be named is refused in ``problems`` with what can.
+
+    A whole number that is a Task of the same project, not done, and not the
+    Task itself. The Planner's own SQL function checks the same again when it
+    writes the name; this is the wording the model reads.
+    """
+    value = args.get("replaces")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        problems.append("`replaces` must be the id of one Task of this project, as"
+                        " a whole number")
+        return None
+    if value == own:
+        problems.append(f"`replaces`: Task {value} cannot replace itself")
+        return None
+    if not known or conn is None or project is None:
+        return value
+    row = conn.execute(
+        "SELECT t.state FROM tasks t JOIN projects p ON p.id = t.project_id"
+        " WHERE t.id = %s AND p.slug = %s", (value, project)).fetchone()
+    if row is None:
+        problems.append(f"`replaces`: Task {value} is not a Task of project"
+                        f" {project}; {_replaceable(conn, project, exclude=own)}")
+    elif row[0] == "done":
+        problems.append(f"`replaces`: Task {value} is done — its pull request is"
+                        f" merged, and a Task that is done cannot be replaced;"
+                        f" {_replaceable(conn, project, exclude=own)}")
+    return value
+
+
+def _write_replaces(conn, task_id: int, replaced, actor: str) -> None:
+    """The Task a parked Task replaces, in the caller's transaction, through the
+    Planner's own function — the one thing its role may do with it."""
+    if replaced is not None:
+        conn.execute("SELECT tomsquad_set_task_replaces(%s, %s, %s)",
+                     (task_id, replaced, actor))
+
+
+def _replaces_line(replaced) -> str:
+    """The sentence a filing answer adds for a replacement."""
+    if replaced is None:
+        return ""
+    return (f" It replaces Task {replaced}: when the owner releases it, Task"
+            f" {replaced} is ended and the Tasks waiting on it wait on this one.")
+
+
 def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
     """The arguments one Task's intent carries.
 
@@ -765,7 +1158,7 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "default": "code",
             "description": "\"code\" (the default) or \"docs\"",
         },
-        "project": {"type": "string", "description": "the project slug"},
+        "project": {"type": "string"},
         "title": {"type": "string"},
         "type": {
             "type": "string",
@@ -778,9 +1171,9 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         },
         "goal": {
             "type": "string",
-            "description": "what the Task must achieve; the Task's body"
-                           " is rendered from it and the acceptance"
-                           " criteria, so a code Task takes no `body`",
+            "description": "the Task's body is rendered from it and the"
+                           " acceptance criteria, so a code Task takes no"
+                           " `body`",
         },
         "acceptance_criteria": {
             "type": "array",
@@ -855,6 +1248,7 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         },
         "units": _docs_units_schema(),
         "priority": {"type": "integer", "default": 0},
+        "replaces": dict(REPLACES_SCHEMA),
         # A short name this call gives the Task. Calling again with the
         # same one in the same project returns the Task already filed instead of
         # filing a second (the duplicate guard).
@@ -962,6 +1356,7 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "type": "integer",
             "description": "the Task's new priority; omit it to keep the one it has",
         },
+        "replaces": dict(REPLACES_SCHEMA),
     }
     arguments["size"]["description"] = (
         "\"normal\" (the default) or \"small\": which profile each Stage runs"
@@ -998,8 +1393,9 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": _create_task_description(profiles_by_stage, records),
             "inputSchema": {
                 "type": "object",
-                "properties": _task_arguments(profiles_by_stage),
-                "required": ["project", "title"],
+                "properties": _required_schema(_task_arguments(profiles_by_stage),
+                                               FILING_REQUIRED["create_task"]),
+                "required": schema_required("create_task"),
             },
         },
         {
@@ -1016,8 +1412,9 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 + conflicts.TOOL_NOTE),
             "inputSchema": {
                 "type": "object",
-                "properties": _task_arguments(profiles_by_stage),
-                "required": ["project", "title"],
+                "properties": _required_schema(_task_arguments(profiles_by_stage),
+                                               FILING_REQUIRED["preview_task"]),
+                "required": schema_required("preview_task"),
             },
         },
         {
@@ -1025,11 +1422,10 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": _create_plan_description(profiles_by_stage),
             "inputSchema": {
                 "type": "object",
-                "properties": {
+                "properties": _required_schema({
                     "project": {
                         "type": "string",
-                        "description": "the project slug every Task in the plan"
-                                       " belongs to",
+                        "description": "every Task in the plan belongs to it",
                     },
                     "tasks": {
                         "type": "array",
@@ -1040,15 +1436,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                             " call maps to the id the queue gives the Task"),
                         "items": {
                             "type": "object",
-                            "properties": {
-                                "ref": {
-                                    "type": "string",
-                                    "description": "the local name this Task is"
-                                                   " referenced by in `blocking`",
-                                },
+                            "properties": _required_schema({
+                                "ref": {"type": "string"},
                                 **_task_arguments(profiles_by_stage),
-                            },
-                            "required": ["ref", "title"],
+                            }, FILING_REQUIRED["create_plan.tasks"]),
+                            "required": schema_required("create_plan.tasks"),
                         },
                     },
                     "blocking": {
@@ -1071,8 +1463,8 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                             "required": ["blocked", "blocker"],
                         },
                     },
-                },
-                "required": ["project", "tasks"],
+                }, FILING_REQUIRED["create_plan"]),
+                "required": schema_required("create_plan"),
             },
         },
         {
@@ -1080,14 +1472,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": _update_description(profiles_by_stage),
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "task": {
-                        "type": "integer",
-                        "description": "the id of the parked Task you filed",
-                    },
+                "properties": _required_schema({
+                    "task": {"type": "integer"},
                     **_update_arguments(profiles_by_stage),
-                },
-                "required": ["task"],
+                }, FILING_REQUIRED["update_parked_task"]),
+                "required": schema_required("update_parked_task"),
             },
         },
         {
@@ -1122,7 +1511,9 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "`blocker` is done. Both Tasks must be in the same project, and "
                 "a link that would close a cycle is refused. A link to a "
                 "replacement Task does not remove the link to the Task it "
-                "replaces: unlink that one with `unlink_blocking`."),
+                "replaces: unlink that one with `unlink_blocking`, which you "
+                "may do only while the blocked Task is parked; a queued one is "
+                "the owner's to unlink."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1139,9 +1530,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "`blocker`. A Task waiting on a cancelled or failed Task is "
                 "never workable — `board_status` lists it under `stalled` — and "
                 "a cancelled blocker does not release it by itself. Only while "
-                "`blocked` is parked or queued: a Task that is being built or "
-                "has ended is refused and nothing changes. Every unlink is "
-                "recorded with you as its actor."),
+                "`blocked` is parked: a queued Task would start once its last "
+                "blocker is gone, so it is refused, and so is a Task that is "
+                "being built or has ended; nothing changes. For a queued Task, "
+                "file a replacement or leave the relation to the owner. Every "
+                "unlink is recorded with you as its actor."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1159,7 +1552,8 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "the parked Tasks, the blocked Tasks with their blockers and the "
                 "blockers' states, `stalled` — the parked or queued Tasks that "
                 "wait on a cancelled or failed Task, which never become workable "
-                "until the relation is unlinked (`unlink_blocking`) — the failed Tasks with their failure reason, "
+                "until the relation is unlinked (`unlink_blocking`, yours only "
+                "for a parked Task) — the failed Tasks with their failure reason, "
                 "and the reviewing Tasks with their pull request URL. `open` "
                 "is every Task not done or cancelled, with its `impl_paths`: "
                 "work not merged yet, which the outline and `read_file` cannot "
@@ -1169,8 +1563,10 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "use with its `status`, where it came from — \"hand-written\", or "
                 "the bundle a human approved — and, for a bundle-born one, when "
                 "that bundle was approved. A profile that may not be named is "
-                "listed apart with the state that keeps it off a new plan. The "
-                "answer informs; it grants nothing."),
+                "listed apart with the state that keeps it off a new plan. "
+                "`settings` holds every setting's value in force; the keys in "
+                "`not_proposable` (every `gates.` and `proof.` key) are the "
+                "owner's to change. The answer informs; it grants nothing."),
             "inputSchema": {
                 "type": "object",
                 "properties": {"project": {"type": "string", "description": "the project slug"}},
@@ -1327,8 +1723,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": (
                 "Propose a change to one setting of one project — a retry budget, "
                 "a timeout, a Sandbox limit, the default Worker of a Stage, a "
-                "Worker's turn limit, model or project guidance, a gate's "
-                "threshold, or one of the project's own gates. It is a "
+                "Worker's turn limit, model or project guidance, or a check "
+                "added to the project's own gates. A key that begins with "
+                "`gates.` or `proof.` is the owner's and is refused, except "
+                "`gates.checks` when the list keeps every check in force and "
+                "adds to them. It is a "
                 "**proposal**: the human decides in the panel, it is never "
                 "approved here, and until then the setting keeps its value. "
                 "`key` is a key of the settings catalog — `board_status` lists "
@@ -1507,8 +1906,10 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 f" file's text. A file over {READ_PIECE_CHARS} characters comes"
                 " in pieces, each naming the `offset` of the next; files up to"
                 f" {planner_requests.READ_TOTAL_LIMIT_BYTES} bytes are read so."
-                f" Each {planner_requests.READ_LIMIT_BYTES} bytes count as one of"
-                f" {planner_requests.READS_PER_SESSION} reads per session."
+                f" Each {planner_requests.READ_LIMIT_BYTES} bytes count as one"
+                " read, and a session has the reads its project allows"
+                f" ({planner_requests.READS_PER_SESSION} unless the project sets"
+                " another number); every answer says how many are left."
                 " It is refused, with its reason, for a path"
                 " under `.git/` or `.tomsquad/`, built-in protected runner"
                 " configuration (the project's own protected paths are"
@@ -1864,28 +2265,45 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     docs Task naming one is refused rather than quietly ignoring it. The session
     the call came from (``ctx.session``) is stored on the Task as
     ``planner_session``.
-    """
-    project = _string(args, "project")
-    kind = args.get("kind") or "code"
-    if kind not in TASK_KINDS:
-        raise ToolError(f"`kind` must be one of {', '.join(TASK_KINDS)}, got {kind!r}")
-    if kind == "docs":
-        if args.get("planner_key") is not None:
-            raise ToolError(
-                "`planner_key` is a code Task's duplicate guard: a docs Task"
-                " carries none")
-        data = _docs_task(args, conn, project=project)
-        return _create_docs_task(conn, project=project, data=data, actor=ctx.actor)
 
-    if "stages" in args:
+    A refusal names every problem of the call at once — a missing field, a
+    project this deployment does not hold (with the ones it does), and
+    everything the intent's own validation finds — and writes nothing. The old
+    ``stages`` form is the one refusal said alone: nothing else of such a call
+    can be read.
+    """
+    if "stages" in args and (args.get("kind") or "code") == "code":
         raise ToolError(
             "`stages` is gone — the server builds a code Task's plan from its"
             " intent: send `goal`, `acceptance_criteria`, `test_paths`,"
             " `impl_paths` and `acceptance`, with `size`, `review` and `profiles`"
             " where you mean them")
 
-    planner_key = _optional_string(args, "planner_key")
-    if planner_key is not None:
+    problems: list[str] = []
+    project = _required_text(args, "project", problems)
+    kind = args.get("kind") or "code"
+    if kind not in TASK_KINDS:
+        problems.append(
+            f"`kind` must be one of {', '.join(TASK_KINDS)}, got {kind!r}")
+        kind = "code"
+    known = _known_project(conn, project, problems) is not None
+    if kind == "docs":
+        if args.get("planner_key") is not None:
+            problems.append(
+                "`planner_key` is a code Task's duplicate guard: a docs Task"
+                " carries none")
+        data = _collected(problems, lambda: _docs_task(args, conn, project=project,
+                                                       known=known))
+        if problems:
+            conn.rollback()
+            raise FilingRefused(problems)
+        return _create_docs_task(conn, project=project, data=data, actor=ctx.actor)
+
+    # A key that is not text is refused once, by the intent's own validation.
+    planner_key = args.get("planner_key")
+    planner_key = (planner_key.strip() if isinstance(planner_key, str)
+                   and planner_key.strip() else None)
+    if planner_key is not None and known and not problems:
         existing = _task_for_planner_key(conn, project, planner_key)
         if existing is not None:
             conn.rollback()
@@ -1896,9 +2314,13 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                 f" was filed for planner_key {planner_key!r}, so this call"
                 f" created nothing.")
 
-    data = _code_task(args, project=project,
-                      convention=_convention_when_needed(conn, project, args),
-                      conn=conn)
+    data = _collected(problems, lambda: _code_task(
+        args, project=project,
+        convention=_convention_when_needed(conn, project, args) if known else None,
+        conn=conn, known=known))
+    if problems:
+        conn.rollback()
+        raise FilingRefused(problems)
     task_id = _create_code_task_row(conn, project=project, data=data,
                                     actor=ctx.actor, session=ctx.session)
     project_id = conn.execute(
@@ -1918,7 +2340,8 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     else:
         line += (" It names no skills, so it takes every active skill for its"
                  " project and Stage types.")
-    return _text(line + _warning_lines(warnings))
+    return _text(line + _replaces_line(data.get("replaces"))
+                 + _warning_lines(warnings))
 
 
 def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[dict]:
@@ -2095,7 +2518,8 @@ def _write_task_skills(conn, task: int, names, actor: str) -> None:
             f"Task {task} moved while the call ran, so nothing was changed")
 
 
-def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
+def _code_task(args: dict, *, project, convention=None, conn=None,
+               known: bool = True) -> dict:
     """One code Task, validated and built from its intent.
 
     The one place a code Task's arguments become a plan, an Acceptance Command
@@ -2109,15 +2533,33 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
 
     ``conn`` is the queue the profile-state seam is asked through, so a
     retired profile is refused here exactly as it is by a stored plan.
+
+    Every problem of the intent is collected and refused once
+    (:class:`FilingRefused`): the required fields in :func:`required_refusal`'s
+    words, the criteria, the skills, the priority, everything the plan builder
+    finds and the Workers no endpoint could run — with, beside them, the
+    profiles a wrongly pinned Stage has and the outline's paths close to one
+    the intent named. ``known`` is false when the call named a project this
+    deployment does not hold: its refusal is the caller's, and the intent is
+    still checked for everything that needs no project, so the one refusal
+    names all of it.
     """
-    title = _string(args, "title")
-    goal = _string(args, "goal")
-    criteria = _acceptance_criteria(args)
+    # What the table requires of a code Task of this type, in its own words.
+    missing = _missing(args, INTENT_REQUIRED, kind="code",
+                       task_type=stages.intent_type(args))
+    problems: list[str] = [required_refusal(name) for name in missing]
+    title = _text_of(args, "title")
+    goal = _text_of(args, "goal")
+    criteria = _collected(problems, _acceptance_criteria, args) or []
     # The names the Planner chose, against the library the human
     # approved. The Task's own Stage types are the fact a skill must serve; the
     # plan's shape is not read to decide it.
-    chosen = parse_skill_list(args.get("skills"))
-    _eligible(conn, project, chosen, CODE_STAGE_TYPES)
+    chosen = _collected(problems, parse_skill_list, args.get("skills")) or []
+    if known:
+        _collected(problems, _eligible, conn, project, chosen, CODE_STAGE_TYPES)
+    priority = _collected(problems, _priority, args)
+    planner_key = _collected(problems, _optional_string, args, "planner_key")
+    replaced = _replaces(conn, args, problems, project=project, known=known)
     intent = {
         "type": args.get("type"),
         "test_paths": args.get("test_paths"),
@@ -2130,15 +2572,26 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
         "selector": args.get("selector"),
         "skills": chosen,
     }
-    defaults = _plan_defaults(project)
-    plan, acceptance = stages.plan_from_intent(intent, profiles_dir=PROFILES_DIR,
-                                               convention=convention,
-                                               project=project, conn=conn,
-                                               defaults=defaults,
-                                               protected=_plan_protected(project))
-    refusals = _endpoint_refusals(plan, project, defaults)
-    if refusals:
-        raise ToolError(" ".join(refusals))
+    scope = project if known else None
+    defaults = _plan_defaults(scope)
+    plan = acceptance = None
+    try:
+        plan, acceptance = stages.plan_from_intent(intent,
+                                                   profiles_dir=PROFILES_DIR,
+                                                   convention=convention,
+                                                   project=scope, conn=conn,
+                                                   defaults=defaults,
+                                                   protected=_plan_protected(scope))
+    except stages.StagesError as error:
+        found = _not_said_twice(error.problems, missing)
+        problems.extend(found if known else _without_project_dependent(found))
+    if plan is not None and known:
+        problems.extend(_endpoint_refusals(plan, project, defaults))
+    if problems:
+        if known and conn is not None:
+            problems.extend(_profile_hints(intent["profiles"], project, conn))
+            problems.extend(_close_paths(conn, project, intent))
+        raise FilingRefused(problems)
     return {
         "kind": "code",
         "type": stages.intent_type(intent),
@@ -2147,9 +2600,10 @@ def _code_task(args: dict, *, project: str, convention=None, conn=None) -> dict:
         "body": stages.render_body(goal, criteria),
         "acceptance": acceptance,
         "plan": plan,
-        "priority": _priority(args),
-        "planner_key": _optional_string(args, "planner_key"),
+        "priority": priority,
+        "planner_key": planner_key,
         "skills": chosen,
+        "replaces": replaced,
     }
 
 
@@ -2187,40 +2641,63 @@ def _convention_when_needed(conn, project: str, args: dict):
     return _project_convention(conn, project) if _needs_convention(args) else None
 
 
-def _docs_task(args: dict, conn, *, project: str) -> dict:
+def _docs_task(args: dict, conn, *, project, known: bool = True) -> dict:
     """One docs Task, validated from the units it names.
 
     The units are validated here — each a Markdown file under the project's
     docs directory and not a changelog fragment, named once — and the project's
     own row is what says whether it has opted into documentation. It reads the
     queue and writes nothing: ``create_task``, ``preview_task`` and
-    ``create_plan`` share this validation.
+    ``create_plan`` share this validation. Every problem is refused at once
+    (:class:`FilingRefused`); ``known`` false means the caller already refused
+    the project, so nothing that needs it is checked.
     """
-    row = conn.execute(
-        "SELECT id, docs_enabled, docs_dir FROM projects"
-        " WHERE slug = %s AND retired_at IS NULL",
-        (project,)).fetchone()
-    if row is None:
-        raise ToolError(f"unknown project {project!r}")
-    project_id, docs_enabled, docs_dir = row
-    if not docs_enabled:
-        raise ToolError(f"project {project!r} has not opted into documentation")
+    problems: list[str] = []
+    project_id = docs_dir = None
+    if known:
+        row = conn.execute(
+            "SELECT id, docs_enabled, docs_dir FROM projects"
+            " WHERE slug = %s AND retired_at IS NULL",
+            (project,)).fetchone()
+        if row is None:
+            problems.append(_unknown_project(conn, project))
+            known = False
+        else:
+            project_id, docs_enabled, docs_dir = row
+            if not docs_enabled:
+                problems.append(
+                    f"project {project!r} has not opted into documentation")
+    missing = _missing(args, INTENT_REQUIRED, kind="docs", task_type="")
+    problems.extend(required_refusal(name) for name in missing)
     body = args.get("body")
-    if not isinstance(body, str) or not body.strip():
-        raise ToolError("`body` is required and must be a non-empty string")
-    chosen = parse_skill_list(args.get("skills"))
-    _eligible(conn, project, chosen, DOCS_STAGE_TYPES)
+    title = _text_of(args, "title")
+    chosen = _collected(problems, parse_skill_list, args.get("skills")) or []
+    units = None
+    if known:
+        _collected(problems, _eligible, conn, project, chosen, DOCS_STAGE_TYPES)
+        if "units" not in missing:
+            units = _collected(problems, _docs_units, args.get("units"), docs_dir)
+    priority = _collected(problems, _priority, args)
+    replaced = _replaces(conn, args, problems, project=project, known=known)
+    if problems:
+        raise FilingRefused(problems)
     return {
         "kind": "docs",
         "project": project,
         "project_id": project_id,
-        "title": _string(args, "title"),
+        "title": title,
         "body": body,
-        "units": stages.validate_docs_units(args.get("units"), docs_dir=docs_dir),
-        "priority": _priority(args),
+        "units": units,
+        "priority": priority,
         "planner_key": None,
         "skills": chosen,
+        "replaces": replaced,
     }
+
+
+def _docs_units(units, docs_dir) -> list[dict]:
+    """``stages.validate_docs_units`` with its keyword, for :func:`_collected`."""
+    return stages.validate_docs_units(units, docs_dir=docs_dir)
 
 
 def _create_code_task_row(conn, *, project: str, data: dict, actor: str,
@@ -2244,6 +2721,7 @@ def _create_code_task_row(conn, *, project: str, data: dict, actor: str,
     ).fetchone()[0]
     _write_task_type(conn, task_id, data.get("type"), actor)
     _write_task_skills(conn, task_id, data.get("skills"), actor)
+    _write_replaces(conn, task_id, data.get("replaces"), actor)
     return task_id
 
 
@@ -2268,6 +2746,7 @@ def _create_docs_task_row(conn, *, project: str, data: dict, actor: str) -> int:
          data["priority"], actor),
     ).fetchone()[0]
     _write_task_skills(conn, task_id, data.get("skills"), actor)
+    _write_replaces(conn, task_id, data.get("replaces"), actor)
     return task_id
 
 
@@ -2296,7 +2775,7 @@ def _create_docs_task(conn, *, project: str, data: dict, actor: str) -> dict:
     else:
         line += (" It names no skills, so it takes every active skill for its"
                  " project and Stage types.")
-    return _text(line)
+    return _text(line + _replaces_line(data.get("replaces")))
 
 
 def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2308,30 +2787,30 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     invalid one answers **every** problem at once and still leaves the queue
     untouched: no Task, no Stage, no Worker, no Blocking Relation, and no
     ``planner_key`` claimed. It is an answer and not a refusal, because being
-    readable before anything is filed is the whole purpose of a preview.
+    readable before anything is filed is the whole purpose of a preview. A
+    missing field and a project this deployment does not hold are among the
+    problems it answers, beside everything the intent's own validation finds.
     """
-    project = _string(args, "project")
+    problems: list[str] = []
+    project = _required_text(args, "project", problems)
     kind = args.get("kind") or "code"
     if kind not in TASK_KINDS:
-        raise ToolError(f"`kind` must be one of {', '.join(TASK_KINDS)}, got {kind!r}")
-
-    problems: list[str] = []
-    row = conn.execute("SELECT id FROM projects WHERE slug = %s",
-                       (project,)).fetchone()
-    if row is None:
-        problems.append(f"unknown project {project!r}")
-    project_id = row[0] if row else None
+        problems.append(
+            f"`kind` must be one of {', '.join(TASK_KINDS)}, got {kind!r}")
+    project_id = _known_project(conn, project, problems)
+    known = project_id is not None
 
     data = None
-    if not problems:
-        try:
-            data = (_docs_task(args, conn, project=project) if kind == "docs"
-                    else _code_task(
-                        args, project=project,
-                        convention=_convention_when_needed(conn, project, args),
-                        conn=conn))
-        except (stages.StagesError, ToolError) as error:
-            problems.extend(_problems_of(error))
+    try:
+        data = (_docs_task(args, conn, project=project, known=known)
+                if kind == "docs"
+                else _code_task(
+                    args, project=project,
+                    convention=(_convention_when_needed(conn, project, args)
+                                if known else None),
+                    conn=conn, known=known))
+    except (stages.StagesError, ToolError) as error:
+        problems.extend(_problems_of(error))
     warnings = ([] if data is None or problems
                 else _conflicts(conn, project_id, data, slug=project))
     conn.commit()
@@ -2354,6 +2833,8 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         # A code Task's type, and what a Task of that type must prove.
         "type": None,
         "proves": None,
+        # The Task it would replace, when it names one.
+        "replaces": None,
     }
     if data is not None and not problems:
         answer["title"] = data["title"]
@@ -2365,6 +2846,7 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         answer["acceptance"] = data.get("acceptance")
         answer["units"] = data.get("units")
         answer["skills"] = data.get("skills") or []
+        answer["replaces"] = data.get("replaces")
         if data.get("type"):
             answer["type"] = data["type"]
             answer["proves"] = stages.TYPE_PROVES[data["type"]]
@@ -2390,13 +2872,14 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
     plan is all of them or none. Every Task is parked, and no link is created
     for a Task that was not.
     """
-    project = _string(args, "project")
+    problems: list[str] = []
+    project = _required_text(args, "project", problems)
     raw_tasks = args.get("tasks")
     if not isinstance(raw_tasks, list) or not raw_tasks:
-        raise ToolError(
-            "`tasks` is required and must be a non-empty list of Tasks, each"
-            " with a `ref`")
+        problems.append(required_refusal("tasks"))
+        raw_tasks = []
     if len(raw_tasks) > PLAN_TASKS_PER_CALL:
+        # Said alone: the plan is to be cut into parts, not fixed Task by Task.
         debuglog.emit(COMPONENT, "mcp.plan_too_large", tasks=len(raw_tasks),
                       limit=PLAN_TASKS_PER_CALL)
         raise ToolError(_plan_too_large(len(raw_tasks)))
@@ -2404,73 +2887,75 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
     if raw_blocking is None:
         raw_blocking = []
     if not isinstance(raw_blocking, list):
-        raise ToolError("`blocking` must be a list of {blocked, blocker} refs")
+        problems.append("`blocking` must be a list of {blocked, blocker} refs")
+        raw_blocking = []
 
-    row = conn.execute(
-        "SELECT id FROM projects WHERE slug = %s AND retired_at IS NULL",
-        (project,)).fetchone()
-    if row is None:
-        raise ToolError(f"unknown project {project!r}")
-    project_id = row[0]
+    project_id = _known_project(conn, project, problems)
+    known = project_id is not None
 
     # The refs, each named once, and every Task inside the plan's own project.
-    problems: list[str] = []
+    # A Task whose ref cannot be used is still validated, under its number, so
+    # the one refusal names every problem of every Task.
     refs: list[str] = []
     entries: list[tuple[str, dict]] = []
+    checked: list[tuple[str, str | None, dict]] = []
     for number, entry in enumerate(raw_tasks, 1):
         if not isinstance(entry, dict):
             problems.append(
                 f"task {number}: expected a mapping, got {type(entry).__name__}")
             continue
         ref = entry.get("ref")
+        label = f"task {number}"
         if not isinstance(ref, str) or not ref.strip():
+            problems.append(f"task {number}: {required_refusal('ref')}")
+            ref = None
+        elif ref.strip() in refs:
             problems.append(
-                f"task {number}: `ref` is required and must be a non-empty string")
-            continue
-        ref = ref.strip()
-        if ref in refs:
+                f"task {number}: ref {ref.strip()!r} is used twice — each Task"
+                f" in a plan has one ref")
+            ref = None
+        else:
+            ref = ref.strip()
+            label = f"task {ref!r}"
+            refs.append(ref)
+        named = _collected(problems, _optional_string, entry, "project")
+        if named is not None and project is not None and named != project:
             problems.append(
-                f"task {number}: ref {ref!r} is used twice — each Task in a plan"
-                f" has one ref")
-            continue
-        named = _optional_string(entry, "project")
-        if named is not None and named != project:
-            problems.append(
-                f"task {ref!r}: project {named!r} is not the plan's project"
+                f"{label}: project {named!r} is not the plan's project"
                 f" {project!r} — a plan is one project's")
-            continue
-        refs.append(ref)
-        entries.append((ref, entry))
+        checked.append((label, ref, entry))
 
     # Every Task, through the same builders a single call uses.
     built: dict[str, dict] = {}
-    for ref, entry in entries:
+    for label, ref, entry in checked:
         kind = entry.get("kind") or "code"
         if kind not in TASK_KINDS:
             problems.append(
-                f"task {ref!r}: `kind` must be one of {', '.join(TASK_KINDS)},"
+                f"{label}: `kind` must be one of {', '.join(TASK_KINDS)},"
                 f" got {kind!r}")
             continue
         if "stages" in entry:
             problems.append(
-                f"task {ref!r}: `stages` is gone — the server builds a code"
+                f"{label}: `stages` is gone — the server builds a code"
                 f" Task's plan from its intent")
             continue
         if kind == "docs" and entry.get("planner_key") is not None:
             problems.append(
-                f"task {ref!r}: `planner_key` is a code Task's duplicate guard:"
+                f"{label}: `planner_key` is a code Task's duplicate guard:"
                 f" a docs Task carries none")
-            continue
-        try:
-            built[ref] = (_docs_task(entry, conn, project=project)
-                          if kind == "docs"
-                          else _code_task(
-                              entry, project=project,
-                              convention=_convention_when_needed(conn, project, entry),
-                              conn=conn))
-        except (stages.StagesError, ToolError) as error:
-            problems.extend(f"task {ref!r}: {problem}"
-                            for problem in _problems_of(error))
+        own: list[str] = []
+        data = _collected(own, lambda: (
+            _docs_task(entry, conn, project=project, known=known)
+            if kind == "docs"
+            else _code_task(
+                entry, project=project,
+                convention=(_convention_when_needed(conn, project, entry)
+                            if known else None),
+                conn=conn, known=known)))
+        problems.extend(f"{label}: {problem}" for problem in own)
+        if data is not None and ref is not None:
+            built[ref] = data
+            entries.append((ref, entry))
 
     # The duplicate guard, before a row is written: a key this project already
     # filed is a refusal naming the Task that holds it, not a second Task.
@@ -2525,7 +3010,7 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 
     if problems:
         conn.rollback()
-        raise ToolError("\n".join(problems))
+        raise FilingRefused(problems)
 
     # The overlaps, read before a row of this plan exists: each Task against
     # the board as it stands, then against the plan's own Tasks that no
@@ -2560,6 +3045,10 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
         "created": {ref: ids[ref] for ref, _entry in entries},
         "blocking": [{"blocked": ids[blocked], "blocker": ids[blocker]}
                      for blocked, blocker in links],
+        # What each Replacement replaces: nothing changes until the owner
+        # releases it.
+        "replaces": {ref: built[ref]["replaces"] for ref, _entry in entries
+                     if built[ref].get("replaces") is not None},
         # A warning about another Task of this plan names it by the id the
         # queue just gave it.
         "warnings": [{**warning, "task": ids[warning["other_ref"]]}
@@ -2578,7 +3067,7 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 #: claims no duplicate guard.
 UPDATE_FIELDS = ("title", "type", "goal", "acceptance_criteria", "test_paths",
                  "impl_paths", "size", "review", "crosscheck", "acceptance",
-                 "selector", "profiles", "skills", "priority")
+                 "selector", "profiles", "skills", "priority", "replaces")
 
 
 def _given(args: dict, name: str, current):
@@ -2697,8 +3186,13 @@ def _body_for_update(args: dict, body: str) -> str:
             " rendered from the two together, so give both or neither")
     if goal is None:
         return body
-    return stages.render_body(_string(args, "goal"), _acceptance_criteria(args),
-                              previous=body)
+    problems: list[str] = []
+    if not isinstance(goal, str) or not goal.strip():
+        problems.append(f"`goal` must be {REQUIREMENTS['goal'].words}")
+    criteria = _collected(problems, _acceptance_criteria, args)
+    if problems:
+        raise FilingRefused(problems)
+    return stages.render_body(goal.strip(), criteria, previous=body)
 
 
 def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2716,19 +3210,24 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     anything. A Task another actor created, or one that is no longer
     parked, is refused before the call and again inside it.
     """
-    task = _integer(args, "task")
+    task = args.get("task")
+    if isinstance(task, bool) or not isinstance(task, int):
+        raise FilingRefused([required_refusal("task")])
     current = _planner_parked_task(conn, task, verb="update")
 
     named = [name for name in UPDATE_FIELDS if args.get(name) is not None]
     if not named:
         raise ToolError(
             "`update_parked_task` needs at least one of `title`, the intent's"
-            " fields or `priority`: there is nothing to change")
+            " fields, `priority` or `replaces`: there is nothing to change")
 
+    # Everything past this point is collected, so one refusal names every
+    # problem of the call and nothing is written.
+    problems: list[str] = []
     implied = _parked_task_intent(conn, task)
     pinned = args.get("profiles")
     if pinned is not None and not isinstance(pinned, dict):
-        raise ToolError("`profiles` must be a mapping of Stage type to profile name")
+        problems.append("`profiles` must be a mapping of Stage type to profile name")
     overrides = dict(implied["profiles"])
     if isinstance(pinned, dict):
         overrides.update(pinned)
@@ -2739,9 +3238,12 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     if args.get("skills") is None:
         skill_names = list(current["skills"])
     else:
-        skill_names = parse_skill_list(args.get("skills"))
-        _eligible(conn, current["slug"], skill_names, CODE_STAGE_TYPES)
+        skill_names = _collected(problems, parse_skill_list,
+                                 args.get("skills")) or []
+        _collected(problems, _eligible, conn, current["slug"], skill_names,
+                   CODE_STAGE_TYPES)
 
+    acceptance_given = _collected(problems, _optional_string, args, "acceptance")
     intent = {
         "type": _given(args, "type", current["type"]),
         "test_paths": _given(args, "test_paths", implied["test_paths"]),
@@ -2752,32 +3254,43 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         "review": _given(args, "review", implied["review"]),
         "crosscheck": _given(args, "crosscheck", implied["crosscheck"]),
         "profiles": overrides,
-        "acceptance": _optional_string(args, "acceptance") or current["acceptance"],
+        "acceptance": acceptance_given or current["acceptance"],
         "selector": args.get("selector"),
         "skills": skill_names,
     }
     convention = _convention_when_needed(
         conn, current["slug"],
         {"selector": args.get("selector"), "acceptance": intent["acceptance"]})
+    defaults = _plan_defaults(current["slug"])
+    # What a code Task of its type requires, of the Task as this call leaves
+    # it: a field the call empties is refused in the table's words.
+    missing = _missing(intent, ("test_paths", "impl_paths", "acceptance"),
+                       kind="code", task_type=stages.intent_type(intent))
+    problems.extend(required_refusal(name) for name in missing)
+    plan = acceptance = None
     try:
         plan, acceptance = stages.plan_from_intent(intent, profiles_dir=PROFILES_DIR,
                                                    convention=convention,
                                                    project=current["slug"],
                                                    conn=conn,
-                                                   defaults=_plan_defaults(current["slug"]),
+                                                   defaults=defaults,
                                                    protected=_plan_protected(
                                                        current["slug"]))
     except stages.StagesError as error:
-        raise ToolError("\n".join(_problems_of(error))) from None
-    refusals = _endpoint_refusals(plan, current["slug"],
-                                  _plan_defaults(current["slug"]))
-    if refusals:
-        raise ToolError(" ".join(refusals))
+        problems.extend(_not_said_twice(error.problems, missing))
+    if plan is not None:
+        problems.extend(_endpoint_refusals(plan, current["slug"], defaults))
 
-    title = _optional_string(args, "title") or current["title"]
+    title = _collected(problems, _optional_string, args, "title") or current["title"]
     priority = (current["priority"] if args.get("priority") is None
-                else _priority(args))
-    body = _body_for_update(args, current["body"])
+                else _collected(problems, _priority, args))
+    body = _collected(problems, _body_for_update, args, current["body"])
+    replaced = _replaces(conn, args, problems, project=current["slug"], own=task)
+    if problems:
+        problems.extend(_profile_hints(pinned, current["slug"], conn))
+        problems.extend(_close_paths(conn, current["slug"], intent))
+        conn.rollback()
+        raise FilingRefused(problems)
 
     changed = conn.execute(
         "SELECT tomsquad_planner_update_parked(%s, %s, %s, %s, %s, %s, %s)",
@@ -2791,6 +3304,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     # The plan is rewritten before the names are; the function reads the
     # Task's new Stages, and a refusal here rolls the whole update back.
     _write_task_skills(conn, task, skill_names, ctx.actor)
+    _write_replaces(conn, task, replaced, ctx.actor)
     # Only a change of the paths can newly overlap; the Task itself and the
     # ones a Blocking Relation orders it with are not compared.
     warnings = conflicts.for_task(conn, task) if "impl_paths" in named else []
@@ -2802,7 +3316,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     return _text(
         f"Task {task} updated in project {current['slug']} — it stays parked, and"
         f" a specification the human had approved is a draft again."
-        + _warning_lines(warnings))
+        + _replaces_line(replaced) + _warning_lines(warnings))
 
 
 def tool_withdraw_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2846,9 +3360,9 @@ def _waiting_sentence(task: int, waiting: list[dict]) -> str:
     if not waiting:
         return ""
     named = ", ".join(f"Task {entry['id']} ({entry['state']})" for entry in waiting)
-    return (f". Now waiting on it, and never workable until you unlink the"
-            f" relation (`unlink_blocking`) or link them elsewhere and unlink"
-            f" it: {named}")
+    return (f". Now waiting on it, and never workable until the relation is"
+            f" unlinked — you may unlink it (`unlink_blocking`) while the waiting"
+            f" Task is parked; a queued one is the owner's: {named}")
 
 
 def tool_link_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2866,8 +3380,9 @@ def tool_unlink_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
     """Remove one Blocking Relation, through ``tomsquad_unlink_blocking``.
 
     The function is the authority: it reads the Planner's role, refuses a
-    blocked Task that is not parked or queued, and writes the audit row in the
-    same transaction. The answer says what the blocked Task still waits on.
+    blocked Task that is not parked — a queued one in words that say what to do
+    instead — and writes the audit row in the same transaction. The answer says
+    what the blocked Task still waits on.
     """
     blocked = _integer(args, "blocked")
     blocker = _integer(args, "blocker")
@@ -3028,17 +3543,27 @@ def _settings_fact(conn, project: str) -> dict:
     role's settings appear only there, because a role is named by the project —
     and ``pending_proposals`` how many the human has not decided. Read from the
     project file, like the Scheduler; a project with no readable file reports
-    the catalog's defaults.
+    the catalog's defaults. ``not_proposable`` names the keys that are the
+    owner's to change — every gate's and proof's — still listed in ``values``
+    so the Planner can reason about them.
     """
     resolved, facts = projects_module.settings_for(project)
-    values = {row["key"]: row["value"] for row in resolved.describe()}
+    rows = resolved.describe()
+    values = {row["key"]: row["value"] for row in rows}
+    not_proposable = [row["key"] for row in rows if not row["proposable"]]
     pending = conn.execute(
         "SELECT count(*) FROM setting_proposals sp JOIN projects p"
         " ON p.id = sp.project_id WHERE p.slug = %s AND sp.state = 'pending'",
         (project,)).fetchone()[0]
     conn.commit()
     return {"values": values, "set_by_project": resolved.overrides(),
-            "file_found": facts["found"], "pending_proposals": pending}
+            "file_found": facts["found"], "pending_proposals": pending,
+            "not_proposable": not_proposable,
+            "not_proposable_note": (
+                "A gate's or a proof's setting is the owner's to change, and"
+                " `propose_setting` refuses it. The one exception is"
+                " `gates.checks`: you may propose it when the list keeps every"
+                " check in force and adds to them.")}
 
 
 # ---------------------------------------------------------------------------
@@ -3771,34 +4296,76 @@ def tool_read_file(args: dict, conn, *, ctx: ToolContext) -> dict:
     if offset:
         answer, commit = _answered_read(conn, project, path, ctx.session, offset)
         if answer is not None:
-            return _read_piece(project, path, answer, offset)
+            return _read_piece(project, path, answer, offset,
+                               left=_reads_left(conn, project, ctx.session,
+                                                field=True))
 
     try:
         request_id = planner_requests.request_read(
             conn, project=project, path=path, session=ctx.session, offset=offset,
             commit=commit)
     except planner_requests.RequestRefused as error:
-        raise ToolError(_one_line(error)) from None
+        raise ToolError(_one_line(error) + _reads_left(
+            conn, project, ctx.session, prefix=" ")) from None
 
     answer = planner_requests.wait(conn, planner_requests.READS_TABLE, request_id,
                                    planner_requests.WAIT_S)
+    left = _reads_left(conn, project, ctx.session)
     if answer["state"] == planner_requests.PENDING:
         raise ToolError(
             f"{project}: no answer for {path!r} within"
             f" {planner_requests.WAIT_S:g} s — the builder did not answer yet."
             " The read stays queued and is answered on the builder's next pass,"
             " so read the Project Outline meanwhile rather than asking again:"
-            " every read counts against this session's cap.")
+            " every read counts against this session's cap." + _spaced(left))
     if answer["state"] == planner_requests.REFUSED:
         raise ToolError(
             f"cannot read {path!r} of {project!r} at commit"
-            f" {answer['commit_sha']}: {answer['refused']}")
+            f" {answer['commit_sha']}: {answer['refused']}" + _spaced(left))
 
     text = answer["text"] or ""
     debuglog.emit(COMPONENT, "mcp.file_read", project=answer["project_id"],
                   commit=answer["commit_sha"], path=path,
                   bytes=len(text.encode("utf-8")))
-    return _read_piece(project, path, answer, offset)
+    return _read_piece(project, path, answer, offset,
+                       left=_reads_left(conn, project, ctx.session, field=True))
+
+
+def _reads_left(conn, project: str, session, *, prefix: str = "",
+                field: bool = False) -> str:
+    """What every ``read_file`` answer says about the reads left.
+
+    A refusal ends with it as a sentence; an answer names it on its first line,
+    beside the commit and the size, as ``field`` asks — the piece itself is the
+    file's text and nothing else.
+
+    Counted as :func:`agentctl.planner_requests.request_read` counts them, so
+    the number is the one the next read meets. A project this deployment does
+    not hold has no cap to name, and a count that cannot be read costs the
+    sentence, never the answer.
+    """
+    try:
+        known = conn.execute("SELECT 1 FROM projects WHERE slug = %s",
+                             (project,)).fetchone()
+        if known is None:
+            conn.commit()
+            return ""
+        left, cap = planner_requests.reads_left(conn, project=project,
+                                                session=session)
+    except Exception:  # noqa: BLE001 — the sentence never costs the answer
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+    if field:
+        return f"reads left: {left} of {cap}"
+    return f"{prefix}This session has {left} of its {cap} reads left."
+
+
+def _spaced(sentence: str) -> str:
+    """``sentence`` after one space, or nothing when there is none."""
+    return f" {sentence}" if sentence else ""
 
 
 #: How many characters of a file one answer carries. A file up to this long
@@ -3845,7 +4412,8 @@ def _answered_read(conn, project: str, path: str, session, offset: int):
     return None, commit
 
 
-def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
+def _read_piece(project: str, path: str, answer: dict, offset: int,
+                left: str = "") -> dict:
     """One piece of an answered read, under the untrusted header.
 
     ``answer`` is one builder answer: at most ``READ_LIMIT_BYTES`` of the file
@@ -3853,7 +4421,8 @@ def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
     ``total_bytes``. The first line names the project, the path, the commit and
     the **whole file's** size, as it always did; for a file longer than one
     piece it also names which characters these are, and the piece ends with the
-    offset the next call passes.
+    offset the next call passes. ``left`` says how many reads the session has
+    left, on the first line too.
     """
     window = answer["text"] or ""
     start = answer.get("offset_chars") or 0
@@ -3872,6 +4441,8 @@ def _read_piece(project: str, path: str, answer: dict, offset: int) -> dict:
              f"  bytes: {total_bytes}")
     if offset or end < total:
         first += f"  characters {offset}–{end} of {total}"
+    if left:
+        first += f"  {left}"
     note = ""
     if end < total:
         note = (f"\n[{total - end} more characters of this file: read on with"
@@ -4460,7 +5031,27 @@ def tool_propose_setting(args: dict, conn, *, ctx: ToolContext) -> dict:
     through ``tomsquad_propose_setting`` — the one write the Planner has to that
     table. Nothing is approved and no file is written: the project file changes
     only when a human approves in the panel.
+
+    A gate's or a proof's setting is the owner's: it is refused before
+    anything is filed, in :func:`agentctl.settings.proposal_refusal`'s words —
+    except ``gates.checks`` when the list only adds to the checks in force. The
+    guard reads the proposal as :func:`agentctl.setting_proposals.validate`
+    returns it, so the checks in force are those of the very project the row is
+    filed for, whatever spaces the call put around its slug.
     """
+    try:
+        proposal = setting_proposals.validate(args)
+    except setting_proposals.ProposalError as refused:
+        raise ToolError(str(refused)) from None
+    key = proposal["key"]
+    in_force = ()
+    if key == settings_module.ADDITIVE_KEY:
+        resolved = _plan_defaults(proposal["project"])
+        in_force = [] if resolved is None else resolved.get(key)
+    refusal = settings_module.proposal_refusal(key, proposal["value"],
+                                               in_force=in_force)
+    if refusal is not None:
+        raise ToolError(refusal)  # the dispatcher records it as planner.tool_refused
     try:
         filed = setting_proposals.propose(conn, args, actor=ctx.actor,
                                           session=ctx.session)

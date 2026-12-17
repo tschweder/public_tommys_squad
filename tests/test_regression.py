@@ -450,7 +450,7 @@ def test_advisory_reports_task_110s_regression_and_lets_it_through(
     assert advised["problems"][0] == (
         f"{BROKEN[0]} passed on the base commit and ends in failure now")
 
-    # What the follow-merge reads: the regression is reported for this execution.
+    # What the queue holds for the execution: the regression is reported for it.
     assert regression.reported(conn, world.task) == BROKEN
     assert regression.reported(conn, world.task, world.epoch) == BROKEN
 

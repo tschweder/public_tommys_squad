@@ -106,6 +106,17 @@ class ModelError(RuntimeError):
     request = None
 
 
+class MalformedReply(ModelError):
+    """A reply that could not be read at all: a body that is not UTF-8 or not
+    JSON, or one that is not a chat completion's shape.
+
+    Still a :class:`ModelError` to every caller that spends a budget on one; the
+    Planner's loop alone tells it apart from a reply that was read and is the
+    model's refusal, because only an unreadable reply is worth the same request
+    again.
+    """
+
+
 class EndpointRefused(RuntimeError):
     """The endpoint refused the request as configuration.
 
@@ -187,11 +198,11 @@ def _request_json(url: str, body: bytes, headers: dict, timeout: float):
     try:
         text = payload.decode("utf-8")
     except UnicodeDecodeError:
-        raise ModelError("malformed reply: the body is not UTF-8") from None
+        raise MalformedReply("malformed reply: the body is not UTF-8") from None
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        raise ModelError("malformed reply: the body is not JSON") from None
+        raise MalformedReply("malformed reply: the body is not JSON") from None
 
 
 def _sleep_real(seconds: float) -> None:
@@ -660,4 +671,4 @@ class ModelClient:
                            or message.get("reasoning") or ""),
             )
         except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as error:
-            raise ModelError(f"malformed reply: {error}") from None
+            raise MalformedReply(f"malformed reply: {error}") from None

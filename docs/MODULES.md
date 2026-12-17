@@ -72,7 +72,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.mcp_servers` | `agentctl/mcp_servers.py` | the MCP servers the Planner has |
 | `agentctl.matrix` | `agentctl/matrix.py` | the red/green matrix of one Task, test by test |
 | `agentctl.measures` | `agentctl/measures.py` | read-only counts for the panel's `/api/measures` route and `scripts/measures.py`: how often each Finding rule fired and over how many attempts, and the skill measures (proposals pending, versions injected, hash mismatches, cap warnings), each with its denominator |
-| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard; the follow-merge over a plan |
+| `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard: one pull request, named by its number |
 | `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns |
 | `agentctl.outline` | `agentctl/outline.py` | the Project Outline |
 | `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current |
@@ -146,7 +146,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.events` | `planner_panel/routes/events.py` | the live event stream |
 | `planner_panel.routes.evidence` | `planner_panel/routes/evidence.py` | a Task's Evidence Packages, read |
 | `planner_panel.routes.health` | `planner_panel/routes/health.py` | the first-party health board's read |
-| `planner_panel.routes.home` | `planner_panel/routes/home.py` | the home page's one read: what needs the human, what runs, what it costs and the system's state, across every project |
+| `planner_panel.routes.home` | `planner_panel/routes/home.py` | the home page's one read: what needs the human, what runs, what it costs and the system's state, across every project; the pull requests to merge in the order of their Blocking Relations, each marked with what its reader reads first |
 | `planner_panel.routes.lessons` | `planner_panel/routes/lessons.py` | the Lessons tab's route |
 | `planner_panel.routes.mcp` | `planner_panel/routes/mcp.py` | the MCP view's route |
 | `planner_panel.routes.metrics` | `planner_panel/routes/metrics.py` | the Metrics tab's routes |
@@ -157,7 +157,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.replay` | `planner_panel/routes/replay.py` | the replay runs and the promotion gate |
 | `planner_panel.routes.skills` | `planner_panel/routes/skills.py` | skill review in the panel; a stored proposal is re-scanned on read and answered with its flag list |
 | `planner_panel.routes.task_messages` | `planner_panel/routes/task_messages.py` | a Task's Agent Messages as the message gate recorded them, and the human's note for the next execution |
-| `planner_panel.routes.tasks` | `planner_panel/routes/tasks.py` | the Task view (with the approved skills the Planner named, what an unnamed Task takes, and an attempt's Failure-Report flags) and the human's Task actions |
+| `planner_panel.routes.tasks` | `planner_panel/routes/tasks.py` | the Task view (with the approved skills the Planner named, what an unnamed Task takes, an attempt's Failure-Report flags, and what the Task replaces) and the human's Task actions, the go for a plan and the end of one |
 | `planner_panel.routes.worker_proposals` | `planner_panel/routes/worker_proposals.py` | the Worker proposals view: one bundle, every part and its outcome, the diff, the human's two decisions, and deprecation beside retirement with the name's history and the one control the state allows |
 | `planner_panel.server` | `planner_panel/server.py` | the panel's HTTP server |
 | `planner_panel.skills_volume` | `planner_panel/skills_volume.py` | the approved Planner skills' one writer |
@@ -180,6 +180,8 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/approve` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/release` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/go` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/cancel` | `planner_panel/routes/tasks.py` |
 | GET | `/api/builder` | `planner_panel/routes/builder.py` |
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |
 | GET | `/api/release` | `planner_panel/routes/release.py` |

@@ -8,7 +8,12 @@ hold:
 
 - **needs you** — the pull requests waiting for a merge, the failed Tasks, the
   Tasks that cannot start with what blocks them, the open Tasks that would
-  collide at the merge, and how many proposals wait for a decision;
+  collide at the merge, and how many proposals wait for a decision. The pull
+  requests come in the order of their Blocking Relations — a blocker's before
+  the ones that wait on it — and one that carries something for its reader to
+  read first (an advisory Finding, an Independent Review with a note, a
+  reported regression) is marked with the words its body opens with. The list
+  shows and orders; the owner merges, one pull request at a time;
 - **running** — what the builders carry right now, how much is queued behind
   it, and a builder that is not answering;
 - **cost** — today, the last seven days, each project's share and the three
@@ -27,7 +32,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from agentctl import conflicts, cost, debuglog, deploys, health
+from agentctl import conflicts, cost, debuglog, deploys, health, regression, reports
 
 from ..app import Response
 from . import deploy as deploy_routes
@@ -77,9 +82,83 @@ _BUILDERS = (
 
 _TITLES = "SELECT id, title FROM tasks WHERE id = ANY(%s)"
 
+# For each pull request waiting for a merge, the others it waits on: through
+# any Task, up to the nearest one that also waits for a merge.
+_WAITS = (
+    "WITH RECURSIVE up(blocked, blocker) AS ("
+    " SELECT d.blocked_id, d.blocker_id FROM task_dependencies d"
+    " WHERE d.blocked_id = ANY(%(ids)s)"
+    " UNION"
+    " SELECT up.blocked, d.blocker_id FROM up"
+    " JOIN task_dependencies d ON d.blocked_id = up.blocker"
+    " WHERE NOT up.blocker = ANY(%(ids)s))"
+    " SELECT blocked, blocker FROM up WHERE blocker = ANY(%(ids)s)"
+    " ORDER BY blocked, blocker"
+)
+
+# What the execution a pull request proposes recorded for its reader: the
+# Findings of its passed attempts, and whether its reviewer left a note.
+_FINDINGS = (
+    "SELECT a.task_id, sum(jsonb_array_length(a.evidence->'findings'))"
+    " FROM attempts a JOIN tasks t ON t.id = a.task_id"
+    " WHERE a.task_id = ANY(%s) AND a.epoch = t.claim_epoch"
+    " AND a.outcome = 'pass' AND jsonb_typeof(a.evidence->'findings') = 'array'"
+    " GROUP BY a.task_id"
+)
+_REVIEWED = (
+    "SELECT DISTINCT a.task_id FROM attempts a JOIN tasks t ON t.id = a.task_id"
+    " WHERE a.task_id = ANY(%s) AND a.epoch = t.claim_epoch"
+    " AND a.outcome = 'pass' AND a.evidence->'review'->'note' = 'true'::jsonb"
+)
+
 
 def _listed(rows: list) -> dict:
     return {"count": len(rows), "items": rows[:LIST_LIMIT]}
+
+
+def _in_merge_order(connection, items: list) -> list:
+    """The pull requests waiting for a merge, every one after those it waits on.
+
+    A Blocking Relation, direct or through Tasks that are not waiting for a
+    merge, puts the blocker's pull request first; where the relations leave a
+    choice the list stays as it was, the latest first. Each item names the
+    pull requests it waits on (``waits_on``).
+    """
+    ids = [item["task"] for item in items]
+    waits = {task: [] for task in ids}
+    if ids:
+        for blocked, blocker in connection.execute(_WAITS, {"ids": ids}).fetchall():
+            waits[blocked].append(blocker)
+    ordered, left, pending = [], set(ids), list(items)
+    while pending:
+        index = next((at for at, item in enumerate(pending)
+                      if not left.intersection(waits[item["task"]])), 0)
+        item = pending.pop(index)   # a cycle cannot be stored; 0 ends one if it were
+        left.discard(item["task"])
+        ordered.append({**item, "waits_on": waits[item["task"]]})
+    return ordered
+
+
+def _read_first(connection, items: list) -> None:
+    """Mark each listed pull request with what its reader reads first.
+
+    The same facts and the same words as the pull request's own first line:
+    the Findings of the execution it proposes, whether its reviewer left a
+    note, and the regressions the whole suite reported. ``None`` when it
+    carries none of them.
+    """
+    ids = [item["task"] for item in items]
+    if not ids:
+        return
+    findings = dict(connection.execute(_FINDINGS, (ids,)).fetchall())
+    reviewed = {row[0] for row in connection.execute(_REVIEWED, (ids,)).fetchall()}
+    for item in items:
+        task = item["task"]
+        counts = {"findings": int(findings.get(task) or 0),
+                  "review": task in reviewed,
+                  "regressions": regression.reported_count(connection, task)}
+        text = reports.read_first(**counts)
+        item["read_first"] = {**counts, "text": text} if text else None
 
 
 def _needs_you(connection, projects) -> dict:
@@ -109,6 +188,8 @@ def _needs_you(connection, projects) -> dict:
     approvals = {name: connection.execute(query).fetchone()[0]
                  for name, query in _PENDING}
     approvals["total"] = sum(approvals.values())
+    to_merge = _in_merge_order(connection, to_merge)
+    _read_first(connection, to_merge[:LIST_LIMIT])
     return {"to_merge": _listed(to_merge), "failed": _listed(failed),
             "blocked": _listed(list(blocked.values())),
             "conflicts": _listed(colliding), "approvals": approvals}
