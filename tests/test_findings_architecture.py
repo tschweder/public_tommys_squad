@@ -695,15 +695,21 @@ def test_architecture_findings_change_no_verdict_retry_state_or_draft(
         outcome = carry.carry(conn, claim, project,
                               _deps(forge_root, tmp_path, model_url, forge))
 
+        # The Workers outside the plan — here the Model Worker, which a file no
+        # element covers starts — are counted apart: their attempts name no
+        # Stage, and whatever they do leaves the Task's own record as it was.
+        outside = {row[0] for row in conn.execute(
+            "SELECT id FROM attempts WHERE task_id = %s AND epoch = %s"
+            " AND stage_id IS NULL", (task_id, claim.epoch)).fetchall()}
         gates = [(fields.get("position"), fields.get("gate"), fields.get("passed"))
                  for _, kind, fields in events[first_event:]
-                 if kind == "scheduler.gate"]
+                 if kind == "scheduler.gate" and fields.get("attempt") not in outside]
         transitions = [(fields.get("from"), fields.get("to"))
                        for _, kind, fields in events[first_event:]
                        if kind == "task.transition" and fields.get("task") == task_id]
         attempts = conn.execute(
-            "SELECT count(*) FROM attempts WHERE task_id = %s AND epoch = %s",
-            (task_id, claim.epoch)).fetchone()[0]
+            "SELECT count(*) FROM attempts WHERE task_id = %s AND epoch = %s"
+            " AND stage_id IS NOT NULL", (task_id, claim.epoch)).fetchone()[0]
         pull = forge.created[0]
         evidence = _attempt_row(conn, task_id, claim.epoch, "implementation")["evidence"]
         return {"outcome": outcome, "transitions": transitions, "gates": gates,
@@ -737,3 +743,7 @@ def test_architecture_findings_change_no_verdict_retry_state_or_draft(
     assert f"- {findings.RULE_ARCH_UNMAPPED}: {IMPL_PATH}:" in unmapped["body"]
     assert f"- {findings.RULE_ARCH_INVALID}: {WORKSPACE}:" in invalid["body"]
     assert f"- {findings.RULE_ARCH_UNMAPPED}: {IMPL_PATH}:" not in baseline["body"]
+    # The unmapped file started the Model Worker, which added nothing here: the
+    # pull request says so at its top, and the Task is as green as the baseline.
+    assert "**Architecture Model not updated:**" in unmapped["body"]
+    assert "**Architecture Model not updated:**" not in invalid["body"]

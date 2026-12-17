@@ -95,7 +95,8 @@ def test_the_six_shipped_prompts_pass():
     # the marker's own set.
     shipped = [path for path in (REPO / "prompts").glob("*.md")
                if path.read_text(encoding="utf-8").startswith(SHIPPED_MARKER)]
-    assert len(shipped) == 9    # the holdout Worker's and the cross-check's joined them
+    # the holdout Worker's and the cross-check's joined them, then the Model Worker's
+    assert len(shipped) == 10
 
 
 def test_the_clean_candidate_passes(tmp_path):
