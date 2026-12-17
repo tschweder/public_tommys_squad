@@ -73,7 +73,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.matrix` | `agentctl/matrix.py` | the red/green matrix of one Task, test by test |
 | `agentctl.measures` | `agentctl/measures.py` | read-only counts for the panel's `/api/measures` route and `scripts/measures.py`: how often each Finding rule fired and over how many attempts, and the skill measures (proposals pending, versions injected, hash mismatches, cap warnings), each with its denominator |
 | `agentctl.merge` | `agentctl/merge.py` | the human's merge tool and its guard: one pull request, named by its number |
-| `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns |
+| `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns, and the failed Tasks by group: model, infrastructure, no failed attempt, and the hint "possible Specification problem" beside them |
 | `agentctl.outline` | `agentctl/outline.py` | the Project Outline |
 | `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current |
 | `agentctl.pdocs` | `agentctl/pdocs.py` | documentation units and stamps |
@@ -106,6 +106,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.worker_proposals` | `agentctl/worker_proposals.py` | a worker bundle's own fields, validated by `profiles.validate_fields` and `skills.validate` — a row, inert until approved |
 | `agentctl.worker_registry` | `agentctl/worker_registry.py` | the Agent Profile registry, projected from the files and the approved bundles: status, provenance and the retirement seam |
 | `agentctl.spec` | `agentctl/spec.py` | a Task's specification, its hash and its approved versions |
+| `agentctl.spec_hint` | `agentctl/spec_hint.py` | the hint "possible Specification problem": what one refused attempt shows, what a position's failed attempts add up to, its words, and the read of the one a Task carries |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
 | `agentctl.stages` | `agentctl/stages.py` | the Task plan: the shape the Planner's board tools validate; `validate_plan(..., skills=...)` refuses a malformed pinned name with every other problem |
 | `agentctl.status` | `agentctl/status.py` | the pull channel, and `stalled`: the Tasks waiting on a cancelled or failed blocker |

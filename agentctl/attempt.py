@@ -312,6 +312,7 @@ def render_briefing(request: AttemptRequest, *, compact: bool = False) -> str:
         # the proof run said when it refused the execution before this one.
         proof_run=bool(inputs.get("proof_run")),
         previous_execution=inputs.get("previous_execution"),
+        earlier=inputs.get("earlier"),
         # The briefing names the values this attempt runs under, from
         # the one profile the request already carries — the same resolution
         # ``queue.start_attempt`` pins on the row it writes.

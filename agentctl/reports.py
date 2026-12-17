@@ -12,7 +12,8 @@ reviewer's note, marked as untrusted model text.
   opens, from ``templates/report-failure.md``: the gate that failed, what the
   Acceptance Command printed, the files the attempt changed, the frozen files
   with the hashes they must still have, the advisory Findings and the
-  independent review.
+  independent review — and, when the Scheduler added it, the hint "possible
+  Specification problem" in a section of its own, worded as a possibility.
 - ``success_report(facts)`` — the body of the pull request a Task that reached
   ``reviewing`` opens, from ``templates/report-success.md``: one table row per
   Worker, the frozen files, the advisory Findings, the independent review and
@@ -158,6 +159,7 @@ def failure_report(facts: dict) -> str:
         duration=_text(facts, "duration"),
         acceptance=_text(facts, "acceptance"),
         failing_alike=_alike_lines(facts.get("failing_alike")),
+        specification_hint=_hint_section(facts.get("specification_hint")),
         output_tail=_tail(facts.get("output")) or DASH,
         changes=_change_lines(facts.get("changes")) or DASH,
         frozen=_frozen_lines(facts.get("frozen")) or DASH,
@@ -165,6 +167,27 @@ def failure_report(facts: dict) -> str:
         review=_text(facts, "review", NONE),
         note=_text(facts, "note", NONE),
     )
+
+
+#: The heading the hint "possible Specification problem" stands under in the
+#: Failure Report — and so in the draft pull request, whose body it is.
+SPECIFICATION_HINT_HEADING = ("## Possible Specification problem — the Scheduler's"
+                              " hint, not a finding")
+
+#: What the section says of itself, below the hint's own words.
+SPECIFICATION_HINT_NOTE = ("The Scheduler added this from the gates' own results,"
+                           " with no model, because every failed attempt of the"
+                           " Worker whose budget ran out repeated it. It changes"
+                           " no verdict, retry, budget or state.")
+
+
+def _hint_section(text) -> str:
+    """The hint's own section, between the Scheduler's facts and the model's
+    words; ``""`` when the Task carries none, so the report reads as it always
+    did."""
+    if not text:
+        return ""
+    return f"\n{SPECIFICATION_HINT_HEADING}\n\n{text}\n\n{SPECIFICATION_HINT_NOTE}\n"
 
 
 #: What the Failure Report says of a test of the Task that ended the green run

@@ -507,8 +507,12 @@ def test_the_route_answers_the_summary_and_one_row_per_task(panel, conn):
     status, data = _get(port, "/api/metrics", cookie)
 
     assert status == 200
-    assert set(data) == {"summary", "tasks"}
+    # The failed Tasks by group: model, infrastructure, and the hint
+    # "possible Specification problem" beside them.
+    assert set(data) == {"summary", "tasks", "failures"}
     assert data["summary"] == metrics.summary(
+        metrics.task_metrics(conn, project="metrics"))
+    assert data["failures"] == metrics.failures(
         metrics.task_metrics(conn, project="metrics"))
     assert [row["id"] for row in data["tasks"]] == [task_id]
     row = data["tasks"][0]
