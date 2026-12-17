@@ -63,8 +63,10 @@ The manifest names:
   and where a Model Worker was considered (`model`): the model's path, the
   files the Task added that no element covered and the imports without a
   relationship, whether the model was updated and why not, the elements and
-  relationships it added, and the normalised graph of the model before and
-  after with the sha256 of the text each was parsed from, beside the commit
+  relationships it added, planned against built — the three lists of what the
+  Task's statement planned and the Worker added — and the normalised graph of
+  the model before and after with the sha256 of the text each was parsed from,
+  beside the commit
   its change reached the branch in (`commits.model`), after the implementation
   commit;
   and where a docs Worker was considered (`docs`): the stale units and the new
@@ -146,6 +148,7 @@ module runs directly.
 | `paths architecture …` | the Model Worker's diff holds the model's file and nothing else, rewritten and never removed, and that file is the one the gates protect | git |
 | `model` | the two graphs the package holds are bound by their sha256 to the model's text before and after the Model Worker's commit; the second holds every element, relationship and path glob of the first unchanged, and covers every file the Task added before it; a model not updated has no commit that changed it | git and the package |
 | `model commit` | the commit the Model Worker's change reached the branch in descends from the implementation commit, and the head from it | git |
+| `planned against built` | the three lists the package holds are the ones the statement of the stored Specification and the two graphs give again — the graph before alone where the model was not updated | the package |
 | `paths docs-refresh …` | the docs Worker's diff holds only the unit files it was given, each rewritten or written and none removed | git |
 | `docs commit` | the commit the docs Worker's units reached the branch in descends from the implementation commit, and the head from it | git |
 | `append crosscheck …`, `append strengthen …` | a cross-check's or a Mutation Worker's commit only appended to files that existed before it: each holds everything it held, first | git |

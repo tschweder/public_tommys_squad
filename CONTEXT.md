@@ -221,8 +221,16 @@ The Scheduler's parse of the Architecture Model at a Task's starting commit, or 
 _Avoid_: model cache, parsed model
 
 **Model Worker**:
-The Worker a code Task of a project with an Architecture Model runs once its implementation is green, outside the plan, on the `modelwriter` profile, after the Mutation Worker and before the Docs Worker, when the Task added a file no element covers or an import the model has no relationship for. It is never the Worker that wrote the implementation, and it hears none of the implementation Workers' notes. Its path gate admits the model's file and nothing else. Its gate uses no model: the text passes the pre-screen and parses, the change only adds — every element, relationship and path glob of the model it started from is in the new one unchanged — and every file the Task added is covered. The pull request shows the model's diff. Its failure never fails the Task: the model stays as it was, and the pull request says at its top that it was not updated and why.
+The Worker a code Task of a project with an Architecture Model runs once its implementation is green, outside the plan, on the `modelwriter` profile, after the Mutation Worker and before the Docs Worker, when the Task added a file no element covers or an import the model has no relationship for, or states an Intended Architecture; its briefing carries the identifiers the Task stated, so it uses them. It is never the Worker that wrote the implementation, and it hears none of the implementation Workers' notes. Its path gate admits the model's file and nothing else. Its gate uses no model: the text passes the pre-screen and parses, the change only adds — every element, relationship and path glob of the model it started from is in the new one unchanged — and every file the Task added is covered. The pull request shows Planned Against Built at its top and the model's diff. Its failure never fails the Task: the model stays as it was, and the pull request says at its top that it was not updated and why.
 _Avoid_: model writer (that is the profile), architecture Worker, model update Stage
+
+**Intended Architecture**:
+What a code Task states it is meant to add to the Architecture Model, given by the Planner when it files or updates the Task: elements, each by its identifier (its name in the model), the element it stands in and the path globs it maps, and relationships, each by its two ends. It is rendered into the Task's body under its own heading, so every Worker reads it and the owner approves it with the Specification; a goal cannot forge it. An existing element it names must be in the project's latest Architecture Snapshot, or the filing is refused with the identifiers that exist. It is never written into the model: the model holds only what was merged.
+_Avoid_: planned model, target architecture, architecture plan
+
+**Planned Against Built**:
+Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
+_Avoid_: plan drift, architecture diff
 
 **Architecture Excerpt**:
 The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.
@@ -353,5 +361,5 @@ One frozen issue: an upstream repository, the pre-fix commit, the issue's own te
 _Avoid_: benchmark task, fixture, sample
 
 **Lesson**:
-A record of how the software failed, computed from the Queue's own facts at no token cost, with a stable signature and its evidence. It decides nothing; it becomes work only when the human acts on it, for example by approving a skill proposal.
+A record of how the software failed, computed from the Queue's own facts at no token cost, with a stable signature and its evidence. Among them are a Task's Planned Against Built — what was built but not planned, and what was planned but not built — with the Task, the Planner's model and the Worker's model as evidence. It decides nothing; it becomes work only when the human acts on it, for example by approving a skill proposal.
 _Avoid_: insight, takeaway, finding

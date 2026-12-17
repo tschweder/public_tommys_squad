@@ -889,16 +889,17 @@ Worker, before the docs Worker — the Scheduler reads the change against the
 base commit and the Task's valid Architecture Snapshot: a file the Task added
 that no element covers, or an import it added that the model has no
 relationship for (the facts behind the Findings `architecture-unmapped` and
-`architecture-dependency`), runs one Worker outside the plan on the
-`modelwriter` profile. A Task whose change the model already describes, a
-project without a model or with a snapshot that is not valid, and a protected
-Task run none.
+`architecture-dependency`), or a Task that states an Intended Architecture,
+runs one Worker outside the plan on the `modelwriter` profile. A Task whose
+change the model already describes and that states nothing, a project without
+a model or with a snapshot that is not valid, and a protected Task run none.
 
 - It is never the Worker that wrote the implementation: another attempt, with
   a Sandbox of its own and a conversation that begins with its own briefing,
-  which names the model's file, the files no element covers and the imports
-  without a relationship. The notes Workers pass on reach it except the
-  implementation Workers'.
+  which names the model's file, the files no element covers, the imports
+  without a relationship and the identifiers of the Intended Architecture the
+  Task states, so it uses them for what was built. The notes Workers pass on
+  reach it except the implementation Workers'.
 - Its path gate admits the model's file and nothing else, rewritten and never
   removed; every other Protected Path stays refused. For every other Worker
   the file stays a Protected Path.
@@ -922,6 +923,18 @@ implementation commit, and the pull request shows what it added — the
 elements, the relationships, the files it now covers — and the model's diff,
 in a fenced block, at most 200 lines.
 
+**Planned against built** is computed with no model from the statement in the
+Task's body — the Specification the owner approved — and the model before and
+after the Worker, in three lists: planned and built, built but not planned,
+planned but not built. An element is matched by its identifier, its name in
+the model; a relationship by its two ends. A Task that states nothing planned
+nothing, so everything added is built but not planned; a model the Worker did
+not update built nothing of what was stated. The lists stand at the top of the
+pull request, above the model's diff, and are kept in the `evidence` of the
+Worker's attempt, where the lesson detector reads the Task's last ones: built
+but not planned and planned but not built are each a Lesson, with the Task, the
+Planner's model and the Worker's model as evidence. They decide nothing.
+
 The Evidence Package holds what it was given and did (`model`): the files and
 imports, whether the model was updated and why not, what was added, and the
 normalised graph of the model before and after with the sha256 of each text,
@@ -929,12 +942,14 @@ beside the commit (`commits.model`). `verify` makes again, from git, the path
 gate on its commit, the order of the commits and the files the Task added; it
 reads the two graphs — the parse needs the sealed service, which `verify` does
 not run — each bound by its sha256 to the text git holds, and makes the
-comparison and the coverage again on them. The merge queue carries the commit
+comparison and the coverage again on them, and planned against built from
+them and the statement of the Specification the package stores. The merge queue carries the commit
 as it was written and makes its whole gate again on the replayed commits: the
 path gate, the pre-screen and the parse of both versions through the sealed
 service, the comparison against the model today's default branch holds, and
-the coverage of every file the Task added on top of it. A service it cannot
-reach ends the proof in an error and leaves the Task as it was.
+the coverage of every file the Task added on top of it, and planned against
+built from the two parsed versions. A service it cannot reach ends the proof in
+an error and leaves the Task as it was.
 
 ## The holdout suite — `proof.holdout.*`
 
