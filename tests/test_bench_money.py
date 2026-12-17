@@ -182,20 +182,42 @@ def test_a_step_stops_when_what_is_spent_and_the_allowance_reach_the_cap(tmp_pat
     usage = Usage(key="1.00")
     guard = opened(tmp_path, usage)
     step = guard.step()
-    assert step["allowances"] == {"openrouter": "0.40"}
-    assert step["allowance_set"] == {"openrouter": "default: 5 % of the cap"}
-    usage.figures["key"] = Decimal("8.59")          # 7.59 spent, 7.99 with the allowance
+    assert step["allowances"] == {"openrouter": "1.20"}
+    assert step["allowance_set"] == {"openrouter": "default: 15 % of the cap"}
+    usage.figures["key"] = Decimal("7.79")          # 6.79 spent, 7.99 with the allowance
     assert not guard.check("after-task")["stopped"]
-    usage.figures["key"] = Decimal("8.60")          # 7.60 spent, 8.00 with the allowance
+    usage.figures["key"] = Decimal("7.80")          # 6.80 spent, 8.00 with the allowance
     status = guard.check("after-task", task=12)
     assert status["stopped"]
     assert "cap of 8 USD for openrouter" in status["reason"]
-    assert "7.60 USD spent" in status["reason"]
-    assert "allowance of 0.40 USD" in status["reason"]
+    assert "6.80 USD spent" in status["reason"]
+    assert "allowance of 1.20 USD" in status["reason"]
     stopped = guard.summary()[0]["stopped"]
-    assert (stopped["spent"], stopped["allowance"]) == ("7.60", "0.40")
+    assert (stopped["spent"], stopped["allowance"]) == ("6.80", "1.20")
     with pytest.raises(money.CapReached):
         guard.allow("go")
+
+
+#: The largest rises of the provider's figure between two consecutive readings
+#: in the record of the first paid checkpoint, on a cap of 8 USD: the provider
+#: posts its figure in lumps.
+CHECKPOINT_RISES = ("0.9079", "0.575", "0.4477")
+
+
+@pytest.mark.parametrize("rise", CHECKPOINT_RISES)
+def test_the_default_allowance_holds_each_rise_the_first_checkpoint_recorded(
+        tmp_path, rise):
+    """A last reading just under the stop line, then the next one a whole
+    recorded lump higher: the step stops there, and still under its cap."""
+    usage = Usage(key="0")
+    guard = opened(tmp_path, usage)
+    usage.figures["key"] = Decimal("6.7999")
+    assert not guard.check("interval")["stopped"]
+    usage.figures["key"] += Decimal(rise)
+    status = guard.check("interval")
+    assert status["stopped"]
+    assert status["spent"]["openrouter"] <= Decimal("8")
+    assert Decimal(rise) / Decimal("8") < money.DEFAULT_ALLOWANCE_SHARE
 
 
 def test_an_allowance_given_at_the_go_is_recorded_as_given(tmp_path):

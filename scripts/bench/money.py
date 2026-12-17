@@ -17,7 +17,10 @@ that part of the harness instead of somebody's memory:
   has an **allowance**, and the step stops when what is spent plus the
   allowance reaches the cap. The allowance is given at the go per provider,
   or else is :data:`DEFAULT_ALLOWANCE_SHARE` of the cap; the step records it
-  and how it was set. The guard records where it stopped, refuses every
+  and how it was set. The allowance is sized from one recorded checkpoint
+  and does not bound a step: a provider that posts its figure later, or in
+  larger lumps, can still close a step above its cap. Whoever must never
+  exceed a figure opens the step with a cap below it. The guard records where it stopped, refuses every
   further action that can spend, and counts what it refused; the report
   says so, and says in words by how much a closed step overran its cap when
   what was in flight cost more than its allowance. A stopped step is not
@@ -57,11 +60,17 @@ from typing import Callable
 from scripts.bench import actions
 
 ZERO = Decimal(0)
-#: The allowance for what may be in flight when none is given at the go: a
-#: twentieth of the cap. The first paid checkpoint overran a cap of 8 USD by
-#: 0.0458 USD with a Planner turn in flight; this leaves 0.40 USD there.
-DEFAULT_ALLOWANCE_SHARE = Decimal("0.05")
-DEFAULT_ALLOWANCE = "default: 5 % of the cap"
+#: The allowance for what may be in flight when none is given at the go:
+#: 15 % of the cap. It is sized from one record, that of the first paid
+#: checkpoint (cap 8 USD): the provider posted its figure in lumps, and the
+#: largest rise between two consecutive readings was 0.91 USD — 11.4 % of the
+#: cap — besides a Planner turn still in flight when the step stopped, which
+#: closed it 0.0458 USD over. 15 % holds that lump with room for what was in
+#: flight. It does not bound a step: a provider that posts later, or in larger
+#: lumps, can still close a step above its cap. Whoever must never exceed a
+#: figure opens the step with a cap below that figure.
+DEFAULT_ALLOWANCE_SHARE = Decimal("0.15")
+DEFAULT_ALLOWANCE = "default: 15 % of the cap"
 GIVEN_ALLOWANCE = "given at the go"
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _READ_TIMEOUT = 30
@@ -435,6 +444,11 @@ class Guard:
 
     def room_for_session(self) -> Decimal:
         """What a Claude Code session may still spend under the open step.
+
+        It is the cap less what is spent, not narrowed by the cap's
+        allowance: each session is held by its own ``max_usd``, which must
+        fit in that room before it starts. A step that counts only Claude
+        Code sessions may be opened with an allowance of 0.
 
         A session is read only when it has ended, so before one starts the
         caller compares the most it may spend with this: what is left of the

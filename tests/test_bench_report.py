@@ -823,8 +823,8 @@ def _step(**changes):
     step = {"name": "checkpoint-1",
             "go": {"by": "Thomas", "at": "2026-12-17T08:00:00Z", "note": ""},
             "caps": {"openrouter": "8"}, "sources": {"openrouter": ["key"]},
-            "allowances": {"openrouter": "0.40"},
-            "allowance_set": {"openrouter": "default: 5 % of the cap"},
+            "allowances": {"openrouter": "1.20"},
+            "allowance_set": {"openrouter": "default: 15 % of the cap"},
             "opened_at": "2026-12-17T08:59:00Z", "before": {"openrouter": "1.00"},
             "after": {"openrouter": "5.00"}, "spent": {"openrouter": "4.00"},
             "closed_at": "2026-12-17T11:00:00Z", "stopped": None, "refused": [],
@@ -840,7 +840,7 @@ def _money_text(*steps) -> str:
 
 def test_the_report_names_each_steps_allowance_and_how_it_was_set():
     text = _money_text(_step())
-    assert "allowance 0.40 USD for openrouter (default: 5 % of the cap)" in text
+    assert "allowance 1.20 USD for openrouter (default: 15 % of the cap)" in text
     assert "over its cap" not in text
 
 

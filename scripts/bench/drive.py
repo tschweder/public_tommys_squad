@@ -160,6 +160,9 @@ def parser() -> argparse.ArgumentParser:
     watcher = add("watch", plan=True)
     watcher.add_argument("--max-seconds", type=float, default=1500.0)
     watcher.add_argument("--poll", type=float, default=20.0)
+    watcher.add_argument("--read-every", type=float, default=watch.READ_EVERY,
+                         help="how often the Money Guard reads the figures while"
+                              " the watcher waits, besides after every Task")
     watcher.add_argument("--quiet-seconds", type=float, default=watch.QUIET_SECONDS,
                          help="how long a Planner turn may produce no event, with"
                               " nothing else of the plan running, before it is named")
@@ -832,7 +835,7 @@ def _owner_command(args, run, guard, owner) -> int:
             watch.Deps(read=lambda: _read_plan(run, args.project, args.wave),
                        check=check),
             project=args.project, wave=args.wave, max_seconds=args.max_seconds,
-            poll=args.poll, quiet=args.quiet_seconds)
+            poll=args.poll, quiet=args.quiet_seconds, read_every=args.read_every)
         for item in found:
             print("WAITS:", item["say"])
         if found and found[0]["what"] == "guard":

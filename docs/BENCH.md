@@ -403,7 +403,7 @@ measure anything.
 drive step-open --run cp1 --step checkpoint-1 \
     --go-by "<who gave the go>" --go-at <when, ISO 8601> --go-note "<the request's words>" \
     --cap openrouter=8 --source openrouter=openrouter-key:OPENROUTER_API_KEY@/run/bench/providers.env \
-    --allowance openrouter=0.40          # room for what is in flight; 5 % of the cap when left out
+    --allowance openrouter=1.20          # room for what is in flight; 15 % of the cap when left out
 drive arm --run cp1                        # the Arm's Endpoint Settings, each with its Capability Probe
 …
 drive step-close --run cp1
@@ -473,9 +473,10 @@ What `watch` says, in more detail:
   merge there, and its pull request is named again.
 
 **Keep a watcher running whenever Tasks of the run are queued or running.**
-The Money Guard reads the providers' figures at the owner's actions and when
-a Task of a watched plan ends. Tasks nobody watches spend without a reading
-until the next owner action. `watch` refuses when no step is open.
+The Money Guard reads the providers' figures at the owner's actions, when a
+Task of a watched plan ends, and every `--read-every` seconds (60 by default)
+while `watch` waits. Tasks nobody watches spend without a reading until the
+next owner action. `watch` refuses when no step is open.
 
 `answer` goes to the question the Planner asked through its question tool,
 and is refused when none is open. What the Planner asked in plain text is
@@ -628,9 +629,15 @@ session, the reviewer's included, is started only under a cap that counts
 it and has room for the most it may spend (`max_usd`).
 
 The figures are read before the step, before every action that can spend,
-when `watch` starts and after every Task it sees end, before and after every
-Claude Code session, and after the step; each reading is a line of
-`usage.jsonl`.
+when `watch` starts, after every Task it sees end and every `--read-every`
+seconds while it waits (60 by default), before and after every Claude Code
+session, and after the step; each reading is a line of `usage.jsonl`. The
+reading on an interval is there because a provider posts its figure in lumps
+and a Task can run for many minutes: in the first paid checkpoint the gaps
+between readings were up to 401 s, and one rise between two readings was
+0.91 USD. A reading costs nothing: an `openrouter-key` source asks the key's
+own usage route, which is not billed; a `queue` source reads the queue's own
+tables; a `claude-code` source reads the run's files.
 
 **At the cap the step is stopped — with room for what is in flight.** A
 provider's figure is read after the spending, and a Planner turn or a
@@ -638,11 +645,23 @@ Worker's attempt may still run when the figure reaches the cap: in the first
 paid checkpoint a step stopped at 8.0027 USD of a cap of 8 and closed at
 8.0458. So every cap has an **allowance**, and the step stops when what is
 spent plus the allowance reaches the cap. Give it at the go with
-`--allowance <provider>=<USD>`; without one it is 5 % of the cap (0.40 USD on
+`--allowance <provider>=<USD>`; without one it is 15 % of the cap (1.20 USD on
 a cap of 8). The step records each allowance and how it was set
 (`allowances`, `allowance_set` in `money.json`), and the report names both. A
-closed step that still spent more than its cap — what was in flight cost
-more than the allowance — is named in the report with the overrun in words.
+closed step that still spent more than its cap is named in the report with
+the overrun in words.
+
+The default is sized from one record, that of the first paid checkpoint: the
+largest rise of the figure between two readings was 0.91 USD of a cap of 8
+(11.4 %), and a Planner turn in flight added 0.0458 after the stop. **The
+allowance does not bound a step.** A provider that posts its figure later, or
+in larger lumps, can still close a step above its cap. Whoever must never
+exceed a figure opens the step with a cap below that figure.
+
+A Claude Code session's room is the cap less what is spent, not narrowed by
+the allowance: each session is held by its own `max_usd`, which must fit in
+that room before it starts. A step that counts only Claude Code sessions may
+therefore be opened with `--allowance <provider>=0`.
 
 When the step is stopped, every project of the run is paused in the builder's
 control row, a running Planner turn is stopped, every further action that can

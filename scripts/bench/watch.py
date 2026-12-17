@@ -23,10 +23,13 @@ waits for the owner, naming each thing in one line:
 - the money guard stopped the step;
 - or the time given to the watcher is up.
 
-When it starts, and after every Task that reached an end — a pull request, a
-failure, a merge, a cancel — it has the money guard read the providers'
-figures, which is where "the sum is checked after every Task" happens. The
-reading at the start covers a Task that ended while nobody watched.
+When it starts, after every Task that reached an end — a pull request, a
+failure, a merge, a cancel — and every ``read_every`` seconds while it waits,
+it has the money guard read the providers' figures, which is where "the sum
+is checked after every Task" happens. The reading at the start covers a Task
+that ended while nobody watched; the reading on the interval covers a figure
+that rises while a Task runs for many minutes, since a provider posts its
+figure in lumps.
 
 Watching is no owner action and writes no line to the Action Log.
 """
@@ -64,6 +67,9 @@ LOOP_TIMES = 3
 #: running, before the watcher names it: twice the model client's default
 #: request timeout of 300 s, so one slow request alone does not trip it.
 QUIET_SECONDS = 600.0
+#: How often the watcher has the money guard read the figures while it waits,
+#: besides at its start and after every Task that ended.
+READ_EVERY = 60.0
 #: A running Task: something of the plan that is not the Planner is at work.
 RUNNING = ("claimed", "building")
 
@@ -326,7 +332,8 @@ def silent(tasks, turn: dict, *, quiet: float, since: float, now: float) -> list
 
 
 def watch(deps: Deps, *, project: str, wave: int, max_seconds: float,
-          poll: float = 20.0, quiet: float = QUIET_SECONDS) -> list[dict]:
+          poll: float = 20.0, quiet: float = QUIET_SECONDS,
+          read_every: float = READ_EVERY) -> list[dict]:
     """Wait until something waits for the owner; what waits.
 
     A reply of the Planner is believed only when the session has not moved for
@@ -338,6 +345,7 @@ def watch(deps: Deps, *, project: str, wave: int, max_seconds: float,
     states: dict | None = None
     seen_line, last_seq = None, None
     since = deps.clock()
+    last_reading = None
     while True:
         tasks, turn = deps.read()
         line = " ".join(f"{task['id']}:{task['state']}" for task in tasks)
@@ -349,6 +357,10 @@ def watch(deps: Deps, *, project: str, wave: int, max_seconds: float,
         readings = [("watch-start", None)] if states is None else [
             ("after-task", task_id) for task_id, state in now.items()
             if state in ENDED and states.get(task_id) != state]
+        if not readings and deps.clock() - last_reading >= read_every:
+            readings = [("interval", None)]
+        if readings:
+            last_reading = deps.clock()
         for when, task_id in readings:
             status = deps.check(when, project=project, wave=wave, task=task_id)
             if status.get("stopped"):

@@ -770,6 +770,50 @@ def test_the_watcher_gives_up_waiting_when_the_time_is_up():
                                              " 60 s"}]
 
 
+def test_the_watcher_reads_the_guard_on_its_interval_while_it_waits():
+    """The provider posts its figure in lumps, and a Task may run for many
+    minutes: the watcher reads the figure every `read_every` seconds as well,
+    so a figure that rises between two Task ends stops the step there."""
+    busy = {"ended": False, "question": None, "last_seq": 5, "replied": True}
+    world = WatchWorld([([_task(1, "building")], busy)])
+
+    def check(when, **where):
+        world.checks.append((when, world.now))
+        return {"stopped": when == "interval" and world.now >= 120,
+                "reason": "the cap of 8 USD for openrouter is reached"}
+
+    world.check = check
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=3600,
+                        poll=20, read_every=60)
+    assert found == [{"what": "guard",
+                      "say": "the cap of 8 USD for openrouter is reached"}]
+    assert world.checks == [("watch-start", 0.0), ("interval", 60.0),
+                            ("interval", 120.0)]
+
+
+def test_a_reading_after_a_task_starts_the_interval_again():
+    busy = {"ended": False, "question": None, "last_seq": 5, "replied": True}
+    world = WatchWorld([([_task(1, "building"), _task(2, "building")], busy),
+                        ([_task(1, "building"), _task(2, "building")], busy),
+                        ([_task(1, "failed", handed_over=True),
+                          _task(2, "building")], busy)])
+    world.check = lambda when, **where: world.checks.append(
+        (when, world.now)) or {"stopped": False}
+    watch.watch(world.deps(), project="zins", wave=1, max_seconds=130, poll=20,
+                read_every=60)
+    assert world.checks == [("watch-start", 0.0), ("after-task", 40.0),
+                            ("interval", 100.0)]
+
+
+def test_the_watch_command_reads_on_an_interval_of_sixty_seconds_by_default():
+    args = drive.parser().parse_args(["watch", "--run", "r1", "--project", "zins",
+                                      "--wave", "1"])
+    assert args.read_every == 60.0 == watch.READ_EVERY
+    args = drive.parser().parse_args(["watch", "--run", "r1", "--project", "zins",
+                                      "--wave", "1", "--read-every", "30"])
+    assert args.read_every == 30.0
+
+
 # --- what the first paid checkpoint showed the watcher missed ---------------------------------
 
 
