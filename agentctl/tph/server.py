@@ -7,9 +7,11 @@ role, no published port, no Docker socket, a read-only root, ``prompts/`` and
 network the Structurizr service is on. It has **no login of
 its own**: every route but ``GET /health`` requires
 ``X-TPH-Token`` — one shared value, ``config.tph_panel_token()`` — compared
-without an early exit and never read from a query string; the panel's reverse
-proxy is the only caller, and it adds the header only once the browser's own
-panel session already passed (``planner_panel/proxy.py``).
+without an early exit and never read from a query string. Its callers hold
+that value: the panel's reverse proxy, which adds the header only once the
+browser's own panel session already passed (``planner_panel/proxy.py``), and
+the owner's re-plan of a failed Task (``agentctl/replan.py``), called by the
+panel's own route and by the ``cli`` service, the human's command line.
 
 **The routes:**
 
@@ -97,8 +99,8 @@ COMPONENT = "tph.server"
 
 #: Bound inside its own container: a container's loopback is unreachable from
 #: another container, and TPH publishes no port at all, so the
-#: only thing that ever reaches this address is the panel, over the
-#: `tomsquad` network. `config.tph_url()`'s own default names this same port.
+#: only things that ever reach this address are the panel and the human's
+#: `cli` service, over the `tomsquad` network. `config.tph_url()`'s own default names this same port.
 BIND = "0.0.0.0"
 PORT = 8092
 

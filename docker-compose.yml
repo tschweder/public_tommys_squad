@@ -436,8 +436,9 @@ services:
   # The Planner's runtime: its own command on the application
   # image, the Planner's database role, no published port
   # and no Docker socket, ever. No login of its own:
-  # the panel's proxy is the only caller, and it adds
-  # TPH_PANEL_TOKEN only once the browser's own panel session already passed.
+  # the panel's proxy adds TPH_PANEL_TOKEN only once the browser's own panel
+  # session already passed, and the owner's re-plan (the panel's route and the
+  # `cli` service) sends the same token.
   # It shares tomsquad-arch with the builder, so its Structurizr tools reach
   # the sealed service.
   tph:
