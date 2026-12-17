@@ -85,7 +85,13 @@ files several Tasks change are named at the top of `suite.yaml`.
 1. **The project.** In the test environment's panel: *New project* with slug
    `bench-shop`. Let bootstrap run once (`docker compose up -d` on that
    target, or any deploy to it): it gives the repository its labels, the bot
-   its access and the default branch its protection.
+   its access and the default branch its protection. A new project starts with
+   documentation and an Architecture Model switched on, and the suite's
+   reference ran without both: in *Project settings* of `bench-shop`, switch
+   `docs.enabled` and `architecture.enabled` off, and close the project's
+   starter pull request in Forgejo unmerged. A run refuses a project that keeps
+   either. The Standing Suite writes its project files itself, with both
+   written out as off.
 2. **The consent.** If the environment's Workers use a remote model: in
    *Project settings* of `bench-shop`, allow a remote source. The seed is this
    repository's own public file tree; the setting is still the owner's, per
