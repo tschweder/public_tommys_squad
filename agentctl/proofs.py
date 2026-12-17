@@ -43,11 +43,13 @@ import copy
 import json
 import re
 import shlex
+import shutil
+import tempfile
 import time
 import uuid
 from pathlib import Path
 
-from . import debuglog, junit
+from . import debuglog, gates
 from .sandbox import Sandbox, UnsafeOutput, _correlation
 
 COMPONENT = "gates"
@@ -55,8 +57,6 @@ COMPONENT = "gates"
 #: Where a measurement writes its result, inside the Sandbox.
 COVERAGE_FILE = "/tmp/tomsquad/coverage.jsonl"
 MUTATION_FILE = "/tmp/tomsquad/mutation.json"
-#: Where the Acceptance Command writes its report in a run against a mutant.
-JUNIT_FILE = "/tmp/tomsquad/junit.xml"
 
 #: How much of a statement a mutant keeps, as it read and as the mutant reads.
 MUTANT_TEXT_CHARS = 300
@@ -539,9 +539,11 @@ def against(tree, acceptance: str, chosen: list, *, image, labels, limits=None,
 
     ``chosen`` are mutants as :func:`candidates` gives them; an entry that is
     ``None`` — a recorded survivor that is no mutant of this tree — is not
-    run. One Sandbox holds the tree, as in the measurement: the mutant's file
-    is replaced, the command runs under ``timeout``, the report is read, and
-    the file is put back. ``budget`` seconds bound the whole; what was not run
+    run. Each run is the gate's own acceptance run (``gates.run_acceptance``)
+    on a copy of the tree with the mutant's file put in place: a fresh Sandbox
+    every time, as the green run had and as ``verify`` makes it again, so
+    nothing an earlier run left behind decides how a test ends. Each runs
+    under ``timeout``; ``budget`` seconds bound the whole, and what was not run
     is said. One entry of ``runs`` per entry of ``chosen``: ``None`` for a
     mutant that was not run, else ``{exit_code, timed_out, report}`` with the
     report's bytes, or ``None`` where the run wrote none this parser accepts —
@@ -550,39 +552,20 @@ def against(tree, acceptance: str, chosen: list, *, image, labels, limits=None,
     runs: list = [None] * len(chosen)
     stopped = ""
     wanted = [index for index, mutant in enumerate(chosen) if mutant is not None]
-    if wanted:
-        started = time.monotonic()
-        sandbox = Sandbox.create(image, name=f"tsq-gate-{uuid.uuid4().hex[:10]}",
-                                 labels=labels,
-                                 **({} if limits is None else {"limits": limits}))
-        try:
-            sandbox.copy_in(tree)
-            run = (f"mkdir -p /tmp/tomsquad && rm -f {JUNIT_FILE} && export"
-                   f" TOMSQUAD_JUNIT={JUNIT_FILE} && " + acceptance)
-            for count, index in enumerate(wanted):
-                if time.monotonic() - started > budget:
-                    stopped = (f"the {budget}s budget ran out after"
-                               f" {count} of {len(wanted)} mutants")
-                    break
-                mutant = chosen[index]
-                target = shlex.quote(mutant["file"])
-                sandbox.exec(f"cat > {target}", timeout=30,
-                             stdin=mutant["source"].encode("utf-8"))
-                result = sandbox.exec(run, timeout=timeout)
-                report = None
-                if not result.timed_out:
-                    try:
-                        report = sandbox.read_file(JUNIT_FILE)
-                        if report is not None:
-                            junit.parse(report)
-                    except (UnsafeOutput, ValueError):
-                        report = None
-                sandbox.exec(f"cat > {target}", timeout=30,
-                             stdin=mutant["restore"].encode("utf-8"))
-                runs[index] = {"exit_code": result.exit_code,
-                               "timed_out": result.timed_out, "report": report}
-        finally:
-            sandbox.destroy()
+    started = time.monotonic()
+    for count, index in enumerate(wanted):
+        if time.monotonic() - started > budget:
+            stopped = (f"the {budget}s budget ran out after"
+                       f" {count} of {len(wanted)} mutants")
+            break
+        mutant = chosen[index]
+        with tempfile.TemporaryDirectory(prefix="tsq-mutant-") as fresh:
+            shutil.copytree(tree, fresh, symlinks=True, dirs_exist_ok=True)
+            gates.put_over(fresh, {mutant["file"]: mutant["source"].encode("utf-8")})
+            result = gates.run_acceptance(fresh, acceptance, image=image, labels=labels,
+                                          timeout=timeout, limits=limits)
+        runs[index] = {"exit_code": result.exit_code,
+                       "timed_out": result.exit_code == 137, "report": result.report}
     made = [entry for entry in runs if entry is not None]
     debuglog.emit(COMPONENT, "gate.mutants", mutants=len(chosen), run=len(made),
                   timed_out=sum(1 for entry in made if entry["timed_out"]),
