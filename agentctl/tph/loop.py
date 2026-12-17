@@ -34,6 +34,9 @@ transcript` folds the two identically; the human's answer, appended as an
 message is the answer, the call is appended as a ``tool_call`` with a
 ``tool_result`` that says it was handed over, and the turn ends as
 ``"answered"``; a call after it in the same reply is answered "not run". A
+``reply`` after a call of the same reply that was refused is not carried out:
+it is answered "not run", so the Planner reads the refusal first, and the turn
+goes on. A call after a question in the same reply is answered "not run" too. A
 reply in plain text with no tool call used to end the turn as well, so a weak
 model that wrote "Let me read …" and stopped had ended its turn and the human
 had to write "continue". Such a reply now gets one ``notice`` per turn
@@ -127,6 +130,15 @@ CAUSE_RETRIED = "retried"
 #: reply.
 REPLIED = "your message was handed to the owner; this turn has ended"
 NOT_RUN = "not run: `reply` ended this turn before this call"
+NOT_RUN_AFTER_QUESTION = ("not run: `ask_user_question` ended this turn before"
+                          " this call")
+NOT_RUN_AFTER_REFUSAL = ("not run: an earlier call in this reply was refused —"
+                         " read its result first")
+
+#: How a tool's answer says it refused the call (``agentctl/tph/tools.py``
+#: answers a refusal with ``error:``, the loop and the sealed services with
+#: ``refused:``).
+REFUSED_PREFIXES = ("error:", "refused:")
 NO_MESSAGE = ("error: `message` is required and must be your message to the"
               " owner, as non-empty text")
 
@@ -170,6 +182,19 @@ def _notice(conn, session, text: str, cause: str | None = None) -> None:
     if cause is not None:
         payload["cause"] = cause
     sessions.append(conn, session, "notice", payload)
+
+
+def _not_run(conn, session, step: int, calls, index: int, text: str) -> None:
+    """Answer every call after ``calls[index]`` with ``text``, never running it,
+    so every call of the reply has its result and the next request is one a
+    provider accepts."""
+    for later, rest in enumerate(calls[index + 1:], index + 1):
+        later_id = f"call_{step}_{later}"
+        sessions.append(conn, session, "tool_call",
+                        {"id": later_id, "name": str(rest.get("name", "")),
+                         "arguments": rest.get("arguments") or {}})
+        sessions.append(conn, session, "tool_result",
+                        {"id": later_id, "content": text})
 
 
 def _ask(client, rendered, tools, endpoint, retry: dict, *, conn, session,
@@ -398,6 +423,9 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                 continue
             return TurnResult(steps, tokens_in_total, tokens_out_total, "answered")
 
+        # Whether a call before this one in the same reply was refused: a
+        # `reply` after it is not carried out, so the refusal is read first.
+        refused_before = False
         for index, call in enumerate(reply.tool_calls):
             name = str(call.get("name", ""))
             arguments = call.get("arguments") or {}
@@ -416,6 +444,8 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                 sessions.append(conn, session, "question",
                                 {"id": call_id, "name": name,
                                  "arguments": arguments})
+                _not_run(conn, session, steps, reply.tool_calls, index,
+                         NOT_RUN_AFTER_QUESTION)
                 debuglog.emit(COMPONENT, "turn.question", session=str(session),
                               step=steps)
                 return TurnResult(steps, tokens_in_total, tokens_out_total,
@@ -428,25 +458,28 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                                 {"id": call_id, "name": name,
                                  "arguments": arguments})
                 if not isinstance(message, str) or not message.strip():
+                    refused_before = True
                     sessions.append(conn, session, "tool_result",
                                     {"id": call_id, "content": NO_MESSAGE})
                     debuglog.emit(COMPONENT, "tool.refused",
                                   session=str(session), step=steps, tool=name)
                     continue
+                if refused_before:
+                    sessions.append(conn, session, "tool_result",
+                                    {"id": call_id,
+                                     "content": NOT_RUN_AFTER_REFUSAL})
+                    debuglog.emit(COMPONENT, "turn.reply_held",
+                                  session=str(session), step=steps)
+                    continue
+                # ``delivered`` is what the Planning view and any reader of the
+                # session go by: this message is the turn's answer.
                 sessions.append(conn, session, "tool_result",
-                                {"id": call_id, "content": REPLIED})
+                                {"id": call_id, "content": REPLIED,
+                                 "delivered": True})
                 # Every later call of this reply is answered, never run: the
                 # owner already has the message, and an unanswered call would
                 # make the next request one a provider refuses.
-                for later, rest in enumerate(reply.tool_calls[index + 1:],
-                                             index + 1):
-                    later_id = f"call_{steps}_{later}"
-                    sessions.append(conn, session, "tool_call",
-                                    {"id": later_id,
-                                     "name": str(rest.get("name", "")),
-                                     "arguments": rest.get("arguments") or {}})
-                    sessions.append(conn, session, "tool_result",
-                                    {"id": later_id, "content": NOT_RUN})
+                _not_run(conn, session, steps, reply.tool_calls, index, NOT_RUN)
                 debuglog.emit(COMPONENT, "turn.replied", session=str(session),
                               step=steps,
                               not_run=len(reply.tool_calls) - index - 1)
@@ -465,6 +498,8 @@ def run_turn(*, conn, session, client, endpoint_for, profile, tools, prompt,
                 debuglog.emit_blob(COMPONENT, "tool.result", "result", raw,
                                    session=str(session))
                 result_text = prune.cap_result(raw)
+            if result_text.startswith(REFUSED_PREFIXES):
+                refused_before = True
 
             sessions.append(conn, session, "tool_call",
                             {"id": call_id, "name": name, "arguments": arguments})

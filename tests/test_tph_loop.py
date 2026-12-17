@@ -1533,3 +1533,67 @@ def test_a_continued_turn_is_the_same_turn_for_the_one_notice(
     assert result.stop_reason == "answered" and responder.n == 3
     assert _notices(planner, session_id) == [tph_loop.NO_TOOL_CALL,
                                              tph_loop.CONTINUED]
+
+
+def test_reply_after_a_refused_call_in_the_same_reply_is_not_carried_out(
+        conn, planner):
+    """A filing call refused in the reply that also hands a message over would
+    never be read: the `reply` is answered "not run" and the turn goes on, so
+    the Planner reads the refusal first."""
+    session_id = _a_session(conn, planner)
+
+    def responder(request):
+        responder.n = getattr(responder, "n", 0) + 1
+        if responder.n == 1:
+            return _reply(tool_calls=[
+                {"name": "board_status", "arguments": {"project": "nowhere"}},
+                _reply_call("Filed.")])
+        return _reply(tool_calls=[_reply_call("The project name was wrong.")])
+
+    fake = FakeModel(responder)
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "answered" and result.steps == 2
+    results = [row["payload"] for row in sessions.events(planner, session_id)
+               if row["kind"] == "tool_result"]
+    assert results[0]["content"].startswith("error:")
+    assert results[1]["content"] == tph_loop.NOT_RUN_AFTER_REFUSAL
+    assert not results[1].get("delivered")
+    assert results[2]["content"] == tph_loop.REPLIED and results[2]["delivered"]
+
+
+def test_the_calls_after_a_question_in_the_same_reply_are_recorded_not_run(
+        conn, planner, monkeypatch):
+    session_id = _a_session(conn, planner)
+    ran = []
+    monkeypatch.setattr(tph_tools, "execute",
+                        lambda name, arguments, **kw: ran.append(name) or "ran")
+    fake = FakeModel(lambda request: _reply(tool_calls=[
+        {"name": tph_loop.ASK_USER_QUESTION,
+         "arguments": {"questions": [{"id": "q", "question": "Which one?"}]}},
+        _reply_call("Asked."),
+        {"name": "board_status", "arguments": {"project": "trivia-game"}}]))
+    base_url = fake.start()
+    try:
+        endpoint = _endpoint(base_url)
+        result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
+                           tools=_board_tools("board_status"))
+    finally:
+        fake.stop()
+
+    assert result.stop_reason == "question" and ran == []
+    rows = sessions.events(planner, session_id)
+    assert [row["kind"] for row in rows] == [
+        "user", "assistant", "question", "tool_call", "tool_result",
+        "tool_call", "tool_result"]
+    calls = [row["payload"] for row in rows if row["kind"] == "tool_call"]
+    results = [row["payload"] for row in rows if row["kind"] == "tool_result"]
+    assert [call["id"] for call in calls] == [result["id"] for result in results]
+    assert all(result["content"] == tph_loop.NOT_RUN_AFTER_QUESTION
+               for result in results)
