@@ -745,9 +745,46 @@ def _release_basis(conn, task_id) -> dict:
             "spec_version": row[2], "spec_sha256": row[3]} if row else {}
 
 
+class ReleaseRefused(RuntimeError):
+    """A release the queue refused in a sentence of its own, not by its state.
+
+    Raised for a Task that replaces another which has a pull request — it is
+    reviewing, needs a rebase or is done — so the owner reads why; nothing was
+    released, cancelled or moved.
+    """
+
+
+def _replacement(conn, task_id) -> dict:
+    """What the release of ``task_id`` did to the Task it replaces, for the
+    ``human.release`` event: read back from the audit rows ``tomsquad_replace``
+    wrote in the release's own transaction, or nothing when it replaces none."""
+    row = conn.execute("SELECT replaces FROM tasks WHERE id = %s", (task_id,)).fetchone()
+    conn.commit()
+    if row is None or row[0] is None:
+        return {}
+    return {"replaced": row[0]}
+
+
 def release(conn, task_id, actor) -> bool:
-    return _human(conn, task_id, actor, "release", "human.release",
-                  read_back=_release_basis)
+    """Release a parked Task whose Specification is approved; whether it was.
+
+    A Task that replaces another carries the replacement out in the same
+    transaction (``tomsquad_replace``, ``0072_replace_and_cancel_plan.sql``):
+    the replaced Task is cancelled or stopped, and its dependents move to the
+    Tasks that replace it. A replaced Task with a pull request refuses the
+    release: :class:`ReleaseRefused`, with the queue's sentence, and nothing was
+    written.
+    """
+    try:
+        return _human(conn, task_id, actor, "release", "human.release",
+                      read_back=lambda c, t: {**_release_basis(c, t),
+                                              **_replacement(c, t)})
+    except psycopg.errors.RaiseException as error:
+        conn.rollback()
+        reason = str(error).splitlines()[0]
+        debuglog.emit(COMPONENT, "human.release", project=_task_project(conn, task_id),
+                      task=task_id, actor=actor, result=False, reason=reason)
+        raise ReleaseRefused(reason) from None
 
 
 class SpecRefused(RuntimeError):
@@ -792,13 +829,18 @@ class GoRefused(RuntimeError):
     """A go the queue refused, in its own words; nothing was approved or released.
 
     ``task`` is the Task the refusal is about, and ``step`` is ``"approve"`` or
-    ``"release"``: which of the go's two steps refused it.
+    ``"release"``: which of the go's two steps refused it. ``stated`` is true
+    when the queue said why in a sentence of its own — a replaced Task with a
+    pull request — and false when a release was refused by the Task's state
+    alone, which the caller reads and says.
     """
 
-    def __init__(self, message: str, *, task=None, step: str = "approve"):
+    def __init__(self, message: str, *, task=None, step: str = "approve",
+                 stated: bool = True):
         super().__init__(message)
         self.task = task
         self.step = step
+        self.stated = stated
 
 
 class _ReleaseRefused(Exception):
@@ -819,13 +861,21 @@ def go(conn, read: dict, release, actor) -> dict:
     paths here) and a release the function refuses are each
     :class:`GoRefused`, and the queue then holds what it held before.
 
+    A Task that replaces another carries the replacement out inside the same
+    transaction, as its single release does. A Task of ``release`` that another
+    Task of ``release`` replaces is not released first: its replacement cancels
+    it, so the go does not queue what it ends in the same breath.
+
     The audit is that of the single actions: after the commit, one
     ``human.approve`` per approval and one ``human.release`` per release, each
-    with the fields the single action records. A refused go records one
-    ``human.go`` event instead, with ``result=False``, the ``step`` that refused
-    (``"approve"`` or ``"release"``), the Task and the ``reason``; a hash that
-    moved before anything was written raises without one. Returns
-    ``{"approved": [{"task", "version", "sha256"}], "released": [ids]}``.
+    with the fields the single action records; each cancel, Stop Request and
+    moved relation of a replacement is a row the queue wrote itself. A refused
+    go records one ``human.go`` event instead, with ``result=False``, the
+    ``step`` that refused (``"approve"`` or ``"release"``), the Task and the
+    ``reason``; a hash that moved before anything was written raises without
+    one. Returns ``{"approved": [{"task", "version", "sha256"}], "released":
+    [ids], "replaced": [{"task", "replaced", "state", "outcome", "request",
+    "moved"}]}``.
     """
     from . import spec
 
@@ -841,12 +891,17 @@ def go(conn, read: dict, release, actor) -> dict:
                             f" was read — read it again", task=task_id)
         staged.append((task_id, current, sha256))
     release = list(release)
+    named = dict(conn.execute("SELECT id, replaces FROM tasks WHERE id = ANY(%s)",
+                              (release,)).fetchall())
+    ended_by_another = {named[task_id] for task_id in release
+                        if named.get(task_id) in named}
+    release = [task_id for task_id in release if task_id not in ended_by_another]
     projects = {task_id: _task_project(conn, task_id)
                 for task_id in [entry[0] for entry in staged] + release}
     # Every read above may have committed; the go's writes are one transaction
     # of their own, opened here and committed when the block ends.
     conn.commit()
-    approved, released = [], []
+    approved, released, replaced = [], [], []
     current_task, step = None, "approve"
     try:
         with conn.transaction():
@@ -858,6 +913,8 @@ def go(conn, read: dict, release, actor) -> dict:
                 approved.append({"task": task_id, "version": version,
                                  "sha256": sha256})
             step = "release"
+            # Every audit row this go's replacements write comes after this one.
+            marker = conn.execute("SELECT COALESCE(max(id), 0) FROM events").fetchone()[0]
             for task_id in release:
                 current_task = task_id
                 granted = conn.execute("SELECT tomsquad_release(%s, %s)",
@@ -865,6 +922,10 @@ def go(conn, read: dict, release, actor) -> dict:
                 if not granted:
                     raise _ReleaseRefused()
                 released.append(task_id)
+            # What each replacement did, read back inside the transaction from
+            # the rows the queue's own function wrote.
+            replaced = [_carried_out(conn, task_id, marker) for task_id in released
+                        if named.get(task_id) is not None]
     except psycopg.errors.RaiseException as error:
         reason = str(error).splitlines()[0]
         debuglog.emit(COMPONENT, "human.go", project=projects.get(current_task),
@@ -877,7 +938,8 @@ def go(conn, read: dict, release, actor) -> dict:
         debuglog.emit(COMPONENT, "human.go", project=projects.get(current_task),
                       task=current_task, actor=actor, result=False, step=step,
                       reason=reason)
-        raise GoRefused(reason, task=current_task, step=step) from None
+        raise GoRefused(reason, task=current_task, step=step,
+                        stated=False) from None
     for entry in approved:
         debuglog.emit(COMPONENT, "human.approve", project=projects.get(entry["task"]),
                       task=entry["task"], actor=actor, result=True,
@@ -886,8 +948,38 @@ def go(conn, read: dict, release, actor) -> dict:
     for task_id in released:
         debuglog.emit(COMPONENT, "human.release", project=projects.get(task_id),
                       task=task_id, actor=actor, result=True,
-                      **_release_basis(conn, task_id))
-    return {"approved": approved, "released": released}
+                      **_release_basis(conn, task_id), **_replacement(conn, task_id))
+    return {"approved": approved, "released": released, "replaced": replaced}
+
+
+def _carried_out(conn, task_id, marker) -> dict:
+    """What the release of ``task_id`` did to the Task it replaces.
+
+    Read, inside the release's transaction, from the queue's own audit rows
+    written after ``marker`` — the cancel or the Stop Request of the replaced
+    Task, and every relation moved — so it says what the function wrote and
+    nothing a caller supposed. The Task's row lock keeps a second release of it
+    out of this transaction's rows.
+    """
+    replaced = conn.execute("SELECT replaces FROM tasks WHERE id = %s",
+                            (task_id,)).fetchone()[0]
+    rows = conn.execute(
+        "SELECT kind, task_id, payload FROM events WHERE id > %s"
+        " AND component = 'queue'"
+        " AND kind IN ('human.cancel', 'human.stop', 'blocking.moved')"
+        " AND payload->>'by' = 'replace' AND (payload->>'replacement')::bigint = %s"
+        " ORDER BY id", (marker, task_id)).fetchall()
+    outcome, request, state, moved = "ended", None, None, []
+    for kind, subject, payload in rows:
+        if kind == "human.cancel" and subject == replaced:
+            outcome, state = "cancelled", payload.get("from")
+        elif kind == "human.stop" and subject == replaced:
+            outcome, state = "stopped", payload.get("state")
+            request = payload.get("request")
+        elif kind == "blocking.moved":
+            moved.append({"blocked": payload.get("blocked"), "to": payload.get("to")})
+    return {"task": task_id, "replaced": replaced, "state": state,
+            "outcome": outcome, "request": request, "moved": moved}
 
 
 def revise(conn, task_id, actor) -> bool:
@@ -901,6 +993,29 @@ def requeue(conn, task_id, actor) -> bool:
 
 def cancel(conn, task_id, actor) -> bool:
     return _human(conn, task_id, actor, "cancel", "human.cancel")
+
+
+def cancel_plan(conn, session: str, actor) -> dict:
+    """The owner's one action that ends a plan: what it ended and what it left.
+
+    Every Task the Planner session ``session`` filed that is not done, cancelled
+    or waiting with a pull request is ended by ``tomsquad_cancel_plan``, in one
+    transaction: parked, queued and failed Tasks are cancelled, claimed and
+    building ones get a Stop Request for their current epoch, and the Scheduler
+    ends those at their next Worker boundary. Reviewing and needs_rebase Tasks
+    are named and left to the owner. The function writes one audit row per
+    cancel and per Stop Request; ``human.cancel_plan`` names the whole.
+    Returns ``{"cancelled": [ids], "stopped": [{"task", "epoch", "request"}],
+    "left": [{"task", "state"}]}``.
+    """
+    answer = conn.execute("SELECT tomsquad_cancel_plan(%s, %s)",
+                          (session, actor)).fetchone()[0]
+    conn.commit()
+    debuglog.emit(COMPONENT, "human.cancel_plan", session=session, actor=actor,
+                  cancelled=answer["cancelled"],
+                  stopped=[entry["task"] for entry in answer["stopped"]],
+                  left=[entry["task"] for entry in answer["left"]])
+    return answer
 
 class UnlinkRefused(RuntimeError):
     """An unlink the queue refused, in the queue's own words."""

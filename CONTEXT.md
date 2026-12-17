@@ -81,7 +81,7 @@ The smallest unit of work that ends in exactly one Pull Request.
 _Avoid_: ticket, issue, job, story
 
 **Specification**:
-What a Task is held to: its title, its body (the goal and the Criteria), its kind and Task Type, the Acceptance Command, the skills and every Worker's paths. A draft until the owner's Approval; each Approval is one numbered, hashed version, and a change after it is a draft again.
+What a Task is held to: its title, its body (the goal and the Criteria), its kind and Task Type, the Acceptance Command, the skills, every Worker's paths, and the Task it replaces when it is a Replacement. A draft until the owner's Approval; each Approval is one numbered, hashed version, and a change after it is a draft again.
 _Avoid_: spec sheet, ticket text, requirements
 
 **Approval**:
@@ -97,7 +97,7 @@ The human action that moves a parked Task with an approved Specification into th
 _Avoid_: approve (the step before it), accept, publish
 
 **Plan**:
-The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner's go is one action for it: it approves every draft, naming each Specification's hash, and releases every parked Task of the Plan, all or nothing — one refused part refuses the whole and leaves the Queue as it was. Approving alone and releasing alone stay, one action each. Each Pull Request is merged by the owner's own action for that Pull Request, after reading it, and a blocked Task starts when its blocker is merged. Each Task is still approved, released, guarded and merged by itself.
+The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner's go is one action for it: it approves every draft, naming each Specification's hash, and releases every parked Task of the Plan, all or nothing — one refused part refuses the whole and leaves the Queue as it was. Approving alone and releasing alone stay, one action each. The owner ends a Plan with one action too: every Task of it that is parked, queued or failed is cancelled, every claimed or building one gets a Stop Request, and a Task that is reviewing or needs a rebase is named in the answer and left to the owner. Each Pull Request is merged by the owner's own action for that Pull Request, after reading it, and a blocked Task starts when its blocker is merged. Each Task is still approved, released, guarded and merged by itself.
 _Avoid_: batch, epic, stack; Task plan (that is one Task's Stages and Workers)
 
 **Task Execution**:
@@ -105,8 +105,12 @@ One claim of a Task, identified by the Task and its claim epoch. Events are corr
 _Avoid_: run, job
 
 **Stop Request**:
-The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one.
+The human's request to end one Task Execution of a claimed or building Task, bound to its claim epoch and kept as a row whether it was granted or not. The Scheduler reads it at the next Worker boundary — never inside a Worker's turn — and ends the execution: the Task is `cancelled` with no Pull Request, the attempt that would have run is an infrastructure outcome, and the Evidence Package names who stopped it before which Worker. A request for an epoch the Task no longer runs does nothing; the Planner cannot file one. The owner's release of a Replacement and the end of a Plan file one, for the current epoch, for a running Task they end.
 _Avoid_: kill, abort, cancel (for a running Task), pause (that holds and resumes)
+
+**Replacement**:
+A parked Task that names one Task of its own project that it replaces: a re-cut of it, or one of the parts it was cut into. The Planner names it when it files the Task, and the name is part of the Specification. Nothing changes until the owner releases the Replacement, alone or in the go for its Plan; then, in the same transaction, the replaced Task is cancelled — or, while it runs, gets a Stop Request — and every Task that waited on it waits on every Replacement of it instead. A replaced Task that is reviewing, needs a rebase or is done refuses the release.
+_Avoid_: successor, supersede, re-cut (for the Task itself)
 
 **Attempt**:
 One try of one Worker position. A position gets a bounded number of attempts, and every attempt starts from the same commit.
@@ -137,7 +141,7 @@ A directed dependency between two Tasks: the blocked Task is not workable until 
 _Avoid_: dependency, blocker, precondition
 
 **Stalled Task**:
-A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human unlinks the relation or cancels the Task. The Planner may unlink only while the Task is parked: a queued Task with no blocker left would start at once.
+A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human unlinks the relation, cancels the Task, or releases a Replacement of the dead blocker, which moves the relation to it. The Planner may unlink only while the Task is parked: a queued Task with no blocker left would start at once.
 _Avoid_: stuck, orphaned, deadlocked
 
 **Acceptance Command**:
