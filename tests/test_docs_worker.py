@@ -548,3 +548,127 @@ class _Unclosable:
             def close(self):
                 pass
         return Handle()
+
+
+# --- verify and the merge queue -------------------------------------------------------
+
+
+def _package(conn, project_id, task_id):
+    from agentctl import evidence
+    epoch = queue.task(conn, task_id)["claim_epoch"]
+    return evidence.package_dir(project_id, task_id, epoch)
+
+
+def test_verify_accepts_a_package_that_holds_the_docs_commit(
+        conn, remote, tmp_path, image, model_server):
+    from agentctl import evidence, verify
+    outcome, task_id, project_id, _forge, _seen = _run(
+        conn, remote, tmp_path, model_server, _green(docs=[(UNIT_A, REWRITTEN_A)]))
+    assert outcome == "reviewing"
+    package = _package(conn, project_id, task_id)
+    manifest = evidence.read_manifest(package)
+    assert manifest["commits"]["docs"] != manifest["commits"]["implementation"]
+    assert manifest["docs"]["refreshed"] == [UNIT_A]
+
+    points = verify.verify(package, repo=remote["path"], root=manifest["chain"]["root"])
+
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+    named = {point.name: point for point in points}
+    docs = [name for name in named if name.startswith("paths docs-refresh")]
+    assert docs and all(named[name].verdict == verify.CONFIRMED for name in docs)
+    assert named["docs commit"].verdict == verify.CONFIRMED
+    assert named["green run"].verdict == verify.CONFIRMED
+
+
+def test_verify_refutes_a_docs_commit_that_changed_a_file_it_was_not_given(
+        conn, remote, tmp_path, image, model_server):
+    from agentctl import evidence, verify
+    outcome, task_id, project_id, _forge, _seen = _run(
+        conn, remote, tmp_path, model_server, _green(docs=[(UNIT_A, REWRITTEN_A)]))
+    assert outcome == "reviewing"
+    manifest = evidence.read_manifest(_package(conn, project_id, task_id))
+    for position in manifest["positions"]:
+        if position["stage"] == carry.DOCS_REFRESH:
+            position["paths"] = [UNIT_B]
+
+    with __import__("tempfile").TemporaryDirectory() as scratch:
+        repository = verify.Repository(scratch)
+        assert not repository.fetch(remote["path"], "repo")
+        points = verify.static_points(manifest, repository)
+
+    named = {point.name: point for point in points}
+    refused = [named[name] for name in named if name.startswith("paths docs-refresh")]
+    assert refused and refused[0].verdict == verify.REFUTED
+    assert UNIT_A in refused[0].detail
+
+
+def test_the_merge_queue_carries_the_docs_commit_and_names_a_stamp_main_moved(
+        conn, fresh_db, remote, tmp_path, image, model_server):
+    import psycopg
+
+    from agentctl import evidence, reprove, verify
+    outcome, task_id, project_id, forge, _seen = _run(
+        conn, remote, tmp_path, model_server, _green(docs=[(UNIT_A, REWRITTEN_A)]))
+    assert outcome == "reviewing"
+    first = evidence.read_manifest(_package(conn, project_id, task_id))
+
+    # The default branch moves: another change is merged first.
+    clone = tmp_path / "elsewhere"
+    _git("clone", str(remote["path"]), str(clone))
+    (clone / "CHANGES.md").write_text("another change\n", encoding="utf-8")
+    _git("add", "-A", cwd=clone)
+    _git("-c", "user.email=owner@localhost", "-c", "user.name=owner",
+         "commit", "-m", "another change", cwd=clone)
+    _git("push", "origin", "HEAD:main", cwd=clone)
+
+    assert queue.request_proof(conn, task_id, "panel") is not None
+    prover = reprove.Prover(lambda: psycopg.connect(fresh_db),
+                            _deps(remote, tmp_path / "prover", "http://unused", forge))
+    assert prover.run_once() == 1
+    answer = queue.proofs(conn, task_id)[-1]
+    assert answer["result"] == "proven", answer
+
+    epoch = queue.task(conn, task_id)["claim_epoch"]
+    package = evidence.package_dir(project_id, task_id, epoch, 1)
+    manifest = evidence.read_manifest(package)
+    # Carried, not written again: the replayed docs commit holds the same unit.
+    assert manifest["commits"]["docs"] != first["commits"]["docs"]
+    assert manifest["docs"]["moved"] == []
+    assert _remote_file(remote, _branch(task_id), UNIT_A) == _git(
+        "cat-file", "-p", f"{first['commits']['docs']}:{UNIT_A}",
+        cwd=remote["path"]).stdout
+    points = verify.verify(package, repo=remote["path"], root=manifest["chain"]["root"])
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+
+
+def test_the_merge_queue_names_a_refreshed_unit_whose_covered_file_main_moved(
+        tmp_path):
+    """Advisory: the unit is named in the renewed package and refuses nothing."""
+    from agentctl import reprove
+
+    class Checkout:
+        def export_tree(self, tree, commit):
+            for path, text in {"src/a.py": "moved on main\n",
+                               UNIT_A: _unit_text(["src/a.py"], "stamped-before", "x\n"),
+                               "src/b.py": SEED_B,
+                               UNIT_B: _unit_text(["src/b.py"], "", "y\n")}.items():
+                (Path(tree) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tree) / path).write_text(text, encoding="utf-8")
+
+    class Judged:
+        correlation = {"project": 1, "task": 1, "epoch": 1}
+
+        def check(self, name, judge, *, detail=""):
+            judge()
+
+    found = reprove._docs_again(
+        Judged(), Checkout(),
+        {"docs": {"refreshed": [UNIT_A], "written": [], "covers": {UNIT_A: ["src/a.py"]}}},
+        [], "head")
+
+    assert found["docs"]["moved"] == [UNIT_A]
+    assert reprove._docs_again(Judged(), Checkout(), {}, [], "head") == {}

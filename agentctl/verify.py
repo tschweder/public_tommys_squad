@@ -372,6 +372,7 @@ def static_points(manifest, repository, package=None) -> list:
     for position in manifest.get("positions") or []:
         if position["stage"] in ("crosscheck", "strengthen") and position.get("changes"):
             points.append(_appended(position, repository))
+    points += _docs_points(manifest, repository)
 
     held = (manifest.get("tests") or {}).get("matrix") or {}
     if "changed" in held:
@@ -405,6 +406,52 @@ def static_points(manifest, repository, package=None) -> list:
         points.append(_protected(manifest, repository, config, approved))
     if tests.get("interface"):
         points.append(_interface(repository, tests["interface"], manifest))
+    return points
+
+
+#: The docs Worker's Stage type, as the Scheduler records its position.
+DOCS_REFRESH = "docs-refresh"
+
+
+def _docs_points(manifest, repository) -> list:
+    """The docs Worker changed its unit files and nothing else, after the
+    implementation.
+
+    Its position's diff, read from git, holds only the stale and the named new
+    units it was given, each rewritten or written and none removed; and the
+    commit its units reached the branch in descends from the implementation
+    commit, which stays the one the green run was made on, and the head
+    descends from it.
+    """
+    points = []
+    for position in manifest.get("positions") or []:
+        if position["stage"] != DOCS_REFRESH:
+            continue
+        name = f"paths {position['stage']} {position['position']}"
+        changes = [tuple(pair) for pair in
+                   repository.changes(position["start"], position["head"])]
+        removed = [f"{status} {path}" for status, path in changes
+                   if status not in ("A", "M")]
+        try:
+            gates.check_paths(changes, position.get("paths") or ())
+        except gates.StageFailure as failure:
+            points.append(Point(name, REFUTED, str(failure)))
+            continue
+        points.append(_point(name, not removed,
+                             f"{len(changes)} changed paths, each a unit it was given"
+                             if not removed else "removed: " + ", ".join(removed)))
+    commits = manifest.get("commits") or {}
+    if commits.get("docs"):
+        implementation, docs, head = (commits.get("implementation"), commits["docs"],
+                                      commits.get("head"))
+        ordered = bool(implementation) and repository.has(docs) \
+            and repository.descends(docs, implementation) \
+            and (not head or repository.descends(head, docs))
+        points.append(_point("docs commit", ordered,
+                             f"{docs[:12]} follows the implementation commit"
+                             if ordered else
+                             f"{docs[:12]} does not stand between the implementation"
+                             f" commit and the head"))
     return points
 
 
