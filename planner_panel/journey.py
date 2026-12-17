@@ -1404,6 +1404,12 @@ STEPS = (
     # Back to parked, as a draft, from a state nothing is running in.
     Step("Revise a queued Task", "POST", "/api/tasks/<queued>/revise",
          expect=expects.true("ok"), writes=True, needs="queued"),
+    # Re-plan, beside requeue: the failed Task a Planner session filed is handed
+    # to the Planner in one turn of that session, with a message the system
+    # writes. It moves no Task, so the requeue after it still finds it failed.
+    Step("Re-plan a failed Task", "POST", "/api/tasks/<failed_task>/replan",
+         expect=expects.all_of(expects.true("ok"), expects.has_keys("session")),
+         writes=True),
     Step("Requeue a failed Task", "POST", "/api/tasks/<failed_task>/requeue",
          expect=expects.true("ok"), writes=True),
     Step("Cancel a parked Task", "POST", "/api/tasks/<cancel_task>/cancel",

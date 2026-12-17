@@ -137,6 +137,18 @@
       icon('info'), h('span', { text: text || '' }));
   }
 
+  /** A message the system wrote and the owner did not type — the first message
+   * of a re-plan turn (`agentctl/replan.py`): its event is a `user` one marked
+   * `by: "system"`, drawn as a card that says who wrote it, the text as text. */
+  function systemCard(payload) {
+    const label = payload.action === 're-plan' && payload.task
+      ? `Written by the system for your re-plan of Task #${payload.task} \u2014 you did not type it`
+      : 'Written by the system \u2014 you did not type it';
+    return h('div', { class: 'planning-card planning-card-system' },
+      h('div', { class: 'planning-card-label' }, icon('info'), label),
+      h('pre', { class: 'code planning-system-text', text: payload.content || '' }));
+  }
+
   /** A pasted attachment: a chip naming it, never the paste itself —
    * the Planner reads the text with `read_attachment(id, offset)`, so the
    * conversation shows a reference and the whole paste stays one event. */
@@ -405,7 +417,9 @@
       .map((ev) => ev.payload.id));
     for (const ev of events || []) {
       const p = ev.payload || {};
-      if (ev.kind === 'user') {
+      if (ev.kind === 'user' && p.by === 'system') {
+        nodes.push(systemCard(p));
+      } else if (ev.kind === 'user') {
         nodes.push(messageBubble('user', p.content));
       } else if (ev.kind === 'assistant') {
         if (p.content) nodes.push(assistantBubble(p.content));

@@ -615,7 +615,27 @@
     prove: { verb: 'Prove', done: 'in the merge queue — the builder proves it on the default branch as it is now' },
     revise: { verb: 'Revise', done: 'parked again as a draft — change it, then approve and release it' },
     approve: { verb: 'Approve', done: 'approved — it can be released now' },
+    replan: { verb: 'Re-plan', done: 'handed to the Planner — a turn runs in its Planner session' },
   };
+
+  /**
+   * The owner's re-plan of a failed Task, after saying what it does. The
+   * system writes the turn's first message; the owner types nothing.
+   */
+  async function replanTask(task) {
+    const ok = await TS.ui.confirm({
+      title: `Hand Task #${task.id}'s failure to the Planner?`,
+      icon: 'bulb',
+      body: h('div', { class: 'stack-s' },
+        h('p', {}, h('b', { text: task.title })),
+        h('p', { text: 'One turn starts in the Planner session that filed this Task, or in a new session when that one is archived. The system writes its first message — the Task, how each failed attempt ended, the Failure Report\u2019s facts, the hint where there is one, and the Tasks that wait on it. You do not type it.' }),
+        h('p', { text: 'The Planner may file the re-cut as drafts that replace this Task. Nothing runs and nothing is cancelled before your go; this Task stays failed until then.' })),
+      confirm: { label: 'Re-plan' },
+      cancel: 'Not now',
+    });
+    if (!ok) return null;
+    return postAction(task.id, 'replan');
+  }
 
   /**
    * The owner's approval of a specification. The Task is read again, so what
@@ -724,6 +744,8 @@
     }
   }
 
+  function go(hash) { location.hash = hash; }
+
   /** The UI around postAction: confirm a cancel, call, toast, tell the views. */
   async function taskAction(task, action) {
     if (action === 'cancel') {
@@ -743,7 +765,9 @@
       ? await approveSpec(task)
       : action === 'stop'
         ? await stopTask(task)
-        : await postAction(task.id, action);
+        : action === 'replan'
+          ? await replanTask(task)
+          : await postAction(task.id, action);
     if (result === null) return null;
     if (action === 'cancel' && result && !result.ok && result.stop && result.stop.epoch) {
       // A running Task is stopped, not cancelled: the queue says so and names
@@ -762,6 +786,11 @@
         TS.ui.toast('info', r.stopping
           ? `It replaces Task #${r.task}, which is ${r.state}: a Stop Request for execution e${r.epoch} ends it at its next Worker boundary; the Tasks that waited on it wait on #${task.id}.`
           : `It replaces Task #${r.task}, which is ${r.state} now; the Tasks that waited on it wait on #${task.id}.`);
+      }
+      // A re-plan's turn runs in a Planner session: the owner follows it there.
+      if (action === 'replan' && result.session) {
+        if (TS.taskView) TS.taskView.close();
+        go(`#/planning/${encodeURIComponent(result.session)}`);
       }
       // A cancelled Task never becomes done: the Tasks waiting on it are never
       // workable until a person unlinks them, so the answer names them.
@@ -815,7 +844,7 @@
     // selector to follow it, so a pasted link, a reload and the dropdown cannot
     // disagree about which project is on screen.
     selectProject: (slug) => selectProject(slug),
-    go: (hash) => { location.hash = hash; },
+    go,
   };
   window.postAction = postAction;
 

@@ -80,6 +80,10 @@
     // approved and released again as its next version.
     revise: { label: 'Revise', icon: 'edit' },
     requeue: { label: 'Requeue', icon: 'requeue' },
+    // Hand the failure to the Planner, in one turn of the session that filed
+    // the Task. Not a transition of the table: it moves no Task, so it is not in
+    // ACTIONS — the drawer offers it beside Requeue when the Task view says so.
+    replan: { label: 'Re-plan', icon: 'bulb' },
     cancel: { label: 'Cancel', icon: 'ban', kind: 'danger' },
     stop: { label: 'Stop', icon: 'stop', kind: 'danger' },
     // Ask the merge queue: is this pull request proven on the default branch
@@ -323,6 +327,12 @@
     const offered = (ACTIONS[state] || []).filter((action) =>
       action === 'approve' ? !task.spec_approved
         : action === 'release' ? !!task.spec_approved : true);
+    // Re-plan, beside Requeue, where the Task view offers it: a failed Task a
+    // Planner session filed. A card carries no such answer and draws none.
+    if (task.replan && task.replan.offered) {
+      const at = offered.indexOf('requeue');
+      offered.splice(at < 0 ? offered.length : at + 1, 0, 'replan');
+    }
     return offered.map((action) => {
       const look = ACTION_LOOK[action];
       const btn = TS.ui.button(look.label, {
@@ -625,6 +635,7 @@
       const body = h('div', { class: 'drawer-body' });
       const spec = data.spec || {};
       task.spec_approved = !!spec.approved;
+      task.replan = data.replan || null;
 
       if (task.state === 'failed' && task.failure_reason) {
         body.appendChild(TS.ui.notice('danger', 'Failed', task.failure_reason));
