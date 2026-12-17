@@ -279,6 +279,39 @@ def test_a_test_that_fails_the_same_way_with_and_without_the_implementation_is_n
     assert f"tests.test_add::test_add_twice: {SAME_WAY}" in forge.created[0]["body"]
 
 
+def _report(**ends) -> bytes:
+    """A JUnit report of ``tests.test_x``: a message per failing test, or
+    ``None`` for one that passed."""
+    cases = "".join(
+        f'<testcase classname="tests.test_x" name="{name}">'
+        + ("" if said is None else f'<failure message="{said}">trace</failure>')
+        + "</testcase>" for name, said in ends.items())
+    return f"<testsuite>{cases}</testsuite>".encode()
+
+
+def test_a_test_the_cross_check_appended_is_never_said_to_fail_alike():
+    """Its red run was made with the implementation there, on the cross-check
+    commit: failing as it did there is what the round after it is for, not a
+    sign the test is wrong. A test of the test Stage that fails alike is still
+    named."""
+    from types import SimpleNamespace
+
+    from agentctl import gates, junit
+
+    red = junit.details(_report(k1="NameError: name 'x' is not defined"))
+    cross = junit.details(_report(k1="NameError: name 'x' is not defined",
+                                  k4_sign="assert '-3' == '3'"))
+    facts = SimpleNamespace(matrix={
+        "red": red, "stubbed": None, "base": {},
+        "told": {"changed": [], "renamed": {}, "removable": []},
+        "cross": {"added": ["tests.test_x::k4_sign"], "details": cross}})
+    green = _report(k1="NameError: name 'x' is not defined",
+                    k4_sign="assert '-3' == '3'")
+    run = gates.AcceptanceRun(1, junit.parse(green), "", green)
+
+    assert carry._failing_alike(facts, run) == ["tests.test_x::k1"]
+
+
 def test_a_green_gate_that_fails_otherwise_says_nothing_of_the_kind(
         conn, forge_root, tmp_path, image, model_server):
     """The implementation is wrong, not the test: it fails another way."""

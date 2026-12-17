@@ -2976,22 +2976,24 @@ def _failing_alike(facts: _Facts, acceptance) -> list:
     (:func:`matrix.failing_alike`), read from the Scheduler's own reports;
     ``[]`` where the matrix read no red run. A test with a mistake of its own
     crashes before the implementation exists, which is red, and crashes the
-    same way after it: the Failure Report names it, and nothing else changes."""
+    same way after it: the Failure Report names it, and nothing else changes.
+
+    A test the Cross-check appended is left out: its red run was made with the
+    implementation there, so failing as it did is what the round after the
+    Cross-check is for, not a sign that the test is wrong. Its red run is not
+    merged in, and its name is dropped besides."""
     if "red" not in facts.matrix:
         return []
     try:
         green = _details(acceptance)
-        cross = (facts.matrix.get("cross") or {}).get("details")
-        red = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"), cross,
-                                 facts.matrix.get("base"))
-               if cross else facts.matrix["red"])
-        rows = matrix.build(facts.matrix.get("base"), red, green,
+        rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"], green,
                             stubbed=facts.matrix.get("stubbed"),
                             pattern=_assertion(facts), **facts.matrix["told"])
     except ValueError:
         # A report the parser refuses is the gate's to say; a hint says nothing.
         return []
-    return matrix.failing_alike(rows, green)
+    appended = set((facts.matrix.get("cross") or {}).get("added") or ())
+    return [name for name in matrix.failing_alike(rows, green) if name not in appended]
 
 
 def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
