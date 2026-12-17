@@ -161,6 +161,18 @@ def test_a_stalled_or_max_turns_stop_becomes_one_lesson(conn):
     ]
 
 
+def test_a_stall_with_its_kind_is_the_same_stalled_lesson(conn):
+    """The attempt's reason names the stall's kind beside the stop reason; the
+    lesson is the one a stall always was, with the reason kept as evidence."""
+    task_id = _case(conn, "case-reread")
+    _attempt(conn, task_id, reason="stalled: stalled (re-read)")
+
+    (lesson,) = lesson_detector.detect(conn, PASS)
+    assert (lesson["gate"], lesson["reason"]) == ("stalled", "stalled")
+    assert lesson["signature"] == lessons.signature("stalled", "stalled")
+    assert "stalled (re-read)" in lesson["evidence"]
+
+
 def test_a_deadline_stop_is_not_the_stalled_rule(conn):
     """The rule names ``stalled`` and ``max_turns`` and nothing else."""
     task_id = _case(conn, "case-deadline")

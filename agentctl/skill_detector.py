@@ -332,18 +332,29 @@ def _normalise(detail: str) -> str:
     return " ".join(text.lower().split())[:NORM_CHARS]
 
 
+#: The gate a stall is recorded under. Its detail is the stop reason with the
+#: stall's kind after it in brackets — ``stalled (re-read)`` — and the kind is
+#: not part of the pattern: every kind of stall is the one signature a stall
+#: always had, counted against one threshold.
+STALLED = "stalled"
+
+
 def _reason(reason):
     """``"<gate>: <detail>"`` as ``(gate, detail)``, or None when it has none.
 
     The split is on the first ``": "`` only: a gate's own detail may contain
-    colons of its own (the builder writes the reason).
+    colons of its own (the builder writes the reason). A stall's detail is its
+    stop reason, without the kind in brackets after it.
     """
     if not reason:
         return None
     gate, separator, detail = reason.partition(": ")
     if not separator:
         return None
-    return gate.strip(), detail.strip()
+    gate, detail = gate.strip(), detail.strip()
+    if gate == STALLED:
+        detail = detail.split(" (", 1)[0]
+    return gate, detail
 
 
 def _message(error) -> str:

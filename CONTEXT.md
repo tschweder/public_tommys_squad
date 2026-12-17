@@ -129,8 +129,12 @@ The form filled for a Task that reached green, used as the Pull Request body. As
 _Avoid_: summary, changelog, description
 
 **Task Briefing**:
-The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt and caps the report; one that does not fit the window is a configuration error.
+The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt, and gives of the previous report only the gate's lines, the first failing assertion the report quotes and the diff stat of what that attempt changed; one that does not fit the window is a configuration error.
 _Avoid_: prompt, context, spec
+
+**Stall**:
+The end of an attempt the agent loop decides from its own facts: the Worker repeated itself three times while nothing changed. Its stop reason is `stalled`, and beside it its kind — `same-call` (the identical call in a row), `same-result` (a `run` answering the same with no write between), `re-read` (the same file and range read and answering the same, with no write to that file between) or `re-sent-edit` (the same write or edit in a row, or the same edit refused). The repetition before the last is answered with the Scheduler's one-line warning. A stall is a model failure and never the model's own words.
+_Avoid_: stuck, loop detection, Stalled Task (that is a Task waiting on a dead blocker)
 
 **Blocking Relation**:
 A directed dependency between two Tasks: the blocked Task is not workable until the blocker is `done`.

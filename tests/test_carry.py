@@ -600,6 +600,33 @@ def test_a_stall_is_recorded_with_the_stalled_gate(conn, forge_root, tmp_path,
     assert attempts[0]["failure_report"]
 
 
+def test_a_stall_s_kind_is_in_the_reason_and_the_failure_report(
+        conn, forge_root, tmp_path, image, model_server, monkeypatch):
+    """The kind stands beside the stop reason, which stays ``stalled``: in the
+    attempt's reason and in its Failure Report, under the same gate."""
+    project_id = _project(conn)
+    task_id = _task(conn)
+    project = _project_row(conn, project_id)
+    _, url = model_server(_green())
+    deps = _deps(forge_root, tmp_path, url)
+    claim = _claim(conn, project_id)
+
+    real = attempt.run_worker
+
+    def rereads(**kwargs):
+        result = real(**kwargs)
+        return result.__class__(turns=result.turns, tokens_in=result.tokens_in,
+                                tokens_out=result.tokens_out, finished=False,
+                                stop_reason="stalled", stall_kind="re-read")
+
+    monkeypatch.setattr(attempt, "run_worker", rereads)
+    assert carry.carry(conn, claim, project, deps) == "failed"
+    attempts = _attempts(conn, task_id, claim.epoch)
+    assert [a["outcome"] for a in attempts] == ["fail", "fail"]
+    assert attempts[0]["reason"] == "stalled: stalled (re-read)"
+    assert "gate: stalled\ndetail: stalled (re-read)\n" in attempts[0]["failure_report"]
+
+
 # --- a refused endpoint is configuration ----------
 
 

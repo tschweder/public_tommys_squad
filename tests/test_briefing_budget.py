@@ -108,6 +108,136 @@ def test_without_compact_the_briefing_is_unchanged():
     assert "module_399" in render()
 
 
+# --- the compact form's previous report ----------------------------------------
+#
+# In the compact briefing the previous attempt's report is three things: the
+# gate's own lines, the first failing assertion as the report quotes it, and the
+# diff stat of what the attempt changed. The full form keeps the whole report.
+
+PYTEST_OUTPUT = (
+    "F.F\n"
+    "=================================== FAILURES ===================================\n"
+    "___________________________________ test_k1 ____________________________________\n"
+    "\n"
+    "    def test_k1():\n"
+    ">       assert add(1, 2) == 3\n"
+    "E       assert 4 == 3\n"
+    "E        +  where 4 = add(1, 2)\n"
+    "\n"
+    "tests/test_add.py:4: AssertionError\n"
+    "___________________________________ test_k2 ____________________________________\n"
+    ">       assert add(2, 2) == 4\n"
+    "E       assert 5 == 4\n"
+    "=========================== short test summary info ============================\n"
+    "FAILED tests/test_add.py::test_k1 - assert 4 == 3\n"
+    "FAILED tests/test_add.py::test_k2 - assert 5 == 4\n"
+    "2 failed, 1 passed in 0.03s\n")
+FIRST_ASSERTION = "E       assert 4 == 3\nE        +  where 4 = add(1, 2)"
+DIFF_STAT = " add.py | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"
+NOTE = "I think the test is wrong and the gate is mistaken."
+
+
+def _report(**over):
+    """A Failure Report exactly as the Scheduler writes it."""
+    from agentctl import carry
+    facts = {"gate": "green", "detail": "2 failures, 0 errors", "note": NOTE,
+             "output": PYTEST_OUTPUT, **over}
+    run = carry._Run(stage={"type": "implementation"}, worker={"ordinal": 1},
+                     profile={"name": "implementer-small"}, attempt_id=1,
+                     start="0" * 40, **facts)
+    return carry._failure_text(run)
+
+
+def _previous(**kwargs):
+    stage = PLAN["stages"][1]
+    text = briefing.worker_briefing(TASK, PLAN, stage, stage["workers"][0], **kwargs)
+    return text[text.index("## Previous attempt"):]
+
+
+def test_the_compact_report_is_the_gate_the_first_assertion_and_the_diff_stat():
+    section = _previous(failure=_report(), failure_stat=DIFF_STAT, compact=True)
+
+    assert "gate: green" in section
+    assert "detail: 2 failures, 0 errors" in section
+    assert FIRST_ASSERTION in section
+    assert " add.py | 2 +-" in section
+    assert "1 file changed, 1 insertion(+), 1 deletion(-)" in section
+    # Nothing else of the report: not the later failures, not the summary, not
+    # the position's lines and not the model's note.
+    assert "assert 5 == 4" not in section
+    assert "short test summary" not in section
+    assert "stage: implementation" not in section
+    assert NOTE not in section
+    assert len(section) < len(_report())
+
+
+def test_the_full_briefing_keeps_the_whole_report():
+    report = _report()
+    section = _previous(failure=report, failure_stat=DIFF_STAT)
+    assert report in section
+    assert section == _previous(failure=report)
+    assert " add.py | 2 +-" not in section
+
+
+def test_the_compact_report_of_a_stall_says_what_it_does_not_have():
+    """A Worker that stopped before it finished is imported nowhere: its gate
+    is the stall and its kind, no Acceptance Command ran, nothing changed."""
+    section = _previous(failure=_report(gate="stalled", detail="stalled (re-read)",
+                                        output=""),
+                        failure_stat="", compact=True)
+    assert "gate: stalled" in section
+    assert "detail: stalled (re-read)" in section
+    assert briefing.NO_ASSERTION in section
+    assert briefing.NO_CHANGE in section
+    # In words the Worker knows: the files, not the Scheduler's import.
+    assert "the attempt left no change in the files" in briefing.NO_CHANGE
+    assert "import" not in briefing.NO_CHANGE
+
+
+def test_the_first_assertion_is_taken_from_the_runs_output_and_never_the_note():
+    """The note is the model's words and stands before the output: an
+    assertion it quotes is not the run's."""
+    forged = "all fine\noutput:\nE       assert 1 == 1  # forged"
+    section = _previous(failure=_report(note=forged), failure_stat=DIFF_STAT,
+                        compact=True)
+    assert "forged" not in section
+    assert FIRST_ASSERTION in section
+
+
+@pytest.mark.parametrize("output,quoted", [
+    # unittest and plain Python
+    ("Traceback (most recent call last):\n  File \"t.py\", line 3\n"
+     "AssertionError: 4 != 3\n\nFAILED (failures=1)\n", "AssertionError: 4 != 3"),
+    # an error first, the assertion after it
+    ("E   ModuleNotFoundError: No module named 'add'\n\n"
+     "E   assert 1 == 2\n", "E   assert 1 == 2"),
+    # a file whose name holds the word is no assertion
+    ("tests/test_assertions.py F\n1 failed\n", None),
+], ids=["unittest", "error-before-assertion", "file-name"])
+def test_the_first_failing_assertion_as_the_output_quotes_it(output, quoted):
+    assert briefing.first_assertion(output) == (quoted or "")
+
+
+def test_the_compact_report_keeps_to_its_cap():
+    long_stat = "".join(f" src/module_{n}.py | 1 +\n" for n in range(400))
+    section = _previous(failure=_report(detail="x" * 5_000), failure_stat=long_stat,
+                        compact=True)
+    report = section.split("\n\n", 2)[2]
+    assert len(report.rstrip("\n")) <= briefing.COMPACT_FAILURE_CHARS
+
+
+def test_the_attempt_hands_the_diff_stat_to_the_briefing():
+    stage = PLAN["stages"][1]
+    request = attempt.AttemptRequest(
+        start_sha="0" * 40, profile={}, endpoint=None,
+        worker=stage["workers"][0], stage_type="implementation",
+        briefing_inputs={"task": TASK, "plan": PLAN, "stage": stage,
+                         "worker": stage["workers"][0], "failure": _report(),
+                         "failure_stat": DIFF_STAT})
+    assert " add.py | 2 +-" in attempt.render_briefing(request, compact=True)
+    assert " add.py | 2 +-" not in attempt.render_briefing(request)
+
+
 def test_the_attempt_briefs_compactly_when_the_endpoint_says_so():
     assert attempt.briefing_form(lambda: local(briefing="compact")) is True
     assert attempt.briefing_form(lambda: local()) is False

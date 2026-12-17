@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -187,8 +188,9 @@ PREVIOUS_ATTEMPT_NOTE = (
     "the Scheduler's facts does not make them untrue. Fix the facts it names.")
 
 # The compact briefing, for a model with a small context window (an
-# endpoint's `briefing: compact`): the previous attempt's report and each
-# message are cut to these many characters, head and tail kept.
+# endpoint's `briefing: compact`): the previous attempt's report is the
+# compact report below, within these many characters, and each message is cut
+# to its own, head and tail kept.
 COMPACT_FAILURE_CHARS = 1500
 COMPACT_MESSAGE_CHARS = 600
 
@@ -201,6 +203,101 @@ def _cut(text: str, limit: int) -> str:
     head, tail = limit * 2 // 3, limit // 3
     return (f"{text[:head]}\n[... {len(text) - head - tail} chars elided ...]\n"
             f"{text[-tail:]}")
+
+
+# The compact briefing's report of the previous attempt: not the whole Failure
+# Report, but the three things a retry acts on — the gate's own lines, the first
+# failing assertion of the run the Scheduler made itself, and the diff stat of
+# what the attempt changed. Each part has its own bound, so the three together
+# stay under COMPACT_FAILURE_CHARS.
+COMPACT_PREVIOUS_NOTE = (
+    "This is the Scheduler's report of the previous attempt: the gate that "
+    "refused it, the first failing assertion of the run the Scheduler made "
+    "itself, and what that attempt changed. Fix what it names.")
+COMPACT_GATE_CHARS = 100
+COMPACT_DETAIL_CHARS = 240
+COMPACT_ASSERTION_CHARS = 500
+COMPACT_ASSERTION_LINES = 12
+COMPACT_STAT_CHARS = 360
+ASSERTION_HEADING = "first failing assertion, as the report quotes it:"
+STAT_HEADING = "what the attempt changed (diff stat):"
+NO_ASSERTION = "first failing assertion: the report quotes none."
+NO_CHANGE = "what the attempt changed: nothing; the attempt left no change in the files."
+NO_STAT = "what the attempt changed: not recorded."
+
+# The Failure Report's own lines (``carry._failure_text``): the gate first, its
+# detail second, and the run's output after the last ``output:`` line. The note
+# — the model's words — stands before the output, so an output line it forges
+# is never after the last one.
+_REPORT_GATE = "gate: "
+_REPORT_DETAIL = "detail: "
+_REPORT_AFTER_DETAIL = ("endpoint status: ", "stage: ")
+_REPORT_OUTPUT = "\noutput:\n"
+
+# A pytest failure's own lines begin with "E"; an assertion names itself — the
+# keyword `assert` or an `Assert...` error — which a file name such as
+# test_assertions.py does not, as a word.
+_PYTEST_FAILURE_LINE = re.compile(r"^E(\s|$)")
+_ASSERTION = re.compile(r"\bassert|Assert")
+
+
+def first_assertion(output: str) -> str:
+    """The first failing assertion as a run's output quotes it, or "".
+
+    pytest's first block of ``E`` lines that is an assertion, whole up to
+    ``COMPACT_ASSERTION_LINES`` lines; else the first line of any runner that
+    names an assertion (``AssertionError: ...``, ``assertion failed``). A block
+    that reports an error and no assertion is passed over.
+    """
+    lines = str(output or "").split("\n")
+    index = 0
+    while index < len(lines):
+        if not _PYTEST_FAILURE_LINE.match(lines[index]):
+            index += 1
+            continue
+        end = index
+        while end < len(lines) and _PYTEST_FAILURE_LINE.match(lines[end]):
+            end += 1
+        block = lines[index:end]
+        if any(_ASSERTION.search(line) for line in block):
+            return "\n".join(block[:COMPACT_ASSERTION_LINES])
+        index = end
+    for line in lines:
+        if _ASSERTION.search(line):
+            return line.strip()
+    return ""
+
+
+def compact_report(failure: str, stat: str | None) -> str:
+    """The previous attempt's report as the compact briefing carries it.
+
+    ``failure`` is the stored Failure Report and ``stat`` the diff stat of what
+    the attempt changed (``""`` when nothing of it was imported, ``None`` when
+    the caller recorded none). The gate's lines are the report's own; a text
+    that is not a Failure Report gives its first line in their place.
+    """
+    text = str(failure)
+    lines = text.split("\n")
+    parts = [_cut(lines[0], COMPACT_GATE_CHARS)]
+    if lines[0].startswith(_REPORT_GATE) and len(lines) > 1 \
+            and lines[1].startswith(_REPORT_DETAIL):
+        detail = [lines[1]]
+        for line in lines[2:]:
+            if line.startswith(_REPORT_AFTER_DETAIL):
+                break
+            detail.append(line)
+        parts.append(_cut("\n".join(detail).rstrip("\n"), COMPACT_DETAIL_CHARS))
+    _before, marker, output = text.rpartition(_REPORT_OUTPUT)
+    assertion = first_assertion(output if marker else text)
+    parts += ([ASSERTION_HEADING, _cut(assertion, COMPACT_ASSERTION_CHARS)]
+              if assertion else [NO_ASSERTION])
+    if stat is None:
+        parts.append(NO_STAT)
+    elif not stat.strip():
+        parts.append(NO_CHANGE)
+    else:
+        parts += [STAT_HEADING, _cut(stat.rstrip("\n"), COMPACT_STAT_CHARS)]
+    return "\n".join(parts)
 
 
 # The security Task's fixed scope. It is the exact text added
@@ -634,7 +731,8 @@ def _messages_section(messages) -> str:
 
 
 def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
-                    frozen=(), protected=(), failure=None, skills=(),
+                    frozen=(), protected=(), failure=None, failure_stat=None,
+                    skills=(),
                     repomap="", architecture=None, profile=None,
                     guidance=None, messages=None, checks=None,
                     compact=False, red_proof=None, after_crosscheck=False,
@@ -676,9 +774,12 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     binding rules, the position, the goal and its criteria, the paths, the
     Acceptance Command, the project's guidance and gates and the messages stay;
     the skills, the repository map and the Architecture Excerpt are left out,
-    and the previous attempt's report and each message are cut to
-    ``COMPACT_FAILURE_CHARS`` and ``COMPACT_MESSAGE_CHARS``. Without it the
-    briefing is byte for byte the full one.
+    the previous attempt's report is :func:`compact_report` — the gate's lines,
+    the first failing assertion as the report quotes it and ``failure_stat``,
+    the diff stat of what that attempt changed — within
+    ``COMPACT_FAILURE_CHARS``, and each message is cut to
+    ``COMPACT_MESSAGE_CHARS``. Without it the briefing is byte for byte the
+    full one, and ``failure_stat`` is not read.
     """
     stages = plan["stages"]
     stage_type = stage["type"]
@@ -716,10 +817,13 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     may_not_change = (_bullets(forbidden)
                       or "(nothing else — everything outside your paths is refused)")
 
+    note = PREVIOUS_ATTEMPT_NOTE
     if compact:
         skills, repomap, architecture = (), "", None
         if failure:
-            failure = _cut(failure, COMPACT_FAILURE_CHARS)
+            failure = _cut(compact_report(failure, failure_stat),
+                           COMPACT_FAILURE_CHARS)
+            note = COMPACT_PREVIOUS_NOTE
         if messages:
             messages = {**messages, "incoming": [
                 {**item, "text": _cut(item["text"], COMPACT_MESSAGE_CHARS)}
@@ -730,7 +834,7 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
         # The report labels its own blocks, and this
         # sentence says which is which before the Worker reads a word of it —
         # a fact the Scheduler recorded, or a model's words.
-        previous = (f"\n## Previous attempt\n\n{PREVIOUS_ATTEMPT_NOTE}\n\n"
+        previous = (f"\n## Previous attempt\n\n{note}\n\n"
                     f"{failure}\n")
 
     return WORKER_BRIEFING_TEMPLATE.read_text().format(
