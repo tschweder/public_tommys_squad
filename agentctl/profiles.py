@@ -78,9 +78,10 @@ REQUIRED = ("name", "stage", "system_prompt", "allowed_tools", "max_turns", "tim
 # `docs`, which a docs Task's Workers run and the built Profile view
 # offers. A profile's `stage` is one of these and nothing else.
 STAGES = ("test", "implementation", "report", "docs",
-          # Not a Stage of any plan: the holdout Worker runs outside the plan,
-          # and a profile that names this is never chosen for one.
-          "holdout")
+          # Not Stages of any plan: the holdout Worker and the Model Worker run
+          # outside the plan, and a profile that names one of these is never
+          # chosen for one.
+          "holdout", "architecture")
 
 # The whole tool vocabulary the Worker Sandbox implements: a
 # profile's allowed_tools is a non-empty subset of exactly these.
@@ -143,7 +144,8 @@ AUDIENCE_MARKER = "# audience:"
 #: cannot drift. A file whose name is here is a built-in; a file whose name is
 #: not is a custom profile, whatever it says, and a custom file may never take a
 #: name from here.
-BUILTIN_PROFILES = ("crosscheck", "docwriter", "holdout", "implementer-small", "planner", "reporter",
+BUILTIN_PROFILES = ("crosscheck", "docwriter", "holdout", "implementer-small", "modelwriter",
+                    "planner", "reporter",
                     "reporter-small", "reviewer", "testwriter",
                     "testwriter-security", "testwriter-small")
 

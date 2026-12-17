@@ -34,7 +34,8 @@ from scripts.bench import (actions, arms, claude_code, drive, grading, host,  # 
                            orders, record, review, watch)
 
 STANDING = orders.load("standing")
-PROFILES = ["crosscheck", "docwriter", "holdout", "implementer-small", "planner",
+PROFILES = ["crosscheck", "docwriter", "holdout", "implementer-small", "modelwriter",
+            "planner",
             "reporter", "reporter-small", "reviewer", "testwriter",
             "testwriter-security", "testwriter-small"]
 STRONG = {"provider": "anthropic-native", "model": "a-strong-model"}
@@ -65,7 +66,8 @@ def test_the_mixed_arm_puts_strong_models_where_the_tests_are_written():
         "planner", "testwriter", "testwriter-small", "testwriter-security",
         "crosscheck", "reviewer"}
     assert {profile for profile, settings in found.items() if settings == CHEAP} == {
-        "implementer-small", "reporter", "reporter-small", "docwriter", "holdout"}
+        "implementer-small", "reporter", "reporter-small", "docwriter", "holdout",
+        "modelwriter"}
 
 
 def test_all_cheap_and_all_strong_put_one_model_everywhere():

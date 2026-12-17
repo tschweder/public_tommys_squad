@@ -15,7 +15,8 @@ The values below came from the benchmark of 2026-12 (Tasks 96–162): a cheap
 model takes about twice the turns of a strong one and ended at the turn limit,
 the strong one takes two to nine times the seconds and ended at the deadline,
 and both limits sat at the edge of what passing attempts of one of them needed.
-`docwriter` and `holdout` had no measured attempts and keep their limits.
+`docwriter` and `holdout` had no measured attempts and keep their limits;
+`modelwriter`, added later with none either, takes the docs Worker's.
 
 A project's own `roles.<profile>.max_turns` and `roles.<profile>.timeout` still
 win over these numbers; the stall guard and `limits.task_tokens` stay the brakes
@@ -45,6 +46,9 @@ SHIPPED_LIMITS = {
     # No measured attempts: unchanged.
     "docwriter": (60, 1800),
     "holdout": (30, 900),
+    # New, with no attempts to measure: the docs Worker's limits, as it too
+    # reads the files it describes and then writes one file.
+    "modelwriter": (60, 1800),
 }
 
 PROFILES_DIR = REPO / "profiles"
