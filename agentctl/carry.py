@@ -115,7 +115,10 @@ prompt. The stored text is the scanned one, with the zero-width and bidi control
 characters gone and every visible byte unchanged, its flags are the attempt's
 ``evidence`` and one ``skills.text_flagged`` event, and the Task's outcome,
 state, retry budget and draft status are the ones the gate that refused the
-attempt already settled. A flag is shown to the human; it decides nothing.
+attempt already settled. The diff stat of the refused change, which a compact
+retry's briefing reads beside the report, names paths the Worker chose and is
+scanned the same way; its flags are a second ``skills.text_flagged`` event. A
+flag is shown to the human; it decides nothing.
 
 A refused endpoint is configuration, never a model failure.
 The client's ``EndpointRefused`` — an unset key variable, a 401, 403 or 404, a
