@@ -129,15 +129,19 @@ def found(paths_under, docs: dict, architecture: dict) -> dict:
 
     Whatever the switches say: ``paths_under(prefix)`` lists the files of the
     tree at or under ``prefix``. The model is there when its workspace is. The
-    documentation is there when its directory holds any file outside the
-    directory of the model's workspace — the default places the model inside
-    the docs directory, and the model alone is not documentation.
+    documentation is there when its directory holds any file but the model's
+    workspace — and, when that workspace sits in a directory of its own
+    strictly below the docs directory (the default), any file outside that
+    directory: the model alone is not documentation.
     """
     directory = str(docs.get("directory") or "docs").rstrip("/")
     model = str(architecture.get("path") or "").strip("/")
-    model_dir = model.rsplit("/", 1)[0] + "/" if "/" in model else None
+    model_dir = model.rsplit("/", 1)[0] + "/" if "/" in model else ""
+    # The model's directory is set apart only when it lies below the docs
+    # directory; when it is the docs directory itself, only the file is.
+    below = model_dir.startswith(directory + "/") and model_dir != directory + "/"
     docs_files = [path for path in paths_under(directory)
-                  if path != model and not (model_dir and path.startswith(model_dir))]
+                  if path != model and not (below and path.startswith(model_dir))]
     return {"docs": bool(docs_files),
             "architecture": bool(model) and model in paths_under(model)}
 
