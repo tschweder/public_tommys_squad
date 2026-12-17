@@ -253,7 +253,7 @@ from . import (agent_messages, architecture, attempt, briefing, codegraph, cost,
                junit, matrix,
                pdocs, projects, proofs, queue, redstub,
                repomap, reports, settings, skill_detector, skills, stages,
-               textscan)
+               starter, textscan)
 from . import regression
 from . import spec as specs
 from .agent.model import EndpointRefused, InfraError, ModelError
@@ -513,6 +513,12 @@ class _Facts:
     # rendered from, so a Worker reads this execution's own model and never
     # another's.
     snapshot: dict | None = None
+    # What this execution runs without because its project's starter pull
+    # request is not merged: ``{"docs": bool, "architecture": bool}``, as
+    # ``starter.at_claim`` read the starting commit. A section it waits for is
+    # off for the whole execution.
+    starter: dict = field(default_factory=lambda: {"docs": False,
+                                                   "architecture": False})
     # The Code-Graph Snapshot of the same commit, as the claim recorded
     # it — the row's id and never its bytes (they are 4,310,549 bytes for this
     # repository's own export, and only `codegraph_store.document` reads them).
@@ -685,12 +691,19 @@ def _carry(conn, claim, project, deps, proof) -> str:
     # The project's documentation opt-in, and the paths it makes
     # untouchable for every Worker of this Task.
     docs = _docs_config(conn, project.id)
+    # A project that asked for a starter pull request runs as one without a
+    # section until this Task's starting commit holds that section's files:
+    # no documentation here, and no Architecture Snapshot at the claim below.
+    waiting = _starter_waiting(conn, project, checkout, base, docs, correlation)
+    if waiting["docs"]:
+        docs = {"enabled": False, "directory": docs["directory"]}
     docs_protected = _docs_protected(checkout, base, docs)
 
     facts = _Facts(task=task, project=project, plan=plan, correlation=correlation,
                    connection=conn, database=conn.info.dbname, base=base, docs=docs,
                    protected=tuple(_protected(project)) + docs_protected,
                    docs_protected=docs_protected)
+    facts.starter = waiting
     facts.settings = _resolve_settings(project, deps, correlation)
     facts.human_notes = _human_notes(conn, task_id, correlation)
     facts.permitted = _permitted(conn, task, correlation)
@@ -1210,6 +1223,32 @@ def _check_lost_lease(deps, facts, boundary: str) -> None:
 # section is byte for byte unchanged.
 
 
+def _starter_waiting(conn, project, checkout, base, docs, correlation) -> dict:
+    """What this Task runs without until its project's starter pull request is merged.
+
+    ``starter.at_claim`` over the Task's own starting commit: a project that
+    never asked for one answers ``False`` for both without reading the tree.
+    A failure to read is one ``scheduler.starter_error`` event and waits for
+    nothing, so the Task runs exactly as it would have before starter pull
+    requests existed; nothing here decides a gate, a retry or a state.
+    """
+    try:
+        return starter.at_claim(
+            conn, project.id, lambda path: checkout.has_path(path, base), docs,
+            _architecture_config(conn, project.id), correlation)
+    except Exception as error:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        try:
+            debuglog.emit(COMPONENT, "scheduler.starter_error", **correlation,
+                          error=f"{type(error).__name__}: {error}")
+        except Exception:
+            pass
+        return {"docs": False, "architecture": False}
+
+
 def _architecture_config(conn, project_id) -> dict:
     """The project's architecture opt-in, as its row in the queue holds it.
 
@@ -1408,6 +1447,8 @@ def _snapshot(conn, facts, checkout, tree=None) -> dict | None:
         opt_in = _architecture_config(conn, facts.project.id)
         if not opt_in.get("enabled") or not opt_in.get("path"):
             return None
+        if (getattr(facts, "starter", None) or {}).get("architecture"):
+            return None  # the starter pull request is not merged: no model yet
         if tree is not None:
             return _record_snapshot(
                 conn, project_id=facts.project.id, task_id=facts.task["id"],

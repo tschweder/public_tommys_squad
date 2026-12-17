@@ -50,7 +50,7 @@ import re
 from psycopg.types.json import Jsonb
 
 from agentctl import (conflicts, debuglog, evidence, history, projects, queue, spec,
-                      stages, status)
+                      stages, starter, status)
 
 from ..app import Response
 
@@ -317,12 +317,22 @@ def _view_handler(deps):
                     # The human's stop: the epoch a request would be bound
                     # to, and every request filed, granted or not.
                     "stop": _stop_view(row, queue.stop_requests(connection, task_id)),
+                    # The project's starter pull request, while its files are
+                    # not on the default branch: the Task runs without the
+                    # model and the documentation until they are.
+                    "starter": _starter_view(connection, row["project_id"]),
                 })
         debuglog.emit(COMPONENT, "panel.task_view", task=task_id,
                       ok=response.status == 200)
         return response
 
     return handle
+
+
+def _starter_view(connection, project_id) -> dict | None:
+    """What the Task view says about the project's starter pull request, or None."""
+    docs, architecture = starter.sections(connection, project_id)
+    return starter.notice(starter.record(connection, project_id), docs, architecture)
 
 
 def _protected_named(connection, task_id, slug) -> list[str]:

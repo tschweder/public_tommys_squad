@@ -158,6 +158,10 @@ class Checkout:
             return None
         return hashlib.sha256(proc.stdout).hexdigest()
 
+    def has_path(self, path: str, ref: str = "HEAD") -> bool:
+        """Whether `ref` holds `path`, as a file or as a directory."""
+        return self._run("cat-file", "-e", f"{ref}:{path}", check=False).returncode == 0
+
     def export_tree(self, dest, ref: str = "HEAD") -> Path:
         """Write every blob of `ref` under `dest`, at its repository path.
 

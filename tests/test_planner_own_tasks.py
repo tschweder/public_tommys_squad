@@ -614,8 +614,8 @@ def test_the_trigger_admits_the_one_pair_for_the_planner_alone():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 67
-    assert db.schema_version(conn) == 67
+    assert db.EXPECTED_SCHEMA_VERSION == 90
+    assert db.schema_version(conn) == 90
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 
