@@ -69,6 +69,18 @@ def test_worker_tools_and_board_tools_both_resolve():
     assert not surface.resolve_tool_name("definitely_not_a_tool")
 
 
+def test_the_harness_tools_resolve_in_the_planners_prompt_alone():
+    """``reply`` and ``ask_user_question`` are TPH's own tools: the Planner's
+    prompt may name them, and a Worker's prompt naming one is caught."""
+    assert surface.planner_harness_tool_names() == {
+        "reply", "ask_user_question", "read_attachment"}
+    text = "End every turn with `reply` or `ask_user_question`.\n"
+    assert not surface.surface_problems(text, surface.PLANNER_PROMPT)
+    found = surface.surface_problems(text, "prompts/implementer.md")
+    assert any("'reply'" in problem for problem in found), found
+    assert any("'ask_user_question'" in problem for problem in found), found
+
+
 # ---------------------------------------------------------------------------
 # A deliberately broken token is caught
 
@@ -201,7 +213,14 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: instead, `propose_setting` that a `gates.` or `proof.` key is the owner's
 #: (but `gates.checks` may add), and `board_status` names its
 #: `not_proposable` list — a Planner not told proposes what the tool refuses.
-BOARD_TOOLS_RECORDED = 44080
+#: → 45,212: the four filing tools mark `goal` required beside the fields they
+#: already did and begin each required field's description with the sentence
+#: its absence is refused in, `read_file` says the session's reads are the
+#: project's setting and every answer names those left, and `link_blocking`
+#: says the Planner may unlink only while the blocked Task is parked. Half of
+#: a weak Planner's filing calls were refused for a field the schema did not
+#: mark required, one problem at a time.
+BOARD_TOOLS_RECORDED = 45212
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}
