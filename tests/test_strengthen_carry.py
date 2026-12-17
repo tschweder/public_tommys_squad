@@ -427,7 +427,7 @@ def test_survivors_lead_to_one_attempt_that_appends_tests_and_both_scores_are_sh
     passed = [fields["gate"] for _component, kind, fields in events
               if kind == "scheduler.gate" and fields.get("attempt") == found["attempt"]
               and fields["passed"]]
-    assert passed == ["paths", "append", "frozen", "parse", "strengthen", "green",
+    assert passed == ["paths", "append", "frozen", "parse", "strengthen", "green", "flaky",
                       "mutants", "matrix", "frozen"]
 
 
@@ -676,6 +676,153 @@ def test_no_survivors_the_setting_off_or_a_foreign_mutator_no_attempt(
 
 
 # ---------------------------------------------------------------------------
+# What the gate holds the appended tests to besides — Docker
+
+
+# The same implementation with a comment above it: every mutant of it, written
+# from its syntax tree, loses the comment, and `def add` moves up a line.
+COMMENTED = "# What adds two numbers.\n" + WEAK
+# Passes on the implementation, and fails on how the file is written: in the
+# control run as against every mutant.
+READS_LINES = ("\n\ndef test_add_starts_on_its_line():\n"
+               "    assert add.__code__.co_firstlineno == 2\n")
+READS_SOURCE = ("\n\ndef test_add_reads_as_written():\n"
+                "    import inspect\n"
+                "    import add as module\n"
+                "    assert inspect.getsource(module).startswith('# What adds')\n")
+
+
+@requires_docker
+@pytest.mark.parametrize("appended,test", [
+    (READS_LINES, "tests.test_add::test_add_starts_on_its_line"),
+    (READS_SOURCE, "tests.test_add::test_add_reads_as_written"),
+], ids=["a-line-number", "the-source-text"])
+def test_a_test_that_reads_how_the_file_is_written_notices_no_mutant(
+        conn, forge_root, tmp_path, image, monkeypatch, appended, test):
+    """It fails against every mutant, and in the control run too: the file
+    only rewritten from its syntax tree, unmutated. It notices nothing."""
+    world = _run(conn, forge_root, tmp_path,
+                 _script(appended=appended, implementation=COMMENTED), monkeypatch,
+                 **QUICK)
+
+    assert world.outcome == "reviewing", world.attempts[-1]
+    (mine,) = _mine(world)
+    assert mine["outcome"] == "fail" and mine["reason"].startswith("mutants: ")
+    assert (f"{test} does not pass with {IMPL_PATH} only rewritten from its syntax"
+            f" tree, unmutated") in mine["reason"]
+    assert _file(world, TEST_PATH) == TESTS
+    assert evidence.read_manifest(world.package)["tests"]["strengthen"]["added"] == []
+
+
+@requires_docker
+def test_a_test_of_behaviour_still_kills_and_the_control_run_is_kept(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    world = _run(conn, forge_root, tmp_path, _script(implementation=COMMENTED),
+                 monkeypatch, **QUICK)
+
+    assert world.outcome == "reviewing", world.attempts[-1]
+    manifest = evidence.read_manifest(world.package)
+    found = manifest["tests"]["strengthen"]
+    assert found["added"] == [NEW]
+    assert [(entry["line"], entry["mutation"], entry["tests"])
+            for entry in found["killed"]] == [(4, "0 → 1", [NEW])]
+    (control,) = found["controls"]
+    assert control["file"] == IMPL_PATH
+    assert control["report"]["file"].endswith("-control-1.xml")
+    assert (world.package / evidence.FILES / control["report"]["file"]).is_file()
+    assert manifest["tests"]["matrix"]["strengthen"]["controls"] == found["controls"]
+    named, points = _verified(world)
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+    assert named["control 1 run"].verdict == verify.CONFIRMED
+
+
+@requires_docker
+def test_an_appended_test_that_does_not_repeat_itself_is_refused_as_flaky(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """The second green run of the appended tests ends differently. The run is
+    real; its report is swapped on the way back."""
+    import re
+
+    from agentctl import gates, junit
+
+    real = gates.run_acceptance
+    seen = []
+
+    def sometimes(tree, command, **kwargs):
+        result = real(tree, command, **kwargs)
+        if (result.exit_code == 0 and result.report
+                and b"test_above_one_hundred_is_nothing" in result.report):
+            seen.append(result)
+            if len(seen) == 2:
+                failing = re.sub(
+                    rb'<testcase ([^>]*name="test_above_one_hundred_is_nothing"[^>]*?)'
+                    rb'\s*/>',
+                    rb"<testcase \1><failure message='assert 0'/></testcase>",
+                    result.report, count=1)
+                assert failing != result.report
+                return gates.AcceptanceRun(1, junit.parse(failing), result.output,
+                                           failing)
+        return result
+
+    monkeypatch.setattr(gates, "run_acceptance", sometimes)
+    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch,
+                 **{**QUICK, "gates.green.repeat": 3})
+
+    assert world.outcome == "reviewing", world.attempts[-1]
+    (mine,) = _mine(world)
+    assert mine["outcome"] == "fail" and mine["reason"].startswith("flaky: "), mine
+    assert f"{NEW} ended passed, failure, passed in 3 runs" in mine["reason"]
+    assert _file(world, TEST_PATH) == TESTS
+
+
+CHECKS = [{"name": "no-hundred", "stage": "test", "timeout": 60,
+           "command": "! grep -q one_hundred tests/test_add.py"}]
+
+
+@requires_docker
+def test_the_project_s_checks_of_the_test_stage_run_on_its_commit(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """Its briefing names them, and one that refuses its commit refuses the
+    attempt; the Task stays green."""
+    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch,
+                 **{**QUICK, "gates.checks": CHECKS})
+
+    assert world.outcome == "reviewing", world.attempts[-1]
+    said = world.seen[0]["messages"][1]["content"]
+    assert "- no-hundred: `! grep -q one_hundred tests/test_add.py`" in said
+    (mine,) = _mine(world)
+    assert mine["outcome"] == "fail" and mine["reason"].startswith("check:no-hundred")
+    assert _file(world, TEST_PATH) == TESTS
+    assert [row["outcome"] for row in world.attempts if row["stage"] == "test"] == ["pass"]
+
+
+@requires_docker
+def test_it_hears_no_note_of_the_implementation_s_workers(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """It judges the tests against the implementation; what the implementer
+    says of its own work does not reach it. The test writer's note does."""
+    script = _script()
+    script["test"] = [[("write", TEST_PATH, TESTS),
+                       ("write", ".tomsquad/message.md", "NOTE-OF-THE-TEST-WRITER")]]
+    script["implementation"] = [[("write", IMPL_PATH, WEAK),
+                                 ("write", ".tomsquad/message.md",
+                                  "NOTE-OF-THE-IMPLEMENTER")]]
+    world = _run(conn, forge_root, tmp_path, script, monkeypatch, **QUICK)
+
+    assert world.outcome == "reviewing", world.attempts[-1]
+    said = json.dumps(world.seen)
+    assert "NOTE-OF-THE-TEST-WRITER" in said
+    assert "NOTE-OF-THE-IMPLEMENTER" not in said
+    passed_on = conn.execute(
+        "SELECT body FROM agent_messages WHERE owner_id = %s AND kind = 'note'",
+        (world.task,)).fetchall()
+    conn.commit()
+    assert "NOTE-OF-THE-IMPLEMENTER" in [row[0] for row in passed_on]
+
+
+# ---------------------------------------------------------------------------
 # verify
 
 
@@ -840,10 +987,13 @@ def test_the_merge_queue_proves_the_appended_tests_again_on_a_new_default_branch
         conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
     """Three commits are replayed; the run with the appended tests and the run
     against the mutant they kill are made again, and a third party confirms
-    the new package."""
-    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch, **QUICK)
+    the new package. The green run of the appended tests is repeated there as
+    in the Task, and the control run is made again."""
+    world = _run(conn, forge_root, tmp_path, _script(), monkeypatch,
+                 **{**QUICK, "gates.green.repeat": 3})
     assert world.outcome == "reviewing", world.attempts[-1]
     first = evidence.read_manifest(world.package)
+    assert first["tests"]["strengthen"]["repeats"]["runs"] == 3
     main = _move_main(world, tmp_path)
 
     answer = _prove(conn, fresh_db, forge_root, tmp_path, world)
@@ -877,6 +1027,20 @@ def test_the_merge_queue_proves_the_appended_tests_again_on_a_new_default_branch
         if point.verdict != verify.CONFIRMED]
     named = {point.name: point.verdict for point in points}
     assert named["strengthen run"] == named["mutant 3 run"] == verify.CONFIRMED
+    assert named["control 1 run"] == named["strengthen"] == verify.CONFIRMED
+    assert found["repeats"]["runs"] == 3 and len(found["repeats"]["reports"]) == 2
+    assert [control["file"] for control in found["controls"]] == [IMPL_PATH]
+
+    # A renewed package holds no measurement: its score before and its
+    # survivors are held to the package it renews, beside it.
+    forged = json.loads(json.dumps(manifest))
+    from agentctl import proofs
+    lower = {"run": 6, "killed": 2, "survived": 4, "score": 33.3}
+    forged["tests"]["strengthen"].update(before=lower,
+                                         after=proofs.score_after(lower, 1))
+    said = {point.name: point for point in verify.record_points(package, forged)}
+    assert said["strengthen"].verdict == verify.REFUTED
+    assert "not the ones of the package this one renews" in said["strengthen"].detail
 
 
 @requires_docker

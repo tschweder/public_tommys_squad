@@ -890,13 +890,31 @@ def _strengthen_again(package, manifest, repository, config, image) -> list:
                       "the commit the tests were appended in is not here")]
     points = [_same_again(package, repository, "strengthen", found.get("report"), sha,
                           config, image, None)]
+    files = {entry.get("file") for entry in found.get("killed") or ()}
     try:
         with tempfile.TemporaryDirectory(prefix="tsq-verify-") as tree:
             repository.checkout.export_tree(tree, sha)
             candidates = proofs.candidates(tree, _implementation_lines(manifest, repository))
+            # Each file the killed mutants change, only rewritten from its
+            # syntax tree, as the control run had it.
+            rewritten = {name: proofs.rewritten(
+                (Path(tree) / name).read_text(encoding="utf-8"))
+                for name in sorted(files) if name and (Path(tree) / name).is_file()}
     except Exception as error:  # noqa: BLE001 — a point, never a crash
         return points + [Point("mutant runs", NOT_CHECKED,
                                f"{type(error).__name__}: {error}")]
+    for number, entry in enumerate(found.get("controls") or (), start=1):
+        name = entry.get("file")
+        if name not in files or not entry.get("report"):
+            continue
+        if rewritten.get(name) is None:
+            points.append(Point(f"control {number} run", REFUTED,
+                                f"{name} cannot be rewritten from its syntax tree at"
+                                f" {sha[:12]}"))
+            continue
+        points.append(_same_again(
+            package, repository, f"control {number}", entry.get("report"), sha, config,
+            image, None, over={name: rewritten[name].encode("utf-8")}))
     for entry in found.get("killed") or ():
         name = f"mutant {entry.get('number')}"
         mutant = proofs.find_mutant(candidates, entry)
@@ -932,6 +950,9 @@ def _strengthened(package, manifest) -> Point:
                              f" {entry.get('file')}:{entry.get('line')}"
                              f" {entry.get('mutation')}, which it says is killed")
         runs = [_stored(package, entry["report"]) for entry in killed]
+        controls = {entry.get("file"): (_stored(package, entry["report"])
+                                        if entry.get("report") else None)
+                    for entry in found.get("controls") or ()}
     except (OSError, ValueError, KeyError) as error:
         return Point("strengthen", REFUTED, f"a stored report cannot be read: {error}")
     pattern = found.get("assertion") or matrix.ASSERTION
@@ -942,14 +963,19 @@ def _strengthened(package, manifest) -> Point:
     problems = matrix.appended_problems(before, now, added)
     if problems:
         return Point("strengthen", REFUTED, f"recorded as appended, but: {problems[0]}")
-    red = matrix.mutant_red(added, runs, pattern=pattern)
+    # A test counts against a mutant only where it passed the control run of
+    # the mutant's file.
+    allowed = matrix.counted(added, [entry.get("file") for entry in killed], controls)
+    red = matrix.mutant_red(added, runs, pattern=pattern, counted=allowed)
     unnoticed = sorted(name for name in added if name not in red)
     if unnoticed:
         return Point("strengthen", REFUTED,
                      f"{unnoticed[0]} fails against no surviving mutant: the package"
-                     f" holds no run in which it does")
+                     f" holds no run in which it does, after passing the control run"
+                     f" of the mutant's file")
     said = [list(entry.get("tests") or ()) for entry in killed]
-    read = [matrix.noticing(run, added, pattern=pattern) for run in runs]
+    read = [matrix.noticing(run, added, pattern=pattern, counted=tests)
+            for run, tests in zip(runs, allowed)]
     measured = tests.get("mutation")
     numbers = (said == read and all(read)
                and found.get("after") == proofs.score_after(found.get("before") or {},
@@ -973,12 +999,52 @@ def _strengthened(package, manifest) -> Point:
         return Point("strengthen", REFUTED,
                      "the package holds no mutation measurement for the survivors and"
                      " the score before to come from")
+    if not measured:
+        renewed = _renewed_survivors(package, manifest, found, killed + left)
+        if renewed is not None:
+            return renewed
     return Point("strengthen", CONFIRMED,
                  f"{len(added)} appended tests, each passes on the implementation and"
                  f" fails against a surviving mutant; {len(killed)} mutants now"
                  f" killed, {len(left)} left"
                  + ("" if measured else "; the score before and the survivors are the"
                                        " ones of the package this one renews"))
+
+
+def _renewed_survivors(package, manifest, found, survivors):
+    """For a package the merge queue renewed: the score before and the
+    survivors are the ones of the package it renews — the one beside it, by
+    the name and the root its ``previous`` gives. ``None`` when they are; else
+    the point that says why not."""
+    previous = manifest.get("previous") or {}
+    directory = Path(package).parent / str(previous.get("package") or "")
+    if not previous.get("package") or not directory.is_dir():
+        return Point("strengthen", NOT_CHECKED,
+                     "the package this one renews is not beside it, so the score"
+                     " before and the survivors cannot be held to it")
+    whole = chain_points(directory, root=previous.get("root"))
+    broken = [point.name for point in whole if point.verdict == REFUTED
+              and point.name in ("chain", "blobs", "files", "manifest", "anchor")]
+    if broken:
+        return Point("strengthen", REFUTED,
+                     f"the package this one renews is not the one its root names"
+                     f" ({', '.join(broken)})")
+    try:
+        earlier = ((evidence.read_manifest(directory).get("tests") or {})
+                   .get("strengthen") or {})
+    except evidence.EvidenceError as error:
+        return Point("strengthen", NOT_CHECKED, f"the package it renews: {error}")
+
+    def named(entries):
+        return [[entry.get(key) for key in ("file", "mutation", "original", "changed")]
+                for entry in sorted(entries, key=lambda entry: entry.get("number") or 0)]
+    if (found.get("before") != earlier.get("before")
+            or named(survivors) != named([*(earlier.get("killed") or ()),
+                                          *(earlier.get("left") or ())])):
+        return Point("strengthen", REFUTED,
+                     "the score before and the survivors are not the ones of the"
+                     " package this one renews")
+    return None
 
 
 def record_points(package, manifest) -> list:
@@ -1191,10 +1257,14 @@ def _matrix(package, manifest, held) -> Point:
             # against the first mutant it fails on, and the run on the commit
             # they were appended in is the green run of every test.
             now = _stored(package, appended.get("report"))
+            added = matrix.appended(green, now)
+            controls = {entry.get("file"): (_stored(package, entry["report"])
+                                            if entry.get("report") else None)
+                        for entry in appended.get("controls") or ()}
             red = matrix.with_appended(red, matrix.mutant_red(
-                matrix.appended(green, now),
-                [_stored(package, run) for run in appended.get("mutants") or ()],
-                pattern=held.get("assertion") or matrix.ASSERTION))
+                added, [_stored(package, run) for run in appended.get("mutants") or ()],
+                pattern=held.get("assertion") or matrix.ASSERTION,
+                counted=matrix.counted(added, appended.get("files") or (), controls)))
             green = now
         rows = matrix.build(
             base, red, green, stubbed=stubbed,

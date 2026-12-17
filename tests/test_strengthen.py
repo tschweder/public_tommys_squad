@@ -172,6 +172,41 @@ def test_a_foreign_tool_s_survivors_carry_no_texts():
         {"file": "a.js", "line": 7, "mutation": "=== → !=="}]
 
 
+@pytest.mark.parametrize("error", [ValueError("null byte"), RecursionError("deep")])
+def test_a_file_the_writer_cannot_write_has_no_mutants(monkeypatch, error):
+    """A file the syntax tree cannot be written back from — the writer raises
+    a ValueError or runs out of depth — has no mutants and no control, as a
+    file that does not parse."""
+    def fails(_tree):
+        raise error
+    monkeypatch.setattr(proofs.ast, "unparse", fails)
+
+    assert proofs.mutants(WEAK, [2, 3, 4]) == []
+    assert proofs.rewritten(WEAK) is None
+
+
+def test_the_control_is_the_file_written_as_each_mutant_is_without_the_mutation():
+    commented = "# adds\n" + WEAK
+    found = proofs.mutants(commented, [3, 4, 5])
+    control = proofs.rewritten(commented)
+
+    # The writer drops the comment and moves the lines, for the control as
+    # for every mutant; the control changes nothing else.
+    assert "# adds" not in control and control.startswith("def add(a, b):")
+    for mutant in found:
+        assert "# adds" not in mutant["source"]
+        assert sum(1 for left, right in zip(control.splitlines(),
+                                            mutant["source"].splitlines())
+                   if left != right) == 1
+    chosen = [{**found[0], "file": "b.py", "restore": WEAK},
+              None, {**found[1], "file": "a.py", "restore": commented},
+              {**found[2], "file": "a.py", "restore": commented}]
+    assert proofs.controls_of(chosen) == [
+        {"file": "a.py", "source": control},
+        {"file": "b.py", "source": proofs.rewritten(WEAK)}]
+    assert proofs.rewritten("def broken(:\n") is None
+
+
 # ---------------------------------------------------------------------------
 # The rules the gate reads the runs by
 
@@ -274,6 +309,29 @@ def test_the_red_of_an_appended_test_is_the_first_mutant_it_fails_against():
         f"{OTHER} passes against each of the 4 surviving mutants: it notices none"
         f" of them"]
     assert matrix.unnoticed_problems({NEW: _passed()}, red, mutants=4) == []
+
+
+def test_a_test_counts_against_a_mutant_only_where_it_passed_the_control_run():
+    """The control run is the file only rewritten from its syntax tree: a test
+    that fails there fails on how the file is written, not on what it does."""
+    added = {NEW: _passed(), OTHER: _passed()}
+    controls = {"add.py": {NEW: _passed(), OTHER: _failed()}, "sub.py": None}
+    allowed = matrix.counted(added, ["add.py", "sub.py", None], controls)
+
+    assert allowed == [{NEW}, set(), set()]
+    runs = [{NEW: _failed("assert 3 == 0"), OTHER: _failed()},
+            {NEW: _failed(), OTHER: _failed()}, None]
+    assert matrix.noticing(runs[0], added, counted=allowed[0]) == [NEW]
+    assert matrix.noticing(runs[1], added, counted=allowed[1]) == []
+    red = matrix.mutant_red(added, runs, counted=allowed)
+    assert red == {NEW: _failed("assert 3 == 0")}
+    assert matrix.unnoticed_problems(added, red, mutants=3, controls=controls) == [
+        f"{OTHER} does not pass with add.py only rewritten from its syntax tree,"
+        f" unmutated, as each of its mutants is written: it notices how the file is"
+        f" written, not what it does"]
+    # Without controls nothing is filtered, as before.
+    assert matrix.mutant_red(added, runs) == {NEW: _failed("assert 3 == 0"),
+                                              OTHER: _failed()}
 
 
 def test_the_matrix_reads_an_appended_test_as_new_red_and_green():
