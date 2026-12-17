@@ -472,11 +472,6 @@ def test_a_changed_function_body_changes_every_case():
 
 
 @pytest.mark.parametrize("old, new", [
-    # The entries are not written out in the decorator.
-    (ZINS.replace("[\n    (1000, 30, 4),\n    (1000, 360, 50),\n]", "FAELLE")
-     + "\nFAELLE = [(1000, 30, 4), (1000, 360, 50)]\n",
-     ZINS.replace("[\n    (1000, 30, 4),\n    (1000, 360, 50),\n]", "FAELLE")
-     + "\nFAELLE = [(1000, 30, 4), (1000, 360, 60)]\n"),
     # Two entries with one id: how they are told apart is the runner's.
     (ZINS.replace("(1000, 360, 50)", "(1000, 30, 4)"),
      ZINS.replace("(1000, 360, 50)", "(1000, 30, 4)").replace("(1000, 30, 4),\n]",
@@ -493,6 +488,123 @@ def test_a_list_the_matrix_cannot_read_case_by_case_changes_every_case(old, new)
     compared = _zins_changes(new, old)
 
     assert compared["changed"] == ["tests.test_zins::test_k1_zinsen"]
+    assert compared["cases"] == {}
+
+
+# The same test with its cases in a list of the file, as a model very often
+# writes them: bound once, written out, and used by the one `parametrize`.
+ZINS_LIST = '''import pytest
+
+from zins import zinsen
+
+FAELLE = [
+    (1000, 30, 4),
+    (1000, 360, 50),
+]
+
+
+@pytest.mark.parametrize("betrag, tage, erwartet", FAELLE)
+def test_k1_zinsen(betrag, tage, erwartet):
+    assert zinsen(betrag, tage) == erwartet
+
+
+def test_k2_null_tage():
+    assert zinsen(1000, 0) == 0
+'''
+ZINS_LIST_2 = ZINS_LIST.replace("(1000, 360, 50)", "(1000, 360, 60)")
+
+
+def test_a_list_bound_once_in_the_file_is_read_case_by_case_in_a_change_task():
+    """The zins case with the list behind a name: one new red case, one
+    retired case, the untouched case an existing test, and no problem."""
+    compared = _zins_changes(ZINS_LIST_2, ZINS_LIST)
+    assert compared["changed"] == ["tests.test_zins::test_k1_zinsen"]
+    assert compared["cases"] == {"tests.test_zins::test_k1_zinsen": {
+        "before": ["1000-30-4", "1000-360-50"], "after": ["1000-30-4", "1000-360-60"],
+        "kept": ["1000-30-4"]}}
+
+    base = {MONAT: PASS, JAHR_ALT: PASS, NULL: PASS}
+    red = {MONAT: PASS, JAHR_NEU: ASSERT, NULL: PASS}
+    green = {MONAT: PASS, JAHR_NEU: PASS, NULL: PASS}
+    rows = _rows(base, red, green, **_told(compared, retires=True))
+
+    assert {row["test"]: row["kind"] for row in rows} == {
+        MONAT: matrix.EXISTING, JAHR_ALT: matrix.RETIRED, JAHR_NEU: matrix.NEW,
+        NULL: matrix.EXISTING}
+    assert matrix.red_problems(rows) == [] and matrix.green_problems(rows) == []
+    assert matrix.retired(rows) == [{"test": JAHR_ALT, "how": "removed"}]
+
+
+def test_the_same_edit_of_a_list_in_the_file_is_refused_in_a_feature():
+    compared = _zins_changes(ZINS_LIST_2, ZINS_LIST)
+    base = {MONAT: PASS, JAHR_ALT: PASS, NULL: PASS}
+    red = {MONAT: PASS, JAHR_NEU: ASSERT, NULL: PASS}
+
+    assert matrix.red_problems(_rows(base, red, **_told(compared))) == [
+        f"{JAHR_ALT} was in the suite before the Task and is not in the red run — an"
+        " existing test stays as it is in this Task; a Task that replaces a rule is"
+        " filed with `type: \"change\"`"]
+
+
+def test_a_case_appended_to_a_list_in_the_file_is_allowed_in_a_feature():
+    compared = _zins_changes(ZINS_LIST.replace(
+        "    (1000, 360, 50),\n", "    (1000, 360, 50),\n    (2000, 360, 100),\n"),
+        ZINS_LIST)
+    neu = "tests.test_zins::test_k1_zinsen[2000-360-100]"
+    base = {MONAT: PASS, JAHR_ALT: PASS, NULL: PASS}
+    red = {MONAT: PASS, JAHR_ALT: PASS, neu: ASSERT, NULL: PASS}
+
+    rows = _rows(base, red, **_told(compared))
+    assert [row["kind"] for row in rows] == [matrix.EXISTING, matrix.EXISTING,
+                                             matrix.NEW, matrix.EXISTING]
+    assert matrix.red_problems(rows) == []
+
+
+def test_two_tests_that_share_a_list_are_each_read_by_their_own_cases():
+    old = ZINS_LIST + (
+        "\n\n@pytest.mark.parametrize(\"betrag, tage, erwartet\", FAELLE,"
+        " ids=[\"monat\", \"jahr\"])\n"
+        "def test_k3_nie_negativ(betrag, tage, erwartet):\n"
+        "    assert zinsen(betrag, tage) >= 0\n")
+    compared = _zins_changes(old.replace("(1000, 360, 50)", "(1000, 360, 60)"), old)
+
+    assert compared["cases"] == {
+        "tests.test_zins::test_k1_zinsen": {
+            "before": ["1000-30-4", "1000-360-50"],
+            "after": ["1000-30-4", "1000-360-60"], "kept": ["1000-30-4"]},
+        "tests.test_zins::test_k3_nie_negativ": {
+            "before": ["monat", "jahr"], "after": ["monat", "jahr"], "kept": ["monat"]}}
+
+
+@pytest.mark.parametrize("unsafe", [
+    # Bound a second time.
+    lambda text: text + "\nFAELLE = FAELLE[:1]\n",
+    lambda text: text + "\nFAELLE += [(1, 1, 0)]\n",
+    # Built, not written out.
+    lambda text: text.replace("FAELLE = [", "FAELLE = list([").replace("),\n]", "),\n])"),
+    lambda text: text.replace("),\n]", "),\n] + []"),
+    # Extended, changed or read after it was written.
+    lambda text: text + "\nFAELLE.append((1, 1, 0))\n",
+    lambda text: text + "\nFAELLE[1] = (1000, 360, 50)\n",
+    lambda text: text + "\n\ndef test_k9_erster():\n    FAELLE[0] = (1, 1, 1)\n",
+    lambda text: text + "\n\ndef _aendert():\n    global FAELLE\n    FAELLE = []\n",
+    # Not this file's.
+    lambda text: text.replace("FAELLE = [\n    (1000, 30, 4),\n    (1000, 360, 50),\n]",
+                              "from faelle import FAELLE"),
+])
+def test_a_list_that_is_not_written_once_and_only_read_by_parametrize_stays_one_definition(
+        unsafe):
+    """The safeguards of a list behind a name: anything that could make the
+    list another one than its text says leaves the function one definition,
+    where an edit changes every case."""
+    old = unsafe(ZINS_LIST)
+    assert old != ZINS_LIST
+    new = old.replace("(1000, 360, 50)", "(1000, 360, 60)", 1)
+    if new == old:      # the imported list: the edit is to the function's ids
+        new = old.replace("FAELLE)", "FAELLE, ids=[\"a\", \"b\"])")
+    compared = _zins_changes(new, old)
+
+    assert "tests.test_zins::test_k1_zinsen" in compared["changed"]
     assert compared["cases"] == {}
 
 
@@ -593,6 +705,14 @@ class TestK:
     @pytest.mark.parametrize("a", [Decimal("1"), Decimal("2")])
     def test_in_class(self, a):
         assert True
+
+
+FAELLE = [(1, "x"), (Decimal("1"), [1]), pytest.param(2, "y", id="named")]
+
+
+@pytest.mark.parametrize("a, b", FAELLE)
+def test_list_in_the_file(a, b):
+    assert True
 '''
 
 
@@ -601,7 +721,8 @@ def test_the_ids_the_matrix_computes_are_the_ones_pytest_gives(tmp_path):
     holds the computation to the runner itself for the shapes it reads: a
     constant, a name the file binds to one (`GROSS`), a function the file
     defines (`helper`), a call or a list (the argument's name and its place),
-    an id given by hand."""
+    an id given by hand — in a list written in the decorator and in one the
+    file binds once."""
     import subprocess
 
     from agentctl import junit
@@ -1586,11 +1707,11 @@ BODY_ZINS = ("## Goal\n\nA whole year gave 5 percent; it gives 6 percent now.\n\
              "## Acceptance criteria\n\n- K1: 1000 over 360 days gives 60.\n")
 
 
-def _run_zins(conn, forge_root, tmp_path, task_type):
+def _run_zins(conn, forge_root, tmp_path, task_type, *, tests=(ZINS, ZINS_2)):
     return _run(conn, forge_root, tmp_path,
-                seed={ZINS_PATH: ZINS_CODE, ZINS_TESTS: ZINS}, body=BODY_ZINS,
+                seed={ZINS_PATH: ZINS_CODE, ZINS_TESTS: tests[0]}, body=BODY_ZINS,
                 acceptance=ACCEPTANCE_ZINS, plan=_plan([ZINS_TESTS], [ZINS_PATH]),
-                script={"test": [[("read", ZINS_TESTS)], [("write", ZINS_TESTS, ZINS_2)]],
+                script={"test": [[("read", ZINS_TESTS)], [("write", ZINS_TESTS, tests[1])]],
                         "implementation": [[("read", ZINS_PATH)],
                                            [("write", ZINS_PATH, ZINS_CODE_2)]],
                         "report": REPORT},
@@ -1626,6 +1747,35 @@ def test_a_change_task_edits_one_case_of_a_parametrized_test_and_keeps_the_rest(
     definition = retired["definitions"]["tests.test_zins::test_k1_zinsen"]
     assert "(1000, 360, 50)" in definition["old"] and "(1000, 360, 60)" in definition["new"]
     assert definition["why"] == {"own": True, "through": [], "added": []}
+    _confirmed(world.package, world.remote)
+
+
+@requires_docker
+def test_a_change_task_edits_one_case_of_a_list_bound_in_the_file_and_keeps_the_rest(
+        conn, forge_root, tmp_path, image):
+    """The same Task Execution with the cases in a list of the file: the edit
+    is to the list, not to the test's own text, and still one case is retired,
+    one is new and red, and the untouched one is the existing test it was."""
+    world = _run_zins(conn, forge_root, tmp_path, "change",
+                      tests=(ZINS_LIST, ZINS_LIST_2))
+
+    assert world.outcome == "reviewing", world.attempts
+    assert _stages(world) == [("test", 1, "pass"), ("implementation", 1, "pass"),
+                              ("report", 1, "pass")]
+    manifest = evidence.read_manifest(world.package)
+    held = manifest["tests"]["matrix"]
+    assert [(row["test"], row["kind"], row["red"], row["green"])
+            for row in held["rows"]] == [
+        (MONAT, "existing", "passed", "passed"),
+        (JAHR_ALT, "retired", "missing", "missing"),
+        (JAHR_NEU, "new", "assertion", "passed"),
+        (NULL, "existing", "passed", "passed")]
+    assert held["summary"]["problems"] == 0
+    retired = manifest["tests"]["retired"]
+    assert retired["tests"] == [{"test": JAHR_ALT, "how": "removed",
+                                 "definition": "tests.test_zins::test_k1_zinsen"}]
+    assert retired["definitions"]["tests.test_zins::test_k1_zinsen"]["why"] == {
+        "own": False, "through": ["FAELLE"], "added": []}
     _confirmed(world.package, world.remote)
 
 

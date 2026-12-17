@@ -871,6 +871,7 @@ class _Module:
     every test of the file depends on without naming it."""
 
     def __init__(self, tree):
+        self.tree = tree
         self.bound: dict = {}
         self.implicit: list = []
         for number, statement in enumerate(tree.body):
@@ -894,6 +895,45 @@ class _Module:
         return set().union(*[
             _used([statement]) for part, statement in self.bound.get(name, ())
             if not part.startswith(("from ", "import "))])
+
+    def written_list(self, name: str) -> tuple:
+        """``(the list, None)`` where ``name`` is a parameter list the file
+        writes out — bound exactly once, at module level, by a plain
+        assignment of a list or a tuple display, and read by nothing but
+        ``parametrize`` — else ``(None, why not)``.
+
+        Everything that could make the list another one than its text says
+        refuses it: a second binding (``+=`` is one), a call or a comprehension
+        that builds it, an import, and any other mention of the name in the
+        file — a function that reads it could change it, or one of its
+        entries, before a test runs.
+        """
+        bound = self.bound.get(name)
+        if not bound:
+            return None, f"its list `{name}` is not written in this file"
+        if len(bound) > 1:
+            return None, f"its list `{name}` is bound more than once"
+        statement = bound[0][1]
+        plain = (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                 and isinstance(statement.targets[0], ast.Name)
+                 or isinstance(statement, ast.AnnAssign)
+                 and isinstance(statement.target, ast.Name))
+        if not plain or not isinstance(statement.value, (ast.List, ast.Tuple)):
+            return None, (f"its list `{name}` is not written in this file"
+                          if isinstance(statement, (ast.Import, ast.ImportFrom))
+                          else f"its list `{name}` is built, not written out")
+        mentions = uses = 0
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Name) and node.id == name:
+                mentions += 1
+            elif isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+                mentions += 2
+            elif _is_parametrize(node) and len(node.args) >= 2 \
+                    and isinstance(node.args[1], ast.Name) and node.args[1].id == name:
+                uses += 1
+        if mentions != uses + 1:
+            return None, f"its list `{name}` is used outside a `parametrize`"
+        return statement.value, None
 
     def labelled(self) -> dict:
         """The dependencies every test has, by what a reader calls them: an
@@ -921,7 +961,7 @@ class _Definition:
         self.reads = _used(roots + module.implicit)
         first = min([test.lineno] + [node.lineno for node in test.decorator_list])
         self.text = "\n".join(lines[first - 1:test.end_lineno])
-        self.frame, self.entries = _case_entries(test, roots, module)
+        self.frame, self.entries, self.unread = _case_entries(test, roots, module)
 
 
 def _definitions(path: str, text):
@@ -994,7 +1034,7 @@ def _cases(old, new):
     """The cases of a changed parametrized test, or ``None`` when it cannot be
     read case by case: it differs in more than the entries of its list, or a
     side's list is not one whose ids can be computed."""
-    if old.frame is None or old.frame != new.frame:
+    if old.entries is None or new.entries is None or old.frame != new.frame:
         return None
     return {"before": list(old.entries), "after": list(new.entries),
             "kept": [case for case, entry in old.entries.items()
@@ -1103,61 +1143,81 @@ def _fingerprint(test, roots, module) -> tuple:
 # is the test it was when the function around the list reads as it did (its
 # *frame*: the function with the list's entries taken out) and its own entry
 # does. Which entry a report's `test_x[1000-30-4]` is, is pytest's naming; it
-# is computed here from the text for the plain shape — one `parametrize`
-# decorator on the function, its entries written out — and left alone for
-# every other, where the function stays one definition as before.
+# is computed here from the text for the plain shapes — one `parametrize`
+# decorator on the function, its entries written out in the decorator or in a
+# list the file binds once and only `parametrize` reads — and left alone for
+# every other, where the function stays one definition as before and the
+# reason is kept for the sentence a refusal is written in.
+
+
+def _is_parametrize(node) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "parametrize")
 
 
 def _case_entries(test, roots, module) -> tuple:
-    """``(frame, {case id: entry fingerprint})`` of a parametrized test whose
-    cases can be read from its text, else ``(None, None)``."""
+    """``(frame, {case id: entry fingerprint}, None)`` of a parametrized test
+    whose cases can be read from its text; ``(frame, None, why not)`` of one
+    whose cases cannot; ``(None, None, None)`` of a test with no parameters.
+
+    The frame is the function as it reads without the entries of its
+    parameter lists and their ids — also where the cases cannot be read, so a
+    change to nothing but the lists can be told from a change to the test.
+    """
     lists = [number for number, decorator in enumerate(test.decorator_list)
-             if isinstance(decorator, ast.Call)
-             and isinstance(decorator.func, ast.Attribute)
-             and decorator.func.attr == "parametrize"]
-    if len(lists) != 1:
-        return None, None
-    found = _read_cases(test.decorator_list[lists[0]], module)
-    if found is None:
-        return None, None
-    # The frame: the function as it reads without its entries and their ids.
-    call = test.decorator_list[lists[0]]
-    blank = ast.Call(func=call.func,
-                     args=[call.args[0], ast.Constant(value=None), *call.args[2:]],
-                     keywords=[keyword for keyword in call.keywords
-                               if keyword.arg != "ids"])
+             if _is_parametrize(decorator)]
+    if not lists:
+        return None, None, None
     decorators = list(test.decorator_list)
-    decorators[lists[0]] = blank
+    for number in lists:
+        call = decorators[number]
+        decorators[number] = ast.Call(
+            func=call.func,
+            args=[*call.args[:1], ast.Constant(value=None), *call.args[2:]],
+            keywords=[keyword for keyword in call.keywords if keyword.arg != "ids"])
     frame = type(test)(**{**{field: getattr(test, field) for field in test._fields},
                           "decorator_list": decorators})
     parts = [ast.dump(root) for root in [frame] + roots[1:]] + [
         ast.dump(node) for node in module.implicit]
     parts += _followed(_used([frame] + roots[1:] + module.implicit), module)
+    if len(lists) > 1:
+        return _digest(parts), None, "it has more than one `parametrize`"
+    found, unread = _read_cases(test.decorator_list[lists[0]], module)
+    if found is None:
+        return _digest(parts), None, unread
     entries = {case: _digest([ast.dump(node) for node in nodes]
                              + _followed(_used(nodes), module))
                for case, nodes in found}
-    return _digest(parts), entries
+    return _digest(parts), entries, None
 
 
-def _read_cases(call, module):
-    """``[(case id, [the entry's nodes])]`` of one ``parametrize`` call, in
-    the list's order, or ``None`` where the ids cannot be computed from the
-    text: the names or the list are not written out, ``ids`` is not a list of
-    constants, an entry does not fit the names, or two entries share an id."""
+def _read_cases(call, module) -> tuple:
+    """``([(case id, [the entry's nodes])], None)`` of one ``parametrize``
+    call, in the list's order, or ``(None, why not)`` where the ids cannot be
+    computed from the text: the names or the list are not written out, ``ids``
+    is not a list of constants, an entry does not fit the names, or two
+    entries share an id. The list may stand in the call or behind a name the
+    file binds once (:meth:`_Module.written_list`)."""
     if len(call.args) < 2 or any(isinstance(node, ast.Starred) for node in call.args):
-        return None
+        return None, "its entries are built, not written out"
     names, values = _argnames(call.args[0]), call.args[1]
-    if not names or not isinstance(values, (ast.List, ast.Tuple)):
-        return None
+    if not names:
+        return None, "its argument names are not written out"
+    if isinstance(values, ast.Name):
+        values, unread = module.written_list(values.id)
+        if values is None:
+            return None, unread
+    if not isinstance(values, (ast.List, ast.Tuple)):
+        return None, "its entries are built, not written out"
     ids = None
     for keyword in call.keywords:
         if keyword.arg == "ids":
             if not isinstance(keyword.value, (ast.List, ast.Tuple)) \
                     or len(keyword.value.elts) != len(values.elts):
-                return None
+                return None, "its ids are not a list of constants, one per entry"
             ids = keyword.value.elts
         elif keyword.arg in (None, "argnames", "argvalues"):
-            return None
+            return None, "its entries are built, not written out"
     found = []
     for index, entry in enumerate(values.elts):
         given = None
@@ -1169,16 +1229,16 @@ def _read_cases(call, module):
                 if keyword.arg == "id":
                     given = keyword.value
                 elif keyword.arg is None:
-                    return None
+                    return None, "an entry of its list is not written out"
         elif len(names) == 1:
             parts = [entry]
         elif isinstance(entry, (ast.Tuple, ast.List)):
             parts = entry.elts
         else:
-            return None
+            return None, "an entry of its list is not written out"
         if len(parts) != len(names) \
                 or any(isinstance(node, ast.Starred) for node in parts):
-            return None
+            return None, "an entry of its list is not written out"
         # An id given in the entry wins over its place in `ids=[…]`, but
         # that place is still code the file runs: it must be a constant too,
         # and it is part of the entry whether or not pytest reads it.
@@ -1187,22 +1247,22 @@ def _read_cases(call, module):
             if node is None:
                 continue
             if not isinstance(node, ast.Constant):
-                return None
+                return None, "its ids are not a list of constants, one per entry"
             nodes.append(node)
             if case is None and node.value is not None:
                 case = _given_id(node.value)
                 if case is None:
-                    return None
+                    return None, "an id of its cases cannot be computed"
         if case is None:
             pieces = [_value_id(part, name, index, module)
                       for part, name in zip(parts, names)]
             if None in pieces:
-                return None
+                return None, "an id of its cases cannot be computed"
             case = "-".join(pieces)
         found.append((case, nodes))
     if len({case for case, _nodes in found}) != len(found):
-        return None
-    return found
+        return None, "two of its entries have one id"
+    return found, None
 
 
 def _argnames(node):
