@@ -1065,6 +1065,84 @@ def _close_paths(conn, project: str, intent: dict) -> list[str]:
     return hints
 
 
+#: The argument a re-cut names the Task it replaces with. Optional in every
+#: filing call: nothing requires it, so it is not in :data:`REQUIREMENTS`.
+REPLACES_SCHEMA = {
+    "type": "integer",
+    "description": "a re-cut: the id of the Task of this project it replaces;"
+                   " the owner's release of this one ends that Task and moves its"
+                   " dependents here",
+}
+
+#: How many Tasks a refused ``replaces`` names, newest first.
+REPLACEABLE_SHOWN = 10
+
+
+def _replaceable(conn, project: str, *, exclude=None) -> str:
+    """The Tasks of ``project`` a ``replaces`` may name, newest first: what a
+    value that names something else is answered with."""
+    rows = conn.execute(
+        "SELECT t.id, t.state, t.title FROM tasks t JOIN projects p"
+        " ON p.id = t.project_id WHERE p.slug = %s AND t.state <> 'done'"
+        " AND t.id IS DISTINCT FROM %s ORDER BY t.id DESC LIMIT %s",
+        (project, exclude, REPLACEABLE_SHOWN)).fetchall()
+    if not rows:
+        return "this project holds no Task you may name"
+    return "the Tasks you may name: " + "; ".join(
+        f"{task_id} ({state}) {_one_line(title or '')}"
+        for task_id, state, title in rows)
+
+
+def _replaces(conn, args: dict, problems: list, *, project, known: bool = True,
+              own=None):
+    """The Task a filing call says this one replaces, or ``None``; a value
+    that cannot be named is refused in ``problems`` with what can.
+
+    A whole number that is a Task of the same project, not done, and not the
+    Task itself. The Planner's own SQL function checks the same again when it
+    writes the name; this is the wording the model reads.
+    """
+    value = args.get("replaces")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        problems.append("`replaces` must be the id of one Task of this project, as"
+                        " a whole number")
+        return None
+    if value == own:
+        problems.append(f"`replaces`: Task {value} cannot replace itself")
+        return None
+    if not known or conn is None or project is None:
+        return value
+    row = conn.execute(
+        "SELECT t.state FROM tasks t JOIN projects p ON p.id = t.project_id"
+        " WHERE t.id = %s AND p.slug = %s", (value, project)).fetchone()
+    if row is None:
+        problems.append(f"`replaces`: Task {value} is not a Task of project"
+                        f" {project}; {_replaceable(conn, project, exclude=own)}")
+    elif row[0] == "done":
+        problems.append(f"`replaces`: Task {value} is done — its pull request is"
+                        f" merged, and a Task that is done cannot be replaced;"
+                        f" {_replaceable(conn, project, exclude=own)}")
+    return value
+
+
+def _write_replaces(conn, task_id: int, replaced, actor: str) -> None:
+    """The Task a parked Task replaces, in the caller's transaction, through the
+    Planner's own function — the one thing its role may do with it."""
+    if replaced is not None:
+        conn.execute("SELECT tomsquad_set_task_replaces(%s, %s, %s)",
+                     (task_id, replaced, actor))
+
+
+def _replaces_line(replaced) -> str:
+    """The sentence a filing answer adds for a replacement."""
+    if replaced is None:
+        return ""
+    return (f" It replaces Task {replaced}: when the owner releases it, Task"
+            f" {replaced} is ended and the Tasks waiting on it wait on this one.")
+
+
 def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
     """The arguments one Task's intent carries.
 
@@ -1170,6 +1248,7 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
         },
         "units": _docs_units_schema(),
         "priority": {"type": "integer", "default": 0},
+        "replaces": dict(REPLACES_SCHEMA),
         # A short name this call gives the Task. Calling again with the
         # same one in the same project returns the Task already filed instead of
         # filing a second (the duplicate guard).
@@ -1277,6 +1356,7 @@ def _update_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "type": "integer",
             "description": "the Task's new priority; omit it to keep the one it has",
         },
+        "replaces": dict(REPLACES_SCHEMA),
     }
     arguments["size"]["description"] = (
         "\"normal\" (the default) or \"small\": which profile each Stage runs"
@@ -2260,7 +2340,8 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     else:
         line += (" It names no skills, so it takes every active skill for its"
                  " project and Stage types.")
-    return _text(line + _warning_lines(warnings))
+    return _text(line + _replaces_line(data.get("replaces"))
+                 + _warning_lines(warnings))
 
 
 def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[dict]:
@@ -2478,6 +2559,7 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
         _collected(problems, _eligible, conn, project, chosen, CODE_STAGE_TYPES)
     priority = _collected(problems, _priority, args)
     planner_key = _collected(problems, _optional_string, args, "planner_key")
+    replaced = _replaces(conn, args, problems, project=project, known=known)
     intent = {
         "type": args.get("type"),
         "test_paths": args.get("test_paths"),
@@ -2521,6 +2603,7 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
         "priority": priority,
         "planner_key": planner_key,
         "skills": chosen,
+        "replaces": replaced,
     }
 
 
@@ -2595,6 +2678,7 @@ def _docs_task(args: dict, conn, *, project, known: bool = True) -> dict:
         if "units" not in missing:
             units = _collected(problems, _docs_units, args.get("units"), docs_dir)
     priority = _collected(problems, _priority, args)
+    replaced = _replaces(conn, args, problems, project=project, known=known)
     if problems:
         raise FilingRefused(problems)
     return {
@@ -2607,6 +2691,7 @@ def _docs_task(args: dict, conn, *, project, known: bool = True) -> dict:
         "priority": priority,
         "planner_key": None,
         "skills": chosen,
+        "replaces": replaced,
     }
 
 
@@ -2636,6 +2721,7 @@ def _create_code_task_row(conn, *, project: str, data: dict, actor: str,
     ).fetchone()[0]
     _write_task_type(conn, task_id, data.get("type"), actor)
     _write_task_skills(conn, task_id, data.get("skills"), actor)
+    _write_replaces(conn, task_id, data.get("replaces"), actor)
     return task_id
 
 
@@ -2660,6 +2746,7 @@ def _create_docs_task_row(conn, *, project: str, data: dict, actor: str) -> int:
          data["priority"], actor),
     ).fetchone()[0]
     _write_task_skills(conn, task_id, data.get("skills"), actor)
+    _write_replaces(conn, task_id, data.get("replaces"), actor)
     return task_id
 
 
@@ -2688,7 +2775,7 @@ def _create_docs_task(conn, *, project: str, data: dict, actor: str) -> dict:
     else:
         line += (" It names no skills, so it takes every active skill for its"
                  " project and Stage types.")
-    return _text(line)
+    return _text(line + _replaces_line(data.get("replaces")))
 
 
 def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2746,6 +2833,8 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         # A code Task's type, and what a Task of that type must prove.
         "type": None,
         "proves": None,
+        # The Task it would replace, when it names one.
+        "replaces": None,
     }
     if data is not None and not problems:
         answer["title"] = data["title"]
@@ -2757,6 +2846,7 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         answer["acceptance"] = data.get("acceptance")
         answer["units"] = data.get("units")
         answer["skills"] = data.get("skills") or []
+        answer["replaces"] = data.get("replaces")
         if data.get("type"):
             answer["type"] = data["type"]
             answer["proves"] = stages.TYPE_PROVES[data["type"]]
@@ -2955,6 +3045,9 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
         "created": {ref: ids[ref] for ref, _entry in entries},
         "blocking": [{"blocked": ids[blocked], "blocker": ids[blocker]}
                      for blocked, blocker in links],
+        # What each re-cut replaces: nothing changes until the owner releases it.
+        "replaces": {ref: built[ref]["replaces"] for ref, _entry in entries
+                     if built[ref].get("replaces") is not None},
         # A warning about another Task of this plan names it by the id the
         # queue just gave it.
         "warnings": [{**warning, "task": ids[warning["other_ref"]]}
@@ -2973,7 +3066,7 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
 #: claims no duplicate guard.
 UPDATE_FIELDS = ("title", "type", "goal", "acceptance_criteria", "test_paths",
                  "impl_paths", "size", "review", "crosscheck", "acceptance",
-                 "selector", "profiles", "skills", "priority")
+                 "selector", "profiles", "skills", "priority", "replaces")
 
 
 def _given(args: dict, name: str, current):
@@ -3125,7 +3218,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     if not named:
         raise ToolError(
             "`update_parked_task` needs at least one of `title`, the intent's"
-            " fields or `priority`: there is nothing to change")
+            " fields, `priority` or `replaces`: there is nothing to change")
 
     # Everything past this point is collected, so one refusal names every
     # problem of the call and nothing is written.
@@ -3191,6 +3284,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     priority = (current["priority"] if args.get("priority") is None
                 else _collected(problems, _priority, args))
     body = _collected(problems, _body_for_update, args, current["body"])
+    replaced = _replaces(conn, args, problems, project=current["slug"], own=task)
     if problems:
         problems.extend(_profile_hints(pinned, current["slug"], conn))
         problems.extend(_close_paths(conn, current["slug"], intent))
@@ -3209,6 +3303,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     # The plan is rewritten before the names are; the function reads the
     # Task's new Stages, and a refusal here rolls the whole update back.
     _write_task_skills(conn, task, skill_names, ctx.actor)
+    _write_replaces(conn, task, replaced, ctx.actor)
     # Only a change of the paths can newly overlap; the Task itself and the
     # ones a Blocking Relation orders it with are not compared.
     warnings = conflicts.for_task(conn, task) if "impl_paths" in named else []
@@ -3220,7 +3315,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     return _text(
         f"Task {task} updated in project {current['slug']} — it stays parked, and"
         f" a specification the human had approved is a draft again."
-        + _warning_lines(warnings))
+        + _replaces_line(replaced) + _warning_lines(warnings))
 
 
 def tool_withdraw_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:

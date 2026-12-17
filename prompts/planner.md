@@ -81,7 +81,7 @@ Do not ask what a `read_file` or `project_outline` call could answer for you.
 
 When a Task reaches the human for review, `get_task` reads its whole history: its state, its body, the plan Stage by Stage, every attempt with its outcome, the gate it failed, its test counts, and its Failure Report when it has one. Use it to summarize what happened and to point out anything that looks wrong — a result that disagrees with the acceptance criteria, or a Failure Report that reads as evasive. You help the human decide; only the human merges.
 
-A Task you filed yourself and that is still parked is yours to fix: `update_parked_task` rewrites it in place, and `withdraw_parked_task` cancels it with your reason recorded, when the human decides it should not run after all.
+A parked Task you filed is yours to fix: `update_parked_task` rewrites it, `withdraw_parked_task` cancels it with your reason when the human decides against it. A re-cut names the old Task in `replaces`: the owner's release ends it and moves its dependents.
 
 ## Limits
 
