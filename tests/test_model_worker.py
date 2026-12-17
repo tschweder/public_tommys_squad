@@ -845,3 +845,71 @@ def test_verify_hashes_a_model_text_as_the_scheduler_reads_it(tmp_path):
 
     assert verify._text_sha256(path.read_bytes()) == read
     assert verify._text_sha256(b"\xff") is None
+
+
+# --- when no Model Worker runs though the model does not cover the change --------------
+
+
+def _skipped(tmp_path, monkeypatch, *, task_type="feature", on_branch=BASE_DSL):
+    """``_model_worker`` on a stand-in Task whose change added a file no element
+    covers; the position must never be run."""
+    import hashlib
+    from types import SimpleNamespace
+
+    target = tmp_path / WORKSPACE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(on_branch, encoding="utf-8")
+
+    class Checkout:
+        path = str(tmp_path)
+
+        def changes(self, base):
+            return [("A", C_PATH)]
+
+        def head(self):
+            return "head"
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("no Model Worker may run here")
+    monkeypatch.setattr(carry, "_position", refuse)
+    monkeypatch.setattr(carry, "_model_dependencies", lambda *args: [])
+    graph = architecture.normalise(_document())
+    facts = SimpleNamespace(
+        snapshot={"status": "valid", "path": WORKSPACE, "graph": graph.to_json(),
+                  "dsl_sha256": hashlib.sha256(BASE_DSL.encode("utf-8")).hexdigest()},
+        task={"id": 1, "kind": "code", "task_type": task_type},
+        plan={"stages": [{"type": "report", "ordinal": 3, "workers": []}]},
+        runs=[SimpleNamespace(stage={"type": "implementation"})],
+        correlation={"project": 1, "task": 1, "epoch": 1}, base="base",
+        model_worker=None)
+    carry._model_worker(None, None, None, None, Checkout(), facts)
+    return facts
+
+
+def test_a_protected_task_runs_no_model_worker_and_says_why(tmp_path, monkeypatch):
+    facts = _skipped(tmp_path, monkeypatch, task_type="protected")
+
+    assert facts.model_worker["updated"] is False
+    assert facts.model_worker["uncovered"] == [C_PATH]
+    top = carry._model_top(facts)[0]
+    assert top.startswith("**Architecture Model not updated:**")
+    assert "a protected Task changes what its approval allows" in top
+
+
+def test_a_model_on_the_branch_that_is_not_the_snapshots_runs_no_model_worker(
+        tmp_path, monkeypatch):
+    facts = _skipped(tmp_path, monkeypatch, on_branch=EXTENDED_DSL)
+
+    assert facts.model_worker["updated"] is False
+    top = carry._model_top(facts)[0]
+    assert top.startswith("**Architecture Model not updated:**")
+    assert "the model on the Task's branch is not the one its starting commit holds" \
+        in top
+
+
+def test_the_same_stand_in_with_the_snapshots_model_would_run_the_worker(
+        tmp_path, monkeypatch):
+    """The control of the two above: only the skip keeps the position from
+    running."""
+    with pytest.raises(AssertionError, match="no Model Worker may run here"):
+        _skipped(tmp_path, monkeypatch)
