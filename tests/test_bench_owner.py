@@ -934,51 +934,176 @@ BENCH = ROOT / "scripts" / "bench"
 #: that calls it, the human's own tool and the owner's dependency for it.
 _MERGING = {"merge_one", "default_merge", "merge"}
 
+#: Everything that runs a body once per item.
+_LOOPS = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
+          ast.DictComp, ast.GeneratorExp)
 
-def _merges_in_a_loop(source: str) -> list:
-    """The lines where a call of a merging name sits inside a loop or a
-    comprehension — a walk over a plan's pull requests that merges each."""
+#: The calls that apply a function they are handed to every item.
+_ITERATORS = {"map", "filter", "starmap"}
+
+#: The one function of the harness whose loop may send a merge: the step's
+#: retry of the one pull request it was given.
+_RETRY = ("merge_step.py", "merge_one")
+
+
+def _name_of(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _bound_to(value, names) -> bool:
+    """Whether ``value`` is a merging function: one of ``names``, either side of
+    an ``or`` or an ``if`` expression, or what a factory among them returns
+    (``default_merge()``)."""
+    if value is None:
+        return False
+    if _name_of(value) in names:
+        return True
+    if isinstance(value, ast.BoolOp):
+        return any(_bound_to(operand, names) for operand in value.values)
+    if isinstance(value, ast.IfExp):
+        return _bound_to(value.body, names) or _bound_to(value.orelse, names)
+    return (isinstance(value, ast.Call) and _name_of(value.func) in names
+            and not value.args and not value.keywords)
+
+
+def _is_merging_call(node, names) -> bool:
+    return isinstance(node, ast.Call) and (
+        _name_of(node.func) in names
+        or (_name_of(node.func) in _ITERATORS and bool(node.args)
+            and _bound_to(node.args[0], names)))
+
+
+def _merging_names(modules) -> set:
+    """The merging names, and every name bound to one or naming a function of
+    the harness that makes a merging call — to a fixed point, across modules."""
+    names = set(_MERGING)
+    while True:
+        before = len(names)
+        for _path, tree in modules:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and _bound_to(node.value, names):
+                    names.update(_name_of(target) for target in node.targets)
+                elif isinstance(node, ast.AnnAssign) and _bound_to(node.value, names):
+                    names.add(_name_of(node.target))
+                elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                      and any(_is_merging_call(inner, names)
+                              for inner in ast.walk(node))):
+                    names.add(node.name)
+        names.discard(None)
+        if len(names) == before:
+            return names
+
+
+def _merges_in_a_loop(modules) -> list:
+    """``(module, line)`` of every loop, comprehension or ``map`` that reaches a
+    merging call — directly, through a name bound to one, or through a function
+    of the harness that makes one — outside the step's own retry."""
+    names = _merging_names(modules)
     found = []
 
-    def name_of(func):
-        if isinstance(func, ast.Name):
-            return func.id
-        if isinstance(func, ast.Attribute):
-            return func.attr
-        return None
-
-    def visit(node, looped):
-        if (looped and isinstance(node, ast.Call)
-                and name_of(node.func) in _MERGING):
-            found.append(node.lineno)
-        inner = looped or isinstance(node, (
-            ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
-            ast.DictComp, ast.GeneratorExp))
+    def visit(path, node, looped, function):
+        if function != _RETRY and isinstance(node, ast.Call):
+            through = (_name_of(node.func) in _ITERATORS and bool(node.args)
+                       and _bound_to(node.args[0], names))
+            if through or (looped and _name_of(node.func) in names):
+                found.append((path, node.lineno))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # a definition calls nothing; its body runs where it is called
+            function, looped = (path, node.name), False
+        inner = looped or isinstance(node, _LOOPS)
         for child in ast.iter_child_nodes(node):
-            visit(child, inner)
+            visit(path, child, inner, function)
 
-    visit(ast.parse(source), False)
+    for path, tree in modules:
+        visit(path, tree, False, None)
     return found
 
 
+def _retry_problems(modules) -> list:
+    """Inside the step's retry, every merging call sends the pull request the
+    step was given: its ``number`` parameter, never bound to anything else."""
+    names = _merging_names(modules)
+    problems = []
+    for path, tree in modules:
+        for function in ast.walk(tree):
+            if not (isinstance(function, ast.FunctionDef)
+                    and (path, function.name) == _RETRY):
+                continue
+            for node in ast.walk(function):
+                rebound = (isinstance(node, (ast.Name, ast.arg))
+                           and getattr(node, "id", getattr(node, "arg", None)) == "number"
+                           and isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del)))
+                if rebound:   # `number = …`, `number += …`, a loop over it
+                    problems.append((path, node.lineno, "number is bound again"))
+                if _is_merging_call(node, names) and (node.args or node.keywords):
+                    # (a call with no argument is the factory, default_merge())
+                    sent = node.args[3] if len(node.args) > 3 else None
+                    if _name_of(node.func) in _ITERATORS or not (
+                            isinstance(sent, ast.Name) and sent.id == "number"):
+                        problems.append((path, node.lineno,
+                                         "sends another pull request than its number"))
+    return problems
+
+
+def _modules(sources: dict) -> list:
+    return [(name, ast.parse(text)) for name, text in sorted(sources.items())]
+
+
 def test_the_loop_check_finds_a_walk_over_a_plans_pull_requests():
-    walk = ("def merge_plan(owner, pulls):\n"
-            "    for pull in pulls:\n"
-            "        owner.merge('zins', 1, pull)\n")
-    assert _merges_in_a_loop(walk) == [3]
-    assert _merges_in_a_loop("[merge_step.merge_one(c, f, p, n, token=t)"
-                             " for n in numbers]\n") == [1]
-    assert _merges_in_a_loop("while pulls:\n    send(c, f, p, pulls.pop(),"
-                             " token=t)\n    merge(c, f, p, 7, token=t)\n") == [3]
+    direct = ("def merge_plan(owner, pulls):\n"
+              "    for pull in pulls:\n"
+              "        owner.merge('zins', 1, pull)\n")
+    assert _merges_in_a_loop(_modules({"a.py": direct})) == [("a.py", 3)]
+    listed = "[merge_step.merge_one(c, f, p, n, token=t) for n in numbers]\n"
+    assert _merges_in_a_loop(_modules({"a.py": listed})) == [("a.py", 1)]
+    alias = ("def walk(owner, pulls):\n"
+             "    send = owner.merge\n"
+             "    while pulls:\n"
+             "        send('zins', 1, pulls.pop())\n")
+    assert _merges_in_a_loop(_modules({"a.py": alias})) == [("a.py", 4)]
+    mapped = "def walk(owner, pulls):\n    return list(map(owner.merge, pulls))\n"
+    assert _merges_in_a_loop(_modules({"a.py": mapped})) == [("a.py", 2)]
+    # through a helper of another module of the harness
+    helper = {"one.py": "def one(owner, pull):\n    return owner.merge('z', 1, pull)\n",
+              "walk.py": "def walk(owner, pulls):\n"
+                         "    for pull in pulls:\n"
+                         "        one(owner, pull)\n"}
+    assert _merges_in_a_loop(_modules(helper)) == [("walk.py", 3)]
+    # a loop that never reaches a merge is none
+    quiet = "def walk(pulls):\n    for pull in pulls:\n        print(pull)\n"
+    assert _merges_in_a_loop(_modules({"a.py": quiet})) == []
+
+
+def test_the_retry_check_finds_a_step_that_sends_another_pull_request():
+    walking = ("def merge_one(conn, forge, project, number, *, token, merge=None):\n"
+               "    send = merge\n"
+               "    for other in (number, number + 1):\n"
+               "        send(conn, forge, project, other, token=token)\n")
+    assert _retry_problems(_modules({"merge_step.py": walking})) == [
+        ("merge_step.py", 4, "sends another pull request than its number")]
+    counting = ("def merge_one(conn, forge, project, number, *, token, merge=None):\n"
+                "    while True:\n"
+                "        merge(conn, forge, project, number, token=token)\n"
+                "        number += 1\n")
+    assert _retry_problems(_modules({"merge_step.py": counting})) == [
+        ("merge_step.py", 4, "number is bound again")]
 
 
 def test_nothing_in_the_harness_merges_a_plan_or_sends_its_own_merge_request():
-    for path in sorted(BENCH.glob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        assert "/pulls/" not in text, f"{path.name} names /pulls/"
-        assert _merges_in_a_loop(text) == [], (
-            f"{path.name} merges inside a loop: one pull request per command")
-    step = (BENCH / "merge_step.py").read_text(encoding="utf-8")
+    sources = {path.name: path.read_text(encoding="utf-8")
+               for path in sorted(BENCH.glob("*.py"))}
+    for name, text in sources.items():
+        assert "/pulls/" not in text, f"{name} names /pulls/"
+    modules = _modules(sources)
+    assert _merges_in_a_loop(modules) == [], (
+        "a loop of the harness reaches a merge: one pull request per command")
+    assert _retry_problems(modules) == [], (
+        "the step's retry sends one pull request, the one it was given")
+    step = sources["merge_step.py"]
     assert re.findall(r"^\s*def (\w+)\(", step, flags=re.M) == [
         "default_merge", "merge_one"], (
         "the step and the tool it calls, and no third function")
