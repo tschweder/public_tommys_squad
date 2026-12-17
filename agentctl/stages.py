@@ -1478,6 +1478,8 @@ _CODE_SPAN = re.compile(r"`([^`]+)`")
 # A path or a glob is written in a code span on one line: a backtick or a line
 # break would end it.
 _UNSPANNABLE = re.compile(r"[`\r\n]")
+# A unit is named by its path, never by a pattern.
+_PATTERN = re.compile(r"[*?\[\]]")
 
 
 def validate_new_units(units, *, docs_dir) -> list[dict]:
@@ -1512,6 +1514,9 @@ def validate_new_units(units, *, docs_dir) -> list[dict]:
             if _UNSPANNABLE.search(path):
                 raise StagesError(f"unit {number}: path {path!r} may not hold a"
                                   f" backtick or a line break")
+            if _PATTERN.search(path):
+                raise StagesError(f"unit {number}: path {path!r} is a pattern — a new"
+                                  f" unit is named by its one path, without * ? [ ]")
             if path in seen:
                 raise StagesError(f"unit {number}: path {path!r} is named twice")
             if entry.get("covers") is None:

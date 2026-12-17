@@ -301,6 +301,14 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
         branch_stamp = hashlib.sha256(
             f"{IMPL_PATH}\0{hashlib.sha256(add_bytes).hexdigest()}\n"
             .encode()).hexdigest()
+        # The docs Worker ran: one attempt on its profile, outside the plan.
+        from agentctl import briefing as briefings, carry as carrying
+        from agentctl.profiles import select_by_name
+        prompt = briefings.instructions(
+            select_by_name(carrying.DOCS_PROFILE))["prompt_sha256"]
+        assert conn.execute(
+            "SELECT count(*) FROM attempts WHERE task_id = %s AND prompt_sha256 = %s"
+            " AND stage_id IS NULL", (task_id, prompt)).fetchone()[0] >= 1
         if unit.status == "fresh":
             assert unit.stamp == branch_stamp
             assert f"- {UNIT_PATH}" in pull["body"].split(

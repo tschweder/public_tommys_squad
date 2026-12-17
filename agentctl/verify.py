@@ -55,8 +55,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (criteria, evidence, gates, interface, junit, matrix, proofs, redstub,
-               regression)
+from . import (criteria, evidence, gates, interface, junit, matrix, pdocs, proofs,
+               redstub, regression, stages)
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -372,7 +372,7 @@ def static_points(manifest, repository, package=None) -> list:
     for position in manifest.get("positions") or []:
         if position["stage"] in ("crosscheck", "strengthen") and position.get("changes"):
             points.append(_appended(position, repository))
-    points += _docs_points(manifest, repository)
+    points += _docs_points(manifest, repository, package)
 
     held = (manifest.get("tests") or {}).get("matrix") or {}
     if "changed" in held:
@@ -413,34 +413,43 @@ def static_points(manifest, repository, package=None) -> list:
 DOCS_REFRESH = "docs-refresh"
 
 
-def _docs_points(manifest, repository) -> list:
+def _docs_points(manifest, repository, package=None) -> list:
     """The docs Worker changed its unit files and nothing else, after the
     implementation.
 
-    Its position's diff, read from git, holds only the stale and the named new
-    units it was given, each rewritten or written and none removed; and the
-    commit its units reached the branch in descends from the implementation
-    commit, which stays the one the green run was made on, and the head
-    descends from it.
+    What it was admitted is read again, not taken from the execution's word:
+    each unit it was given is either one the approved Specification names as
+    new, absent where the Worker started, or a unit of the commit it started
+    from whose covered files the Task changed and whose stamp no longer matches
+    them there. Its position's diff, read from git, holds only those files,
+    each rewritten or written and none removed. The commit its units reached
+    the branch in descends from the implementation commit, which stays the one
+    the green run was made on, and the head descends from it.
     """
     points = []
+    commits = manifest.get("commits") or {}
     for position in manifest.get("positions") or []:
         if position["stage"] != DOCS_REFRESH:
             continue
         name = f"paths {position['stage']} {position['position']}"
+        given = list(position.get("paths") or ())
+        unearned = _unearned(manifest, repository, package, position, given)
+        if unearned:
+            points.append(Point(name, REFUTED, "given, though neither stale nor named"
+                                               " new: " + ", ".join(unearned)))
+            continue
         changes = [tuple(pair) for pair in
                    repository.changes(position["start"], position["head"])]
         removed = [f"{status} {path}" for status, path in changes
                    if status not in ("A", "M")]
         try:
-            gates.check_paths(changes, position.get("paths") or ())
+            gates.check_named(changes, given)
         except gates.StageFailure as failure:
             points.append(Point(name, REFUTED, str(failure)))
             continue
         points.append(_point(name, not removed,
                              f"{len(changes)} changed paths, each a unit it was given"
                              if not removed else "removed: " + ", ".join(removed)))
-    commits = manifest.get("commits") or {}
     if commits.get("docs"):
         implementation, docs, head = (commits.get("implementation"), commits["docs"],
                                       commits.get("head"))
@@ -453,6 +462,37 @@ def _docs_points(manifest, repository) -> list:
                              f"{docs[:12]} does not stand between the implementation"
                              f" commit and the head"))
     return points
+
+
+def _unearned(manifest, repository, package, position, given) -> list:
+    """The paths the docs Worker was given that nothing entitled it to."""
+    named = set()
+    if package is not None:
+        try:
+            body = _spec(package, manifest).get("body")
+        except (OSError, ValueError):
+            body = None
+        named = {unit["path"] for unit in stages.new_units_of(body)}
+    base = (manifest.get("commits") or {}).get("base")
+    changed = repository.changes(base, position["start"]) if base else []
+    unearned = []
+    with tempfile.TemporaryDirectory(prefix="tsq-verify-docs-") as tree:
+        repository.checkout.export_tree(tree, position["start"])
+        for path in given:
+            target = Path(tree) / path
+            if path in named and not target.exists():
+                continue
+            try:
+                unit = pdocs.load_unit(target.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                unit = None
+            if unit is not None and any(
+                    gates.matches(changed_path, cover)
+                    for _status, changed_path in changed for cover in unit.covers) \
+                    and pdocs.stamp(tree, unit.covers) != unit.stamp:
+                continue
+            unearned.append(path)
+    return unearned
 
 
 def _decisions(manifest, repository) -> Point:

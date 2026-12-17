@@ -4356,6 +4356,8 @@ def _docs_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
         return
     if _last_passed(facts, "implementation") is None:
         return
+    if not any(entry["type"] == "report" for entry in facts.plan["stages"]):
+        return
     stale = _stale_units(checkout, facts)
     named, left = _named_units(checkout, facts)
     found = {"stale": sorted(stale), "new": sorted(named), "refreshed": [],
@@ -4416,6 +4418,10 @@ def _stale_units(checkout, facts: _Facts) -> dict:
     return stale
 
 
+#: Where the pull request names a refusal of the Task's new units as a whole.
+NAMED_UNITS = "the new units the Task's body names"
+
+
 def _named_units(checkout, facts: _Facts) -> tuple:
     """The new units the Task's body names, and the ones it cannot write.
 
@@ -4427,7 +4433,7 @@ def _named_units(checkout, facts: _Facts) -> tuple:
         named = stages.validate_new_units(stages.new_units_of(facts.task.get("body")),
                                           docs_dir=facts.docs["directory"])
     except stages.StagesError as error:
-        return {}, {"(the Task's new units)": "; ".join(error.problems)}
+        return {}, {NAMED_UNITS: "; ".join(error.problems)}
     units, left = {}, {}
     with _tree(checkout, checkout.head()) as tree:
         for unit in named:
@@ -4545,8 +4551,10 @@ def _judge_refresh(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptG
     """
     found = facts.docs_worker
     task_id = facts.task["id"]
+    # By exact path, and never a runner-configuration path the project protects.
     _check(facts, run, "paths",
-           lambda: gates.check_paths(run.changes, run.worker["paths"]))
+           lambda: gates.check_named(run.changes, found["covers"],
+                                     protected=_protected(facts.project)))
     removed = [f"{status} {path}" for status, path in run.changes
                if status not in ("A", "M")]
     if removed:
@@ -4608,7 +4616,8 @@ def _docs_top(facts: _Facts) -> list:
         return []
     lines = []
     if found["left"]:
-        reasons = "; ".join(f"`{path}` — {textscan.scan(reason)[0]}"
+        reasons = "; ".join(f"{path if path == NAMED_UNITS else f'`{path}`'}"
+                            f" — {textscan.scan(reason)[0]}"
                             for path, reason in sorted(found["left"].items()))
         lines.append(f"**Documentation not refreshed:** these units were not brought"
                      f" up to date by this Task and are marked stale where they"
