@@ -754,6 +754,47 @@ def test_the_merge_queue_replays_the_model_commit_and_its_gate(
         if point.verdict != verify.CONFIRMED]
 
 
+def test_the_merge_queue_ends_in_an_error_when_the_parser_cannot_be_reached(
+        conn, fresh_db, remote, tmp_path, image, model_server, service, monkeypatch):
+    """No refusal: the gate could not be judged, so the proof is an error, nothing
+    is pushed and the Task stays as it was."""
+    import socket
+
+    import psycopg
+
+    from agentctl import reprove
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_c(model=[(WORKSPACE, EXTENDED_DSL)]))
+    assert ran["outcome"] == "reviewing"
+    before = _git("rev-parse", _branch(ran["task"]), cwd=remote["path"]).stdout.strip()
+
+    clone = tmp_path / "elsewhere"
+    _git("clone", str(remote["path"]), str(clone))
+    (clone / "CHANGES.md").write_text("another change\n", encoding="utf-8")
+    _git("add", "-A", cwd=clone)
+    _git("-c", "user.email=owner@localhost", "-c", "user.name=owner",
+         "commit", "-m", "another change", cwd=clone)
+    _git("push", "origin", "HEAD:main", cwd=clone)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = probe.getsockname()[1]
+    monkeypatch.setenv("STRUCTURIZR_URL", f"http://127.0.0.1:{closed}/mcp")
+
+    assert queue.request_proof(conn, ran["task"], "panel") is not None
+    prover = reprove.Prover(lambda: psycopg.connect(fresh_db),
+                            _deps(remote, tmp_path / "prover", "http://unused",
+                                  ran["forge"]))
+    assert prover.run_once() == 1
+    answer = queue.proofs(conn, ran["task"])[-1]
+
+    assert answer["result"] == reprove.ERROR, answer
+    assert "ArchitectureUnavailable" in (answer.get("detail") or "")
+    assert queue.task(conn, ran["task"])["state"] == "reviewing"
+    assert _git("rev-parse", _branch(ran["task"]),
+                cwd=remote["path"]).stdout.strip() == before
+    assert "Not proven" not in ran["forge"].pulls[0]["body"]
+
+
 def test_the_merge_queue_refuses_a_model_commit_that_no_longer_only_adds(
         tmp_path, service):
     """The default branch's own model changed under the replayed commit: the
@@ -1049,3 +1090,70 @@ def test_the_merge_queue_computes_planned_against_built_again(tmp_path, service)
         "planned_and_built": {"elements": ["Calc"], "relationships": ["Web -> Calc"]},
         "built_not_planned": {"elements": [], "relationships": []},
         "planned_not_built": {"elements": ["Audit"], "relationships": []}}
+
+# --- when no Model Worker runs though the model does not cover the change --------------
+
+
+def _skipped(tmp_path, monkeypatch, *, task_type="feature", on_branch=BASE_DSL):
+    """``_model_worker`` on a stand-in Task whose change added a file no element
+    covers; the position must never be run."""
+    import hashlib
+    from types import SimpleNamespace
+
+    target = tmp_path / WORKSPACE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(on_branch, encoding="utf-8")
+
+    class Checkout:
+        path = str(tmp_path)
+
+        def changes(self, base):
+            return [("A", C_PATH)]
+
+        def head(self):
+            return "head"
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("no Model Worker may run here")
+    monkeypatch.setattr(carry, "_position", refuse)
+    monkeypatch.setattr(carry, "_model_dependencies", lambda *args: [])
+    graph = architecture.normalise(_document())
+    facts = SimpleNamespace(
+        snapshot={"status": "valid", "path": WORKSPACE, "graph": graph.to_json(),
+                  "dsl_sha256": hashlib.sha256(BASE_DSL.encode("utf-8")).hexdigest()},
+        task={"id": 1, "kind": "code", "task_type": task_type},
+        plan={"stages": [{"type": "report", "ordinal": 3, "workers": []}]},
+        runs=[SimpleNamespace(stage={"type": "implementation"})],
+        correlation={"project": 1, "task": 1, "epoch": 1}, base="base",
+        model_worker=None)
+    carry._model_worker(None, None, None, None, Checkout(), facts)
+    return facts
+
+
+def test_a_protected_task_runs_no_model_worker_and_says_why(tmp_path, monkeypatch):
+    facts = _skipped(tmp_path, monkeypatch, task_type="protected")
+
+    assert facts.model_worker["updated"] is False
+    assert facts.model_worker["uncovered"] == [C_PATH]
+    top = carry._model_top(facts)[0]
+    assert top.startswith("**Architecture Model not updated:**")
+    assert "a protected Task changes what its approval allows" in top
+
+
+def test_a_model_on_the_branch_that_is_not_the_snapshots_runs_no_model_worker(
+        tmp_path, monkeypatch):
+    facts = _skipped(tmp_path, monkeypatch, on_branch=EXTENDED_DSL)
+
+    assert facts.model_worker["updated"] is False
+    top = carry._model_top(facts)[0]
+    assert top.startswith("**Architecture Model not updated:**")
+    assert "the model on the Task's branch is not the one its starting commit holds" \
+        in top
+
+
+def test_the_same_stand_in_with_the_snapshots_model_would_run_the_worker(
+        tmp_path, monkeypatch):
+    """The control of the two above: only the skip keeps the position from
+    running."""
+    with pytest.raises(AssertionError, match="no Model Worker may run here"):
+        _skipped(tmp_path, monkeypatch)
