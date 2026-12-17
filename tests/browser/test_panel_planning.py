@@ -226,11 +226,12 @@ def _send(page, text: str):
 @requires_browser
 def test_sessions_list_and_new_session_opens_an_empty_conversation(
         page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
-    # The seed holds two sessions — the plan the walk approves and releases,
-    # and the plan its go approves and releases. This test is about the list
-    # before anybody planned, so both are taken out.
+    # The seed holds three sessions — the plan the walk approves and releases,
+    # the plan its go approves and releases, and the plan it ends. This test is
+    # about the list before anybody planned, so all three are taken out.
     conn.execute("DELETE FROM planner_sessions WHERE id = ANY(%s::uuid[])",
-                 ([test_journey.PLAN_SESSION, test_journey.GO_SESSION],))
+                 ([test_journey.PLAN_SESSION, test_journey.GO_SESSION,
+                   test_journey.CANCEL_SESSION],))
     conn.commit()
     sign_in(page, panel, expect=expect)
     open_view(page, "planning", expect=expect, headings=titles)

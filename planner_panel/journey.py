@@ -1096,6 +1096,9 @@ def _learn_plan(answer: dict) -> dict:
     learned = {"plan_session": _first(rows, "id")}
     if len(rows) > 1:
         learned["go_session"] = rows[1].get("id")
+    if len(rows) > 2:
+        # A third plan, which the owner ends with one action.
+        learned["cancel_session"] = rows[2].get("id")
     return learned
 
 
@@ -1482,14 +1485,13 @@ STEPS = (
          body={"blocker": "<unlink_blocker>"},
          expect=expects.all_of(expects.true("ok"), expects.has_keys("workable")),
          writes=True, needs="unlink_task"),
-    # The owner's end of a plan: every Task of the plan the go released is
-    # cancelled or stopped in one action, and a Task with a pull request is
-    # named and left. Last of the plan's steps, so nothing after it reads the
-    # Tasks it ends.
-    Step("Cancel a plan", "POST", "/api/planning/sessions/<go_session>/cancel",
+    # The owner's end of a plan: a third plan's Tasks cancelled in one action,
+    # a Task with a pull request named and left. A plan of its own, so the go's
+    # plan above stays what its go made it.
+    Step("Cancel a plan", "POST", "/api/planning/sessions/<cancel_session>/cancel",
          expect=expects.all_of(expects.true("ok"),
                                expects.has_keys("cancelled", "stopped", "left")),
-         writes=True, needs="go_session"),
+         writes=True, needs="cancel_session"),
 
     # builder
     Step("The builder", "GET", "/api/builder",
