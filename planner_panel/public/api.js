@@ -27,7 +27,7 @@
     /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/tasks\/\d+\/unlink$/,
-    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release)$/,
+    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release|go)$/,
     /^\/api\/builder(\/|$)/,
     /^\/api\/projects$/,
     /^\/api\/board$/,
@@ -364,6 +364,10 @@
     // Task. Each Task still passes the human's own function, once.
     planApprove: (session, specs) => call('POST', `/api/planning/sessions/${enc(session)}/approve`, null, { specs }),
     planRelease: (session) => call('POST', `/api/planning/sessions/${enc(session)}/release`, null, {}),
+    // The owner's go: every draft approved by the hash that was read and every
+    // parked Task of the plan released, as one action, all or nothing. It
+    // merges nothing.
+    planGo: (session, specs) => call('POST', `/api/planning/sessions/${enc(session)}/go`, null, { specs }),
     editTask: (id, fields) => call('POST', `/api/tasks/${enc(id)}/edit`, null, fields),
 
     // Builder control

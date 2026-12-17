@@ -14,7 +14,11 @@ database refuses them to every role but the panel's, the Planner's
 role cannot perform them, and no agent, loop or timer reaches them. These
 three routes and ``agentctl release|requeue|cancel`` are the two — and the
 only two — callers of ``queue.release``, ``queue.requeue`` and
-``queue.cancel``.
+``queue.cancel``. The owner's go for a plan
+(``POST /api/planning/sessions/<id>/go``) is the one caller of ``queue.go``,
+which approves and releases a plan's Tasks in one transaction through the
+queue's own SQL functions for a single approval and a single release — the
+ones ``queue.approve`` and ``queue.release`` call.
 
 A claimed or building Task is not cancelled but **stopped**:
 ``POST /api/tasks/<int:id>/stop`` files the human's stop request, bound to the
@@ -782,13 +786,16 @@ def _session_tasks_handler(deps):
     return handle
 
 
-# --- the plan's two actions ---------------------------------------------------
+# --- the plan's actions -------------------------------------------------------
 #
-# A plan is the Tasks one Planner session filed. Approving and releasing a plan
-# of N Tasks is two actions of the owner instead of 2 × N, and nothing else
-# changes: each Task is approved by ``queue.approve`` and released by
-# ``queue.release``, the functions a single approval and a single release call,
-# so the queue's own refusals and the audit are those of N single actions.
+# A plan is the Tasks one Planner session filed. The owner's go approves and
+# releases a plan of N Tasks with one action instead of 2 × N; approving alone
+# and releasing alone stay, one action each. Nothing else changes: each Task is
+# approved and released by the queue's own SQL functions, the ones a single
+# approval and a single release call, so the queue's own refusals and the audit
+# are those of N single actions. The go runs both in one transaction
+# (``queue.go``); the other two go through ``queue.approve`` and
+# ``queue.release``, Task by Task. None of them merges anything.
 
 _PLAN_PARKED = ("SELECT id FROM tasks WHERE planner_session = %s"
                 " AND state = 'parked' ORDER BY id")
@@ -949,6 +956,71 @@ def _plan_release_handler(deps):
     return handle
 
 
+def _plan_go_handler(deps):
+    """``POST /api/planning/sessions/<id>/go`` — the owner's go for a plan.
+
+    One action, all or nothing: every parked draft of the plan approved by the
+    hash the owner read and every parked Task of the plan released, in one
+    transaction (``queue.go``). The body is the plan approval's,
+    ``{"specs": {"<task id>": "<sha256>"}}``, naming every draft — ``{}`` when
+    no Task of the plan is a draft. Whatever refuses the plan's approval
+    refuses the go, each problem in its own sentence, and so does a release the
+    queue refuses; either way nothing was approved or released. A granted go
+    answers ``{"ok": true, "approved": [...], "released": [...]}``. It merges
+    nothing: every pull request waits for the owner's own merge of it.
+    """
+
+    def handle(request) -> Response:
+        session = request.params["session"]
+        data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        read = data.get("specs")
+        if not isinstance(read, dict) or not all(
+                isinstance(value, str) for value in read.values()):
+            return _refusal("`specs` is required: the hash of every draft that was"
+                            " read, as {\"<task id>\": \"<sha256>\"}, or {} when the"
+                            " plan holds no draft")
+        outcome = {"approved": [], "released": []}
+        with deps.db() as connection:
+            _found, refusal = _session_or_404(connection, session)
+            if refusal is not None:
+                return refusal
+            parked = [row[0] for row in
+                      connection.execute(_PLAN_PARKED, (session,)).fetchall()]
+            drafts = {}
+            for task_id in parked:
+                standing = spec.state(connection, task_id)
+                if not standing["approved"]:
+                    drafts[task_id] = standing
+            problems = _plan_approval_problems(connection, drafts, read)
+            if not parked and not problems:
+                response = _refusal("nothing to approve or release: no Task of this"
+                                    " plan is parked", 409)
+            elif problems:
+                response = _plan_refusal(problems)
+            else:
+                try:
+                    outcome = queue.go(
+                        connection, {task_id: read[str(task_id)] for task_id in drafts},
+                        parked, "panel")
+                    response = Response.json({"ok": True, **outcome})
+                except queue.GoRefused as refused:
+                    # The go was rolled back whole. A release the queue refused
+                    # is said as a single release's refusal is: the Task's state,
+                    # or the draft it became meanwhile.
+                    current = (_state(connection, refused.task)
+                               if refused.step == "release" else None)
+                    response = _plan_refusal(
+                        [_release_refusal(connection, refused.task, current)
+                         if current is not None else str(refused)])
+        debuglog.emit(COMPONENT, "panel.action", action="plan_go", session=session,
+                      tasks=outcome["released"], ok=response.status == 200)
+        return response
+
+    return handle
+
+
 def _handler(action: str, deps):
     def handle(request) -> Response:
         task_id = request.params["id"]
@@ -1098,3 +1170,7 @@ def register(router, deps) -> None:
                _plan_approve_handler(deps))
     router.add("POST", "/api/planning/sessions/<session>/release",
                _plan_release_handler(deps))
+    # The owner's go: both of them as one action, in one transaction. The two
+    # above stay, for an approval without a release and a release on its own.
+    router.add("POST", "/api/planning/sessions/<session>/go",
+               _plan_go_handler(deps))
