@@ -30,7 +30,7 @@
 -- **The grants are the lock.** The owner inserts (the panel's create holds the
 -- owner's password for that one connection). The builder reads every row and
 -- updates the answer and reading columns and nothing else. The panel reads, for
--- the Task view. No role deletes a row; a project removed from the queue takes
+-- the Task view, and the Planner reads. No role deletes a row; a project removed from the queue takes
 -- its row with it.
 
 CREATE TABLE starter_pulls (
@@ -59,3 +59,7 @@ GRANT UPDATE (state, branch, base_commit, pr_number, pr_url, error, read_commit,
     ON starter_pulls TO tomsquad_builder;
 
 GRANT SELECT ON starter_pulls TO tomsquad_panel;
+
+-- The Planner reads, so that a section whose starter files are missing is off
+-- for it too: no Docs Task and no new unit while documentation waits.
+GRANT SELECT ON starter_pulls TO tomsquad_planner;

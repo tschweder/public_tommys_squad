@@ -183,6 +183,7 @@ from . import (architecture, board_messages, codegraph, codegraph_store, config,
                planner_requests, setting_proposals, skills, stages, status,
                textscan, worker_proposals, worker_registry)
 from . import criteria as criteria_ids
+from . import starter
 from . import matrix
 from . import endpoints as endpoints_module
 from . import profiles as profiles_module
@@ -254,6 +255,31 @@ NOT_AVAILABLE = "not available yet"
 #: column and the project simply has none, so the Planner knows to give the
 #: Acceptance Command itself rather than to wait for one.
 NO_CONVENTION = "none"
+
+#: What ``list_projects`` answers for a section that is switched on and waits
+#: for the project's starter pull request: until the owner merges it, the
+#: project works as one without that section.
+STARTER_WAITS = "waits for its starter pull request"
+
+
+def _starter_waits(conn, project_id) -> dict:
+    """``{"docs": bool, "architecture": bool}``: what the project waits for.
+
+    A section whose starter files the last default-branch head read did not
+    hold is off for the Planner, as it is for the project's Tasks. A project
+    that never asked waits for nothing, and so does one whose state cannot be
+    read: the check falls back to the project's own switches.
+    """
+    try:
+        return starter.waiting_for(conn, project_id)
+    except Exception as error:  # noqa: BLE001 — the switches still answer
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        debuglog.emit(COMPONENT, "mcp.starter_unread", project=project_id,
+                      error=f"{type(error).__name__}: {error}")
+        return {"docs": False, "architecture": False}
 
 #: The most bytes one free text a model or a repository wrote is returned
 #: at — a Task's body, a reason, a Failure Report. The cut is always said out
@@ -1187,6 +1213,11 @@ def _new_doc_units(conn, args: dict, problems: list, *, project,
     if not enabled:
         problems.append(f"`{NEW_UNITS}`: project {project!r} has not opted into"
                         f" documentation, so no docs Worker would write a new unit")
+        return []
+    if _starter_waits(conn, project_id)["docs"]:
+        problems.append(f"`{NEW_UNITS}`: project {project!r} waits for its starter"
+                        f" pull request, so documentation is off until the owner"
+                        f" merges it and no docs Worker would write a new unit")
         return []
     units = _collected(problems, _named_new_units, value, directory)
     if units is None:
@@ -2904,6 +2935,10 @@ def _docs_task(args: dict, conn, *, project, known: bool = True) -> dict:
             if not docs_enabled:
                 problems.append(
                     f"project {project!r} has not opted into documentation")
+            elif _starter_waits(conn, project_id)["docs"]:
+                problems.append(
+                    f"project {project!r} waits for its starter pull request:"
+                    f" documentation is off until the owner merges it")
     missing = _missing(args, INTENT_REQUIRED, kind="docs", task_type="")
     problems.extend(required_refusal(name) for name in missing)
     body = args.get("body")
@@ -4420,7 +4455,8 @@ def _outline_fact(outline, now) -> dict:
             "rendered_at": _stamp(rendered_at)}
 
 
-def _project_entry(row, outline, acceptance, now, *, holds_acceptance=True) -> dict:
+def _project_entry(row, outline, acceptance, now, *, holds_acceptance=True,
+                   waits=None) -> dict:
     """One project as ``list_projects`` carries it.
 
     ``outline`` and ``acceptance`` are two facts a deployment may hold; each
@@ -4441,8 +4477,10 @@ def _project_entry(row, outline, acceptance, now, *, holds_acceptance=True) -> d
     return {
         "slug": slug,
         "repository": f"{owner}/{repo}",
-        "docs": bool(docs_enabled),
-        "architecture": bool(architecture_enabled),
+        "docs": (STARTER_WAITS if (waits or {}).get("docs")
+                 else bool(docs_enabled)),
+        "architecture": (STARTER_WAITS if (waits or {}).get("architecture")
+                         else bool(architecture_enabled)),
         # The path of the project's Decision Record — the one file its
         # decisions are entered in — or false for a project that keeps none.
         "decisions": decisions_path or False,
@@ -4483,7 +4521,8 @@ def tool_list_projects(args: dict, conn, *, ctx: ToolContext) -> dict:
 
     now = datetime.now(timezone.utc)
     projects = [_project_entry(row, outlines.get(row[0]), row[-1], now,
-                               holds_acceptance=acceptance_column is not None)
+                               holds_acceptance=acceptance_column is not None,
+                               waits=_starter_waits(conn, row[0]))
                 for row in rows]
 
     debuglog.emit(COMPONENT, "mcp.projects_listed", projects=len(projects),
