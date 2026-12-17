@@ -218,6 +218,18 @@ def test_tph_refuses_a_failed_task_no_planner_session_filed(conn, planner_conn_f
     assert "requeue" in answer["error"]
 
 
+def test_tph_refuses_a_task_whose_session_the_queue_does_not_hold(
+        conn, planner_conn_factory, tph_servers):
+    project = make_project(conn)
+    task_id = make_task(conn, project, session="33333333-3333-4333-8333-000000000000")
+    server = tph_servers(conn_factory=planner_conn_factory)
+
+    status, answer = _replan(server, task_id)
+
+    assert status == 409
+    assert "not in the Queue any more" in answer["error"]
+
+
 def test_tph_answers_an_unknown_task_404(conn, planner_conn_factory, tph_servers):
     server = tph_servers(conn_factory=planner_conn_factory)
     status, answer = _replan(server, 999_999)
