@@ -1599,3 +1599,261 @@ def _without_new_units(body: str) -> str:
             kept.append(line)
     text = "".join(kept)
     return text.rstrip("\n") + "\n" if text.strip() else text
+
+
+# --- the intended architecture a code Task states -----------------------------------
+#
+# The Architecture Model on the default branch holds only what was merged; a plan
+# is never written into it. What a Task is meant to add to it lives in the Task:
+# the Planner may state the elements (an identifier, the element it stands in,
+# the path globs it maps) and the relationships (their two ends) the Task
+# intends. The statement is rendered into the Task's body under its own heading,
+# so every Worker reads it and the owner approves it with the Specification and
+# its hash; the Scheduler reads it back from the body it runs, and compares it
+# with what the Model Worker added — planned against built. A section the goal
+# holds is taken out before the server writes its own, so a goal cannot forge
+# one. Whether an element it names exists is the caller's question: nothing here
+# reads the queue.
+
+#: The heading the statement stands under in a code Task's body.
+INTENDED_HEADING = "## Intended architecture"
+
+#: The keys a statement holds.
+INTENDED_KEYS = ("elements", "relationships")
+
+#: The longest identifier a statement may name, in characters.
+IDENTIFIER_LIMIT = 200
+
+_INTENDED_ELEMENT = re.compile(
+    r"^- element `(?P<identifier>[^`]+)`"
+    r" (?:in `(?P<parent>[^`]+)`|at the top level)"
+    r" covers (?P<paths>no path|`[^`]+`(?:, `[^`]+`)*)\s*$")
+_INTENDED_RELATIONSHIP = re.compile(
+    r"^- relationship `(?P<source>[^`]+)` -> `(?P<destination>[^`]+)`\s*$")
+
+
+def _intended_name(value, where: str, field: str, *, required: bool = True):
+    """One identifier of a statement: a short string a code span can hold."""
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise StagesError(f"{where}: `{field}` is required and must be a non-empty"
+                          f" string")
+    name = value.strip()
+    if _UNSPANNABLE.search(name):
+        raise StagesError(f"{where}: {field} {name!r} may not hold a backtick or a"
+                          f" line break")
+    if len(name) > IDENTIFIER_LIMIT:
+        raise StagesError(f"{where}: {field} {name[:40]!r}… is longer than"
+                          f" {IDENTIFIER_LIMIT} characters")
+    return name
+
+
+def _intended_paths(value, where: str) -> list[str]:
+    """One element's path globs: a list, empty for an element that maps no code."""
+    if not isinstance(value, (list, tuple)):
+        raise StagesError(f"{where}: `paths` is required — a list of the relative"
+                          f" path globs the element maps, [] for one that maps no"
+                          f" code")
+    paths: list[str] = []
+    problems: list[str] = []
+    for glob in value:
+        if not isinstance(glob, str) or not glob.strip():
+            problems.append(f"{where}: every path glob must be a non-empty string")
+            continue
+        text = glob.strip()
+        if text.startswith(("/", "\\")):
+            problems.append(f"{where}: path glob {text!r} must be relative")
+        elif ".." in PurePosixPath(text).parts:
+            problems.append(f"{where}: path glob {text!r} may not contain a '..'"
+                            f" component")
+        elif _UNSPANNABLE.search(text):
+            problems.append(f"{where}: path glob {text!r} may not hold a backtick or"
+                            f" a line break")
+        else:
+            paths.append(text)
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return paths
+
+
+def validate_intended(statement) -> dict:
+    """Validate the intended architecture one code Task states; return it
+    normalised as ``{"elements": [...], "relationships": [...]}``.
+
+    ``statement`` is the Planner's JSON: absent, or a mapping with
+    ``elements`` — each ``{"identifier", "parent", "paths"}``, ``parent``
+    absent for an element at the top level and ``paths`` a list of relative
+    globs, empty for one that maps no code — and ``relationships`` — each
+    ``{"from", "to"}``. An identifier is named once, a relationship once. Every
+    problem is collected and raised once as :class:`StagesError`.
+    """
+    empty = {"elements": [], "relationships": []}
+    if statement is None:
+        return empty
+    if not isinstance(statement, dict):
+        raise StagesError("must be a mapping {\"elements\": [...],"
+                          " \"relationships\": [...]}")
+    problems: list[str] = []
+    for key in statement:
+        if key not in INTENDED_KEYS:
+            problems.append(f"unknown key {key!r}: a statement holds `elements` and"
+                            f" `relationships`")
+    elements: list[dict] = []
+    relationships: list[dict] = []
+    raw_elements = statement.get("elements")
+    raw_relationships = statement.get("relationships")
+    if raw_elements is not None and not isinstance(raw_elements, list):
+        problems.append("`elements` must be a list of {\"identifier\", \"parent\","
+                        " \"paths\"} mappings")
+        raw_elements = None
+    if raw_relationships is not None and not isinstance(raw_relationships, list):
+        problems.append("`relationships` must be a list of {\"from\", \"to\"}"
+                        " mappings")
+        raw_relationships = None
+    seen: set[str] = set()
+    for number, entry in enumerate(raw_elements or (), 1):
+        where = f"element {number}"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: expected a mapping, got {type(entry).__name__}")
+            continue
+        found: list[str] = []
+        try:
+            identifier = _intended_name(entry.get("identifier"), where, "identifier")
+        except StagesError as error:
+            problems.extend(error.problems)
+            identifier = None
+        if identifier is not None:
+            if identifier in seen:
+                found.append(f"{where}: identifier {identifier!r} is named twice")
+            seen.add(identifier)
+            where = f"{where} ({identifier})"
+        try:
+            parent = _intended_name(entry.get("parent"), where, "parent",
+                                    required=False)
+            if parent is not None and parent == identifier:
+                raise StagesError(f"{where}: an element cannot stand in itself")
+        except StagesError as error:
+            found.extend(error.problems)
+            parent = None
+        try:
+            paths = _intended_paths(entry.get("paths"), where)
+        except StagesError as error:
+            found.extend(error.problems)
+            paths = []
+        if identifier is None or found:
+            problems.extend(found)
+            continue
+        elements.append({"identifier": identifier, "parent": parent, "paths": paths})
+    pairs: set[tuple] = set()
+    for number, entry in enumerate(raw_relationships or (), 1):
+        where = f"relationship {number}"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: expected a mapping, got {type(entry).__name__}")
+            continue
+        ends = []
+        for field in ("from", "to"):
+            try:
+                ends.append(_intended_name(entry.get(field), where, field))
+            except StagesError as error:
+                problems.extend(error.problems)
+        if len(ends) != 2:
+            continue
+        if tuple(ends) in pairs:
+            problems.append(f"{where}: {ends[0]} -> {ends[1]} is named twice")
+            continue
+        pairs.add(tuple(ends))
+        relationships.append({"from": ends[0], "to": ends[1]})
+    if problems:
+        raise StagesError("\n".join(problems), problems)
+    return {"elements": elements, "relationships": relationships}
+
+
+def states_intended(statement) -> bool:
+    """Whether a normalised statement names anything at all."""
+    return bool(statement and (statement.get("elements")
+                               or statement.get("relationships")))
+
+
+def intended_identifiers(statement) -> list[str]:
+    """The identifiers a statement's elements carry, in its order."""
+    return [element["identifier"] for element in (statement or {}).get("elements") or ()]
+
+
+def with_intended(body, statement) -> str:
+    """``body`` with its intended-architecture section replaced by one stating
+    ``statement``.
+
+    Any section the body already holds — the goal's own included — is taken out
+    first, so the section is written once and last; an empty statement leaves
+    the body without one. The rest of the body is unchanged byte for byte.
+    """
+    kept = _without_section(body or "", INTENDED_HEADING)
+    if not states_intended(statement):
+        return kept
+    lines = [INTENDED_HEADING, ""]
+    for element in statement.get("elements") or ():
+        where = (f"in `{element['parent']}`" if element.get("parent")
+                 else "at the top level")
+        covers = (", ".join(f"`{glob}`" for glob in element["paths"])
+                  if element.get("paths") else "no path")
+        lines.append(f"- element `{element['identifier']}` {where} covers {covers}")
+    for relationship in statement.get("relationships") or ():
+        lines.append(f"- relationship `{relationship['from']}` ->"
+                     f" `{relationship['to']}`")
+    return kept.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n"
+
+
+def intended_of(body) -> dict:
+    """The statement a Task's body holds, as :func:`with_intended` wrote it.
+
+    Only the lines of the section's own form are read; anything else under the
+    heading is not part of it. A body with no section states nothing.
+    """
+    elements: list[dict] = []
+    relationships: list[dict] = []
+    inside = False
+    for line in (body or "").splitlines():
+        if line.strip() == INTENDED_HEADING:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            continue
+        match = _INTENDED_ELEMENT.match(line)
+        if match is not None:
+            identifier = match.group("identifier")
+            if any(element["identifier"] == identifier for element in elements):
+                continue
+            paths = ([] if match.group("paths") == "no path"
+                     else _CODE_SPAN.findall(match.group("paths")))
+            elements.append({"identifier": identifier, "parent": match.group("parent"),
+                             "paths": paths})
+            continue
+        match = _INTENDED_RELATIONSHIP.match(line)
+        if match is not None:
+            pair = {"from": match.group("source"), "to": match.group("destination")}
+            if pair not in relationships:
+                relationships.append(pair)
+    return {"elements": elements, "relationships": relationships}
+
+
+def _without_section(body: str, heading: str) -> str:
+    """``body`` with every section under ``heading``, to the next heading,
+    removed."""
+    lines = body.splitlines(keepends=True)
+    if not any(line.strip() == heading for line in lines):
+        return body
+    kept: list[str] = []
+    inside = False
+    for line in lines:
+        if line.strip() == heading:
+            inside = True
+            continue
+        if inside and line.startswith("## "):
+            inside = False
+        if not inside:
+            kept.append(line)
+    text = "".join(kept)
+    return text.rstrip("\n") + "\n" if text.strip() else text
