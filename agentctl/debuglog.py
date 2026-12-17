@@ -91,6 +91,7 @@ COMPONENTS = {
     "release": "A release: the manifest it wrote, the pre-flight's refusals and the digests it named.",
     "worker.proposals": "A worker bundle: what was refused and why, and what passed.",
     "settings.proposals": "A Settings Proposal: what an agent asked to change, and what the human decided.",
+    "starter": "The starter pull request of a new project: the builder opening it, the state the forge gives it, and whether a head or a Task's starting commit holds its files.",
     "worker.registry": "The Agent Profile registry projection: the records it read, the files it refused, and the statuses and origins it found.",
     "outline": "The Project Outline the builder renders for every new default-branch head: what it rendered, and what failed.",
     "panel": "The Planner panel: HTTP surface, sessions, auth, and the Planner's turns.",
