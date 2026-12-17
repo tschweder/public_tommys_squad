@@ -1104,10 +1104,13 @@ def _proof(package, manifest):
         entries = matrix.proof_entries(retired, plain, stubbed, base=base,
                                        pattern=held.get("assertion") or matrix.ASSERTION)
         problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+        told = matrix.proof_problems(entries, plain, stubbed, retired=retired,
+                                     quote=False)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return Point(name, REFUTED,
                      f"the proof run cannot be read: {type(error).__name__}: {error}")
-    if entries != held.get("tests") or problems != (held.get("problems") or []):
+    if entries != held.get("tests") or problems != (held.get("problems") or []) \
+            or told != (held.get("told") or []):
         return Point(name, REFUTED,
                      "how the retired tests ended in the proof run is not what the"
                      " stored reports give")

@@ -203,8 +203,10 @@ PROOF_RUN_NOTE = (
 
 # What the test Workers of a Task are told when the execution before this one
 # was refused by the proof run: the gate's own sentences, each naming a test
-# that was retired without need. They are the Scheduler's facts from that
-# execution's Failure Report; nothing a model wrote is among them.
+# that was retired without need. They are the Scheduler's sentences about
+# that execution; none quotes what a run printed or what a Worker noted —
+# where the Failure Report quotes a collection error, these say that it
+# stands there.
 PREVIOUS_EXECUTION_HEADING = "## The execution before this one"
 PREVIOUS_EXECUTION_NOTE = (
     "This Task was built once before, and the proof run refused it: a test "

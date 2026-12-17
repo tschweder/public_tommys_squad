@@ -396,10 +396,19 @@ retired test ended, with the gate's sentences, one per test, however many. The
 owner requeues, which is a human action as always, and the test Workers of the
 next execution read those sentences under *The execution before this one*, in
 the full and the compact briefing — and of every execution after it, also when
-one in between ended some other way. Nothing a model wrote is among them. A
-proof run that wrote no JUnit report proves nothing either: the Failure Report
-then quotes the end of what it printed. A test that is true under both rules is not a
-`change` Task's to remove: left as it was, it stays green.
+one in between ended some other way.
+
+What a run printed is not among them. The proof run executes the refused
+execution's implementation and every file its test Stage added, so a
+collection error is a Worker's text. The Failure Report and the draft pull
+request, which the owner reads, quote its first line and say whose words they
+are — `(the run said: …)`; the sentence a later briefing carries says that the
+test was not collected and that what the run said of its file stands in the
+Failure Report. Every other sentence is the same in both places: a test's
+name, and what the Scheduler found. A proof run that wrote no JUnit report
+proves nothing either: the Failure Report then quotes the end of what it
+printed. A test that is true under both rules is not a `change` Task's to
+remove: left as it was, it stays green.
 
 A test Worker is told all of this before it starts, in every Task that may
 retire a test: *the Scheduler runs every test you change or remove once more,

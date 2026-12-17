@@ -446,7 +446,9 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                  "stubbed": reports.get("proof-run-stubbed"),
                  "stub_paths": proof_paths,
                  "base_report": reports.get("base"), "tests": entries,
-                 "problems": problems}
+                 "problems": problems,
+                 "told": matrix.proof_problems(entries, plain, again, retired=retired,
+                                               quote=False)}
         judged.problems(matrix.PROOF_GATE, problems, "required",
                         detail=f"{len(entries)} retired tests, each fails unchanged"
                                f" on the new implementation")

@@ -3204,7 +3204,11 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
         "report": report, "stubbed": stubbed_report, "stub_paths": paths,
         # The base run the tests' ends there were read from.
         "base_report": (proof.reports.get("base") if proof is not None else None),
-        "tests": entries, "problems": problems}
+        "tests": entries, "problems": problems,
+        # The same sentences as a later execution's Task Briefing may carry
+        # them: none quotes what a run printed.
+        "told": matrix.proof_problems(entries, plain, stubbed, retired=retired,
+                                      quote=False)}
     facts.matrix["proof_run"] = run.proof_run
     said = "; ".join(problems[:3]) + (
         f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
@@ -3223,15 +3227,17 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
 def _refused_before(facts: _Facts):
     """What the proof run said when it refused the execution before this one:
     its sentences, each naming a test that was retired without need — or
-    ``None``.
+    ``None``. They are the sentences kept for a briefing (``told``): where the
+    Failure Report quotes a run's collection error, these say only that the
+    error stands there.
 
     Read once per execution, from the queue: the last attempt of an earlier
     execution of this Task that the proof run refused. The human requeued the
     Task since; the test Workers of this execution are told what the gate
     found, test by test — also after an execution in between that ended some
     other way, where it stays as true as it was. The sentences are the Scheduler's
-    own, and they name tests and quote a run: they are scanned like any text
-    that enters a briefing. Whatever goes wrong reading them, the Task runs
+    own and quote no run, but they name tests a Worker named: they are scanned
+    like any text that enters a briefing. Whatever goes wrong reading them, the Task runs
     without them.
     """
     if "refused_before" not in facts.matrix:
@@ -3239,7 +3245,7 @@ def _refused_before(facts: _Facts):
         conn = facts.connection
         try:
             row = conn.execute(
-                "SELECT evidence -> 'proof_run' -> 'problems' FROM attempts"
+                "SELECT evidence -> 'proof_run' -> 'told' FROM attempts"
                 " WHERE task_id = %s AND epoch < %s AND outcome = 'fail'"
                 " AND left(reason, %s) = %s ORDER BY id DESC LIMIT 1",
                 (facts.task["id"], facts.correlation["epoch"],
@@ -5071,7 +5077,8 @@ def _proof_fact(run: _Run) -> dict:
     """The proof run as an attempt's ``evidence`` keeps it: how each retired
     test ended, and the sentences of a refusal — what the next execution's
     test Workers are told, and what a count of these refusals reads."""
-    return {"tests": run.proof_run["tests"], "problems": run.proof_run["problems"]}
+    return {"tests": run.proof_run["tests"], "problems": run.proof_run["problems"],
+            "told": run.proof_run["told"]}
 
 
 def _findings_fact(run: _Run) -> list:

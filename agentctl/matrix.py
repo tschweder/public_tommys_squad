@@ -1736,7 +1736,8 @@ def proven(entry) -> bool:
     return entry["end"] in (ASSERTED, CRASHED, NO_TEST)
 
 
-def proof_problems(entries, plain, stubbed=None, *, retired=None) -> list:
+def proof_problems(entries, plain, stubbed=None, *, retired=None,
+                   quote: bool = True) -> list:
     """Why the proof run does not prove what it should; ``[]`` when it does.
 
     One sentence per retired test that did not fail: one that still passes or
@@ -1750,6 +1751,14 @@ def proof_problems(entries, plain, stubbed=None, *, retired=None) -> list:
     nothing a test Worker can do while it changes the case beside it: those
     cases are one sentence per test, which says what the test gate says of the
     same test — who can give it a shape that is read case by case.
+
+    ``quote`` is whether a sentence may quote a run. A collection error is the
+    word of a run that executed a Worker's files: with it, the sentence quotes
+    the error and says whose words they are — what a Failure Report and a pull
+    request carry, for the owner. Without it, the sentence says that the test
+    was not collected and that the error stands in the Failure Report — what a
+    later execution's Task Briefing carries. Every other sentence is the same
+    in both.
     """
     unread = {name: held["why"]["unread"]
               for name, held in ((retired or {}).get("definitions") or {}).items()
@@ -1781,7 +1790,7 @@ def proof_problems(entries, plain, stubbed=None, *, retired=None) -> list:
             again = ", nor with the missing names stubbed" if stubbed is not None else ""
             problems.append(
                 f"{name} was not collected in the proof run{again}"
-                f"{_why_uncollected(name, plain if stubbed is None else stubbed)}"
+                f"{_why_uncollected(name, plain if stubbed is None else stubbed, quote)}"
                 f" — {_MUST_RUN}")
     return problems
 
@@ -1814,17 +1823,26 @@ def _file_of(name: str) -> str:
     return ".".join(parts)
 
 
-def _why_uncollected(name: str, details) -> str:
-    """Why a run did not collect a test, in brackets: the run reported no test
-    at all; or it reported the test's file as one pseudo-test, and then what
-    it said of the file; or it collected other tests of the file, and the test
+#: Where a sentence that may quote no run sends its reader for the error.
+_IN_THE_REPORT = "; what the run said of its file stands in the Failure Report"
+
+
+def _why_uncollected(name: str, details, quote: bool = True) -> str:
+    """Why a run did not collect a test, as the sentence about it goes on: the
+    run reported no test at all; or it reported the test's file as one
+    pseudo-test, and then what it said of the file — the first line, bounded,
+    marked as the run's own words, or where ``quote`` is false only where
+    those words stand; or it collected other tests of the file, and the test
     is not among them; or it never ran the file."""
     details = details or {}
     if not details:
         return " (the run reported no test)"
     for found, detail in sorted(details.items()):
         if found.startswith("::") and _under(name, [found[2:]]):
-            return _quoted(_said(detail)) or " (its file could not be collected)"
+            words = _said(detail).splitlines()[0:1]
+            if not words:
+                return " (its file could not be collected)"
+            return f" (the run said: {words[0][:160]})" if quote else _IN_THE_REPORT
     if any(not found.startswith("::") and _file_of(found) == _file_of(name)
            for found in details):
         return " (its file was collected and does not hold it)"
