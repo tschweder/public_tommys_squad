@@ -362,7 +362,13 @@ def test_a_test_worker_is_told_to_leave_existing_tests_and_their_helpers_as_they
     note = briefing.EXISTING_TESTS_NOTE
     assert note in text
     for said in ("stays as it is", "keeps its name", "helper, fixture or constant",
-                 "left as it is", "gets its own", "at the end of its list"):
+                 "left as it is", "gets its own",
+                 # Where a new case of a parametrized test goes, for every
+                 # shape of list: at the end of one the gate reads case by
+                 # case, and into a test of its own otherwise.
+                 "at the end of its list only where that list is written out",
+                 "in the test's decorator, or bound once in the file",
+                 "otherwise into a test of its own"):
         assert said in note, said
     assert "may remove" not in text and "Tests it may remove" not in text
     assert briefing.EXISTING_TESTS_NOTE_CHANGE not in text
@@ -380,7 +386,12 @@ def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
     assert note in text and briefing.EXISTING_TESTS_NOTE not in text
     for said in ("replaces a rule", "retire", "change it or remove it", "must fail now",
                  "helper, fixture or constant", "left as it is", "gets its own",
-                 "only the entries", "at the end of the list"):
+                 # What it may do to a parametrized test, for every shape
+                 # of list: an entry in its place where the list is written
+                 # out, and no single case where it is not.
+                 "whose list is written out", "in the test's decorator, or bound once"
+                 " in the file", "only the entries the new rule changes, each in its"
+                 " place", "a new entry at the end", "you cannot change one case"):
         assert said in note, said
     assert f"{note} {briefing.EDIT_NOTE}" in text
     for other in ("feature", "protected", None):
