@@ -82,7 +82,8 @@ def test_the_release_of_a_replacement_answers_what_it_did_to_the_replaced_task(
     status, body = _post(_port(panel), f"/api/tasks/{recut}/release", cookie, {})
 
     assert (status, body["ok"]) == (200, True)
-    assert body["replaced"] == {"task": failed, "state": "cancelled"}
+    assert body["replaced"] == {"task": failed, "state": "cancelled",
+                                "stopping": False, "epoch": None}
     assert _blockers(conn, dependent) == [recut]
 
 
@@ -157,6 +158,32 @@ def test_the_plans_release_does_not_queue_a_task_another_task_of_the_plan_replac
                             (old,)).fetchone()[0]
     conn.commit()
     assert releases == 0
+
+
+def test_the_release_of_a_replacement_says_that_a_running_replaced_task_is_stopped(
+        panel, conn, fresh_db, capsys):
+    project = make_project(conn)
+    make_session(conn, project)
+    building = _task(conn, project, state="building", session=OTHER_SESSION, epoch=3)
+    recut = _task(conn, project, title="the re-cut")
+    _replaces(conn, recut, building)
+    queue.approve(conn, recut, "panel")
+    cookie = _login(_port(panel))
+
+    status, body = _post(_port(panel), f"/api/tasks/{recut}/release", cookie, {})
+
+    assert status == 200
+    assert body["replaced"] == {"task": building, "state": "building",
+                                "stopping": True, "epoch": 3}
+
+    other = _task(conn, project, state="claimed", session=OTHER_SESSION, epoch=2)
+    second = _task(conn, project, title="another re-cut")
+    _replaces(conn, second, other)
+    queue.approve(conn, second, "cli")
+    assert cli.main(["release", str(second)], connect=_cli(fresh_db)) == 0
+    out = capsys.readouterr().out
+    assert (f"it replaces Task {other}, which is claimed: a Stop Request for"
+            f" execution e2 ends it at its next Worker boundary") in out
 
 
 # --- a running Task is stopped, not cancelled ---------------------------------------------

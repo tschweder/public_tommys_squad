@@ -254,19 +254,22 @@ def _human(args: argparse.Namespace, connect, action: str) -> int:
         # never workable until a relation is unlinked, so the answer names them.
         waiting = (status.stalled(connection, blocker_ids=[args.task])
                    if action == "cancel" else [])
-        replaced = None
-        if action == "release":
-            row = connection.execute(
-                "SELECT r.id, r.state FROM tasks t JOIN tasks r ON r.id = t.replaces"
-                " WHERE t.id = %s", (args.task,)).fetchone()
-            replaced = tuple(row) if row else None
+        replaced = (queue.replaced_now(connection, args.task)
+                    if action == "release" else None)
         connection.commit()
     finally:
         connection.close()
     print(f"{HUMAN_DONE[action]} Task {args.task}")
     if replaced is not None:
-        print(f"  it replaces Task {replaced[0]}, which is {replaced[1]} now; the"
-              f" Tasks that waited on it wait on its replacement")
+        if replaced["stopping"]:
+            print(f"  it replaces Task {replaced['task']}, which is"
+                  f" {replaced['state']}: a Stop Request for execution"
+                  f" e{replaced['epoch']} ends it at its next Worker boundary; the"
+                  f" Tasks that waited on it wait on Task {args.task}")
+        else:
+            print(f"  it replaces Task {replaced['task']}, which is"
+                  f" {replaced['state']} now; the Tasks that waited on it wait on"
+                  f" Task {args.task}")
     for entry in waiting:
         print(f"  Task {entry['id']} ({entry['state']}) now waits on cancelled"
               f" Task {args.task} — unlink it in the Task view, or cancel it")

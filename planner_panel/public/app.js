@@ -757,7 +757,10 @@
       TS.ui.toast('success', `Task #${task.id} ${ACTION_TEXT[action].done}.`);
       // A release of a Replacement ended the Task it replaces.
       if (result.replaced) {
-        TS.ui.toast('info', `It replaces Task #${result.replaced.task}, which is ${result.replaced.state} now; the Tasks that waited on it wait on #${task.id}.`);
+        const r = result.replaced;
+        TS.ui.toast('info', r.stopping
+          ? `It replaces Task #${r.task}, which is ${r.state}: a Stop Request for execution e${r.epoch} ends it at its next Worker boundary; the Tasks that waited on it wait on #${task.id}.`
+          : `It replaces Task #${r.task}, which is ${r.state} now; the Tasks that waited on it wait on #${task.id}.`);
       }
       // A cancelled Task never becomes done: the Tasks waiting on it are never
       // workable until a person unlinks them, so the answer names them.

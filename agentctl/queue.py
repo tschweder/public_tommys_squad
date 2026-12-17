@@ -951,6 +951,27 @@ def go(conn, read: dict, release, actor) -> dict:
     return {"approved": approved, "released": released, "replaced": replaced}
 
 
+def replaced_now(conn, task_id) -> dict | None:
+    """The Task ``task_id`` replaces as it stands now, or None when it names none.
+
+    ``{"task", "state", "stopping", "epoch"}``: ``stopping`` is true when the
+    replaced Task runs and a granted Stop Request for its current execution
+    ``epoch`` waits for the Scheduler — what a release of a Replacement leaves
+    behind for a running Task, said to the owner as the go's answer says it.
+    """
+    row = conn.execute(
+        "SELECT r.id, r.state, r.claim_epoch FROM tasks t JOIN tasks r"
+        " ON r.id = t.replaces WHERE t.id = %s", (task_id,)).fetchone()
+    conn.commit()
+    if row is None:
+        return None
+    replaced, state, epoch = row
+    running = state in ("claimed", "building")
+    stopping = running and pending_stop(conn, replaced, epoch) is not None
+    return {"task": replaced, "state": state, "stopping": stopping,
+            "epoch": epoch if running else None}
+
+
 def replaced_among(conn, task_ids) -> set:
     """The Tasks of ``task_ids`` that another Task of ``task_ids`` replaces.
 

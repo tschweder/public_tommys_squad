@@ -1159,11 +1159,12 @@ def _act(action: str, connection, task_id) -> Response:
             # blocker never releases them, so the answer names them.
             answer["waiting"] = _waiting_on(connection, task_id)
         if action == "release":
-            # What the release did to the Task it replaces, if it names one.
-            replaced = _replaced(connection, task_id)
+            # What the release did to the Task it replaces, if it names one:
+            # cancelled, or — while it runs — stopping at its next Worker
+            # boundary under the Stop Request for ``epoch``.
+            replaced = queue.replaced_now(connection, task_id)
             if replaced is not None:
-                answer["replaced"] = {"task": replaced["id"],
-                                      "state": replaced["state"]}
+                answer["replaced"] = replaced
         return Response.json(answer)
     # The SQL function refused: the Task is not in a state this action applies
     # to, and nothing was forced. Report the state it is in, read from the
