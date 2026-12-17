@@ -92,8 +92,11 @@ SURFACES: dict[str, dict] = {
         # prompt 2283 + template 444 + headroom 512 = 2795
         # → 2,752: the prompt says to change a passage of an existing file with `edit_file`
         # and to create a new file with `write_file`.
-        "ceiling": 2795,
-        "recorded": 2752,
+        # → 3,190: the prompt says the Worker also runs inside a code Task, where it
+        # brings the units the change made stale up to date and writes the new ones
+        # the Task names; ceiling 3,190 + headroom 512 = 3,702.
+        "ceiling": 3702,
+        "recorded": 3190,
     },
     "reviewer": {
         "files": ("prompts/reviewer.md",),
