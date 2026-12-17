@@ -15,7 +15,9 @@ One TPH route is not relayed: ``POST /tasks/<id>/replan``, which starts the
 owner's re-plan turn of a failed Task. The owner reaches it through the panel's
 own ``POST /api/tasks/<id>/replan``, which records the decision; relayed from
 the browser it would start the turn with no decision recorded, so the proxy
-answers ``403`` naming the panel's route, and TPH is never called.
+answers ``403`` naming the panel's route, and TPH is never called. The
+path is judged, and relayed, in the form TPH routes it — empty and ``.``
+segments dropped — so no spelling of it gets around the refusal.
 
 `config.tph_url()` is where TPH listens — configuration, never a literal in a
 route — and the token is `config.tph_panel_token()`, the one credential TPH and
@@ -29,7 +31,6 @@ hop-by-hop headers and keeps a repeated `Set-Cookie` as two pairs.
 from __future__ import annotations
 
 import http.client
-import re
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -50,8 +51,10 @@ CHUNK = 64 * 1024
 PROXY_TIMEOUT = 300.0
 #: The TPH paths the browser may not reach through this proxy (the module
 #: docstring's reason): the re-plan route, which only the panel's own route and
-#: the command line call.
-NOT_RELAYED = re.compile(r"^/tasks/")
+#: the command line call. Judged on the normalised path (:func:`normalised`),
+#: the one that is relayed, so no spelling of it — a doubled slash, a dot
+#: segment — reaches TPH's route.
+NOT_RELAYED_SEGMENT = "tasks"
 NOT_RELAYED_REASON = ("re-plan is the owner's action through the panel's own route,"
                       " POST /api/tasks/<id>/replan, which records it")
 HOP_BY_HOP = frozenset((
@@ -148,6 +151,24 @@ def _tph_headers(request: Request, token: str) -> dict:
     return headers
 
 
+def normalised(path: str) -> str:
+    """``path`` as TPH routes it: empty and ``.`` segments dropped.
+
+    TPH splits a path on ``/`` and ignores empty segments, and an HTTP server
+    may fold a leading ``//``; the proxy relays this form, so the path it
+    judged is the path TPH reads.
+    """
+    segments = [segment for segment in path.split("/") if segment not in ("", ".")]
+    return "/" + "/".join(segments)
+
+
+def refused_upstream(path: str) -> bool:
+    """Whether ``path`` (TPH's, without the prefix) is one the browser may not
+    reach: the re-plan route by its first segment, and any ``..`` segment."""
+    segments = normalised(path).split("/")[1:]
+    return (bool(segments) and segments[0] == NOT_RELAYED_SEGMENT) or ".." in segments
+
+
 def _relay_tph(request: Request, *, target: Target) -> Response:
     """`/tph/<path:rest>` → TPH, with the panel's own token and no cookie.
 
@@ -157,9 +178,10 @@ def _relay_tph(request: Request, *, target: Target) -> Response:
     back as it arrives (`_stream`).
     """
     started = time.monotonic()
-    upstream_path = request.path[len(TPH_PREFIX):] or "/"
-    if NOT_RELAYED.match(upstream_path):
+    raw_path = request.path[len(TPH_PREFIX):]
+    if refused_upstream(raw_path):
         return _refused(request, started, 403, NOT_RELAYED_REASON)
+    upstream_path = normalised(raw_path)
     path = upstream_path + (("?" + request.raw_query) if request.raw_query else "")
     headers = _tph_headers(request, config.tph_panel_token())
 
