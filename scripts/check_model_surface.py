@@ -8,8 +8,10 @@ into — is one surface. This checker holds that surface to four facts:
   2. every backticked tool name a prompt names resolves to a Worker tool
      (``agentctl.agent.tools.TOOLS``), a board tool
      (``agentctl.planner_tools.definitions()``) or one of the Planner's two
-     research tools (``agentctl/tph/research.py``), reported with the
-     file, the line and the name;
+     research tools (``agentctl/tph/research.py``) — and, in the Planner's
+     prompt alone, one of the tools its harness answers itself
+     (``agentctl/tph/tools.py``: ``reply``, ``ask_user_question``,
+     ``read_attachment``) — reported with the file, the line and the name;
   3. every environment variable, resource path and enum value a prompt or the
      template names is one ``agentctl/config.py``, ``templates/`` or the routes
      and tool schemas define;
@@ -128,14 +130,16 @@ SURFACES: dict[str, dict] = {
         # the brief of that comparison said how the result would be checked,
         # none of the ten Specifications carried it, and the Workers built for
         # the examples they were shown. When to ask for a cross-check raised
-        # it last (→ 13,244): the Planner is the one who knows which Task reads
-        # input the project does not produce itself.
+        # it again (→ 13,244): the Planner is the one who knows which Task reads
+        # input the project does not produce itself. What to do when a gate
+        # refuses a Task again and again raised it once more (→ 13,270): on
+        # 2026-12-16 the Planner answered such a gate by proposing it advisory.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13244 + HEADROOM,
-        "recorded": 13244,
+        "ceiling": 13270 + HEADROOM,
+        "recorded": 13270,
     },
 }
 
@@ -214,6 +218,34 @@ def planner_research_tool_names(source: Path | None = None) -> frozenset[str]:
                 and isinstance(node.value.value, str)):
             continue
         names.add(node.value.value)
+    return frozenset(names)
+
+
+#: The constants ``agentctl/tph/tools.py`` names its own tools by: the tools
+#: TPH answers itself and offers on every Planner turn, whatever groups the
+#: profile names.
+HARNESS_TOOL_CONSTANTS = ("REPLY", "ASK_USER_QUESTION", "READ_ATTACHMENT")
+
+
+def planner_harness_tool_names(source: Path | None = None) -> frozenset[str]:
+    """The tools the Planner's harness answers itself, read from their owner.
+
+    ``reply`` ends a turn with the Planner's message, ``ask_user_question``
+    ends it with a question and ``read_attachment`` reads a pasted message
+    back. None is a board tool or a Worker tool, and only the Planner is
+    offered them, so only the Planner's prompt may name them
+    (:func:`surface_problems`). Read from source, like the research tools.
+    """
+    source = source or ROOT / "agentctl" / "tph" / "tools.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in HARNESS_TOOL_CONSTANTS
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            names.add(node.value.value)
     return frozenset(names)
 
 
@@ -510,6 +542,9 @@ def surface_problems(text: str, rel: str, *, worker_tools=None, board=None,
     ) | config["paths"]
     enums = board_enum_values() | config["enums"] if enums is None else enums
     research = planner_research_tool_names()
+    if rel == PLANNER_PROMPT:
+        # The tools TPH answers itself are the Planner's alone.
+        research = research | planner_harness_tool_names()
     problems = []
     arguments = (board_argument_names() | config["enums"] | DOCS_FRONT_MATTER
                  if arguments is None else arguments)

@@ -63,7 +63,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agentctl import board_mcp, config, db, debuglog, metrics, planner_tools  # noqa: E402
-from agentctl import stages as web_stages  # noqa: E402
 from planner_panel import server  # noqa: E402
 from planner_panel.routes import metrics as panel_metrics  # noqa: E402
 from _support import _reset_sink, start_server  # noqa: E402,F401
@@ -369,13 +368,15 @@ def seed_one_project(conn, fresh_db, slug="measured") -> dict:
 def test_a_refused_create_task_carries_the_tool_and_every_problem(conn):
     """The collecting validator, reached through the intent: an intent
     with two mistakes is refused with both, and the event carries that list
-    rather than a second wording of the first one."""
+    rather than a second wording of the first one. A filing call's refusal is
+    one :class:`planner_tools.FilingRefused`, because it gathers the problems
+    of every check of the call, the plan builder's among them."""
     make_project(conn, "refusals")
     conn.commit()
     ctx = planner_tools.ToolContext(planner_tools.ACTOR, session="a-session",
                                     profile="planner")
 
-    with pytest.raises(web_stages.StagesError) as raised:
+    with pytest.raises(planner_tools.FilingRefused) as raised:
         planner_tools.TOOLS["create_task"].fn(
             an_intent(project="refusals", impl_paths=["/abs/thing.py"],
                       acceptance="pytest tests/test_thing.py"),
@@ -434,7 +435,7 @@ def test_a_refused_call_from_a_session_names_that_session(conn, fresh_db):
 
     # The table both doors dispatch through — TPH calls ``TOOLS[...].fn``
     # in-process and ``board_mcp`` dispatches the same table.
-    with pytest.raises(web_stages.StagesError):
+    with pytest.raises(planner_tools.FilingRefused):
         planner_tools.TOOLS["create_task"].fn(
             an_intent(project="refusals-2", acceptance="pytest x"),
             conn, ctx=ctx)
@@ -859,8 +860,8 @@ def test_the_migration_grants_the_panel_select_and_nothing_else():
 
 
 def test_the_schema_version_is_thirty_six(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 64
-    assert db.schema_version(conn) == 64
+    assert db.EXPECTED_SCHEMA_VERSION == 71
+    assert db.schema_version(conn) == 71
     assert "0036_release_manifests.sql" in [path.name for path in db.migration_files()]
 
 
