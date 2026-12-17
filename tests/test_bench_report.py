@@ -526,6 +526,43 @@ def test_where_a_contradicted_test_was_named_is_found_in_the_queues_own_text(con
         "the Planner (session event 6)", f"a Failure Report of Task {seeded.b}"]
 
 
+def test_proof_run_refusals_are_counted_from_the_reasons_the_queue_records():
+    """An implementation attempt the gate `proof-run` refused, read by the
+    gate's name in front of its reason — the name the Scheduler writes, and
+    the sentences its own function gives."""
+    from agentctl import matrix
+
+    assert facts.PROOF_RUN_GATE == matrix.PROOF_GATE
+    retired = {"tests": [{"test": "tests.t::a", "how": "removed",
+                          "definition": "tests.t::a"}]}
+    plain = {"tests.t::a": {"outcome": "passed"}}
+    said = matrix.proof_problems(matrix.proof_entries(retired, plain), plain)
+    assert said == ["tests.t::a still passes unchanged on the new implementation —"
+                    " keep it as it was"]
+    reason = f"{matrix.PROOF_GATE}: {said[0]}"
+    rows = [attempt("fail", reason, stage="implementation", tokens_in=4000, task=1),
+            attempt("fail", reason, stage="implementation", tokens_in=6000, task=2,
+                    epoch=1),
+            # The same Task, requeued and refused again: a second refusal.
+            attempt("fail", reason, stage="implementation", tokens_in=5000, task=2,
+                    epoch=2),
+            attempt("fail", "green: 2 failures, 0 errors", stage="implementation"),
+            attempt("fail", "matrix: tests.t::a was changed"),
+            attempt("pass", None, stage="implementation")]
+
+    assert facts.proof_run_refusals(rows) == {"refusals": 3, "tasks": 2,
+                                              "tokens_in": 15_000}
+    assert facts.proof_run_refusals([]) == {"refusals": 0, "tasks": 0, "tokens_in": 0}
+    counted = facts.later(rows)["proof_run_refusals"]
+    assert counted == {"what": "proof-run refusals",
+                       "value": "3 refusals in 2 Tasks, 15000 input tokens in the"
+                                " implementation attempts they ended"}
+    assert facts.later([])["proof_run_refusals"]["value"].startswith("0 refusals in 0 Tasks")
+    # Nothing else of what a later version records is filled by it.
+    assert all(entry["value"] == facts.NOT_RECORDED
+               for key, entry in facts.later(rows).items() if key != "proof_run_refusals")
+
+
 def test_what_a_later_version_records_has_its_place_and_says_so_today():
     later = facts.later()
     assert set(later) == {"proof_run_refusals", "mutation_worker", "model_worker",
@@ -672,6 +709,9 @@ def test_the_report_names_every_measure_beside_the_baseline(conn, tmp_path):
     assert "carry-failure" in text and "filed as a defect" in text
     assert "Thomas" in text and "cap 8 USD" in text
     assert text.count("not recorded by this version") >= 5
+    # The proof run's refusals are recorded by this version, per run.
+    assert ("- " in text and "0 refusals in 0 Tasks, 0 input tokens in the"
+            " implementation attempts they ended." in text)
     assert "nobody answers questions" in text and "no turn limit" in text
     assert "One run per Arm is one sample" in text
     assert "no Claude Code Arm in this report" in text
