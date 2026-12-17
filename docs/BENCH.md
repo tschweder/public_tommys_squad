@@ -583,7 +583,7 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 
 | Measure | From |
 |---|---|
-| Hidden checks, and whether an Expected Refusal was met | the grades; `tasks`, `attempts`, `planner_events` for who named the contradicted test |
+| Hidden checks, and whether an Expected Refusal was met | the grades; `tasks`, `attempts`, `planner_events` for who named the contradicted test — a Task's hint "possible Specification problem" names the tests it rests on |
 | Owner actions by kind, decisions and overhead apart, per plan, beside the target | the Action Log |
 | The Planner: its plain-reply notices, its retried replies, its filing calls and the share of them the board refused | `planner_events` (notices by `cause`, `tool_call` rows), `planner.tool_refused` events |
 | Cost and tokens per model, the Planner apart | `model.response` events and `planner_events`, priced; the provider's own figure from the Money Guard's readings |
@@ -597,12 +597,12 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
 | Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
+| Every "possible Specification problem" hint, with its Task, its pattern and the tests or criteria it names, to be marked right or wrong by the person who writes the report; what the failed attempts of the hinted Tasks spent, shown apart and still counted in the waste | `tasks.specification_hint`, `attempts` |
 
-Six measures belong to a later version of the product and read "not recorded
+Five measures belong to a later version of the product and read "not recorded
 by this version" until the package that records them fills the place in
 (`facts.later`): proof-run refusals, the mutation Worker, the model Worker,
-the docs Worker inside code Tasks, planned against built, and the "possible
-Specification problem" hints.
+the docs Worker inside code Tasks, and planned against built.
 
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run

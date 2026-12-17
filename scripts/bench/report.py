@@ -695,6 +695,38 @@ def _later_line(arm, key: str) -> str:
     return f"- {entry['what']}: {entry['value']}."
 
 
+#: How a hint's pattern is said in the list the reader marks.
+_HINT_PATTERNS = {
+    "changed-existing-tests": "a `feature` changed or removed existing tests",
+    "existing-tests-red": "every test of the Task green, the same existing tests red",
+    "criterion-without-test": "the same criterion without a test"}
+
+
+def _hint_lines(label: str, value) -> list[str]:
+    """One Arm's hints: one line each to be marked right or wrong, and what the
+    failed attempts of the hinted Tasks spent — counted in the waste too."""
+    if not isinstance(value, dict):
+        return [f"- {label}: {value}."]
+    found = value.get("hints") or []
+    if not found:
+        return [f"- {label}: no Task carried the hint."]
+    spent = value["waste"]
+    lines = [f"- {label}: {len(found)} hints. The failed attempts of their"
+             f" {spent['tasks']} Tasks spent {spent['tokens_in']} input tokens in"
+             f" {spent['attempts']} attempts and {_number(spent['seconds'])} s —"
+             f" {_percent(spent['share_tokens'])} of the input tokens of every"
+             f" attempt that did not pass; the waste above counts them too."]
+    for hint in found:
+        named = (", ".join(f"`{test}`" for test in hint["tests"])
+                 or ", ".join(f"{key} ({text})" for key, text in hint["criteria"].items())
+                 or "—")
+        lines.append(f"  - Task {hint['task']} (`{hint['project']}`, {hint['state']}):"
+                     f" {_HINT_PATTERNS.get(hint['pattern'], hint['pattern'])};"
+                     f" {named}; attempts {', '.join(map(str, hint['attempts']))}."
+                     f" — right or wrong: ____")
+    return lines
+
+
 def _proof_sections(doc) -> list[str]:
     squads = [(label, arm) for label, arm in zip(doc["labels"], doc["arms"])
               if arm["kind"] != "claude-code"]
@@ -740,8 +772,8 @@ def _proof_sections(doc) -> list[str]:
     lines += ["", '## "Possible Specification problem" hints', "",
               "Every hint is listed here and marked right or wrong by the person"
               " who writes the report.", ""]
-    lines += [f"- {label}: {arm['later']['specification_problem_hints']['value']}."
-              for label, arm in squads]
+    for label, arm in squads:
+        lines += _hint_lines(label, arm['later']['specification_problem_hints']['value'])
     lines += ["", "## Holdout Suite", ""]
     for label, arm in squads:
         held = arm["holdout"]

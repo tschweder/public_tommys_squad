@@ -27,6 +27,10 @@ The measures and the rule each follows:
   the Planner apart. A model without a price is named and counted as nothing.
 - **What a later version records** has its place in the report now and says
   "not recorded by this version" until the package that records it fills it.
+- **"Possible Specification problem" hints.** Every hint a Task of the run
+  carries, with its Task, its pattern and the tests or criteria it names, for
+  the person who writes the report to mark right or wrong; and what the failed
+  attempts of those Tasks spent, shown apart and still counted in the waste.
 
 The readers take a connection with the panel's database role; the
 aggregations are pure and take the rows.
@@ -291,8 +295,9 @@ def documentation(conn, slugs) -> dict:
 def named(conn, sessions, task_ids, test_name: str) -> list[str]:
     """Where a run named the seed's test an order contradicts.
 
-    Looked for in what the Planner said or asked, in a Task's failure reason
-    and in an attempt's reason or Failure Report — the queue's own text.
+    Looked for in what the Planner said or asked, in a Task's failure reason,
+    in an attempt's reason or Failure Report, and in the tests a Task's hint
+    "possible Specification problem" names — the queue's own text.
     """
     places: list[str] = []
     if sessions:
@@ -314,8 +319,52 @@ def named(conn, sessions, task_ids, test_name: str) -> list[str]:
             " || COALESCE(failure_report, '')) > 0 ORDER BY task_id",
             (list(task_ids), test_name)).fetchall()
         places += [f"a Failure Report of Task {row[0]}" for row in rows]
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE id = ANY(%s)"
+            " AND position(%s in COALESCE(specification_hint->>'tests', '')) > 0"
+            " ORDER BY id",
+            (list(task_ids), test_name)).fetchall()
+        places += [f"the possible Specification problem hint of Task {row[0]}"
+                   for row in rows]
     conn.commit()
     return places
+
+
+def hints(conn, task_ids, attempts) -> dict:
+    """Every "possible Specification problem" hint the Tasks carry, and what
+    the failed attempts of those Tasks spent.
+
+    Each hint is listed with its Task, its pattern and the tests or criteria it
+    names, and ``right`` stays None: the person who writes the report marks it.
+    ``waste`` is the failed Worker attempts of the hinted Tasks — shown apart,
+    and still counted in the waste beside it, whose input tokens
+    ``share_tokens`` is measured against.
+    """
+    found: list = []
+    if task_ids:
+        rows = conn.execute(
+            "SELECT t.id, p.slug, t.title, t.state, t.specification_hint"
+            " FROM tasks t JOIN projects p ON p.id = t.project_id"
+            " WHERE t.id = ANY(%s) AND t.specification_hint IS NOT NULL"
+            " ORDER BY t.id", (list(task_ids),)).fetchall()
+        conn.commit()
+        for task_id, slug, title, state, hint in rows:
+            found.append({"task": task_id, "project": slug, "title": title,
+                          "state": state, "pattern": hint.get("pattern"),
+                          "tests": list(hint.get("tests") or ()),
+                          "criteria": dict(hint.get("criteria") or {}),
+                          "attempts": list(hint.get("attempts") or ()),
+                          "text": hint.get("text") or "", "right": None})
+    hinted = {entry["task"] for entry in found}
+    failed = [row for row in _stage_attempts(attempts)
+              if row["outcome"] != "pass" and row["task"] in hinted]
+    tokens = sum(row["tokens_in"] for row in failed)
+    every = waste(attempts)["tokens_in_failed"]
+    return {"hints": found,
+            "waste": {"tasks": len(hinted), "attempts": len(failed),
+                      "tokens_in": tokens,
+                      "seconds": round(sum(row["seconds"] for row in failed), 1),
+                      "share_tokens": _share(tokens, every) or 0.0}}
 
 
 def later() -> dict:
@@ -824,7 +873,9 @@ def arm_document(conn, run, suite, prices) -> dict:
         holdout=holdout(every_attempt),
         documentation=documentation(
             conn, [run.project(project.key)["slug"] for project in suite.projects]),
-        later=later(),
+        later={**later(), "specification_problem_hints": {
+            **later()["specification_problem_hints"],
+            "value": hints(conn, task_ids, every_attempt)}},
         configuration={profile: sorted(models)
                        for profile, models in sorted(configuration.items())})
     return doc
