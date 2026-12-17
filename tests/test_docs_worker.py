@@ -589,22 +589,29 @@ def test_verify_refutes_a_docs_commit_that_changed_a_file_it_was_not_given(
         conn, remote, tmp_path, model_server, _green(docs=[(UNIT_A, REWRITTEN_A)]))
     assert outcome == "reviewing"
     manifest = evidence.read_manifest(_package(conn, project_id, task_id))
-    for position in manifest["positions"]:
-        if position["stage"] == carry.DOCS_REFRESH:
-            position["paths"] = [UNIT_B]
+    def judged(paths):
+        changed = json.loads(json.dumps(manifest))
+        for position in changed["positions"]:
+            if position["stage"] == carry.DOCS_REFRESH:
+                position["paths"] = paths
+        with __import__("tempfile").TemporaryDirectory() as scratch:
+            repository = verify.Repository(scratch)
+            assert not repository.fetch(remote["path"], "repo")
+            points = verify.static_points(changed, repository)
+        named = {point.name: point for point in points}
+        return [named[name] for name in named if name.startswith("paths docs-refresh")][0]
 
-    with __import__("tempfile").TemporaryDirectory() as scratch:
-        repository = verify.Repository(scratch)
-        assert not repository.fetch(remote["path"], "repo")
-        points = verify.static_points(manifest, repository)
+    # The unit it changed was not among the ones it was given.
+    assert judged([UNIT_A]).verdict == verify.CONFIRMED
+    # A wider list than the execution earned: the other unit was not stale and
+    # no Specification names it new — read again from git, not from the package.
+    wider = judged([UNIT_A, UNIT_B])
+    assert wider.verdict == verify.REFUTED and UNIT_B in wider.detail
+    narrower = judged([])
+    assert narrower.verdict == verify.REFUTED and UNIT_A in narrower.detail
 
-    named = {point.name: point for point in points}
-    refused = [named[name] for name in named if name.startswith("paths docs-refresh")]
-    assert refused and refused[0].verdict == verify.REFUTED
-    assert UNIT_A in refused[0].detail
 
-
-def test_the_merge_queue_carries_the_docs_commit_and_names_a_stamp_main_moved(
+def test_the_merge_queue_carries_the_docs_commit_unchanged(
         conn, fresh_db, remote, tmp_path, image, model_server):
     import psycopg
 

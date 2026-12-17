@@ -693,7 +693,7 @@ def _docs_again(judged, checkout, previous: dict, positions: list, head: str) ->
         changes = [tuple(pair) for pair in position["changes"]]
 
         def gate(changes=changes, paths=position.get("paths") or ()):
-            gates.check_paths(changes, paths)
+            gates.check_named(changes, paths)
             removed = [f"{status} {path}" for status, path in changes
                        if status not in ("A", "M")]
             if removed:

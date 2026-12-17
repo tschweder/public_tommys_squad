@@ -1639,3 +1639,15 @@ def test_an_update_refuses_a_unit_outside_the_docs_directory(conn):
     assert any("`new_doc_units`: unit 1: path 'README.md'" in problem
                for problem in problems), problems
     assert body_of(conn, task) == before
+
+
+def test_a_new_unit_named_by_a_pattern_is_refused(conn):
+    """A unit is one path: a pattern would admit every file it matches."""
+    make_project(conn, FILED, docs=True)
+
+    problems = filing_problems(conn, "create_task", {
+        "project": FILED, **VALID_INTENT,
+        "new_doc_units": [{"path": "docs/*.md", "covers": ["src/**"]}]})
+
+    assert len(problems) == 1 and problems[0].startswith(
+        "`new_doc_units`: unit 1: path 'docs/*.md' is a pattern"), problems
