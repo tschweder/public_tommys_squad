@@ -755,9 +755,9 @@ class ReleaseRefused(RuntimeError):
 
 
 def _replacement(conn, task_id) -> dict:
-    """What the release of ``task_id`` did to the Task it replaces, for the
-    ``human.release`` event: read back from the audit rows ``tomsquad_replace``
-    wrote in the release's own transaction, or nothing when it replaces none."""
+    """The Task ``task_id`` replaces, for the ``human.release`` event, or
+    nothing when it replaces none: what its release ended is in the audit rows
+    ``tomsquad_replace`` wrote in the release's own transaction."""
     row = conn.execute("SELECT replaces FROM tasks WHERE id = %s", (task_id,)).fetchone()
     conn.commit()
     if row is None or row[0] is None:

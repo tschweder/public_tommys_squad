@@ -27,7 +27,7 @@
     /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/tasks\/\d+\/unlink$/,
-    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release|go)$/,
+    /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release|go|cancel)$/,
     /^\/api\/builder(\/|$)/,
     /^\/api\/projects$/,
     /^\/api\/board$/,

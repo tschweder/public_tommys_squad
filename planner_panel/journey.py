@@ -1482,6 +1482,14 @@ STEPS = (
          body={"blocker": "<unlink_blocker>"},
          expect=expects.all_of(expects.true("ok"), expects.has_keys("workable")),
          writes=True, needs="unlink_task"),
+    # The owner's end of a plan: every Task of the plan the go released is
+    # cancelled or stopped in one action, and a Task with a pull request is
+    # named and left. Last of the plan's steps, so nothing after it reads the
+    # Tasks it ends.
+    Step("Cancel a plan", "POST", "/api/planning/sessions/<go_session>/cancel",
+         expect=expects.all_of(expects.true("ok"),
+                               expects.has_keys("cancelled", "stopped", "left")),
+         writes=True, needs="go_session"),
 
     # builder
     Step("The builder", "GET", "/api/builder",

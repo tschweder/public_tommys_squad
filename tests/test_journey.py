@@ -1221,13 +1221,13 @@ def test_nothing_outside_the_throwaway_database_changed(panel, conn):
     # The Tasks the human acted on moved, and only those: the three, the
     # queued one that was revised back to parked, the plan's two, which one
     # approval and one release queued, and the second plan's two, which one go
-    # approved and queued.
+    # approved and queued and the owner's end of that plan then cancelled.
     moved = {task_id for task_id, (_state, _b, _p) in before.items()
              if after[task_id][0] != _state}
     assert moved == {ids["release"], ids["failed"], ids["cancel"], ids["live"],
                      *ids["plan"], *ids["go_plan"]}
     assert [state_of(conn, task_id) for task_id in ids["plan"]] == ["queued"] * 2
-    assert [state_of(conn, task_id) for task_id in ids["go_plan"]] == ["queued"] * 2
+    assert [state_of(conn, task_id) for task_id in ids["go_plan"]] == ["cancelled"] * 2
     assert state_of(conn, ids["live"]) == "parked"
     # The new Task is parked, which is what a human's Task is.
     assert state_of(conn, driver.vars["docs_task"]) == "parked"
@@ -1361,9 +1361,9 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # specification and the revision of a queued Task are two more, a
     # plan's one approval and one release are the forty-seventh and -eighth,
     # the unlink of a Blocking Relation is the forty-ninth, the stop of a
-    # building Task is the fiftieth, and the owner's go for a plan is the
-    # fifty-first.
-    assert len(skipped) == 51
+    # building Task is the fiftieth, the owner's go for a plan is the
+    # fifty-first, and the owner's end of a plan is the fifty-second.
+    assert len(skipped) == 52
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New
