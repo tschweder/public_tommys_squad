@@ -455,12 +455,16 @@ with `harness:` when a step of the harness stood in:
 | `replan` | the product's action; a decision | the failure is carried to the Task's Planner session as a message, logged as `carry-failure`, overhead |
 | `cancel-plan` | one request | every parked, queued or failed Task cancelled, a Stop Request for every running one; Tasks with a pull request are left and named |
 
-The go after a granted go on the same plan is logged as `go-replacement`.
+A go on a plan that holds a Replacement — a parked Task that names the Task
+it replaces — is logged as `go-replacement`: the product's release ends the
+replaced Task and moves its dependents in the same action.
 `give-up` is `cancel-plan` with its cause recorded.
 
 The routes are looked for at the paths in `ROUTES` of
-`scripts/bench/owner.py`; a path the panel's router does not know answers 404
-and the harness's step is used. A package that adds one of these actions to
+`scripts/bench/owner.py`: go (`POST /api/planning/sessions/<id>/go`) and
+cancel-plan (`POST /api/planning/sessions/<id>/cancel`, whose answer names the
+Tasks it cancelled, stopped and left) are the panel's own; a path the panel's
+router does not know answers 404 and the harness's step is used. A package that adds one of these actions to
 the product under another path changes `ROUTES`, or a run names the path in
 its `run.json` under `routes`.
 
