@@ -168,23 +168,48 @@ def test_failed_tasks_with_the_hint_are_counted_as_their_own_group(conn):
     assert rows[done]["specification_hint"] is None
 
     groups = metrics.failures(list(rows.values()))
-    assert groups == {"failed": 3, "model": 2, "infrastructure": 1,
+    assert groups == {"failed": 3, "model": 2, "infrastructure": 1, "no_attempt": 0,
                       "possible_specification_problem": 1,
                       "names": metrics.FAILURE_GROUPS}
     assert metrics.FAILURE_GROUPS["possible_specification_problem"] == (
         "possible Specification problem")
     # The group is shown beside the classes and taken from neither: a failed
     # Task keeps the class it has.
-    assert groups["model"] + groups["infrastructure"] == groups["failed"]
+    assert (groups["model"] + groups["infrastructure"] + groups["no_attempt"]
+            == groups["failed"])
+
+
+def test_a_failed_task_with_no_failed_attempt_is_a_group_of_its_own(conn):
+    """Reaped before any attempt: no class, and the groups still add up."""
+    project_id = make_project(conn, "hint-no-attempt")
+    _failed(conn, project_id, "fail")
+    bare = make_task(conn, project_id, state="failed", claimed_at=at(0), claim_epoch=1,
+                     failure_reason="reclaimed 4 times: lease expired")
+
+    rows = metrics.task_metrics(conn, project="hint-no-attempt")
+    assert {row["id"]: row["failure_class"] for row in rows}[bare] is None
+    groups = metrics.failures(rows)
+    assert (groups["failed"], groups["model"], groups["infrastructure"],
+            groups["no_attempt"]) == (2, 1, 0, 1)
+    assert metrics.FAILURE_GROUPS["no_attempt"] == "no failed attempt"
 
 
 def test_no_failed_task_is_a_group_of_zeroes():
     assert metrics.failures([]) == {"failed": 0, "model": 0, "infrastructure": 0,
+                                    "no_attempt": 0,
                                     "possible_specification_problem": 0,
                                     "names": metrics.FAILURE_GROUPS}
 
 
 # --- a hint belongs to the failure it was computed for ----------------------------
+
+
+@pytest.fixture
+def panel_view(conn):
+    """What the Task view's route answers as the Task, for one id."""
+    from planner_panel.routes import tasks as route
+
+    return lambda task_id: route._task(queue.task(conn, task_id), "hint-life")
 
 
 def _released(conn, project_id) -> int:
@@ -271,6 +296,37 @@ def test_a_release_after_a_revision_tells_no_hint_about_the_old_specification(co
     assert again.epoch == first.epoch + 1
     assert again.task["spec_version"] != first.task["spec_version"]
     assert _told(again) is None
+
+
+def test_a_task_the_reaper_failed_carries_no_hint_of_an_earlier_failure(conn, panel_view):
+    """Execution 1 failed with a hint and a model failure; execution 2 lost its
+    lease and the reaper failed the Task. The hint is not this failure's: no
+    metrics group, no why-failed answer, no Task view; and the class is read
+    from the execution that ended the Task, which has no failed attempt."""
+    project_id = _project_life(conn)
+    task_id = _released(conn, project_id)
+    first = _claimed(conn, project_id)
+    conn.execute(
+        "INSERT INTO attempts (task_id, epoch, attempt_no, outcome, reason, started_at,"
+        " finished_at) VALUES (%s, %s, 1, 'fail', 'green: 1 failures, 0 errors',"
+        " now(), now())", (task_id, first.epoch))
+    conn.commit()
+    _fail_with_hint(conn, first)
+    assert queue.requeue(conn, task_id, "human")
+    second = _claimed(conn, project_id)
+    conn.execute("UPDATE tasks SET lease_expires_at = now() - interval '1 minute'"
+                 " WHERE id = %s", (task_id,))
+    conn.commit()
+    assert queue.reap_expired(conn, 0) == [(task_id, "failed")]
+    assert queue.task(conn, task_id)["claim_epoch"] == second.epoch
+
+    row = next(row for row in metrics.task_metrics(conn, project="hint-life")
+               if row["id"] == task_id)
+    assert row["specification_hint"] is None
+    assert row["failure_class"] is None
+    assert metrics.failures([row])["possible_specification_problem"] == 0
+    assert history.why_failed(conn, task_id)["specification_hint"] is None
+    assert panel_view(task_id)["specification_hint"] is None
 
 
 def test_the_hint_belongs_only_to_the_failure_of_its_own_execution():

@@ -39,10 +39,20 @@ HINT = {"name": "possible Specification problem", "pattern": "existing-tests-red
 
 def _hinted(conn) -> Seeded:
     seeded = Seeded(conn)
-    conn.execute("UPDATE tasks SET specification_hint = %s WHERE id = %s",
-                 (Jsonb(HINT), seeded.b))
+    conn.execute("UPDATE tasks SET specification_hint = %s, claim_epoch = 2"
+                 " WHERE id = %s", (Jsonb(HINT), seeded.b))
     conn.commit()
     return seeded
+
+
+def test_a_hint_an_earlier_execution_left_is_not_listed(conn):
+    """The Task failed again later without one: the hint is not its failure's."""
+    seeded = Seeded(conn)
+    conn.execute("UPDATE tasks SET specification_hint = %s, claim_epoch = 3"
+                 " WHERE id = %s", (Jsonb(HINT), seeded.b))
+    conn.commit()
+    rows = facts.attempts_of(conn, [seeded.a, seeded.b])
+    assert facts.hints(conn, [seeded.a, seeded.b], rows)["hints"] == []
 
 
 def test_a_stored_hint_names_the_contradicted_test(conn):

@@ -27,8 +27,8 @@ HINT = {"name": "possible Specification problem", "pattern": "criterion-without-
 
 
 def _hinted(conn, task_id) -> None:
-    conn.execute("UPDATE tasks SET specification_hint = %s WHERE id = %s",
-                 (Jsonb(HINT), task_id))
+    conn.execute("UPDATE tasks SET specification_hint = %s, claim_epoch = 1"
+                 " WHERE id = %s", (Jsonb(HINT), task_id))
     conn.commit()
 
 
@@ -65,4 +65,4 @@ def test_the_metrics_view_counts_the_hint_as_a_group_of_its_own(page, panel, exp
     expect(line).to_be_visible()
     expect(line).to_contain_text("1 of them carry the hint")
     expect(line).to_contain_text("possible Specification problem")
-    expect(line).to_contain_text("taken out of neither")
+    expect(line).to_contain_text("taken out of none")

@@ -371,6 +371,10 @@ def hints(conn, task_ids, attempts) -> dict:
             "SELECT t.id, p.slug, t.title, t.state, t.specification_hint"
             " FROM tasks t JOIN projects p ON p.id = t.project_id"
             " WHERE t.id = ANY(%s) AND t.specification_hint IS NOT NULL"
+            # The hint of the failure that ended the Task, never one an
+            # earlier execution left (``spec_hint.current``).
+            " AND t.state = 'failed'"
+            " AND (t.specification_hint->>'epoch')::int = t.claim_epoch"
             " ORDER BY t.id", (list(task_ids),)).fetchall()
         conn.commit()
         for task_id, slug, title, state, hint in rows:
