@@ -4942,7 +4942,7 @@ def _failure_text(run: _Run) -> str:
     and this function renders the text that scan is applied to.
     """
     lines = [f"gate: {run.gate}", f"detail: {run.detail}",
-             *(f"{name}: {reports.SAME_FAILURE}" for name in run.failing_alike),
+             *reports.same_failure_lines(run.failing_alike),
              *_endpoint_lines(run),
              f"stage: {run.stage['type']}", f"worker: {run.worker['ordinal']}",
              f"attempt: {_budget_status(run)}", f"note: {run.note or '(none)'}",
