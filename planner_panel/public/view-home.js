@@ -12,6 +12,10 @@
  *
  * It reads one route and offers the actions the other views already have: a
  * Task opens in the Task view, a failed one can be requeued or cancelled here.
+ * The pull requests to merge come as the route orders them — a blocker's before
+ * the ones that wait on it — each marked with what its reader reads first, in
+ * the words its body opens with. The list offers no merge: the owner merges
+ * each pull request, after reading it, in Forgejo.
  * A block with nothing to say says so in one line, so an empty page reads as
  * "nothing is waiting" rather than as nothing having loaded.
  *
@@ -113,8 +117,15 @@
     }
     return panel('Needs you', 'Across every project. A Task opens in its own view.', [
       group('To merge', needs.to_merge, (item) => taskRow(item,
+        item.read_first
+          ? h('div', { class: 'row' }, icon('alert'),
+              h('span', { text: `Read first: ${item.read_first.text}` }))
+          : null,
         h('div', { class: 'list-item-meta' },
-          TS.ui.prLink(item.pr_number, item.pr_url), ' · waiting ', fmt.ago(item.since))),
+          TS.ui.prLink(item.pr_number, item.pr_url), ' · waiting ', fmt.ago(item.since),
+          (item.waits_on || []).length
+            ? [' · merge after ', ...item.waits_on.map((id, i) => [i ? ', ' : '', TS.ui.taskLink(id)])]
+            : null)),
         'No pull request is waiting for a merge.'),
       group('Failed', needs.failed, (item) => taskRow(item,
         item.reason ? h('div', { class: 'list-item-meta', text: item.reason }) : null,
