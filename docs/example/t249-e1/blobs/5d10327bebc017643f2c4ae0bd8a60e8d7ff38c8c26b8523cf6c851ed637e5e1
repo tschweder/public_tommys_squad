@@ -1,0 +1,20 @@
+# Task 249 — CSV-Export im deutschen Dialekt (dialect="de")
+
+Acceptance command: python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors --junitxml=$TOMSQUAD_JUNIT tests/test_csvexport_de.py
+
+## Diff against the base
+
+```
+ ledger/csvexport.py        |  37 +++++++++--
+ tests/test_csvexport_de.py | 162 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 194 insertions(+), 5 deletions(-)
+```
+
+## Attempts
+
+| Stage | Worker | Attempt | Outcome | Reason | Tests | In | Out |
+|---|---|---|---|---|---|---|---|
+| 1 test | 1 | 1 | pass | — | 17 (17 failed) | 42066 | 3531 |
+| 2 implementation | 1 | 1 | pass | — | 17 (0 failed) | 54504 | 1539 |
+| 3 report | 1 | 1 | pass | — | — | 31655 | 1950 |
+| 3 report | 2 | 1 | running | — | — | — | — |

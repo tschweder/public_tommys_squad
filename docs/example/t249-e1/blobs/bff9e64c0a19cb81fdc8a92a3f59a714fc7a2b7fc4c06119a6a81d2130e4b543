@@ -1,0 +1,4 @@
+exit 0
+Dialekt "de" in ledger/csvexport.py ergänzt (Semikolon, Kopfzeile number;day;text;account;amount, Beträge via ledger.money.format_de, andere Dialekte -> ValueError); Standardexport unverändert, alle 191 Tests grün, davon 21 in tests/test_csvexport_de.py.
+...............................................                          [100%]
+191 passed in 0.20s

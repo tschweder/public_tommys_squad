@@ -1,0 +1,29 @@
+{
+  "api_key_env": "OPENROUTER_API_KEY",
+  "base_url": null,
+  "context_window": null,
+  "locality": "remote",
+  "model": "deepseek/deepseek-v4.1-flash-1017",
+  "profile": "implementer-small",
+  "provider": {
+    "api": "openai-chat",
+    "api_key_env": "OPENROUTER_API_KEY",
+    "base_url": "https://openrouter.ai/api/v1",
+    "levels": {
+      "high": "high",
+      "low": "low",
+      "max": "max",
+      "medium": "medium",
+      "minimal": "minimal",
+      "off": "none",
+      "xhigh": "xhigh"
+    },
+    "name": "openrouter",
+    "passback": "reasoning",
+    "temperature": "when_reasoning_off",
+    "thinking_format": "openrouter",
+    "tool_choice": true
+  },
+  "reasoning": null,
+  "temperature": null
+}

@@ -1,0 +1,17 @@
+exit 0
+149:def test_strengthen_bad_dialect_message_names_value_and_supported(bad):
+160:def test_strengthen_check_dialect_returns_the_dialect():
+---
+    with pytest.raises(ValueError) as info:
+        csvexport.export_journal(sample_journal(), dialect=bad)
+    message = str(info.value)
+    assert "unknown dialect" in message
+    assert repr(bad) in message
+    assert "supported" in message
+    assert "'de'" in message
+    assert "None" in message
+
+
+def test_strengthen_check_dialect_returns_the_dialect():
+    assert csvexport._check_dialect("de") == "de"
+    assert csvexport._check_dialect(None) is None

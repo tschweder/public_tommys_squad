@@ -1,0 +1,4 @@
+exit 0
+FAILED tests/test_csvexport_de.py::test_k8_bad_dialect_writes_nothing_to_the_stream
+FAILED tests/test_csvexport_de.py::test_k9_existing_default_export_behaviour_survives_the_new_parameter
+17 failed in 0.05s

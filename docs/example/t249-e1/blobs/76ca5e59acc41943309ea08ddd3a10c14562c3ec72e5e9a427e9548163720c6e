@@ -1,0 +1,14 @@
+....................F                                                    [100%]
+=================================== FAILURES ===================================
+______________ test_strengthen_check_dialect_returns_the_dialect _______________
+
+    def test_strengthen_check_dialect_returns_the_dialect():
+>       assert csvexport._check_dialect("de") == "de"
+E       AssertionError: assert None == 'de'
+E        +  where None = <function _check_dialect at 0x76e9f14ba0c0>('de')
+E        +    where <function _check_dialect at 0x76e9f14ba0c0> = csvexport._check_dialect
+
+tests/test_csvexport_de.py:161: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_csvexport_de.py::test_strengthen_check_dialect_returns_the_dialect
+1 failed, 20 passed in 0.03s

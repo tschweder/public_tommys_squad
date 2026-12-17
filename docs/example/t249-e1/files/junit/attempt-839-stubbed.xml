@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="17" skipped="0" tests="17" time="0.055" timestamp="2026-12-17T16:13:32.039068+00:00" hostname="c7dd9f738ed3"><testcase classname="tests.test_csvexport_de" name="test_k1_default_export_is_unchanged_with_dialect_none" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k1_default_export_is_unchanged_with_dialect_none():
+        journal = sample_journal()
+&gt;       text = csvexport.export_journal(journal, dialect=None)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:31: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k1_default_export_exact_text_with_dialect_none" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k1_default_export_exact_text_with_dialect_none():
+        journal = _small_journal((date(2026, 1, 2), "Eins", 1234))
+&gt;       assert csvexport.export_journal(journal, dialect=None) == (
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            "number,day,text,account,cents\n"
+            "1,2026-01-02,Eins,1200,1234\n"
+            "1,2026-01-02,Eins,2000,-1234\n"
+        )
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:44: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k2_de_header_and_separator" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k2_de_header_and_separator():
+&gt;       text = csvexport.export_journal(sample_journal(), dialect="de")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:52: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k3_de_amounts_use_format_de" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k3_de_amounts_use_format_de():
+        journal = _small_journal((date(2026, 3, 2), "Einlage", 500000))
+&gt;       rows = _rows(csvexport.export_journal(journal, dialect="de"))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:61: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k3_de_small_negative_amount" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k3_de_small_negative_amount():
+        journal = _small_journal((date(2026, 3, 2), "Kleinbetrag", -5))
+&gt;       rows = _rows(csvexport.export_journal(journal, dialect="de"))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:68: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k3_de_amount_column_equals_format_de_of_every_line" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k3_de_amount_column_equals_format_de_of_every_line():
+        journal = sample_journal()
+        expected = [format_de(line.cents)
+                    for entry in journal.entries() for line in entry.lines]
+&gt;       rows = _rows(csvexport.export_journal(journal, dialect="de"))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:77: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k4_de_other_columns_match_default_export" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k4_de_other_columns_match_default_export():
+        journal = sample_journal()
+        default = _default_rows(journal)
+&gt;       german = _rows(csvexport.export_journal(journal, dialect="de"))
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:85: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k5_de_text_with_semicolon_is_quoted" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k5_de_text_with_semicolon_is_quoted():
+        journal = _small_journal((date(2026, 4, 1), "Miete; April", 90000),
+                                 (date(2026, 4, 2), 'Sagt "a;b"; fertig', 100))
+&gt;       text = csvexport.export_journal(journal, dialect="de")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:95: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k6_de_one_row_per_line_and_newline_endings" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k6_de_one_row_per_line_and_newline_endings():
+        journal = sample_journal()
+&gt;       text = csvexport.export_journal(journal, dialect="de")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:108: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k7_de_writes_to_stream_and_returns_text" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k7_de_writes_to_stream_and_returns_text():
+        out = io.StringIO()
+&gt;       text = csvexport.export_journal(sample_journal(), out, dialect="de")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:117: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k8_other_dialects_raise_value_error[en]" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">bad = 'en'
+
+    @pytest.mark.parametrize("bad", ["en", "DE", "", "de ", "german"])
+    def test_k8_other_dialects_raise_value_error(bad):
+        with pytest.raises(ValueError):
+&gt;           csvexport.export_journal(sample_journal(), dialect=bad)
+E           TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:126: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k8_other_dialects_raise_value_error[DE]" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">bad = 'DE'
+
+    @pytest.mark.parametrize("bad", ["en", "DE", "", "de ", "german"])
+    def test_k8_other_dialects_raise_value_error(bad):
+        with pytest.raises(ValueError):
+&gt;           csvexport.export_journal(sample_journal(), dialect=bad)
+E           TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:126: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k8_other_dialects_raise_value_error[]" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">bad = ''
+
+    @pytest.mark.parametrize("bad", ["en", "DE", "", "de ", "german"])
+    def test_k8_other_dialects_raise_value_error(bad):
+        with pytest.raises(ValueError):
+&gt;           csvexport.export_journal(sample_journal(), dialect=bad)
+E           TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:126: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k8_other_dialects_raise_value_error[de ]" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">bad = 'de '
+
+    @pytest.mark.parametrize("bad", ["en", "DE", "", "de ", "german"])
+    def test_k8_other_dialects_raise_value_error(bad):
+        with pytest.raises(ValueError):
+&gt;           csvexport.export_journal(sample_journal(), dialect=bad)
+E           TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:126: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k8_other_dialects_raise_value_error[german]" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">bad = 'german'
+
+    @pytest.mark.parametrize("bad", ["en", "DE", "", "de ", "german"])
+    def test_k8_other_dialects_raise_value_error(bad):
+        with pytest.raises(ValueError):
+&gt;           csvexport.export_journal(sample_journal(), dialect=bad)
+E           TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:126: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k8_bad_dialect_writes_nothing_to_the_stream" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k8_bad_dialect_writes_nothing_to_the_stream():
+        out = io.StringIO()
+        with pytest.raises(ValueError):
+&gt;           csvexport.export_journal(sample_journal(), out, dialect="en")
+E           TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:132: TypeError</failure></testcase><testcase classname="tests.test_csvexport_de" name="test_k9_existing_default_export_behaviour_survives_the_new_parameter" time="0.000"><failure message="TypeError: export_journal() got an unexpected keyword argument 'dialect'">def test_k9_existing_default_export_behaviour_survives_the_new_parameter():
+        # what tests/test_csvexport.py pins, now also through the new signature
+        out = io.StringIO()
+&gt;       text = csvexport.export_journal(sample_journal(), out, dialect=None)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: export_journal() got an unexpected keyword argument 'dialect'
+
+tests/test_csvexport_de.py:139: TypeError</failure></testcase></testsuite></testsuites>

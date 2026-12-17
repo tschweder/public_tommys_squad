@@ -1,0 +1,13 @@
+{
+  "concurrency_limit": 2,
+  "default_branch": "main",
+  "id": 336,
+  "owner": "bench",
+  "protected_paths": [
+    "docs/BRIEF.md",
+    "docs/AENDERUNG-2.md"
+  ],
+  "repo": "f1-ledger-fix",
+  "slug": "f1-ledger-fix",
+  "worker_image": null
+}

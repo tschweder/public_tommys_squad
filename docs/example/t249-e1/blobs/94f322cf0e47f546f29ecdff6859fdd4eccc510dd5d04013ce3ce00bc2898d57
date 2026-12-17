@@ -1,0 +1,1 @@
+{"command": "cd /workspace && python3 -m pytest -q -p no:cacheprovider --continue-on-collection-errors tests/test_csvexport_de.py tests/test_csvexport.py tests/test_cli.py 2>&1 | tail -20"}

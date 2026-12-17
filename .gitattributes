@@ -1,0 +1,3 @@
+# The example Evidence Package and the project bundle are checked by their hashes: git must keep their bytes as they are.
+docs/example/t249-e1/** -text
+docs/example/f1-ledger-fix.bundle -text

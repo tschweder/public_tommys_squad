@@ -1,0 +1,1 @@
+{"_by":["anthropic-native","https://api.anthropic.com","claude-sonnet-5-5"],"_reasoning":"","content":"","role":"assistant","tool_calls":[{"function":{"arguments":"{\"path\": \"ledger/csvexport.py\"}","name":"read_file"},"id":"call_1_0","type":"function"},{"function":{"arguments":"{\"path\": \"tests/test_csvexport_de.py\"}","name":"read_file"},"id":"call_1_1","type":"function"}]}

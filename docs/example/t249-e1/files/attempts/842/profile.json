@@ -1,0 +1,15 @@
+{
+  "allowed_tools": [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "run"
+  ],
+  "max_turns": 60,
+  "name": "crosscheck",
+  "path": "/srv/profiles/crosscheck.yaml",
+  "stage": "report",
+  "system_prompt": "prompts/crosscheck.md",
+  "timeout": 1200
+}

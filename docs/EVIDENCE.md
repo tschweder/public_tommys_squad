@@ -136,6 +136,8 @@ scripts/verify.sh <package> --repo <repository> --root <root from the pull reque
 
 `<package>` is the directory (from the panel: a Task's drawer → **Evidence** →
 *Package*, unpacked). `<repository>` is a clone or URL of the Target Project.
+[`docs/example/`](example/README.md) holds one real package of a green Task,
+with its pull request body, the command and what it answered.
 The wrapper runs `python3 -m agentctl.verify` in the application image and
 mounts everything read-only; with Python 3.12 and git on the machine the
 module runs directly.

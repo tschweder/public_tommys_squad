@@ -1,0 +1,1 @@
+{"command": "cd /workspace && grep -n \"strengthen\\|skip\\|xfail\\|pass #\\|assert True\" -r tests/test_csvexport_de.py | head -30; echo ---; sed -n 150,200p tests/test_csvexport_de.py"}

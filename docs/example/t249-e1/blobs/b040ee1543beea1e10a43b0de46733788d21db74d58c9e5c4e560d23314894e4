@@ -1,0 +1,1 @@
+[{"tool": "run", "result": "exit 0\n'number,day,text,account,cents\\n1,2026-03-02,Einlage,1200,500000\\n1,2026-03-02,Einl'\nnumber;day;text;account;amount\n1;2026-03-02;Einlage;1200;5.000,00\n1;2026-03-02;Einlage;2000;-5.000,00\n2;2026-03-05;Waren\n"}]

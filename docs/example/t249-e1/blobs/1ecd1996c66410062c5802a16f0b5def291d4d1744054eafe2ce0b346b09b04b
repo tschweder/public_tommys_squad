@@ -1,0 +1,46 @@
+.................FFF.                                                    [100%]
+=================================== FAILURES ===================================
+______ test_strengthen_bad_dialect_message_names_value_and_supported[en] _______
+
+bad = 'en'
+
+    @pytest.mark.parametrize("bad", ["en", "DE", ""])
+    def test_strengthen_bad_dialect_message_names_value_and_supported(bad):
+        with pytest.raises(ValueError) as info:
+            csvexport.export_journal(sample_journal(), dialect=bad)
+        message = str(info.value)
+>       assert "unknown dialect" in message
+E       assert 'unknown dialect' in "'en' (supported: None, 'de')"
+
+tests/test_csvexport_de.py:153: AssertionError
+______ test_strengthen_bad_dialect_message_names_value_and_supported[DE] _______
+
+bad = 'DE'
+
+    @pytest.mark.parametrize("bad", ["en", "DE", ""])
+    def test_strengthen_bad_dialect_message_names_value_and_supported(bad):
+        with pytest.raises(ValueError) as info:
+            csvexport.export_journal(sample_journal(), dialect=bad)
+        message = str(info.value)
+>       assert "unknown dialect" in message
+E       assert 'unknown dialect' in "'DE' (supported: None, 'de')"
+
+tests/test_csvexport_de.py:153: AssertionError
+_______ test_strengthen_bad_dialect_message_names_value_and_supported[] ________
+
+bad = ''
+
+    @pytest.mark.parametrize("bad", ["en", "DE", ""])
+    def test_strengthen_bad_dialect_message_names_value_and_supported(bad):
+        with pytest.raises(ValueError) as info:
+            csvexport.export_journal(sample_journal(), dialect=bad)
+        message = str(info.value)
+>       assert "unknown dialect" in message
+E       assert 'unknown dialect' in "'' (supported: None, 'de')"
+
+tests/test_csvexport_de.py:153: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_csvexport_de.py::test_strengthen_bad_dialect_message_names_value_and_supported[en]
+FAILED tests/test_csvexport_de.py::test_strengthen_bad_dialect_message_names_value_and_supported[DE]
+FAILED tests/test_csvexport_de.py::test_strengthen_bad_dialect_message_names_value_and_supported[]
+3 failed, 18 passed in 0.04s
