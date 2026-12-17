@@ -8,7 +8,8 @@ pull request body under *Independent review — untrusted model text*, below the
 Findings and above the Reporter's note. Nothing it says gates anything: a
 reviewer that fails leaves the section saying so — ``Independent review: failed
 (<reason>)`` — and the Task's verdict, state, retry budget and draft status are
-untouched.
+untouched. A pull request whose reviewer left a note says so in its first line,
+so an owner who merges by hand knows to read it.
 
 The plan, profile and report tests need nothing but the repository. The tests
 that drive the real ``carry`` through real Sandboxes are skipped unless
@@ -492,6 +493,29 @@ def test_the_reviewers_note_reaches_the_body_below_the_findings(
                        for message in requests[1] if message.get("role") == "tool")
     assert "## Diff against the base" in read_result
     assert "def add(a, b):" in read_result
+
+
+@DOCKER_ONLY
+def test_a_reviewed_pull_request_says_so_in_its_first_line(
+        conn, forge_root, tmp_path, image, model_server):
+    """What the owner reads first stands at the top of the body, in the
+    Scheduler's own words: the reviewer's note stays in its own section."""
+    project_id = _project(conn)
+    _task(conn, stages=REVIEWER_STAGES)
+    project = _project_row(conn, project_id)
+    _, url = model_server(_script(REVIEW_NOTE))
+    forge = FakeForgejo()
+    claim = queue.claim(conn, project_id, "tester-1", 300, 1)
+
+    assert carry.carry(conn, claim, project,
+                       _deps(forge_root, tmp_path, url, forge)) == "reviewing"
+
+    body = forge.created[0]["body"]
+    first, _rest = body.split("\n", 1)
+    assert first.startswith("**Read this first:**")
+    assert reports.read_first(findings=0, review=True, regressions=0) in first
+    assert REVIEW_NOTE not in first
+    assert body.index(first) < body.index("# Task ")
 
 
 @DOCKER_ONLY

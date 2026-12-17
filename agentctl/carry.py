@@ -4198,6 +4198,35 @@ def _review_note(facts: _Facts) -> str:
     return ""
 
 
+def _left_a_note(run: _Run) -> bool:
+    """Whether a reviewer that passed left a note: white space is none."""
+    return bool(run.review_note.strip())
+
+
+def _top_of_body(facts: _Facts, *, findings, regressions: int = 0) -> str:
+    """The lines a Task's pull request body opens with, above the report.
+
+    What the owner reads before anything else, assembled from the Scheduler's
+    own facts and never from a model's words. Today that is one line, when the
+    pull request carries something written for the person who merges it — an
+    advisory Finding, an Independent Review with a note, a regression of the
+    whole suite — which decides nothing by itself and is easy to merge past.
+    ``findings`` are the Findings the body lists, ``regressions`` how many
+    regressions it names. A later first line of the body joins the list here,
+    so the body has one top. ``""`` when there is nothing to say, and the body
+    opens as it always did.
+    """
+    lines = []
+    reviewed = any(_is_reviewer(run) and _left_a_note(run) for run in facts.runs)
+    carried = reports.read_first(findings=len(findings), review=reviewed,
+                                 regressions=regressions)
+    if carried:
+        lines.append(f"**Read this first:** this pull request carries {carried}."
+                     f" Each has its own section below and changes no verdict:"
+                     f" it is written for the person who merges.")
+    return "".join(f"{line}\n\n" for line in lines)
+
+
 #: How much of a failed reviewer's reason the pull request carries.
 REVIEW_FAILURE_LIMIT = 300
 
@@ -4740,7 +4769,11 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     # before its one pull request. None for a project without docs,
     # in which case the body is the report it always was.
     stale = _write_docs(conn, checkout, facts)
-    body = reports.success_report(_success_facts(facts))
+    report = _success_facts(facts)
+    held = facts.matrix.get("regression") or {}
+    body = _top_of_body(facts, findings=report["findings"],
+                        regressions=len(held.get("regressions") or ()))
+    body += reports.success_report(report)
     if stale is not None:
         body += _stale_section(stale)
     body += _decisions_pull_section(facts)
@@ -4785,7 +4818,9 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     claimant = task["claimed_by"]
     run = refusal.run
     reason = f"{run.gate}: {run.detail}"
-    body = reports.failure_report(_failure_facts(facts, run))
+    failure = _failure_facts(facts, run)
+    body = _top_of_body(facts, findings=failure["findings"])
+    body += reports.failure_report(failure)
     body += _decisions_pull_section(facts)
 
     debuglog.emit(COMPONENT, "scheduler.refused", **facts.correlation,
@@ -4863,8 +4898,15 @@ def _evidence_facts(run: _Run) -> dict:
     queue holds what the Scheduler found and the panel can show it. An attempt
     no rule was run against — a test Worker, a Reporter, a docs Worker — keeps
     the ``NULL`` it always had rather than an empty object that would read like
-    a clean scan.
+    a clean scan. The independent reviewer's attempt records whether it left a
+    note.
     """
+    if _is_reviewer(run):
+        # Whether the reviewer left a note, and the flags the scan raised on
+        # it — never the note itself, which is model text for the pull request
+        # alone. The panel's list of pull requests to merge reads it.
+        return {"evidence": {"review": {"note": _left_a_note(run),
+                                        "flags": list(run.review_flags)}}}
     if not run.scanned:
         return {}
     kept = {"findings": _findings_fact(run)}

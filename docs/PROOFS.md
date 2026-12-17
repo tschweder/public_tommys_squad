@@ -144,7 +144,7 @@ Command's business.
 
 | `gates.regression.mode` | |
 |---|---|
-| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes |
+| `advisory` (default) | the regressions are named in the pull request (*Whole suite against the base commit*, and counted in its first line, *Read this first*), in the Evidence Package (`tests.regression`, with both reports) and in `verify` (`regression`); the attempt passes |
 | `required` | the implementation attempt is refused by the gate `regression`, with the names; the next attempt is told them |
 | `off` | the suite is not run; the execution is the one it was before |
 
