@@ -102,6 +102,7 @@ COMPONENTS = {
     "proxy": "The panel's reverse proxy to TPH: relays and refusals.",
     "public.source": "The public-source pass authoring: the pinned prompt and the Planner's own Task, recorded verbatim.",
     "queue": "The PostgreSQL queue: schema migrations and lifecycle facts.",
+    "replan": "The owner's re-plan of a failed Task: the decision it records once TPH started the turn, and every refusal.",
     "replay": "The replay corpus and the candidate registry: cases, candidates and their hashes.",
     "research": "The one egress: the searches it asks, the pages it reads and every refusal, with the session and the query or URL and never the page.",
     "sandbox": "The Worker sandbox: docker create/copy/exec/destroy and sweep.",

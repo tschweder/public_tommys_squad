@@ -360,6 +360,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
       PANEL_DB_PASSWORD: ${PANEL_DB_PASSWORD:?set PANEL_DB_PASSWORD in .env}
       FORGEJO_ROOT_URL: ${FORGEJO_ROOT_URL:?set FORGEJO_ROOT_URL in .env}
+      # `replan` asks TPH to start the owner's re-plan turn, as the panel's
+      # route does: over the `tomsquad` network, with the one credential TPH
+      # and the panel share.
+      TPH_PANEL_TOKEN: ${TPH_PANEL_TOKEN:?set TPH_PANEL_TOKEN in .env}
     volumes:
       - ./config:/srv/config:ro
       # This deployment's own project files, mounted
@@ -432,8 +436,9 @@ services:
   # The Planner's runtime: its own command on the application
   # image, the Planner's database role, no published port
   # and no Docker socket, ever. No login of its own:
-  # the panel's proxy is the only caller, and it adds
-  # TPH_PANEL_TOKEN only once the browser's own panel session already passed.
+  # the panel's proxy adds TPH_PANEL_TOKEN only once the browser's own panel
+  # session already passed, and the owner's re-plan (the panel's route and the
+  # `cli` service) sends the same token.
   # It shares tomsquad-arch with the builder, so its Structurizr tools reach
   # the sealed service.
   tph:

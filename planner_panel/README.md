@@ -4,7 +4,7 @@ The panel is the human's interface to the system. It runs no execution pipeline 
 
 What it serves:
 
-- **The board**, rendered from the queue, with the human's three actions — release, requeue and cancel — and a Task view with the plan, every execution and every attempt.
+- **The board**, rendered from the queue, with the human's three actions — release, requeue and cancel — and a Task view with the plan, every execution and every attempt, which offers a failed Task a Planner session filed **re-plan** beside requeue: one turn of that session, started with a message the system writes.
 - **Builder control** per project: start, pause and stop, through control rows in PostgreSQL. A pause takes effect at the next Worker boundary and never kills a running Worker.
 - **The planning view**: the panel's own chat over TPH, under `/tph/` through the panel's reverse proxy and session — sessions, the streamed conversation, the tool calls and the Tasks the session filed. Nothing starts a planning session but the human.
 - **Metrics, cost, live events and the debug view**.

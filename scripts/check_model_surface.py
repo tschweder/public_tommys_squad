@@ -143,13 +143,17 @@ SURFACES: dict[str, dict] = {
         # the Task it replaces leaves the owner to cancel that Task and move its
         # dependents by hand, which five of the owner's 25 failure actions on
         # 2026-12-16 were; said in the glossary's terms — the Planner re-cuts,
-        # the new Task is the Replacement (→ 13,252).
+        # the new Task is the Replacement (→ 13,252). The owner's re-plan of a
+        # failed Task raised it to 13,305: after it the Planner may file the
+        # re-cut with no yes asked first, and still asks when it cannot tell
+        # what the owner wants; seven sentences were said in fewer words, with
+        # no rule dropped, to keep the prompt under its size limit.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13252 + HEADROOM,
-        "recorded": 13252,
+        "ceiling": 13305 + HEADROOM,
+        "recorded": 13305,
     },
 }
 

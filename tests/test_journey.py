@@ -452,9 +452,12 @@ def seed(conn) -> dict:
             "SELECT tomsquad_propose_setting(%s, %s, %s::jsonb, %s, 'planner', NULL)",
             (SLUG, key, value, "seeded for the walk"))
     conn.commit()
+    # The failed Task is one the seeded plan's session filed, so the walk can
+    # re-plan it before it requeues it.
     failed = make_task(conn, project_id, state="failed",
                        title="a failed task",
-                       failure_reason="green: 2 < red 5")
+                       failure_reason="green: 2 < red 5",
+                       planner_session=PLAN_SESSION)
     ids = {
         "project": project_id,
         "live": make_task(conn, project_id, state="queued", title="a live task"),
@@ -1378,8 +1381,9 @@ def test_the_deployed_walk_skips_every_write_step_and_names_it(panel, conn):
     # plan's one approval and one release are the forty-seventh and -eighth,
     # the unlink of a Blocking Relation is the forty-ninth, the stop of a
     # building Task is the fiftieth, the owner's go for a plan is the
-    # fifty-first, and the owner's end of a plan is the fifty-second.
-    assert len(skipped) == 52
+    # fifty-first, the owner's end of a plan is the fifty-second, and the
+    # owner's re-plan of a failed Task is the fifty-third.
+    assert len(skipped) == 53
     nothing_to_click = {"The session's events", "The session streams",
                         "The Tasks this session filed"}
     # The read that finds New's project is skipped because New

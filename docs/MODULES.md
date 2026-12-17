@@ -86,6 +86,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.proofs` | `agentctl/proofs.py` | two advisory proofs on the lines a Task changed |
 | `agentctl.public_source` | `agentctl/public_source.py` | the pass's Task, its held-back grader, upstream mode's honest grading, and the run's own record |
 | `agentctl.queue` | `agentctl/queue.py` | the queue store; a claim pins a Task's skill versions |
+| `agentctl.replan` | `agentctl/replan.py` | the owner's re-plan of a failed Task: what may be re-planned, the facts and the message the system writes for the Planner's turn, and the owner's request to TPH that records the decision |
 | `agentctl.replay` | `agentctl/replay.py` | the replay corpus and the candidate registry, which loads a pinned skill version as the live path does |
 | `agentctl.reprove` | `agentctl/reprove.py` | the merge queue: a proof, renewed on today's default branch |
 | `agentctl.repomap` | `agentctl/repomap.py` | the repository map the briefing carries |
@@ -178,6 +179,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | POST | `/api/tasks/<id>/unlink` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/approve` | `planner_panel/routes/tasks.py` |
 | POST | `/api/tasks/<id>/stop` | `planner_panel/routes/tasks.py` |
+| POST | `/api/tasks/<id>/replan` | `planner_panel/routes/tasks.py` |
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/approve` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/release` | `planner_panel/routes/tasks.py` |

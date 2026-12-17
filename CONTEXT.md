@@ -37,7 +37,7 @@ The Scheduler's own clone of a Target Project for one Task, where it imports a W
 _Avoid_: workspace, working copy
 
 **Planner**:
-The role that decomposes work into Tasks and writes their content, in an interactive session a human drives. It may help the human review; it never releases, merges or approves.
+The role that decomposes work into Tasks and writes their content, in an interactive session a human drives. It acts only inside a turn the human starts — a message, an answer, or the owner's Re-plan of a failed Task. It may help the human review; it never releases, merges or approves.
 _Avoid_: architect, master agent, orchestrator
 
 **TPH**:
@@ -97,7 +97,7 @@ The human action that moves a parked Task with an approved Specification into th
 _Avoid_: approve (the step before it), accept, publish
 
 **Plan**:
-The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner's go is one action for it: it approves every draft, naming each Specification's hash, and releases every parked Task of the Plan, all or nothing — one refused part refuses the whole and leaves the Queue as it was. Approving alone and releasing alone stay, one action each. The owner ends a Plan with one action too: every Task of it that is parked, queued or failed is cancelled, every claimed or building one gets a Stop Request, and a Task that is reviewing or needs a rebase is named in the answer and left to the owner. Each Pull Request is merged by the owner's own action for that Pull Request, after reading it, and a blocked Task starts when its blocker is merged. Each Task is still approved, released, guarded and merged by itself.
+The Tasks one Planner session filed, taken together. Nothing stores it but each Task's session. The owner's go is one action for it: it approves every draft, naming each Specification's hash, and releases every parked Task of the Plan, all or nothing — one refused part refuses the whole and leaves the Queue as it was. Approving alone and releasing alone stay, one action each. The owner ends a Plan with one action too: every Task of it that is parked, queued or failed is cancelled, every claimed or building one gets a Stop Request, and a Task that is reviewing or needs a rebase is named in the answer and left to the owner. Each Pull Request is merged by the owner's own action for that Pull Request, after reading it, and a blocked Task starts when its blocker is merged. A failed Task of a Plan goes back to the Planner by the owner's Re-plan. Each Task is still approved, released, guarded and merged by itself.
 _Avoid_: batch, epic, stack; Task plan (that is one Task's Stages and Workers)
 
 **Task Execution**:
@@ -111,6 +111,10 @@ _Avoid_: kill, abort, cancel (for a running Task), pause (that holds and resumes
 **Replacement**:
 A parked Task that names one Task of its own project that it replaces. The Planner files it when it re-cuts that Task — whole, or into parts, each of them a Replacement — and names it then, and the name is part of the Specification. Nothing changes until the owner releases the Replacement, alone or in the go for its Plan; then, in the same transaction, the replaced Task is cancelled — or, while it runs, gets a Stop Request — and every Task that waited on it waits on every Replacement of it instead. A replaced Task that is reviewing, needs a rebase or is done refuses the release.
 _Avoid_: successor, supersede; a re-cut is the Planner's act of filing one, not the Task
+
+**Re-plan**:
+The owner's action on a failed Task that a Planner session filed, offered beside requeue: one turn starts in that session — a new session of the same project when it is archived — whose first message the system writes and the owner does not type: the Task, how each failed attempt ended in the Scheduler's words, the Failure Report's facts, the hint "possible Specification problem" where there is one, and the Tasks that wait on it, with what a model wrote marked as untrusted text. In that turn the Planner may file the re-cut as Replacements without first asking for a yes, and still asks when it cannot tell what the owner wants. It is refused while a turn of that session runs, while a question of the Planner there is open, or while a Replacement of the Task waits for the owner's go. It moves no Task and grants the Planner nothing: only the owner's go on a Replacement cancels the failed Task. One decision of the owner.
+_Avoid_: retry, re-run, requeue (that runs the same Specification again), escalate
 
 **Attempt**:
 One try of one Worker position. A position gets a bounded number of attempts, and every attempt starts from the same commit.

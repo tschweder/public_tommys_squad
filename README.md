@@ -45,8 +45,8 @@ These are the services in [`docker-compose.yml`](docker-compose.yml). `docker co
 | `postgres` | The queue, which is the board: Task state, claims and leases, attempts, gate verdicts, frozen test hashes, metrics, events and the Planner's sessions. Not published to the host. |
 | `bootstrap` | Runs once per start: database migrations, one database role per service, the bot account and its token, each project's repository with branch protection, and the project files copied into the queue. It never creates a Task. |
 | `builder` | Runs the Scheduler (one loop per project) and the Workers' model loops, and creates the Sandboxes — which is why it mounts the Docker socket. It uses the bot account, which cannot merge. |
-| `panel` | The web interface, on `127.0.0.1:8090` by default: the board and your release, requeue and cancel actions, builder start/pause/stop, the Planning chat, metrics, events and the debug view, profile and endpoint settings, per-project settings, skill review, stale documentation. One password, from `.env`. |
-| `tph` | "Tommy's planner harness": the service that runs the Planner's sessions. No published port and no login of its own; the panel's proxy is its only caller. |
+| `panel` | The web interface, on `127.0.0.1:8090` by default: the board and your release, requeue, re-plan and cancel actions, builder start/pause/stop, the Planning chat, metrics, events and the debug view, profile and endpoint settings, per-project settings, skill review, stale documentation. One password, from `.env`. |
+| `tph` | "Tommy's planner harness": the service that runs the Planner's sessions. No published port and no login of its own; it is called with the one token it shares with the panel — by the panel's proxy, once your panel session passed, and by the owner's re-plan of a failed Task, from the panel's own route or the `cli` service. |
 | `board-mcp` | The board for an outside MCP client, over HTTP with one token: it can read the board and exchange messages with the Planner, and cannot create, release or change a Task. Published on `127.0.0.1:8091` by default. See [`docs/RUNBOOK-external-client.md`](docs/RUNBOOK-external-client.md). |
 | `structurizr` | Parses a project's optional architecture model (Structurizr DSL). Internal network only, no volume, no credentials. |
 | `research` | The Planner's only way to the web: it answers a search and a page-read request under fixed rules. |
@@ -56,7 +56,7 @@ These run only when you ask for them (Compose profile `tools`):
 
 | Service | What it is |
 |---|---|
-| `cli` | The command line for the human: `status`, `history`, `release`, `requeue`, `cancel`, `merge`. |
+| `cli` | The command line for the human: `status`, `history`, `release`, `requeue`, `replan`, `cancel`, `merge`. |
 | `release` | Deploys the stack itself on recorded image digests: `release plan`, `apply`, `status`, `rollback`. |
 | `check` | Runs the test suite and the checkers. |
 | `browser`, `app-deps` | A headless Chromium image for the panel's browser tests, and the cached image layer it is built on. |
