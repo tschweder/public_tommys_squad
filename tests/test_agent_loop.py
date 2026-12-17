@@ -1570,6 +1570,49 @@ def test_the_warning_changes_nothing_else(tmp_path, monkeypatch):
     assert results == ["exit 2\nthe same failure"] * 3
 
 
+# --- a repetition ends the attempt only after the warning was sent ---------------
+
+
+def test_a_reply_that_repeats_a_call_twice_is_warned_and_not_ended(tmp_path, monkeypatch):
+    """With one earlier read, a reply holding the same read twice reaches the
+    count that would end the attempt inside that reply — before the model was
+    ever sent the warning. Both are answered and warned, and the attempt goes on."""
+    emitted = _emitted(monkeypatch)
+    script = [[_read_call("a.txt")], [_read_call("a.txt"), _read_call("a.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "done" and result.stall_kind == ""
+    first, second, third = _tool_answers(client)
+    assert WARNING_SENTENCE not in first
+    assert second.endswith("\n" + loop.STALL_WARNING)
+    assert third.endswith("\n" + loop.STALL_WARNING)
+    assert not [name for name, _fields in emitted if name == "agent.stalled"]
+
+
+def test_the_next_repetition_after_the_warning_was_sent_ends_the_attempt(tmp_path):
+    script = [[_read_call("a.txt")], [_read_call("a.txt"), _read_call("a.txt")],
+              [_read_call("a.txt")]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "re-read"
+    assert result.turns == 3
+    # The request before the stop carried the warning.
+    assert sum(WARNING_SENTENCE in answer for answer in _tool_answers(client)) == 2
+
+
+def test_three_repetitions_in_one_reply_are_answered_and_the_next_reply_ends_it(tmp_path):
+    script = [[LIST_CALL, LIST_CALL, LIST_CALL], [LIST_CALL]]
+
+    result, client, _box_ = _drive_edits(tmp_path, script, box=_box())
+
+    assert result.stop_reason == "stalled" and result.stall_kind == "same-call"
+    assert result.turns == 2
+    warned = [WARNING_SENTENCE in answer for answer in _tool_answers(client)]
+    assert warned == [False, True, True]
+
+
 # --- a run result keeps more of its end ----------------------------------------
 
 
@@ -2025,4 +2068,5 @@ def test_arguments_that_are_no_json_are_tolerated_only_in_a_cut_off_reply():
     assert reply.tool_calls == [{"id": "1", "name": "write_file", "arguments": {}}]
     with pytest.raises(ModelError):
         ModelClient(None)._parse(payload("tool_calls"))
+
 

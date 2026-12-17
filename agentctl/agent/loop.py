@@ -37,8 +37,10 @@ a refused overwrite) starts nothing again. The write's own identity still
 counts, so a Worker rewriting the same bytes three times in a row is stalled
 too. On the repetition before the one that ends the attempt the loop appends
 one line of its own, marked as the Scheduler's, to that tool result
-(``STALL_WARNING``, the event ``agent.warned``). A stall is always the loop's
-own facts, never the model's own words.
+(``STALL_WARNING``, the event ``agent.warned``), and a repetition ends the
+attempt only once that warning was part of an earlier request: repetitions
+inside the reply that earned it are answered and warned, and the attempt goes
+on. A stall is always the loop's own facts, never the model's own words.
 
 The endpoint is a per-request fact. ``endpoint_for``, when
 the caller gives one, is called before *every* ``client.chat`` and its result
@@ -150,7 +152,9 @@ STALL_KINDS = (SAME_CALL, SAME_RESULT, RE_READ, RE_SENT_EDIT)
 # the attempt, this line of the loop's own follows that tool result. It is the
 # Scheduler's text, never a model's, and it changes nothing else: the tool's
 # own answer is recorded as it came, and the counts go on as they would without
-# it.
+# it. A repetition ends the attempt only once the warning for its count was part
+# of an earlier request, so the Worker had it to act on; a repetition in the
+# same reply as the warning is answered and warned again.
 STALL_WARNING = ("[Scheduler] You made this call before and got the same result;"
                  " nothing has changed since. The next repetition ends this attempt.")
 
@@ -490,34 +494,63 @@ def _line_argument(value):
     return value if value is None or isinstance(value, int) else _canonical(value)
 
 
+class _Count:
+    """One count of repetitions: how many, of which answer, since which call,
+    and the message that carried its warning, once it was warned."""
+
+    __slots__ = ("times", "fingerprint", "path", "since", "warned")
+
+    def __init__(self, fingerprint, since: int, path: str = ""):
+        self.times = 1
+        self.fingerprint = fingerprint
+        self.path = path
+        self.since = since
+        self.warned: int | None = None
+
+
+@dataclass(frozen=True)
+class _Seen:
+    """What the guard answers for one call: the count nearest to the stop, the
+    kind it would end the attempt as, and the call's own serial number."""
+
+    repeats: int
+    kind: str
+    serial: int
+    count: _Count
+
+
 class _StallGuard:
     """What a Worker repeated while nothing changed, counted from the calls the
     loop executed and their answers — never from the model's words.
 
-    ``observe`` counts one executed call and answers ``(repeats, kind)``: the
-    count nearest to the stop and the kind it would end the attempt as. A write
-    that changed the workspace — a write tool that answered ``WROTE`` — starts
-    the run count again, and the re-read and refused-edit counts of that file;
-    the in-a-row count goes on, because it is what stops a Worker writing the
-    same bytes again and again.
+    ``observe`` counts one executed call (each gets a serial number) and
+    answers a :class:`_Seen`. A write that changed the workspace — a write
+    tool that answered ``WROTE`` — starts the run count again, and the re-read
+    and refused-edit counts of that file; the in-a-row count goes on, because it
+    is what stops a Worker writing the same bytes again and again.
     """
 
     def __init__(self):
+        self.serial = 0
         self.previous_call: tuple | None = None   # the call just executed
-        self.in_a_row = 0
-        self.previous_run: tuple | None = None    # the last `run` signature
-        self.run_repeats = 0
-        self.reads: dict = {}      # (path, first_line, line_count) -> [times, fingerprint]
-        self.refusals: dict = {}   # edit signature -> [times, fingerprint, path]
+        self.call: _Count | None = None            # its run of identical calls
+        self.run: _Count | None = None             # the last `run` signature's
+        self.reads: dict = {}      # (path, first_line, line_count) -> _Count
+        self.refusals: dict = {}   # edit signature -> _Count
 
     def forget_call(self) -> None:
         """A call that was not run (a cut-off reply) breaks a run of calls."""
         self.previous_call = None
-        self.in_a_row = 0
+        self.call = None
 
-    def observe(self, name: str, arguments, result: str) -> tuple[int, str]:
+    def observe(self, name: str, arguments, result: str) -> _Seen:
+        self.serial += 1
+        serial = self.serial
         signature = (name, _canonical(arguments))
-        self.in_a_row = self.in_a_row + 1 if signature == self.previous_call else 1
+        if signature == self.previous_call and self.call is not None:
+            self.call.times += 1
+        else:
+            self.call = _Count(signature, serial)
         self.previous_call = signature
         # The candidates in their order of precedence: where two counts are
         # equal, the first names the kind.
@@ -525,48 +558,45 @@ class _StallGuard:
             path = _path_of(arguments)
             if result == WROTE:
                 self._written(path)
-            counted = [(self.in_a_row, RE_SENT_EDIT)]
+            counted = [(self.call, RE_SENT_EDIT)]
             if name == "edit_file" and result.startswith(EDIT_REFUSALS):
-                counted.append((self._refused(signature, path, result), RE_SENT_EDIT))
+                counted.append((self._again(self.refusals, signature, result,
+                                            serial, path), RE_SENT_EDIT))
         elif name == "read_file":
-            counted = [(self._read(arguments, result), RE_READ),
-                       (self.in_a_row, SAME_CALL)]
+            # A read that answers differently is of a file that changed — by a
+            # command, which the loop cannot see — so it is a new read.
+            args = arguments if isinstance(arguments, dict) else {}
+            key = (_path_of(arguments), _line_argument(args.get("first_line")),
+                   _line_argument(args.get("line_count")))
+            counted = [(self._again(self.reads, key, result, serial), RE_READ),
+                       (self.call, SAME_CALL)]
         else:
-            counted = [(self.in_a_row, SAME_CALL)]
+            counted = [(self.call, SAME_CALL)]
             if name == "run":
-                counted.append((self._run(result), SAME_RESULT))
-        return max(counted, key=lambda candidate: candidate[0])
+                run_signature = _run_signature(result)
+                if self.run is not None and self.run.fingerprint == run_signature:
+                    self.run.times += 1
+                else:
+                    self.run = _Count(run_signature, serial)
+                counted.append((self.run, SAME_RESULT))
+        count, kind = max(counted, key=lambda candidate: candidate[0].times)
+        return _Seen(count.times, kind, serial, count)
 
     def _written(self, path: str) -> None:
-        self.previous_run, self.run_repeats = None, 0
+        self.run = None
         self.reads = {key: seen for key, seen in self.reads.items() if key[0] != path}
         self.refusals = {key: seen for key, seen in self.refusals.items()
-                         if seen[2] != path}
-
-    def _run(self, result: str) -> int:
-        signature = _run_signature(result)
-        self.run_repeats = self.run_repeats + 1 if signature == self.previous_run else 1
-        self.previous_run = signature
-        return self.run_repeats
-
-    def _read(self, arguments, result: str) -> int:
-        # A read that answers differently is of a file that changed — by a
-        # command, which the loop cannot see — so it is a new read.
-        args = arguments if isinstance(arguments, dict) else {}
-        key = (_path_of(arguments), _line_argument(args.get("first_line")),
-               _line_argument(args.get("line_count")))
-        return self._again(self.reads, key, result, ())
-
-    def _refused(self, signature: tuple, path: str, result: str) -> int:
-        return self._again(self.refusals, signature, result, (path,))
+                         if seen.path != path}
 
     @staticmethod
-    def _again(seen: dict, key, result: str, extra: tuple) -> int:
+    def _again(seen: dict, key, result: str, serial: int, path: str = "") -> _Count:
         fingerprint = _fingerprint(result)
-        before = seen.get(key)
-        times = before[0] + 1 if before is not None and before[1] == fingerprint else 1
-        seen[key] = [times, fingerprint, *extra]
-        return times
+        count = seen.get(key)
+        if count is not None and count.fingerprint == fingerprint:
+            count.times += 1
+        else:
+            count = seen[key] = _Count(fingerprint, serial, path)
+        return count
 
 
 def _stalled(name: str, arguments, result: str, kind: str, repeats: int,
@@ -879,29 +909,38 @@ def run_worker(*, sandbox, briefing, profile, client, correlation, deadline_s,
             # file is written or the read answers differently; a refused edit
             # counts until its file is written. The decision is never the
             # model's words.
-            repeats, kind = stalls.observe(name, arguments, result)
+            seen = stalls.observe(name, arguments, result)
+            # A repetition ends the attempt only once the warning for its
+            # count was part of an earlier request: the warning is there for
+            # the Worker to act on. Repetitions inside the reply that earned it
+            # are answered and warned, and the attempt goes on.
+            stop = (seen.repeats >= STALL_REPEATS and seen.count.warned is not None
+                    and seen.count.warned < shown)
             content = (_cap_result(result, compact=_compact(endpoint), tool=name)
                        or EMPTY_RESULT)
-            if 2 <= repeats == STALL_REPEATS - 1:
+            if not stop and seen.repeats >= max(2, STALL_REPEATS - 1):
                 # The repetition before the one that ends the attempt: the
                 # loop's own line, after the capped answer, so no cap cuts it.
                 content = f"{content}\n{STALL_WARNING}"
+                if seen.count.warned is None:
+                    seen.count.warned = len(messages)
                 debuglog.emit(COMPONENT, "agent.warned", turn=turns, tool=name,
-                              stall_kind=kind, repeats=repeats, line=STALL_WARNING,
-                              **correlation)
+                              stall_kind=seen.kind, repeats=seen.repeats,
+                              line=STALL_WARNING, **correlation)
             messages.append({"role": "tool",
                              "tool_call_id": _call_id(turns, index),
                              "content": content})
             history.append({"index": len(messages) - 1, "turn": turns,
-                            "stubbed": False,
+                            "stubbed": False, "serial": seen.serial,
                             "stub": _stub(name, arguments,
                                           len(result.encode("utf-8")))})
-            if repeats >= STALL_REPEATS:
-                _stalled(name, arguments, result, kind, repeats, correlation)
+            if stop:
+                _stalled(name, arguments, result, seen.kind, seen.repeats,
+                         correlation)
                 return WorkerResult(turns=turns, tokens_in=tokens_in,
                                     tokens_out=tokens_out, finished=False,
                                     stop_reason="stalled", models=models,
-                                    usage=usage, stall_kind=kind)
+                                    usage=usage, stall_kind=seen.kind)
         debuglog.emit_blob(COMPONENT, "tool.result", "turn",
                            json.dumps(results_blob, ensure_ascii=False), **correlation)
     return WorkerResult(turns=turns, tokens_in=tokens_in, tokens_out=tokens_out,
