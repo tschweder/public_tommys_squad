@@ -2140,3 +2140,43 @@ def test_arguments_that_are_no_json_are_tolerated_only_in_a_cut_off_reply():
         ModelClient(None)._parse(payload("tool_calls"))
 
 
+
+# --- the warning is on the record as the Worker saw it ----------------------------
+
+
+def test_the_evidence_package_holds_the_warning_as_the_worker_saw_it(
+        tmp_path, monkeypatch):
+    """The warning is the loop's text inside a tool result: the package keeps the
+    `agent.warned` event that says so, the next request's messages carry the
+    line where the Worker read it, the tool's own answer stays as it came, and
+    `verify` accepts the package."""
+    from agentctl import evidence, verify
+
+    monkeypatch.setenv("AGENTCTL_EVIDENCE_ROOT", str(tmp_path / "evidence"))
+    monkeypatch.delenv("EVIDENCE_SIGNING_KEY", raising=False)
+    recorder = evidence.begin(project=1, task=7, epoch=2)
+    client = _ScriptedClient([[_read_call("a.txt")], [_read_call("a.txt")]])
+    loop.run_worker(sandbox=_box(), briefing=BRIEFING, client=client,
+                    profile=_profile(tmp_path, max_turns=5,
+                                     allowed_tools=EDIT_TOOLS),
+                    correlation={"project": 1, "task": 7, "epoch": 2, "attempt": 5},
+                    deadline_s=60)
+    sealed = recorder.seal({})
+
+    entries = [json.loads(line) for line in
+               (Path(recorder.directory) / evidence.LOG).read_text().splitlines()]
+    (warned,) = [entry for entry in entries if entry["kind"] == "agent.warned"]
+    assert warned["fields"]["line"] == loop.STALL_WARNING
+    assert warned["fields"]["stall_kind"] == "re-read"
+    requests = [json.loads(evidence.read_blob(recorder.directory, entry["blob"]))
+                for entry in entries if entry["kind"] == "model.request"
+                and entry.get("blob")]
+    last_tool = [m for m in requests[-1] if m["role"] == "tool"][-1]
+    assert last_tool["content"] == f"hello\n\n{loop.STALL_WARNING}"
+    results = [evidence.read_blob(recorder.directory, entry["blob"])
+               for entry in entries if entry["kind"] == "tool.result"
+               and entry.get("blob") and entry["fields"].get("name", "result")
+               == "result"]
+    assert b"hello\n" in results and not any(b"[Scheduler]" in r for r in results)
+    points = verify.chain_points(recorder.directory, root=sealed.root)
+    assert verify.overall(points) == verify.CONFIRMED, points
