@@ -15,6 +15,7 @@ before.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -129,7 +130,7 @@ def _worker(files, briefings):
     return respond
 
 
-def _file(conn, *, body="a goal"):
+def _file(conn, *, body="a goal", slug="demo"):
     stages_ = [
         {"type": "test", "workers": [{"profile": "testwriter", "paths": ["tests/"]}]},
         {"type": "implementation",
@@ -137,8 +138,9 @@ def _file(conn, *, body="a goal"):
         {"type": "report", "workers": [{"profile": "reporter", "paths": []}]},
     ]
     task_id = conn.execute(
-        "SELECT tomsquad_create_parked_task('demo', 'tax at a quarter', %s, %s,"
-        " %s::jsonb, 0, 'planner')", (body, SUITE, json.dumps(stages_))).fetchone()[0]
+        "SELECT tomsquad_create_parked_task(%s, 'tax at a quarter', %s, %s,"
+        " %s::jsonb, 0, 'planner')",
+        (slug, body, SUITE, json.dumps(stages_))).fetchone()[0]
     queue.approve(conn, task_id, "panel")
     assert queue.release(conn, task_id, "panel")
     return task_id
@@ -350,3 +352,47 @@ def test_a_requeued_task_s_workers_are_given_the_hint_of_the_execution_before(
     again = _stored(conn, ran["task"])
     assert again["epoch"] == epoch and again["pattern"] == spec_hint.EXISTING_RED
     assert again["tests"] == [OLD]
+
+
+# --- the hint changes nothing the gates settled --------------------------------------
+
+
+def test_the_hint_changes_no_reason_state_or_attempt(conn, forge_root, tmp_path, image,
+                                                     monkeypatch):
+    """The same Task on the same seed, once as it runs and once with the hint
+    switched off: the same outcome, state, reason and attempts, outcome and
+    reason for each."""
+    remote = _seed(forge_root, tmp_path)
+    shutil.copytree(remote, forge_root / OWNER / "plain.git")
+    resolved = settings.resolve({"retries.model": 2})
+    monkeypatch.setattr(projects, "settings_for",
+                        lambda slug, directory=None, *, deployment=None:
+                        (resolved, {"found": True, "refused": ""}))
+    files = {"test": [[("tests/test_rates.py", QUARTER)]],
+             "implementation": [[("shop/pricing.py", QUARTER_RATE)]],
+             "report": [[(".tomsquad/note.md", NOTE)]]}
+
+    def one(slug, repo, name):
+        project_id = conn.execute(
+            "INSERT INTO projects (slug, owner, repo, default_branch)"
+            " VALUES (%s, %s, %s, %s) RETURNING id",
+            (slug, OWNER, repo, DEFAULT_BRANCH)).fetchone()[0]
+        conn.commit()
+        task_id = _file(conn, slug=slug)
+        outcome, epoch = _execute(conn, forge_root, tmp_path, project_id, files,
+                                  forge=FakeForgejo(), briefings=[], name=name)
+        state, reason = conn.execute(
+            "SELECT state, failure_reason FROM tasks WHERE id = %s", (task_id,)).fetchone()
+        conn.commit()
+        attempts = [(row["stage"], row["attempt_no"], row["outcome"], row["reason"])
+                    for row in _attempts(conn, task_id, epoch)]
+        return {"outcome": outcome, "state": state, "reason": reason,
+                "attempts": attempts}, _stored(conn, task_id)
+
+    hinted, hint = one("demo", REPO_NAME, "with")
+    monkeypatch.setattr(spec_hint, "decide", lambda *args, **kwargs: None)
+    plain, none = one("plain", "plain", "without")
+
+    assert hint is not None and none is None
+    assert hinted == plain
+    assert hinted["state"] == "failed"

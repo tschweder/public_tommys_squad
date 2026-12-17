@@ -68,6 +68,11 @@ ALTERNATIVE = "It may also be a mistake the Worker repeated."
 #: How many tests a hint's sentence names; the rest are counted.
 SHOWN = 5
 
+#: How many criteria a hint's sentence names, and how much of each one's text;
+#: the rest are counted. The stored facts keep every criterion whole.
+SHOWN_CRITERIA = 3
+CRITERION_CHARS = 120
+
 
 # --- what one attempt shows -----------------------------------------------------------
 
@@ -127,17 +132,21 @@ def shown(gate: str, fact) -> dict | None:
 # --- what a series of attempts adds up to ------------------------------------------------
 
 
-def decide(attempts, *, position: str, stage: str, epoch) -> dict | None:
+def decide(attempts, *, ending, position: str, stage: str, epoch,
+           spec_version=None) -> dict | None:
     """The hint a position's failed attempts add up to, or None.
 
     ``attempts`` are every failed attempt of the position whose budget ran out,
     in order: ``{"id", "outcome", "fact"}``, ``fact`` being what the attempt
-    showed (:func:`shown`) or None. Every one of them must show the same
-    pattern, and patterns b and c the same tests or the same criteria; one
-    attempt alone repeats nothing.
+    showed (:func:`shown`) or None. ``ending`` is the attempt that ended the
+    Task: it must be the last of the series, so a Task ended by any other run —
+    one a gate this module does not know made — gets no hint. Every attempt
+    must show the same pattern, and patterns b and c the same tests or the same
+    criteria; one attempt alone repeats nothing. ``spec_version`` is the
+    Specification version the attempts ran under, kept with the hint.
     """
     attempts = list(attempts)
-    if len(attempts) < MIN_ATTEMPTS:
+    if len(attempts) < MIN_ATTEMPTS or attempts[-1].get("id") != ending:
         return None
     facts = [attempt.get("fact") for attempt in attempts]
     if any(not fact for fact in facts):
@@ -164,7 +173,8 @@ def decide(attempts, *, position: str, stage: str, epoch) -> dict | None:
         found = dict(sorted(facts[-1]["criteria"].items()))
     hint = {"name": NAME, "pattern": pattern, "tests": tests, "criteria": found,
             "attempts": [attempt["id"] for attempt in attempts],
-            "position": position, "stage": stage, "epoch": epoch}
+            "position": position, "stage": stage, "epoch": epoch,
+            "spec_version": spec_version}
     hint["text"] = text(hint)
     return hint
 
@@ -177,6 +187,11 @@ def _shown(tests) -> str:
     if len(tests) > SHOWN:
         named += f" and {len(tests) - SHOWN} more"
     return named
+
+
+def _cut(value) -> str:
+    value = str(value)
+    return value if len(value) <= CRITERION_CHARS else value[:CRITERION_CHARS - 1] + "…"
 
 
 def text(hint: dict) -> str:
@@ -195,7 +210,10 @@ def text(hint: dict) -> str:
         meaning = "The criteria may contradict what those tests demand."
     else:
         criteria = hint.get("criteria") or {}
-        named = ", ".join(f"{key} ({value})" for key, value in criteria.items())
+        named = ", ".join(f"{key} ({_cut(value)})" for key, value
+                          in list(criteria.items())[:SHOWN_CRITERIA])
+        if len(criteria) > SHOWN_CRITERIA:
+            named += f" and {len(criteria) - SHOWN_CRITERIA} more"
         one = len(criteria) == 1
         what = (f"in {where}, the criteria gate found no test for the same"
                 f" criteri{'on' if one else 'a'}: {named}")
@@ -207,10 +225,28 @@ def text(hint: dict) -> str:
 # --- reading it back ----------------------------------------------------------------------
 
 
+def current(hint, *, state, claim_epoch) -> dict | None:
+    """The hint, when it belongs to the failure that ended the Task: the Task is
+    ``failed`` and the hint was computed in the execution it ended in. A hint an
+    earlier execution left — on a Task the lease reaper failed since, or one
+    requeued — is None here."""
+    if not isinstance(hint, dict) or state != "failed":
+        return None
+    if hint.get("epoch") is None or claim_epoch is None \
+            or int(hint["epoch"]) != int(claim_epoch):
+        return None
+    return hint
+
+
 def of_task(conn, task_id) -> dict | None:
-    """The hint the Task's last failure carried — its words and every fact it
-    rests on — or None. Read-only; the Planner's role may call it."""
-    row = conn.execute("SELECT specification_hint FROM tasks WHERE id = %s",
-                       (task_id,)).fetchone()
+    """The hint the failure that ended the Task carried — its words and every
+    fact it rests on — or None: for no Task, for a Task that is not failed, and
+    for a hint an earlier execution left (:func:`current`). Read-only; the
+    Planner's role may call it."""
+    row = conn.execute(
+        "SELECT specification_hint, state, claim_epoch FROM tasks WHERE id = %s",
+        (task_id,)).fetchone()
     conn.commit()
-    return None if row is None else row[0]
+    if row is None:
+        return None
+    return current(row[0], state=row[1], claim_epoch=row[2])

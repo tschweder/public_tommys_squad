@@ -3393,9 +3393,12 @@ def _specification_hint(conn, facts: _Facts, run: _Run) -> dict | None:
                                                   run.worker["id"])
                     if row.get("base_sha") == run.start
                     and row.get("outcome") in ("fail", "infra_error")]
-        hint = spec_hint.decide(attempts, position=run.position,
-                                stage=run.stage["type"],
-                                epoch=facts.correlation["epoch"])
+        # The run that ended the Task must be the last attempt of the series:
+        # a Task ended by a run of another kind gets no hint.
+        hint = spec_hint.decide(attempts, ending=run.attempt_id,
+                                position=run.position, stage=run.stage["type"],
+                                epoch=facts.correlation["epoch"],
+                                spec_version=facts.task.get("spec_version"))
     except Exception as error:  # noqa: BLE001 — a hint never ends a Task
         debuglog.emit(COMPONENT, "scheduler.hint_failed", **facts.correlation,
                       hint="specification_hint",
@@ -3411,14 +3414,24 @@ def _specification_hint(conn, facts: _Facts, run: _Run) -> dict | None:
 
 
 def _earlier_hint(facts: _Facts) -> str | None:
-    """The words of the hint an earlier execution of this Task ended with, as
-    the claimed row holds it; None for this execution's own or for none."""
-    hint = (facts.task or {}).get("specification_hint")
+    """The words of the hint the execution right before this one ended failed
+    with, as the claimed row holds it — or None.
+
+    Only that execution's hint, and only while the Specification is the version
+    the hint was computed on: an execution between them (one that went green and
+    was requeued from `needs_rebase`, one the reaper took back) or a revision of
+    the Specification since makes it a statement about something that no longer
+    stands.
+    """
+    task = facts.task or {}
+    hint = task.get("specification_hint")
     if not isinstance(hint, dict) or not hint.get("text"):
         return None
     epoch = facts.correlation.get("epoch")
-    if epoch is not None and hint.get("epoch") is not None \
-            and int(hint["epoch"]) >= int(epoch):
+    if epoch is None or hint.get("epoch") is None \
+            or int(hint["epoch"]) != int(epoch) - 1:
+        return None
+    if hint.get("spec_version") != task.get("spec_version"):
         return None
     return str(hint["text"])
 
