@@ -37,6 +37,19 @@ granted or refused, and a ``human.stop`` event: the audit. The Planner's role
 cannot file one. A cancel of a running Task is answered with that offer — the
 epoch a Stop Request would be bound to — and not with a bare refusal.
 
+A failed Task a Planner session filed is offered **re-plan** beside requeue:
+``POST /api/tasks/<int:id>/replan`` hands its failure to the Planner, in one
+turn of the Task's own session — a new one when that is archived — with a
+message the system writes (``agentctl/replan.py``; TPH starts the turn and
+writes the message, under the Planner's role). The route and ``agentctl
+replan`` call the same function, ``replan.request``, which records the owner's
+decision of the kind "re-plan" once TPH started the turn; a refusal — a Task
+that is not failed, one no Planner session filed, a Replacement already waiting
+for the owner's go, a turn running, a question open — is TPH's own sentence.
+It moves no Task: the Planner may file the re-cut as parked drafts, and only
+the owner's go on a Replacement cancels the failed Task. The Task view says
+under ``replan`` whether it is offered.
+
 An action on a Task in the wrong state is reported, never forced: the
 functions are compare-and-set in SQL, and a refusal is the Task's current
 state. No code here updates ``tasks`` directly.
@@ -49,8 +62,8 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from agentctl import (conflicts, debuglog, evidence, history, projects, queue, spec,
-                      stages, status)
+from agentctl import (conflicts, debuglog, evidence, history, projects, queue, replan,
+                      spec, stages, status)
 
 from ..app import Response
 
@@ -320,6 +333,9 @@ def _view_handler(deps):
                     # The human's stop: the epoch a request would be bound
                     # to, and every request filed, granted or not.
                     "stop": _stop_view(row, queue.stop_requests(connection, task_id)),
+                    # Whether the owner is offered re-plan: a failed Task a
+                    # Planner session filed, and the session it would go to.
+                    "replan": replan.offer(row),
                 })
         debuglog.emit(COMPONENT, "panel.task_view", task=task_id,
                       ok=response.status == 200)
@@ -1273,6 +1289,32 @@ def _stop_handler(deps):
     return handle
 
 
+def _replan_handler(deps):
+    """``POST /api/tasks/<id>/replan`` — the owner hands a failed Task to the Planner.
+
+    No body is read. A started turn answers ``{"ok": true, "session", "created"}``
+    — ``created`` when the Task's own session was archived and the turn runs in a
+    new one; a refusal answers TPH's own sentence with its status (409, 404 for
+    an unknown Task, 502 when TPH cannot be reached). It reads no database
+    itself: TPH reads the Queue under the Planner's role.
+    """
+
+    def handle(request) -> Response:
+        task_id = request.params["id"]
+        try:
+            answer = replan.request(task_id, "panel")
+            response = Response.json({"ok": True, "task": answer.get("task", task_id),
+                                      "session": answer.get("session"),
+                                      "created": bool(answer.get("created"))})
+        except replan.Refused as refused:
+            response = _refusal(str(refused), refused.status)
+        debuglog.emit(COMPONENT, "panel.action", action="replan", task=task_id,
+                      ok=response.status == 200)
+        return response
+
+    return handle
+
+
 def register(router, deps) -> None:
     """The Task view, then the three human actions, one route each.
 
@@ -1294,6 +1336,8 @@ def register(router, deps) -> None:
     router.add("POST", "/api/tasks/<int:id>/approve", _approve_handler(deps))
     # The human's stop of a claimed or building Task, bound to its epoch.
     router.add("POST", "/api/tasks/<int:id>/stop", _stop_handler(deps))
+    # The owner's re-plan of a failed Task: one Planner turn, started by TPH.
+    router.add("POST", "/api/tasks/<int:id>/replan", _replan_handler(deps))
     router.add("GET", "/api/planning/sessions/<session>/tasks",
                _session_tasks_handler(deps))
     # The plan's two actions: every draft approved at once, every approved Task

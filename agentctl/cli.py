@@ -10,7 +10,10 @@ Task's specification — the step a release needs first — and `revise <task-id
 brings a Task that is not running back to `parked`, as a draft. A running Task
 is not cancelled but stopped: `stop <task-id> --epoch <n>` files the Stop
 Request for the execution named, and `cancel` on such a Task names that
-command. `cancel-plan <session>` ends every Task of one Planner session that
+command. `replan <task-id>` hands a failed Task a Planner session filed to the
+Planner: one turn of that session, started by TPH with a message the system
+writes, through the same function as the panel's route (`agentctl.replan`).
+`cancel-plan <session>` ends every Task of one Planner session that
 runs or waits, in one action; the release of a Task that replaces another ends
 the replaced one in the same transaction. `status [--project <slug>]` is the
 pull channel: it prints what is waiting on the human, read from the
@@ -44,7 +47,7 @@ import sys
 import time
 
 from . import (builder, config, db, debuglog, forgejo, history, merge, projects, queue,
-               release, spec, status)
+               release, replan, spec, status)
 
 COMPONENT = "cli"
 
@@ -258,6 +261,25 @@ def _stop(args: argparse.Namespace, connect) -> int:
         connection.close()
     print(f"stop requested for Task {args.task}, execution e{args.epoch}"
           f" (request {request}): it ends at its next Worker boundary")
+    return 0
+
+
+def _replan(args: argparse.Namespace) -> int:
+    """`agentctl replan <task-id>` — the owner hands a failed Task to the Planner.
+
+    The same function as the panel's route: TPH starts one turn in the Task's
+    own Planner session — a new one when that is archived — and the owner's
+    decision is recorded once it did. A refusal is TPH's own sentence.
+    """
+    try:
+        answer = replan.request(args.task, "cli")
+    except replan.Refused as refused:
+        print(str(refused))
+        return 1
+    print(f"Task {args.task} handed to the Planner: a turn runs in Planner session"
+          f" {answer.get('session')}")
+    if answer.get("created"):
+        print("  the Task's own session was archived, so the turn runs in a new one")
     return 0
 
 
@@ -609,6 +631,11 @@ def main(argv: list | None = None, *, connect=None) -> int:
     stop_p.add_argument("task", type=int, help="Task id.")
     stop_p.add_argument("--epoch", type=int, required=True,
                         help="The execution to stop, as the Task shows it.")
+    replan_p = sub.add_parser(
+        "replan",
+        help="Hand a failed Task a Planner session filed to the Planner, as the"
+             " owner: one turn of its session, with a message the system writes.")
+    replan_p.add_argument("task", type=int, help="Task id.")
     cancel_plan_p = sub.add_parser(
         "cancel-plan",
         help="End every Task one Planner session filed that runs or waits, as the"
@@ -644,6 +671,8 @@ def main(argv: list | None = None, *, connect=None) -> int:
         return _approve(args, connect)
     if args.command == "stop":
         return _stop(args, connect)
+    if args.command == "replan":
+        return _replan(args)
     if args.command == "cancel-plan":
         return _cancel_plan(args, connect)
     if args.command == "status":

@@ -11,6 +11,12 @@ stream reaches the planning view incrementally. A streamed response is given
 a bounded write timeout and closed when the client goes away, rather than
 leaving TPH's stream open.
 
+One TPH route is not relayed: ``POST /tasks/<id>/replan``, which starts the
+owner's re-plan turn of a failed Task. The owner reaches it through the panel's
+own ``POST /api/tasks/<id>/replan``, which records the decision; relayed from
+the browser it would start the turn with no decision recorded, so the proxy
+answers ``403`` naming the panel's route, and TPH is never called.
+
 `config.tph_url()` is where TPH listens — configuration, never a literal in a
 route — and the token is `config.tph_panel_token()`, the one credential TPH and
 the panel share.
@@ -23,6 +29,7 @@ hop-by-hop headers and keeps a repeated `Set-Cookie` as two pairs.
 from __future__ import annotations
 
 import http.client
+import re
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -41,6 +48,12 @@ TPH_METHODS = ("GET", "POST")
 TPH_TOKEN_HEADER = "X-TPH-Token"
 CHUNK = 64 * 1024
 PROXY_TIMEOUT = 300.0
+#: The TPH paths the browser may not reach through this proxy (the module
+#: docstring's reason): the re-plan route, which only the panel's own route and
+#: the command line call.
+NOT_RELAYED = re.compile(r"^/tasks/")
+NOT_RELAYED_REASON = ("re-plan is the owner's action through the panel's own route,"
+                      " POST /api/tasks/<id>/replan, which records it")
 HOP_BY_HOP = frozenset((
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "transfer-encoding", "upgrade", "content-length",
@@ -145,6 +158,8 @@ def _relay_tph(request: Request, *, target: Target) -> Response:
     """
     started = time.monotonic()
     upstream_path = request.path[len(TPH_PREFIX):] or "/"
+    if NOT_RELAYED.match(upstream_path):
+        return _refused(request, started, 403, NOT_RELAYED_REASON)
     path = upstream_path + (("?" + request.raw_query) if request.raw_query else "")
     headers = _tph_headers(request, config.tph_panel_token())
 
