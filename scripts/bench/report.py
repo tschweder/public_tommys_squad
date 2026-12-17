@@ -856,9 +856,7 @@ def _money_section(doc) -> list[str]:
                 f"- Step `{step['name']}`: go by {step['go']['by']} at"
                 f" {step['go']['at']}; {caps}; "
                 + (f"spent {spent}; " if spent else "not closed yet; ")
-                + (f"**stopped at the cap** of {stopped['provider']}"
-                   f" ({stopped['spent']} USD, {stopped['when']},"
-                   f" {stopped['at']}); " if stopped else "not stopped; ")
+                + (_stopped_words(stopped) if stopped else "not stopped; ")
                 + f"{len(step.get('refused') or [])} actions refused.")
             halts = list(step.get("halts") or []) + (
                 [step["halted"]] if step.get("halted") else [])
@@ -870,13 +868,31 @@ def _money_section(doc) -> list[str]:
             if step.get("unread"):
                 lines.append(f"  - Closed without a last reading: {step['unread']}.")
             for provider, over in money.overrun(step).items():
-                lines.append(
-                    f"  - **Over its cap:** {provider} spent"
-                    f" {step['spent'][provider]} USD, {over} USD more than its cap of"
-                    f" {step['caps'][provider]} USD: what was in flight when the step"
-                    f" stopped cost more than its allowance of"
-                    f" {money.allowance_of(step, provider)} USD.")
+                said = (f"  - **Over its cap:** {provider} spent"
+                        f" {step['spent'][provider]} USD, {over} USD more than its cap"
+                        f" of {step['caps'][provider]} USD")
+                if stopped:
+                    said += (f": what was in flight when the step stopped cost more"
+                             f" than its allowance of"
+                             f" {money.allowance_of(step, provider)} USD.")
+                else:
+                    said += (", and the step was never stopped: the figure passed the"
+                             " stop line between two readings, or after the last of"
+                             " them, and the close read it.")
+                lines.append(said)
     return lines
+
+
+def _stopped_words(stopped: dict) -> str:
+    """How a step was stopped: at its cap, or short of it by its allowance."""
+    when = f"{stopped['when']}, {stopped['at']}"
+    if Decimal(stopped["spent"]) >= Decimal(stopped["cap"]):
+        return (f"**stopped at the cap** of {stopped['provider']}"
+                f" ({stopped['spent']} USD, {when}); ")
+    return (f"**stopped** with {stopped['spent']} USD spent of the cap of"
+            f" {stopped['cap']} USD for {stopped['provider']}, the allowance of"
+            f" {stopped.get('allowance') or '0'} USD kept for what was still in"
+            f" flight ({when}); ")
 
 
 def run_markdown(doc: dict) -> str:

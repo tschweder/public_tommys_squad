@@ -946,3 +946,31 @@ def test_aged_tool_results_and_warnings_before_a_stall_are_counted_from_the_even
     assert ("- Tool results aged out of a Worker's context: 5, in 2 agings"
             " (`agent.aged`).") in text
     assert "- Warnings given before a stall: 2 (`agent.warned`)." in text
+
+
+def test_a_stop_below_the_cap_is_not_said_to_be_at_the_cap():
+    text = _money_text(_step(stopped={
+        "provider": "openrouter", "spent": "6.80", "cap": "8", "allowance": "1.20",
+        "at": "2026-12-17T10:40:00Z", "when": "interval"}))
+    assert "stopped at the cap" not in text
+    assert ("**stopped** with 6.80 USD spent of the cap of 8 USD for openrouter,"
+            " the allowance of 1.20 USD kept for what was still in flight"
+            " (interval, 2026-12-17T10:40:00Z)") in text
+
+
+def test_a_stop_at_the_cap_is_said_to_be_at_the_cap():
+    text = _money_text(_step(stopped={
+        "provider": "openrouter", "spent": "8.0027", "cap": "8",
+        "at": "2026-12-17T10:40:00Z", "when": "after-task"}))
+    assert ("**stopped at the cap** of openrouter (8.0027 USD, after-task,"
+            " 2026-12-17T10:40:00Z)") in text
+
+
+def test_an_overrun_of_a_step_that_was_never_stopped_says_so():
+    text = _money_text(_step(after={"openrouter": "9.10"},
+                             spent={"openrouter": "8.10"}))
+    assert "when the step stopped" not in text
+    assert ("**Over its cap:** openrouter spent 8.10 USD, 0.10 USD more than its cap"
+            " of 8 USD, and the step was never stopped: the figure passed the stop"
+            " line between two readings, or after the last of them, and the close"
+            " read it") in text
