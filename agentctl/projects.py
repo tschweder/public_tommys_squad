@@ -65,7 +65,8 @@ DEFAULT_DOCS_DIR = "docs"
 
 # The `architecture` section's own keys. `path` is the one
 # Structurizr DSL workspace in the project's own repository, relative to its
-# root; an enabled project's path is a Protected Path for every Worker.
+# root; an enabled project's path is a Protected Path for every Worker but the
+# Model Worker, which may only add to it.
 ARCHITECTURE_KEYS = ("enabled", "path")
 
 # The `decisions` section's own keys. `path` is the one
@@ -500,7 +501,9 @@ def _own_protected_paths(project: dict) -> list[str]:
     """A project's own protected paths: its list plus the opted-in workspace.
 
     The one Structurizr DSL workspace is a Protected Path for every
-    Worker of every Task, so the human is the only one who changes it. A project
+    Worker of every Task, so the human is the only one who changes what is in
+    it; the Model Worker's own path gate lifts this one pattern for itself,
+    and only to add. A project
     without an `architecture` section (or with it disabled) contributes exactly
     its declared list, as before.
     """

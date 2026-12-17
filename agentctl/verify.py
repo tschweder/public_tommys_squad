@@ -31,6 +31,15 @@ package says they kill — the mutant is generated again from the commit. The
 mutation measurement itself is not made again, here or for any other package:
 its numbers, and the mutants the package says were left, are the record's.
 
+What a Model Worker added to the Architecture Model is held too. From git: its
+commit changed the model's file and nothing else, and comes after the
+implementation commit; the files the Task added before it are read again. From
+the package: the normalised graph of the model before and after it — the parse
+needs the sealed parser, which this command does not run — each bound by its
+sha256 to the text git holds. Made again on those: the second graph holds every
+element, relationship and path glob of the first unchanged, and covers every
+file the Task added.
+
 A point that could not be checked — no repository, no image, ``--no-rerun`` —
 is **not checked**, and a package with one is not confirmed: the command exits
 0 only when every point was checked and held, 1 when one was refuted, and 2
@@ -48,6 +57,7 @@ of the owner's ``docker save``); without it the two runs are *not checked*.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -55,8 +65,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (criteria, evidence, gates, interface, junit, matrix, pdocs, proofs,
-               redstub, regression, stages)
+from . import (architecture, criteria, evidence, gates, interface, junit, matrix,
+               pdocs, proofs, redstub, regression, stages)
 from .sandbox import Limits
 from .workspace import Checkout, CheckoutError
 
@@ -372,6 +382,7 @@ def static_points(manifest, repository, package=None) -> list:
     for position in manifest.get("positions") or []:
         if position["stage"] in ("crosscheck", "strengthen") and position.get("changes"):
             points.append(_appended(position, repository))
+    points += _model_points(manifest, repository)
     points += _docs_points(manifest, repository, package)
 
     held = (manifest.get("tests") or {}).get("matrix") or {}
@@ -407,6 +418,118 @@ def static_points(manifest, repository, package=None) -> list:
     if tests.get("interface"):
         points.append(_interface(repository, tests["interface"], manifest))
     return points
+
+
+#: The Model Worker's Stage type, as the Scheduler records its position.
+MODEL_KIND = "architecture"
+
+
+def _model_points(manifest, repository) -> list:
+    """The Model Worker changed the model's file and nothing else, and only
+    added to it.
+
+    Made again from git: its position's diff holds the model's file and nothing
+    else, rewritten and never removed, and that file is the one the gates
+    recorded as protected for every other Worker; the files the Task added
+    before it, read from git, are each covered by the model it left; the commit
+    it reached the branch in descends from the implementation commit, and the
+    head from it. Read from the package: the two normalised graphs — the parse
+    of the model before and after, which needs the sealed parser this command
+    does not run — each bound to the text git holds by its sha256. Compared
+    again: every element, relationship and path glob of the first is in the
+    second unchanged.
+    """
+    held = manifest.get("model")
+    positions = [position for position in manifest.get("positions") or []
+                 if position["stage"] == MODEL_KIND]
+    if not held:
+        return [Point("model", REFUTED, "a Model Worker's position, and no record of"
+                                        " what it was given")] if positions else []
+    path = held.get("path") or ""
+    protected = ((manifest.get("gates") or {}).get("config") or {}).get("protected") or ()
+    points = []
+    for position in positions:
+        name = f"paths {position['stage']} {position['position']}"
+        changes = [tuple(pair) for pair in
+                   repository.changes(position["start"], position["head"])]
+        try:
+            gates.check_named(changes, [path])
+        except gates.StageFailure as failure:
+            points.append(Point(name, REFUTED, str(failure)))
+            continue
+        removed = [f"{status} {changed}" for status, changed in changes
+                   if status != "M"]
+        own = path in protected and list(position.get("paths") or ()) == [path]
+        points.append(_point(name, own and not removed,
+                             f"{len(changes)} changed paths, the model's file"
+                             if own and not removed else
+                             "removed: " + ", ".join(removed) if removed else
+                             f"{path} is not the model the gates protect"))
+    commits = manifest.get("commits") or {}
+    if not held.get("updated"):
+        changed = [position for position in positions
+                   if repository.changes(position["start"], position["head"])]
+        points.append(_point("model", not changed and not commits.get("model"),
+                             f"the model was not updated: {held.get('problem') or '—'}"
+                             if not changed and not commits.get("model") else
+                             "the package says the model was not updated, and a"
+                             " commit of the Model Worker changed it"))
+        return points
+    points.append(_model_added(held, positions, commits, repository))
+    implementation, model, head = (commits.get("implementation"), commits.get("model"),
+                                   commits.get("head"))
+    ordered = bool(implementation and model) and repository.has(model) \
+        and repository.descends(model, implementation) \
+        and (not head or repository.descends(head, model))
+    points.append(_point("model commit", ordered,
+                         f"{str(model)[:12]} follows the implementation commit"
+                         if ordered else
+                         f"{str(model)[:12]} does not stand between the implementation"
+                         f" commit and the head"))
+    return points
+
+
+def _text_sha256(data: bytes):
+    """The sha256 the Scheduler records of a model's text: of the file read as
+    UTF-8 text, line endings as Python reads them; ``None`` when it is not
+    UTF-8."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _model_added(held, positions, commits, repository) -> Point:
+    """The ``model`` point of an updated model: its texts, its graphs, what it
+    covers."""
+    path = held["path"]
+    position = next((position for position in positions
+                     if position["head"] == commits.get("model")), None)
+    if position is None:
+        return Point("model", REFUTED, "no Model Worker position reached the commit"
+                                       " the package names")
+    for side, commit in (("base", position["start"]), ("head", position["head"])):
+        shown = repository._git("show", f"{commit}:{path}", check=False)
+        digest = _text_sha256(shown.stdout) if shown.returncode == 0 else None
+        if digest != ((held.get(side) or {}).get("sha256")):
+            return Point("model", REFUTED, f"the {side} graph's sha256 is not the one of"
+                                           f" {path} at {str(commit)[:12]}")
+    base = architecture.Graph.from_json((held.get("base") or {}).get("graph"))
+    head = architecture.Graph.from_json((held.get("head") or {}).get("graph"))
+    lost = architecture.missing(base, head)
+    if lost:
+        return Point("model", REFUTED, "the change does not only add: " + "; ".join(lost))
+    added = sorted(changed for status, changed in
+                   repository.changes(commits.get("base"), position["start"])
+                   if status == "A" and changed != path) if commits.get("base") else []
+    still = architecture.uncovered(head, added)
+    if still:
+        return Point("model", REFUTED, "no element covers " + ", ".join(still))
+    return Point("model", CONFIRMED, f"only added; {len(added)} added files, each"
+                                     f" covered — on the two graphs the package holds,"
+                                     f" bound to git's texts by their sha256")
 
 
 #: The docs Worker's Stage type, as the Scheduler records its position.

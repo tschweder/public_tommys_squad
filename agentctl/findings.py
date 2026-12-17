@@ -236,9 +236,10 @@ def scan_architecture(changes, snapshot) -> list[Finding]:
     a rule that fired there would fire on nearly every attempt.
 
     The third rule exists because the drift it names cannot be repaired in the
-    change that caused it: the workspace is a Protected Path, so no Worker may
-    update it, and the Finding is what tells the human at
-    review instead. It gates nothing, as ever.
+    change that caused it: the workspace is a Protected Path, and the one
+    Worker that may add to it — the Model Worker — never removes what exists,
+    so the Finding is what tells the human at review instead. It gates
+    nothing, as ever.
 
     Pure and deterministic: the same arguments always give the same list, in the
     change list's own order. Nothing here decides anything — the Findings change

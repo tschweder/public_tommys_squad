@@ -51,6 +51,16 @@ bring up to date — commits both as itself, and lists them in the pull request
 body. The failure path writes neither, and a project without ``docs`` is byte
 for byte unchanged.
 
+In a project with an Architecture Model, a Task whose change added a file no
+element of the model covers, or an import the model has no relationship for,
+runs the **Model Worker** first — one Worker outside the plan on the
+``modelwriter`` profile, after the Mutation Worker and before the docs Worker.
+Its path gate admits the model's file and nothing else, and its gate, with no
+model, wants the text to pass the pre-screen and parse, the change to only add
+to the model it started from, and every file the Task added to be covered. Its
+failure never fails the Task: the model stays as it was, and the pull request
+says so at its top; when it passes, the pull request shows the model's diff.
+
 The queue's own record of the units (``doc_units``, which the panel reads a
 project's documentation from) is written by none of this: it follows the
 default branch, and the builder reads it from each new head of that branch
@@ -159,9 +169,11 @@ before the first Stage — the workspace is pre-screened and parsed through
 ``agentctl.architecture``, and one insert-only row is recorded: the commit, the
 DSL's sha256, a status (``valid``, ``invalid``, ``refused``, ``absent`` or
 ``unavailable``), the normalised graph and the errors. A snapshot decides
-nothing: no claim, gate, retry, state or draft status reads it, a failure is one
-``scheduler.snapshot_error`` event rather than an exception, and a project
-without the section is byte for byte unchanged.
+nothing about the Task: no claim, gate, retry, state or draft status reads it, a
+failure is one ``scheduler.snapshot_error`` event rather than an exception, and
+a project without the section is byte for byte unchanged. Only a valid snapshot
+is read once more, after the implementation, to decide whether the Model Worker
+runs (below).
 
 Every Worker gets the model as briefing text and never as a tool.
 Before a position's briefing is rendered, the record just
@@ -485,6 +497,9 @@ class _Run:
     # What the docs Worker's gate stamped: the stale units it brought up to
     # date and the new units it wrote. None for every other attempt.
     refresh: dict | None = None
+    # What the Model Worker's gate found: the text and the graph of the model
+    # it left, and what that graph adds. None for every other attempt.
+    model: dict | None = None
 
     @property
     def position(self) -> str:
@@ -561,6 +576,11 @@ class _Facts:
     # and why, and the files the Task added that no unit covers. None where no
     # such Worker was considered (a project without documentation, a docs Task).
     docs_worker: dict | None = None
+    # What the Model Worker of a code Task was given and what became of it: the
+    # files the Task added that no element covers, the imports the model has no
+    # relationship for, whether the model was updated and why not, and the two
+    # graphs. None where no such Worker was considered.
+    model_worker: dict | None = None
 
 
 @dataclass
@@ -974,6 +994,7 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # implementation commit stays the one the green run was made on: the
         # implementation Stage does not run again.
         manifest["commits"]["strengthen"] = strengthened.get("commit")
+    _model_manifest(manifest, facts)
     _docs_manifest(manifest, facts)
     # A position is a Worker whose commit reached the branch; the report Stage
     # commits nothing and has none.
@@ -1676,7 +1697,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                         result.stop_reason, getattr(result, "stall_kind", ""))
             else:
                 if stage_type in ("test", "implementation", CROSSCHECK, STRENGTHEN,
-                                  DOCS_REFRESH):
+                                  MODEL_KIND, DOCS_REFRESH):
                     # The commit about to be pushed, on the queue's record as it
                     # stands now.
                     _frozen_now(checkout, facts, run)
@@ -1734,7 +1755,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                 # and the Reporter that follows is the Stage's other Worker.
                 _review_event(run, correlation)
             elif stage_type in ("test", "implementation", DOCS_KIND, CROSSCHECK,
-                                STRENGTHEN, DOCS_REFRESH):
+                                STRENGTHEN, MODEL_KIND, DOCS_REFRESH):
                 # A Stage whose commit is part of the Task's product reaches the
                 # branch as soon as its gate passes; the report Stage commits
                 # nothing, and a docs Stage's unit is the whole product.
@@ -2333,6 +2354,8 @@ def _attempt_hooks(run: _Run, facts: _Facts, checkout, deps) -> attempt.AttemptH
         brief = partial(_docs_renderer, run, facts)
     if stage_type == DOCS_REFRESH:
         brief = partial(_refresh_renderer, run, facts)
+    if stage_type == MODEL_KIND:
+        brief = partial(_model_renderer, run, facts)
     return attempt.AttemptHooks(
         checkout=checkout, client=deps.model,
         endpoint_for=_endpoint_for(
@@ -2466,6 +2489,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
 
     if stage_type == DOCS_REFRESH:
         return _judge_refresh(conn, checkout, facts, run)
+
+    if stage_type == MODEL_KIND:
+        return _judge_model(conn, checkout, facts, run)
 
     if stage_type == STRENGTHEN:
         return _judge_strengthen(conn, view, facts, run)
@@ -4327,6 +4353,436 @@ def _strengthen_lines(found) -> list:
     return lines
 
 
+# --- the Model Worker of a code Task ------------------------------------------------
+#
+# In a project with an Architecture Model, a code Task whose change added a file
+# no element covers, or an import the model has no relationship for — the facts
+# behind the Findings `architecture-unmapped` and `architecture-dependency` —
+# gets one more Worker on the `modelwriter` profile once the implementation is
+# green, after the Mutation Worker and before the docs Worker. It is never the
+# Worker that wrote the implementation: another attempt, with its own Sandbox,
+# a conversation that begins with its own briefing, and none of the
+# implementation Workers' notes. Its path gate admits the model's file and
+# nothing else; for every other Worker the file stays a Protected Path. Its gate
+# uses no model: the text passes the pre-screen and parses, the change only adds
+# — every element, relationship and path glob of the model it started from is
+# in the new one unchanged — and every file the Task added is covered. Changing
+# or removing what exists stays the owner's own commit. Its failure, an
+# exhausted budget or a refusal never fails the Task: the checkout goes back to
+# where it was, the model stays as it was, the Findings are reported as they
+# always were, and the pull request says at its top that the model was not
+# updated and why. A Task whose change the model already describes runs no
+# such Worker. Whether the Task states an intended architecture is no reason to
+# run yet: the Task carries no such statement today.
+
+#: The Model Worker's position, as the Scheduler runs it inside a code Task. It
+#: is no Worker of the plan: it stands where the report Stage does, with this
+#: Stage type, and its attempt row names no Stage and no Worker.
+MODEL_KIND = "architecture"
+#: The profile it runs on.
+MODEL_PROFILE = "modelwriter"
+#: How much of the model's diff the pull request shows: so many lines, and so
+#: many characters of them.
+MODEL_DIFF_LINES = 200
+MODEL_DIFF_CHARS = 12000
+#: How much of the reason the model was not updated the top of the pull
+#: request carries.
+MODEL_REASON_LIMIT = 300
+#: How many added elements, relationships and covered files the pull request
+#: names, each list on its own.
+MODEL_LISTED = 50
+
+
+def _model_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Add what the Task built to the Architecture Model, where it is missing."""
+    snapshot = getattr(facts, "snapshot", None)
+    if not isinstance(snapshot, dict) or snapshot.get("status") != "valid" \
+            or not snapshot.get("path"):
+        return
+    if facts.task.get("kind") == DOCS_KIND or _last_passed(facts, "implementation") is None:
+        return
+    if not any(entry["type"] == "report" for entry in facts.plan["stages"]):
+        return
+    path = snapshot["path"]
+    graph = architecture.Graph.from_json(snapshot.get("graph"))
+    added = sorted(changed for status, changed in checkout.changes(facts.base)
+                   if status == "A" and changed != path)
+    found = {"path": path, "uncovered": architecture.uncovered(graph, added),
+             "dependencies": _model_dependencies(checkout, facts, snapshot),
+             "added_files": added, "attempt": None, "updated": False, "problem": "",
+             "added": {"elements": [], "relationships": []}, "commit": None,
+             "base": {"sha256": snapshot.get("dsl_sha256"), "graph": graph.to_json()},
+             "head": None, "diff": ""}
+    if not found["uncovered"] and not found["dependencies"]:
+        return
+    facts.model_worker = found
+    skip = _model_skip(checkout, facts, snapshot)
+    if skip:
+        found["problem"] = skip
+        debuglog.emit(COMPONENT, "model.skipped", **facts.correlation, reason=skip)
+        return
+    stage, position = _model_position(facts.plan, path)
+    against = checkout.head()
+    try:
+        _position(conn, claim, project, deps, checkout, facts, stage, position)
+    except _Refused as refused:
+        # Its own failure: the model stays as the Task found it, and the
+        # Findings say what it does not describe, as they always did.
+        checkout.reset_to(against)
+        run = refused.run
+        found.update(attempt=run.attempt_id,
+                     problem=" ".join(f"{run.gate}: {run.detail}".strip(": ").split())
+                     or "the Model Worker did not finish")
+        debuglog.emit(COMPONENT, "model.unfinished", **facts.correlation,
+                      attempt=run.attempt_id, reason=found["problem"])
+        return
+    run = facts.runs[-1]
+    done = run.model or {}
+    found["attempt"] = run.attempt_id
+    if not done.get("head"):
+        found["problem"] = "the Model Worker left the model unchanged"
+    else:
+        found.update(updated=True, commit=run.head_sha, head=done["head"],
+                     added=done["added"], diff=_model_diff(checkout, run, path))
+    debuglog.emit(COMPONENT, "model.finished", **facts.correlation,
+                  attempt=run.attempt_id, updated=found["updated"],
+                  elements=len(found["added"]["elements"]),
+                  relationships=len(found["added"]["relationships"]))
+
+
+def _model_skip(checkout, facts: _Facts, snapshot) -> str:
+    """Why this Task gets no Model Worker though its change is not in the
+    model, or ``""`` when it gets one."""
+    if _task_type(facts) == specs.PROTECTED:
+        # Its approval names what it may change, and no Worker after the
+        # implementation is part of what was approved.
+        return ("a protected Task changes what its approval allows, and that names"
+                " no Worker after the implementation")
+    text = _checkout_text(checkout, snapshot["path"])
+    if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() \
+            != snapshot.get("dsl_sha256"):
+        return "the model on the Task's branch is not the one its starting commit holds"
+    return ""
+
+
+def _model_dependencies(checkout, facts: _Facts, snapshot) -> list:
+    """The imports the Task's change added that the model has no relationship
+    for, as the ``architecture-dependency`` rule finds them over the whole
+    change against the base commit. A tree the code graph's pre-screen refuses,
+    or an extraction that fails, gives none: it is one event and no reason to
+    run."""
+    try:
+        with _tree(checkout, facts.base) as base_tree:
+            with _tree(checkout, checkout.head()) as tree:
+                if (codegraph.prescreen(base_tree) is not None
+                        or codegraph.prescreen(tree) is not None):
+                    return []
+                found = findings.scan_architecture_dependencies(
+                    checkout.changes(facts.base), snapshot,
+                    codegraph.extract(base_tree), codegraph.extract(tree))
+    except Exception as error:  # noqa: BLE001 — a reason to run, never a failure
+        debuglog.emit(COMPONENT, "scheduler.findings_error", **facts.correlation,
+                      error=f"{type(error).__name__}: {error}")
+        return []
+    return [{"path": item.path, "line": item.line, "text": item.text}
+            for item in found]
+
+
+def _model_position(plan, path: str) -> tuple:
+    """The Model Worker's Stage and Worker, as the Scheduler runs them.
+
+    Neither is a row of the plan: the Stage stands where the report Stage
+    does, with this Stage type, and the Worker owns exactly the model's file.
+    """
+    reported = next(entry for entry in plan["stages"] if entry["type"] == "report")
+    worker = {"id": None, "ordinal": 1, "profile": MODEL_PROFILE, "paths": [path]}
+    return {**reported, "id": None, "type": MODEL_KIND, "workers": [worker]}, worker
+
+
+#: The one briefing the Model Worker receives.
+MODEL_BRIEFING = """# Task {task_id} — {task_title}
+
+## The Architecture Model of this Task's change — Model Worker
+
+This Task's change is green. Add what it built to the project's Architecture
+Model, the Structurizr DSL workspace `{path}`, and change no other file. Read the
+model and the files below first, and describe the code as it is now: the model
+holds only what exists.
+
+- Every file under "Files no element covers" must be covered when you finish:
+  add a new element whose `tomsquad.paths` property holds a glob that matches
+  it, or add a glob to the `tomsquad.paths` of the element it belongs to.
+- For each import under "Imports the model has no relationship for", add the
+  relationship between the two elements where the import belongs there.
+- Only add. Every element, relationship and path glob the model holds now must
+  stay exactly as it is — the same name, the same place, the same technology
+  and description. Changing or removing what exists is the owner's own commit.
+- Keep the model one workspace: `!include`, `!script`, `!plugin`, `!docs`,
+  `!adrs` and `extends` are refused.
+
+Your gate uses no model: the file passes the pre-screen and parses, everything
+the model held is still there unchanged, and every file listed below is covered.
+If your change is refused, the model stays as it was and the Task stays green.
+
+## Files no element covers
+
+{uncovered}
+
+## Imports the model has no relationship for
+
+{dependencies}
+
+## What the Task is for
+
+{goal}
+
+## You may change
+
+- {path}
+
+## You may not change
+
+- every other path: the code, the tests, the documentation
+
+## Rules
+
+{rules}{messages}{skills}{previous_attempt}
+"""
+
+
+def _model_briefing(task, found: dict, *, failure=None, skills=(), record=None,
+                    messages=None) -> str:
+    """The briefing the Model Worker receives."""
+    uncovered = "\n".join(f"- `{path}`" for path in found["uncovered"]) or "(none)"
+    dependencies = "\n".join(
+        f"- `{item['path']}` line {item['line']}: {textscan.scan(item['text'])[0]}"
+        for item in found["dependencies"]) or "(none)"
+    previous = f"\n## Previous attempt\n\n{failure}\n" if failure else ""
+    return MODEL_BRIEFING.format(
+        task_id=task["id"], task_title=task["title"], path=found["path"],
+        uncovered=uncovered, dependencies=dependencies, goal=task["body"],
+        rules="\n".join(f"- {rule}" for rule in briefing.BINDING_RULES),
+        messages=briefing._messages_section(messages),
+        skills=briefing._decisions_section(record) + briefing._skills_section(skills),
+        previous_attempt=previous)
+
+
+def _model_messages(facts: _Facts):
+    """What the Model Worker hears: every note another Worker would, except the
+    implementation Workers'. It describes the code as it is, and hears nothing
+    from who wrote it."""
+    told = _briefing_messages(facts, MODEL_KIND)
+    if told is None:
+        return None
+    incoming = [entry for entry in told["incoming"]
+                if not str(entry.get("sender", "")).startswith("implementation ")]
+    return {"incoming": incoming, "outbox": False} if incoming else None
+
+
+def _model_renderer(run: _Run, facts: _Facts, request) -> str:
+    """The briefing for the Model Worker, from the request's own inputs."""
+    return _model_briefing(
+        facts.task, facts.model_worker,
+        failure=request.briefing_inputs.get("failure"), skills=request.skills,
+        record=getattr(facts, "decisions", None), messages=_model_messages(facts))
+
+
+def _model_refusal(gate: str, detail: str):
+    """A refusal of the Model Worker's gate, naming the part that refused."""
+    def refuse():
+        raise gates.StageFailure(detail, {"gate": gate, "detail": detail})
+    return refuse
+
+
+def _judge_model(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The Model Worker's gate; whatever goes wrong in it refuses the attempt
+    and never the Task — the model text it reads is a model's. A service that
+    cannot be reached stays what it is: an infrastructure failure."""
+    try:
+        return _model_gate(conn, checkout, facts, run)
+    except (gates.StageFailure, SandboxError, CheckoutError, _Abandoned,
+            attempt.AttemptCancelled, InfraError):
+        raise
+    except Exception as error:  # noqa: BLE001 — this Worker never fails the Task
+        said = f"the gate could not judge the attempt: {type(error).__name__}: {error}"
+        said = said[:REVIEW_FAILURE_LIMIT]
+        debuglog.emit(COMPONENT, "scheduler.gate", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=MODEL_KIND, passed=False, detail=said)
+        raise gates.StageFailure(said, {"gate": MODEL_KIND, "detail": said}) from None
+
+
+def _model_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The Model Worker's gate, with no model.
+
+    The path gate admits the model's file and nothing else, rewritten and
+    never removed; every other Protected Path stays refused. The text the
+    Worker left passes the pre-screen and parses through the sealed service;
+    the normalised graph it gives holds every element, relationship and path
+    glob of the model the Worker started from, unchanged; and every file the
+    Task added is covered. A service that cannot be reached judges nothing: it
+    is an infrastructure failure, never the Worker's.
+    """
+    found = facts.model_worker
+    path = found["path"]
+    task_id = facts.task["id"]
+    run.model = {"head": None, "added": {"elements": [], "relationships": []}}
+    others = [pattern for pattern in facts.protected
+              if not gates.matches(path, pattern)]
+    _check(facts, run, "paths",
+           lambda: gates.check_named(run.changes, [path], protected=others))
+    removed = [f"{status} {changed}" for status, changed in run.changes if status != "M"]
+    if removed:
+        _check(facts, run, MODEL_KIND, _model_refusal(
+            MODEL_KIND, f"{', '.join(removed)}: the Model Worker rewrites the model"
+                        f" and never removes it"))
+    base = architecture.Graph.from_json(found["base"]["graph"])
+    if not run.changes:
+        still = architecture.uncovered(base, found["added_files"])
+        if still:
+            _check(facts, run, "model-covers", _model_refusal(
+                "model-covers", "the model was left unchanged, and no element covers "
+                                + ", ".join(still)))
+        _check(facts, run, MODEL_KIND, lambda: None, detail="the model was left unchanged")
+        return attempt.AttemptGate()
+    text = _checkout_text(checkout, path)
+    if text is None:
+        _check(facts, run, "model-prescreen", _model_refusal(
+            "model-prescreen", f"{path} is not UTF-8 text"))
+
+    def prescreen():
+        try:
+            architecture.prescreen(text)
+        except architecture.ArchitectureRefused as error:
+            raise gates.StageFailure(str(error), {"gate": "model-prescreen",
+                                                  "detail": str(error)}) from None
+    _check(facts, run, "model-prescreen", prescreen)
+    parsed = {}
+
+    def parse():
+        try:
+            parsed["graph"] = architecture.parse(text, architecture.Client())
+        except architecture.ArchitectureInvalid as error:
+            said = f"the model does not parse: {error}"
+            raise gates.StageFailure(said, {"gate": "model-parse", "detail": said}) \
+                from None
+    try:
+        _check(facts, run, "model-parse", parse)
+    except architecture.ArchitectureUnavailable as error:
+        raise InfraError(f"the architecture service could not judge the model:"
+                         f" {error}") from None
+    head = parsed["graph"]
+    lost = architecture.missing(base, head)
+    if lost:
+        _check(facts, run, "model-additive", _model_refusal(
+            "model-additive", "the change does not only add: " + "; ".join(lost)))
+    _check(facts, run, "model-additive", lambda: None,
+           detail="every element, relationship and path glob is still there")
+    still = architecture.uncovered(head, found["added_files"])
+    if still:
+        _check(facts, run, "model-covers", _model_refusal(
+            "model-covers", "no element covers " + ", ".join(still)))
+    _check(facts, run, "model-covers", lambda: None,
+           detail=f"{len(found['added_files'])} added files, each covered")
+    run.head_sha = checkout.commit(f"Task {task_id}: architecture model")
+    run.model = {"head": {"sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                          "graph": head.to_json()},
+                 "added": architecture.added(base, head)}
+    return attempt.AttemptGate()
+
+
+def _model_diff(checkout, run: _Run, path: str) -> str:
+    """The model's diff, as git computes it between the commit the Model Worker
+    started from and the one its change reached the branch in."""
+    proc = checkout._run("diff", "--no-color", "--no-ext-diff", run.start,
+                         run.head_sha, "--", path, check=False)
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def _model_manifest(manifest: dict, facts: _Facts) -> None:
+    """What the Evidence Package holds of the Model Worker, when it was
+    considered: the commit the model's change reached the branch in, as the role
+    ``model`` — after the implementation commit — and, under ``model``, what it
+    was given, what it did or why not, and the two normalised graphs with the
+    sha256 of the texts they were parsed from, which ``verify`` compares."""
+    found = getattr(facts, "model_worker", None)
+    if not found:
+        return
+    if found.get("commit"):
+        manifest["commits"]["model"] = found["commit"]
+    manifest["model"] = {key: found[key] for key in
+                         ("path", "uncovered", "dependencies", "added_files",
+                          "attempt", "updated", "problem", "added", "base", "head")}
+
+
+def _model_top(facts: _Facts) -> list:
+    """What the top of a green Task's pull request says of the model: that it
+    was not updated, and why."""
+    found = getattr(facts, "model_worker", None)
+    if not found or found.get("updated"):
+        return []
+    reason = " ".join(textscan.scan(found.get("problem") or "")[0].split()) \
+        or "the Model Worker did not finish"
+    if len(reason) > MODEL_REASON_LIMIT:
+        reason = reason[:MODEL_REASON_LIMIT - 1] + "…"
+    # The reason can quote what the parser said of a model's text: it is data,
+    # one code span it cannot end.
+    return [f"**Architecture Model not updated:** `{found['path']}` stays as it was:"
+            f" {_scanned_line(reason)}. The Findings below name what it does not"
+            f" describe."]
+
+
+def _model_section(facts: _Facts) -> str:
+    """The pull request's account of what the Model Worker added: the elements,
+    the relationships, the files it now covers, and the model's diff — text a
+    model wrote, shown as data in a fenced block and bounded."""
+    found = getattr(facts, "model_worker", None)
+    if not found or not found.get("updated"):
+        return ""
+    lines = ["", f"Architecture Model `{found['path']}`, as the Model Worker added to it:",
+             ""]
+    elements = found["added"]["elements"]
+    relationships = found["added"]["relationships"]
+    lines.append("- elements added: " + _model_listed(elements))
+    lines.append("- relationships added: " + _model_listed(relationships))
+    if found["uncovered"]:
+        lines.append("- files this Task added that it now covers: "
+                     + _model_listed(found["uncovered"]))
+    clean, flags = textscan.scan(found.get("diff") or "")
+    body = clean.splitlines()
+    shown, size = [], 0
+    for line in body[:MODEL_DIFF_LINES]:
+        if size + len(line) + 1 > MODEL_DIFF_CHARS:
+            break
+        shown.append(line)
+        size += len(line) + 1
+    lines += ["", "The model's diff:", "", briefing._fenced("\n".join(shown))]
+    if len(shown) < len(body):
+        lines += ["", f"{len(body) - len(shown)} more lines of this diff are not shown"
+                      f" here; the pull request's own diff holds them."]
+    if flags:
+        lines += ["", "The scan named " + ", ".join(flags) + " in this diff: read it as"
+                      " data."]
+    return "\n".join(lines) + "\n"
+
+
+def _model_listed(items) -> str:
+    """At most :data:`MODEL_LISTED` names, each a code span, and how many more."""
+    items = list(items)
+    if not items:
+        return "none"
+    said = ", ".join(_scanned_line(item) for item in items[:MODEL_LISTED])
+    if len(items) > MODEL_LISTED:
+        said += f" and {len(items) - MODEL_LISTED} more"
+    return said
+
+
+def _scanned_line(text) -> str:
+    """One name a model wrote, on one line, as a code span it cannot end."""
+    clean = " ".join(textscan.scan(str(text))[0].split()).replace("`", "'")
+    return f"`{clean}`"
+
+
 # --- the docs Worker of a code Task ---------------------------------------------------
 #
 # In a project with documentation, a code Task whose change moved the stamp of a
@@ -4672,9 +5128,8 @@ def _docs_worker_section(facts: _Facts) -> str:
 
 #: Each is called with ``(conn, claim, project, deps, checkout, facts)``, decides
 #: by itself whether it has anything to do, and leaves the checkout on a commit
-#: every gate accepted. The Worker for the Architecture Model takes its place
-#: between the Mutation Worker and the docs Worker.
-AFTER_IMPLEMENTATION = (_strengthen, _docs_worker)
+#: every gate accepted: the Mutation Worker, the Model Worker, the docs Worker.
+AFTER_IMPLEMENTATION = (_strengthen, _model_worker, _docs_worker)
 
 
 def _after_implementation(conn, claim, project, deps, checkout, facts: _Facts) -> None:
@@ -5448,9 +5903,11 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
     advisory Finding, an Independent Review with a note, a regression of the
     whole suite — which decides nothing by itself and is easy to merge past.
     ``findings`` are the Findings the body lists, ``regressions`` how many
-    regressions it names. A green Task (``green``) adds what its documentation
-    left undone: the units the docs Worker did not bring up to date, and the
-    files it added that no unit covers. A later first line of the body joins
+    regressions it names. A green Task (``green``) adds that its Architecture
+    Model was not updated, and why, where the Model Worker was considered and
+    did not update it, and what its documentation left undone: the units the
+    docs Worker did not bring up to date, and the files it added that no unit
+    covers. A later first line of the body joins
     the list here,
     so the body has one top. ``""`` when there is nothing to say, and the body
     opens as it always did.
@@ -5464,8 +5921,10 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
                      f" request carries in its sections below: {carried}."
                      f" No gate's verdict depends on any of it.")
     if green:
-        # A green Task's documentation: the units the docs Worker did not
+        # A green Task's Architecture Model, when the Model Worker did not
+        # update it; then its documentation: the units the docs Worker did not
         # bring up to date, and the files no unit covers.
+        lines.extend(_model_top(facts))
         lines.extend(_docs_top(facts))
     return "".join(f"{line}\n\n" for line in lines)
 
@@ -5946,6 +6405,7 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     body = _top_of_body(facts, findings=report["findings"],
                         regressions=len(held.get("regressions") or ()), green=True)
     body += reports.success_report(report)
+    body += _model_section(facts)
     if stale is not None:
         body += _stale_section(stale)
         body += _docs_worker_section(facts)
