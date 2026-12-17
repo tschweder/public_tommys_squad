@@ -553,6 +553,35 @@ def test_exec_records_a_missing_program_on_its_sandbox_only_at_exit_127(monkeypa
     assert box.missing_programs == ["rg", "jq"]
 
 
+def test_a_missing_program_is_emitted_at_exit_127_with_its_names_and_only_then(
+        monkeypatch):
+    emitted = []
+    monkeypatch.setattr(debuglog, "emit",
+                        lambda component, kind, **fields: emitted.append(
+                            (component, kind, fields)))
+    box = sb.Sandbox("fake", labels=LABELS)
+
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: rg: not found\n"]), exit_code=2))
+    box.exec("rg needle", timeout=5)
+    assert [kind for _c, kind, _f in emitted if kind == "sandbox.missing_program"] == []
+
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: rg: not found\nsh: 1: jq: not found\n"]),
+        exit_code=127))
+    box.exec("rg needle; jq .", timeout=5)
+    missing = [(component, fields) for component, kind, fields in emitted
+               if kind == "sandbox.missing_program"]
+    assert missing == [("sandbox", {"task": 7, "epoch": 2, "programs": ["rg", "jq"]})]
+
+    # Nothing new at the next 127: no second event.
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: rg: not found\n"]), exit_code=127))
+    box.exec("rg needle", timeout=5)
+    assert len([kind for _c, kind, _f in emitted
+                if kind == "sandbox.missing_program"]) == 1
+
+
 def test_one_sandbox_records_at_most_the_bound(monkeypatch):
     box = sb.Sandbox("fake")
     for index in range(3):
