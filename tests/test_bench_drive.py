@@ -1284,6 +1284,25 @@ def test_a_similar_name_is_a_suite_projects_name_or_one_that_ends_in_dash_and_it
     assert host.similar_projects(folder, ["zins", "ledger-fix"], {"c3-zins"}) == []
 
 
+def test_the_host_command_runs_the_bootstrap_alone_and_after_every_placing(
+        tmp_path, monkeypatch, capsys):
+    target = _placed_run(tmp_path)
+    ran = []
+    monkeypatch.setattr(host.deploy, "home", lambda: ({"test": target}, None, None))
+    monkeypatch.setattr(host.subprocess, "run", lambda argv: ran.append(argv)
+                        or SimpleNamespace(returncode=0))
+    assert host.main(["test", "bootstrap"]) == 0
+    assert ran == [host.bootstrap_command(target)]
+    assert host.main(["test", "projects", "cp1"]) == 0
+    assert "written:" in capsys.readouterr().out
+    assert host.main(["test", "projects", "cp1"]) == 0, "a second call is no refusal"
+    assert "there already, with the same bytes" in capsys.readouterr().out
+    assert ran == [host.bootstrap_command(target)] * 3
+    assert host.main(["test", "bootstrap", "more"]) == 2
+    assert "takes nothing more" in capsys.readouterr().err
+    assert len(ran) == 3
+
+
 def test_the_targets_bootstrap_runs_alone(tmp_path):
     argv = host.bootstrap_command(a_target())
     assert argv[-3:] == ["run", "--rm", "bootstrap"]

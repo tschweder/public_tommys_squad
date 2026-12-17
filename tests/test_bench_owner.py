@@ -799,6 +799,7 @@ def test_a_protected_task_is_approved_by_itself_naming_its_protected_paths(world
         "approve-protected", "overhead", 12, True)
     assert line["detail"] == {"protected_paths": ["conftest.py", "pyproject.toml"]}
     assert line["via"].startswith("product:")
+    assert line["session"] == session, "the single approval names the plan's session"
     # The plan's go then takes the rest and releases all of it.
     assert owner.go("zins", 1)["ok"]
     assert {task["state"] for task in world.panel.tasks.values()} == {"queued"}
@@ -972,11 +973,12 @@ def test_the_documents_way_to_read_a_pull_request_puts_the_token_on_no_command_l
 
 
 def test_a_refused_merge_is_logged_with_the_guards_reason(world):
-    owner, _session = ordered(world)
+    owner, session = ordered(world)
     world.panel.tasks[11].update(state="failed", pr_number=5)
     world.merge_refusal = product_merge.MergeRefused("pull #5 is a draft")
     line = owner.merge("zins", 1, 5)
     assert not line["ok"] and line["detail"]["error"] == "pull #5 is a draft"
+    assert line["session"] == session, "a refused merge names the plan's session too"
     assert world.merged == []
 
 
