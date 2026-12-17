@@ -1031,6 +1031,16 @@ def test_the_merge_queue_proves_the_appended_tests_again_on_a_new_default_branch
     assert found["repeats"]["runs"] == 3 and len(found["repeats"]["reports"]) == 2
     assert [control["file"] for control in found["controls"]] == [IMPL_PATH]
 
+    # A renewed package holds no measurement: its score before and its
+    # survivors are held to the package it renews, beside it.
+    forged = json.loads(json.dumps(manifest))
+    from agentctl import proofs
+    lower = {"run": 6, "killed": 2, "survived": 4, "score": 33.3}
+    forged["tests"]["strengthen"].update(before=lower,
+                                         after=proofs.score_after(lower, 1))
+    said = {point.name: point for point in verify.record_points(package, forged)}
+    assert said["strengthen"].verdict == verify.REFUTED
+    assert "not the ones of the package this one renews" in said["strengthen"].detail
 
 
 @requires_docker
