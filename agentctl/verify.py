@@ -489,6 +489,18 @@ def _model_points(manifest, repository) -> list:
     return points
 
 
+def _text_sha256(data: bytes):
+    """The sha256 the Scheduler records of a model's text: of the file read as
+    UTF-8 text, line endings as Python reads them; ``None`` when it is not
+    UTF-8."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _model_added(held, positions, commits, repository) -> Point:
     """The ``model`` point of an updated model: its texts, its graphs, what it
     covers."""
@@ -500,7 +512,7 @@ def _model_added(held, positions, commits, repository) -> Point:
                                        " the package names")
     for side, commit in (("base", position["start"]), ("head", position["head"])):
         shown = repository._git("show", f"{commit}:{path}", check=False)
-        digest = hashlib.sha256(shown.stdout).hexdigest() if shown.returncode == 0 else None
+        digest = _text_sha256(shown.stdout) if shown.returncode == 0 else None
         if digest != ((held.get(side) or {}).get("sha256")):
             return Point("model", REFUTED, f"the {side} graph's sha256 is not the one of"
                                            f" {path} at {str(commit)[:12]}")
@@ -515,7 +527,9 @@ def _model_added(held, positions, commits, repository) -> Point:
     still = architecture.uncovered(head, added)
     if still:
         return Point("model", REFUTED, "no element covers " + ", ".join(still))
-    return Point("model", CONFIRMED, f"only added; {len(added)} added files, each covered")
+    return Point("model", CONFIRMED, f"only added; {len(added)} added files, each"
+                                     f" covered — on the two graphs the package holds,"
+                                     f" bound to git's texts by their sha256")
 
 
 #: The docs Worker's Stage type, as the Scheduler records its position.

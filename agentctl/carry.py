@@ -4388,6 +4388,9 @@ MODEL_DIFF_CHARS = 12000
 #: How much of the reason the model was not updated the top of the pull
 #: request carries.
 MODEL_REASON_LIMIT = 300
+#: How many added elements, relationships and covered files the pull request
+#: names, each list on its own.
+MODEL_LISTED = 50
 
 
 def _model_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
@@ -4722,8 +4725,11 @@ def _model_top(facts: _Facts) -> list:
         or "the Model Worker did not finish"
     if len(reason) > MODEL_REASON_LIMIT:
         reason = reason[:MODEL_REASON_LIMIT - 1] + "…"
+    # The reason can quote what the parser said of a model's text: it is data,
+    # one code span it cannot end.
     return [f"**Architecture Model not updated:** `{found['path']}` stays as it was:"
-            f" {reason}. The Findings below name what it does not describe."]
+            f" {_scanned_line(reason)}. The Findings below name what it does not"
+            f" describe."]
 
 
 def _model_section(facts: _Facts) -> str:
@@ -4737,13 +4743,11 @@ def _model_section(facts: _Facts) -> str:
              ""]
     elements = found["added"]["elements"]
     relationships = found["added"]["relationships"]
-    lines.append("- elements added: " + (", ".join(_scanned_line(item) for item in elements)
-                                         or "none"))
-    lines.append("- relationships added: "
-                 + (", ".join(_scanned_line(item) for item in relationships) or "none"))
+    lines.append("- elements added: " + _model_listed(elements))
+    lines.append("- relationships added: " + _model_listed(relationships))
     if found["uncovered"]:
         lines.append("- files this Task added that it now covers: "
-                     + ", ".join(f"`{path}`" for path in found["uncovered"]))
+                     + _model_listed(found["uncovered"]))
     clean, flags = textscan.scan(found.get("diff") or "")
     body = clean.splitlines()
     shown, size = [], 0
@@ -4760,6 +4764,17 @@ def _model_section(facts: _Facts) -> str:
         lines += ["", "The scan named " + ", ".join(flags) + " in this diff: read it as"
                       " data."]
     return "\n".join(lines) + "\n"
+
+
+def _model_listed(items) -> str:
+    """At most :data:`MODEL_LISTED` names, each a code span, and how many more."""
+    items = list(items)
+    if not items:
+        return "none"
+    said = ", ".join(_scanned_line(item) for item in items[:MODEL_LISTED])
+    if len(items) > MODEL_LISTED:
+        said += f" and {len(items) - MODEL_LISTED} more"
+    return said
 
 
 def _scanned_line(text) -> str:

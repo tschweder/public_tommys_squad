@@ -49,6 +49,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass
 
 from agentctl import config, debuglog, gates, textscan
@@ -588,9 +589,12 @@ def missing(base: Graph, head: Graph) -> list:
                 *(set(other.paths) for other in same)))
             found.append(f"{named} is altered: its path globs no longer include "
                          + ", ".join(f"`{glob}`" for glob in lost))
-    held = set(_relationships(head, head_keys))
+    # Counted, not a set: of two identical relationships, removing one is a
+    # removal.
+    held = Counter(_relationships(head, head_keys))
     for source, destination, description, technology in _relationships(base, base_keys):
-        if (source, destination, description, technology) in held:
+        if held[(source, destination, description, technology)] > 0:
+            held[(source, destination, description, technology)] -= 1
             continue
         said = ", ".join(part for part in (description, technology) if part)
         found.append(f"the relationship {_where(source)} -> {_where(destination)}"

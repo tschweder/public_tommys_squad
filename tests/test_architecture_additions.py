@@ -189,3 +189,11 @@ def test_the_comparison_survives_a_round_trip_through_json():
 
     assert architecture.missing(_base(), again) == []
     assert architecture.added(_base(), again) == architecture.added(_base(), after)
+
+
+def test_of_two_identical_relationships_removing_one_is_a_removal():
+    base = _base()
+    doubled = Graph(base.elements, base.relationships + base.relationships[1:])
+
+    assert architecture.missing(doubled, doubled) == []
+    assert len(architecture.missing(doubled, base)) == 1
