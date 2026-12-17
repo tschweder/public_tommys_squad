@@ -79,7 +79,8 @@ STAGE_LINES = {
     "crosscheck": "The implementation passes its tests. Append to the test files "
                   "under 'You may change' a test for every input the goal allows "
                   "that the implementation handles against it. Each must fail "
-                  "now, at an assertion; nothing already in a file may change, "
+                  "now, on the implementation as it is; nothing already in a "
+                  "file may change, "
                   "and no file is added. If you find none, change nothing.",
 }
 
@@ -118,22 +119,22 @@ IMPORT_NOTE = ("The Acceptance Command runs pytest as a module from the "
 _MODULE_PYTEST = "-m pytest"
 
 # The same rule where the stubbed red run proves red (`gates.matrix.stub:
-# python`): the gate reads a top-level import of a missing module and a
-# `pytest.raises` that does not raise as red at an assertion, so the Worker is
-# told to write plain pytest. Without it, Workers wrapped their imports and
-# built raise-to-bool helpers (the comparison of 2026-12-09). An error raised
-# by code that already exists is still no red — the first wording forbade
-# catching it, and two of seven Tasks lost an attempt to that — so the note
-# names the one short way: `pytest.fail` ("Failed: …" is an assertion). The
-# stub stands for a missing class as a class, so a test that only asks whether
-# one exists passes on it (Task 96 of 2026-12-13): the last sentence says so.
+# python`): the gate collects a test file whose top-level import names a
+# missing module, so the Worker is told to write plain pytest. Without it,
+# Workers wrapped their imports and built raise-to-bool helpers (the comparison
+# of 2026-12-09). A test that crashes before the implementation exists — code
+# that does not take the new argument yet, a stub used as a value — is red as
+# one that fails an assertion is, so nothing is caught and turned into
+# `pytest.fail`: the blind review of 2026-12-09 marked that down. The stub
+# stands for a missing class as a class, so a test that only asks whether one
+# exists passes on it (Task 96 of 2026-12-13): the last sentence says so.
 ASSERTION_NOTE_STUBBED = (
-    "Every test you add must fail at an assertion while the implementation is "
-    "missing; `pytest.raises` counts as one. Import what you test at the top of "
-    "the file, even what does not exist yet — the Scheduler stubs it to prove "
-    "red, so a collection error in your own run is expected; do not wrap imports "
-    "(importlib, try/except). Where existing code raises before the fix, catch "
-    "that error and call `pytest.fail(...)`: an error is not red. A test that "
+    "Write each test you add as you would for finished code, with "
+    "`pytest.raises` for an error case. It must fail now, while the "
+    "implementation is missing; one that passes or is skipped now is refused. "
+    "Import what you test at the top of the file, even what does not exist yet "
+    "— the Scheduler stubs it to prove red, so a collection error in your own "
+    "run is expected; do not wrap imports (importlib, try/except). A test that "
     "would also pass on an implementation that does nothing — one that only "
     "checks that something exists — is refused.")
 
@@ -164,15 +165,17 @@ EDIT_NOTE = ("Change a passage of a file that exists with `edit_file`, and "
              "create a new file with `write_file`: an edit leaves the tests "
              "around the passage as they were.")
 
-# What a test Worker is told about the red/green matrix: the
-# Scheduler reads the red run test by test, and a test that only failed to
-# import, or that would pass on an implementation that does nothing, is not
-# red. Said so the Worker writes the proof the gate will ask for.
-ASSERTION_NOTE = ("Every test you add must fail at an assertion while the "
-                  "implementation is missing: assert a value the implementation "
-                  "has to produce. A test that would also pass on an "
-                  "implementation that does nothing — one that only asserts a "
-                  "negative, or is skipped — proves nothing and is refused.")
+# What a test Worker is told about the red/green matrix: the Scheduler reads
+# the red run test by test, and a test that passes or is skipped, or that would
+# pass on an implementation that does nothing, is not red; one that fails, at
+# an assertion or by a crash, is. Said so the Worker writes the proof the gate
+# will ask for.
+ASSERTION_NOTE = ("Write each test you add as you would for finished code. It "
+                  "must fail now, while the implementation is missing; one that "
+                  "passes or is skipped now is refused. Assert a value the "
+                  "implementation has to produce: a test that would also pass "
+                  "on an implementation that does nothing — one that only "
+                  "asserts a negative — proves nothing and is refused.")
 
 # The one sentence under "Previous attempt". The Failure
 # Report labels its own blocks — the Scheduler's facts, then the model's words

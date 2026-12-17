@@ -88,11 +88,11 @@ def test_the_stage_line_matches_the_stage_type():
 
 
 def test_a_test_worker_is_told_what_red_means_test_by_test():
-    """The red run is read per test: one that only failed to import, or that
+    """The red run is read per test: one that passes or is skipped, or that
     would pass on an implementation that does nothing, is not red. The Worker
     that writes the tests is told before the gate says it."""
     assert briefing.ASSERTION_NOTE in _briefing(0)
-    assert "fail at an assertion" in briefing.ASSERTION_NOTE
+    assert "must fail now" in briefing.ASSERTION_NOTE
     assert briefing.ASSERTION_NOTE not in _briefing(1)
     assert briefing.ASSERTION_NOTE not in _briefing(2)
 
@@ -107,7 +107,7 @@ def test_where_the_stubbed_red_run_proves_red_the_worker_writes_plain_pytest():
     assert briefing.ASSERTION_NOTE_STUBBED in text
     assert briefing.ASSERTION_NOTE not in text
     for said in ("at the top of the file", "pytest.raises", "collection error",
-                 "importlib", "pytest.fail"):
+                 "importlib"):
         assert said in briefing.ASSERTION_NOTE_STUBBED
     assert briefing.ASSERTION_NOTE_STUBBED not in _briefing(1, red_proof="python-stub")
 
@@ -375,3 +375,17 @@ def test_a_test_worker_whose_profile_lacks_edit_file_is_not_told_to_use_it():
     assert briefing.EXISTING_TESTS_NOTE in _briefing(0, profile=narrow)
     wide = _profile(allowed_tools=["read_file", "edit_file", "write_file"])
     assert briefing.EDIT_NOTE in _briefing(0, profile=wide)
+
+
+def test_a_test_worker_writes_a_test_as_for_finished_code_and_catches_no_error():
+    """A test that crashes before the implementation exists is red: the notes
+    no longer tell a Worker to catch an error and call `pytest.fail`, which the
+    blind review of 2026-12-09 marked down as hard to read."""
+    for note in (briefing.ASSERTION_NOTE, briefing.ASSERTION_NOTE_STUBBED):
+        assert "as you would for finished code" in note
+        assert "must fail now" in note
+        assert "passes or is skipped now is refused" in note
+        assert "pytest.fail" not in note and "catch" not in note
+        assert "at an assertion" not in note
+    # The advice against wrapping imports stays where the stub proves red.
+    assert "do not wrap imports" in briefing.ASSERTION_NOTE_STUBBED
