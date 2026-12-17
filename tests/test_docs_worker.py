@@ -432,6 +432,28 @@ def test_its_failure_leaves_the_task_green_and_the_unit_stale_with_the_line(
     assert any(kind == "docs.worker_unfinished" for _c, kind, _f in events)
 
 
+def test_a_gate_that_raises_on_the_workers_text_leaves_the_task_green_and_the_unit_stale(
+        conn, remote, tmp_path, image, model_server, events):
+    """Front matter the Worker wrote that the reader cannot parse — nested so
+    deep that reading it raises — refuses the attempt, never the Task."""
+    nested = "---\ncovers: " + "[" * 5000 + "\n---\n# a module\n\nIt adds.\n"
+    outcome, task_id, _project_id, forge, _seen = _run(
+        conn, remote, tmp_path, model_server, _green(docs=[(UNIT_A, nested)]))
+
+    assert outcome == "reviewing"
+    assert queue.task(conn, task_id)["state"] == "reviewing"
+    branch = _branch(task_id)
+    text = _remote_file(remote, branch, UNIT_A)
+    unit = pdocs.load_unit(text)
+    assert (unit.status, unit.stale_since) == ("stale", task_id)
+    assert text.endswith(BODY_A)
+    assert {row[0] for row in _docwriter_attempts(conn, task_id)} == {"fail"}
+    top = _top(forge.created[0]["body"])
+    assert "**Documentation not refreshed:**" in top
+    assert f"`{UNIT_A}` — the docs Worker failed (docs: the gate could not judge" in top
+    assert any(kind == "docs.worker_unfinished" for _c, kind, _f in events)
+
+
 def test_a_unit_the_worker_leaves_unchanged_stays_stale_and_is_named(
         conn, remote, tmp_path, image, model_server):
     outcome, task_id, _project_id, forge, _seen = _run(
@@ -679,3 +701,37 @@ def test_the_merge_queue_names_a_refreshed_unit_whose_covered_file_main_moved(
 
     assert found["docs"]["moved"] == [UNIT_A]
     assert reprove._docs_again(Judged(), Checkout(), {}, [], "head") == {}
+
+
+def test_verify_reads_a_named_new_unit_from_the_approved_specification(
+        conn, remote, tmp_path, image, model_server):
+    """A new unit the docs Worker wrote is entitled by the Specification the
+    package stores; without that Specification it is entitled by nothing."""
+    from agentctl import evidence, verify
+    outcome, task_id, project_id, _forge, _seen = _run(
+        conn, remote, tmp_path, model_server,
+        {"test": [(TEST_C_PATH, TEST_C_SOURCE)], "implementation": [(C_PATH, C_SOURCE)],
+         "report": [(".tomsquad/note.md", NOTE)], "docs": [(UNIT_C, BODY_C)]},
+        stages_=STAGES_C, body=_named_body({"path": UNIT_C, "covers": [C_PATH]}))
+    assert outcome == "reviewing"
+    package = _package(conn, project_id, task_id)
+    manifest = evidence.read_manifest(package)
+    assert manifest["docs"]["written"] == [UNIT_C]
+
+    points = verify.verify(package, repo=remote["path"], root=manifest["chain"]["root"])
+
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+    named = {point.name: point for point in points}
+    docs = [name for name in named if name.startswith("paths docs-refresh")]
+    assert docs and named[docs[0]].verdict == verify.CONFIRMED
+    assert named["docs commit"].verdict == verify.CONFIRMED
+
+    # The same package read without its Specification: nothing names the unit.
+    with __import__("tempfile").TemporaryDirectory() as scratch:
+        repository = verify.Repository(scratch)
+        assert not repository.fetch(remote["path"], "repo")
+        alone = {point.name: point for point in verify.static_points(manifest, repository)}
+    refused = alone[docs[0]]
+    assert refused.verdict == verify.REFUTED and UNIT_C in refused.detail

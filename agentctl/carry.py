@@ -4828,6 +4828,23 @@ def _refresh_renderer(run: _Run, facts: _Facts, request) -> str:
 
 
 def _judge_refresh(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The docs Worker's gate; whatever goes wrong in it refuses the attempt
+    and never the Task — the unit text it reads is a model's."""
+    try:
+        return _refresh_gate(conn, checkout, facts, run)
+    except (gates.StageFailure, SandboxError, CheckoutError, _Abandoned,
+            attempt.AttemptCancelled):
+        raise
+    except Exception as error:  # noqa: BLE001 — this Worker never fails the Task
+        said = f"the gate could not judge the attempt: {type(error).__name__}: {error}"
+        said = said[:REVIEW_FAILURE_LIMIT]
+        debuglog.emit(COMPONENT, "scheduler.gate", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=DOCS_KIND, passed=False, detail=said)
+        raise gates.StageFailure(said, {"gate": DOCS_KIND, "detail": said}) from None
+
+
+def _refresh_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate:
     """The docs Worker's gate, and the front matter only the Scheduler writes.
 
     The path gate admits exactly the unit files the Worker was given; a unit is

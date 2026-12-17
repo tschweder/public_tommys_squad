@@ -283,12 +283,13 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
         # facts, with the Reporter's one line of free text
         assert NOTE.strip() in pull["body"]
 
-        # The code Task of an opted-in project keeps the documentation current
-        # in its own pull request. The fragment is the Scheduler's; the unit
-        # it made stale is either brought up to date by the docs Worker —
-        # fresh, with the stamp of the branch's covered file — or, where that
-        # Worker did not, stale and naming the Task with its body untouched,
-        # and the pull request lists it at its top.
+        # The code Task of an opted-in project keeps the documentation honest
+        # in its own pull request. The fragment is the Scheduler's. The unit
+        # the Task made stale is handed to the docs Worker, and the scripted
+        # model answers that briefing — it carries none of the three phrases
+        # `_responder` reads — with "nothing to do": the Worker leaves the unit
+        # unchanged, so it stays stale and names the Task, its stamp and body
+        # are the seed's, and the pull request says so at its top and lists it.
         fragment = _content(admin, admin_user, repo,
                             f"docs/changes/{task_id}.md", branch).decode()
         assert f"Task {task_id} — add a function" in fragment
@@ -296,37 +297,46 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
 
         unit_text = _content(admin, admin_user, repo, UNIT_PATH, branch).decode()
         unit = pdocs.load_unit(unit_text)
+        assert (unit.status, unit.stale_since) == ("stale", task_id)
         assert unit.covers == ("add.py",)
+        # the front matter moved and nothing else: the unit still carries the
+        # stamp of the revision it describes, and the branch's add.py no longer
+        # hashes to it — which is what flagged the unit
+        assert unit.stamp == seed_stamp
         add_bytes = _content(admin, admin_user, repo, IMPL_PATH, branch)
-        branch_stamp = hashlib.sha256(
+        assert unit.stamp != hashlib.sha256(
             f"{IMPL_PATH}\0{hashlib.sha256(add_bytes).hexdigest()}\n"
             .encode()).hexdigest()
-        # The docs Worker ran: one attempt on its profile, outside the plan.
+        assert unit_text.endswith(UNIT_BODY)
+
+        assert f"- {UNIT_PATH}" in pull["body"].split("Stale documentation units:")[1]
+        top = pull["body"].split("## ")[0]
+        assert f"`{UNIT_PATH}` — the docs Worker left it unchanged" in top
+
+        # The docs Worker ran once: one passing attempt on its profile, outside
+        # the plan.
         from agentctl import briefing as briefings, carry as carrying
         from agentctl.profiles import select_by_name
         prompt = briefings.instructions(
             select_by_name(carrying.DOCS_PROFILE))["prompt_sha256"]
         assert conn.execute(
-            "SELECT count(*) FROM attempts WHERE task_id = %s AND prompt_sha256 = %s"
-            " AND stage_id IS NULL", (task_id, prompt)).fetchone()[0] >= 1
-        if unit.status == "fresh":
-            assert unit.stamp == branch_stamp
-            assert f"- {UNIT_PATH}" in pull["body"].split(
-                "brought up to date:")[1]
-        else:
-            assert unit.stale_since == task_id
-            assert unit.stamp == seed_stamp != branch_stamp
-            assert unit_text.endswith(UNIT_BODY)
-            assert "Documentation not refreshed" in pull["body"]
-            assert f"- {UNIT_PATH}" in pull["body"].split(
-                "Stale documentation units:")[1]
+            "SELECT outcome, stage_id, worker_id FROM attempts"
+            " WHERE task_id = %s AND prompt_sha256 = %s",
+            (task_id, prompt)).fetchall() == [("pass", None, None)]
 
-        # the queue's own record follows the default branch: no row names this
-        # Task, and the default branch is untouched — the unit there is still
-        # the one the repository was seeded with
-        assert conn.execute(
-            "SELECT count(*) FROM doc_units WHERE project_id = %s"
-            " AND stale_since_task = %s", (project_id, task_id)).fetchone()[0] == 0
+        # The queue's own record follows the default branch, which this Task
+        # has not reached: the record is what the default branch holds. The
+        # loop's own refresh reads it from the default branch's head in a
+        # thread of its own, so it holds either no row yet or the seed unit's
+        # row read at that head — never anything of the Task's branch.
+        head = admin.get(f"/repos/{admin_user}/{repo}/branches/{DEFAULT_BRANCH}"
+                         )["commit"]["id"]
+        rows = conn.execute(
+            "SELECT path, status, stale_since_task, stamp, read_commit FROM doc_units"
+            " WHERE project_id = %s", (project_id,)).fetchall()
+        assert rows in ([], [(UNIT_PATH, "fresh", None, seed_stamp, head)]), rows
+        # and the default branch is untouched: the unit there is still the one
+        # the repository was seeded with
         assert admin.file_at(admin_user, repo, UNIT_PATH,
                              DEFAULT_BRANCH).decode() == _unit_text(seed_stamp)
         assert admin.file_at(admin_user, repo, f"docs/changes/{task_id}.md",
