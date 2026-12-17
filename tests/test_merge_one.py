@@ -16,7 +16,8 @@ Proved here:
 - **What the guard's caller is told.** A forge that answers HTTP 405 right
   after another merge, or cuts the connection, is a :class:`merge.ForgeBusy`
   refusal — the benchmark harness's own merge step asks again on it — and any
-  other refusal of the forge is a plain one.
+  other refusal of the forge is a plain one. Neither carries the human's token:
+  not in an event's fields, not in the refusal's text.
 - **The forge's address.** The tool reaches the forge at its address inside
   the stack, never at the address a person opens in a browser.
 
@@ -27,6 +28,7 @@ runs against a fresh, migrated throwaway database.
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 from http.server import ThreadingHTTPServer
@@ -40,8 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentctl import merge  # noqa: E402
 from _support import start_server  # noqa: E402
 from test_merge import (  # noqa: E402,F401
-    HUMAN_TOKEN, NUMBER, PROJECT, REPO, _Forge, _Handler, cli_env, client, forge,
-    seed_task,
+    HUMAN_TOKEN, NUMBER, PROJECT, REPO, _Forge, _Handler, cli_env, client, emits,
+    forge, seed_task,
 )
 
 #: What a person opens in a browser: on the test VM the `cli` service got
@@ -196,6 +198,27 @@ def test_any_other_refusal_of_the_forge_is_a_plain_one(conn, forge):
     with pytest.raises(merge.MergeRefused, match="409") as refused:
         merge.merge(conn, client(url), PROJECT, NUMBER, token=HUMAN_TOKEN)
     assert not isinstance(refused.value, merge.ForgeBusy)
+
+
+@pytest.mark.parametrize("answer", [405, "drop"])
+def test_a_busy_forge_never_puts_the_token_in_an_event_or_a_refusal(
+        conn, cutting_forge, emits, answer):
+    """The refusal ``merge.merge`` raises on a busy forge, and the
+    ``merge.refused`` event it emits, name the pull request and the status or
+    the lost answer — never the token the request carried."""
+    state, url = cutting_forge
+    state.merge_status = answer
+    seed_task(conn)
+
+    with pytest.raises(merge.ForgeBusy) as refused:
+        merge.merge(conn, client(url), PROJECT, NUMBER, token=HUMAN_TOKEN)
+
+    assert HUMAN_TOKEN not in str(refused.value)
+    said = [fields for component, kind, fields in emits
+            if (component, kind) == ("merge", "merge.refused")]
+    assert said and said[-1]["reason"] == str(refused.value)
+    for _component, _kind, fields in emits:
+        assert HUMAN_TOKEN not in json.dumps(fields, default=str)
 
 
 # --- the forge's address ---------------------------------------------------------
