@@ -696,6 +696,33 @@ def test_a_crash_the_stubbed_run_skipped_is_refused_as_skipped():
                         " proves nothing"]
 
 
+# The cells where the two runs disagree, each pinned by name: a pass in either
+# run refuses, an assertion in either run is red, a skip refuses only where no
+# assertion was reached.
+
+
+def test_cell_passed_in_the_plain_run_and_an_assertion_under_the_stub_is_refused():
+    _, problems = _one(details(("t", "passed")), details(("t", "failure", ASSERT)))
+    assert problems == ["tests.test_x::t passed before the implementation exists"]
+
+
+def test_cell_skipped_in_the_plain_run_and_an_assertion_under_the_stub_is_red():
+    rows, problems = _one(details(("t", "skipped")), details(("t", "failure", ASSERT)))
+    assert problems == []
+    assert matrix.summary(matrix.Rows(rows.values()))["red_by_assertion"] == 1
+
+
+def test_cell_an_assertion_in_the_plain_run_and_skipped_under_the_stub_is_red():
+    rows, problems = _one(details(("t", "failure", ASSERT)), details(("t", "skipped")))
+    assert problems == []
+    assert matrix.summary(matrix.Rows(rows.values()))["red_by_assertion"] == 1
+
+
+def test_cell_skipped_in_the_plain_run_and_a_crash_under_the_stub_is_refused_as_skipped():
+    _, problems = _one(details(("t", "skipped")), details(("t", "failure", CRASH)))
+    assert problems == ["tests.test_x::t was skipped, so it proves nothing"]
+
+
 def test_a_changed_test_that_crashed_is_red():
     base = details(("t", "passed"))
     rows, problems = _one(details(("t", "failure", CRASH)), base=base,

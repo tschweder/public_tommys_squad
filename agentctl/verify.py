@@ -832,7 +832,12 @@ def _matrix(package, manifest, held) -> Point:
         # The red rule the package was sealed under: one that does not say
         # was sealed while only an assertion was red, and its rows say
         # `error` for a crash. It is read by that rule; one that says is read
-        # by the rule it names, and cannot be read by the looser old one.
+        # by the rule it names. A marker dropped from a package with a
+        # `crashed` cell is refuted by the row comparison below; a package
+        # with no `crashed` cell rebuilds the same rows under both rules, and
+        # what keeps its marker is the seal: the marker is in the manifest,
+        # the chain's last entry holds the manifest's hash, and the root is
+        # the one the pull request names.
         rows = matrix.build(
             base, red, _stored(package, tests.get("green")), stubbed=stubbed,
             pattern=held.get("assertion") or matrix.ASSERTION,

@@ -230,7 +230,11 @@ def test_verify_reads_a_package_sealed_under_the_rule_before_by_that_rule(
 def test_a_package_cannot_claim_the_rule_it_was_not_read_by(
         conn, forge_root, tmp_path, image, model_server):
     """Rows of the red rule without its word, and the word without its rows,
-    are not the matrix the stored reports give."""
+    are not the matrix the stored reports give — where a cell is `crashed`,
+    which is where the two rules write different rows. A package with no
+    `crashed` cell rebuilds the same under both; its marker is kept by the
+    seal (the manifest's hash in the chain, the root the pull request names),
+    which this test does not reach: it reseals what it forges."""
     from test_evidence_carry import _reseal
 
     _, package, _, _ = _run(conn, forge_root, tmp_path, model_server, _files(PROVEN))
@@ -277,6 +281,77 @@ def test_a_test_that_fails_the_same_way_with_and_without_the_implementation_is_n
     assert f"tests.test_add::test_add_twice: {SAME_WAY}" in refused[0]["failure_report"]
     assert "tests.test_add::test_add:" not in refused[0]["failure_report"]
     assert f"tests.test_add::test_add_twice: {SAME_WAY}" in forge.created[0]["body"]
+
+
+def _report(**ends) -> bytes:
+    """A JUnit report of ``tests.test_x``: a message per failing test, or
+    ``None`` for one that passed."""
+    cases = "".join(
+        f'<testcase classname="tests.test_x" name="{name}">'
+        + ("" if said is None else f'<failure message="{said}">trace</failure>')
+        + "</testcase>" for name, said in ends.items())
+    return f"<testsuite>{cases}</testsuite>".encode()
+
+
+def test_a_test_the_cross_check_appended_is_never_said_to_fail_alike():
+    """Its red run was made with the implementation there, on the cross-check
+    commit: failing as it did there is what the round after it is for, not a
+    sign the test is wrong. A test of the test Stage that fails alike is still
+    named."""
+    from types import SimpleNamespace
+
+    from agentctl import gates, junit
+
+    red = junit.details(_report(k1="NameError: name 'x' is not defined"))
+    cross = junit.details(_report(k1="NameError: name 'x' is not defined",
+                                  k4_sign="assert '-3' == '3'"))
+    facts = SimpleNamespace(matrix={
+        "red": red, "stubbed": None, "base": {},
+        "told": {"changed": [], "renamed": {}, "removable": []},
+        "cross": {"added": ["tests.test_x::k4_sign"], "details": cross}})
+    green = _report(k1="NameError: name 'x' is not defined",
+                    k4_sign="assert '-3' == '3'")
+    run = gates.AcceptanceRun(1, junit.parse(green), "", green)
+
+    assert carry._failing_alike(facts, run) == ["tests.test_x::k1"]
+
+
+def test_a_hint_that_fails_says_nothing_and_raises_nothing(monkeypatch):
+    """Whatever the hint meets, it is a hint: it answers no test."""
+    from types import SimpleNamespace
+
+    from agentctl import gates, junit
+
+    green = _report(k1="NameError: name 'x' is not defined")
+    run = gates.AcceptanceRun(1, junit.parse(green), "", green)
+    # Facts the hint cannot read: no record of what the Task did to its tests.
+    torn = SimpleNamespace(matrix={"red": junit.details(green)})
+    assert carry._failing_alike(torn, run) == []
+
+    def broken(rows, green):
+        raise RuntimeError("the hint broke")
+    monkeypatch.setattr(carry.matrix, "failing_alike", broken)
+    facts = SimpleNamespace(matrix={
+        "red": junit.details(green), "stubbed": None, "base": {},
+        "told": {"changed": [], "renamed": {}, "removable": []}})
+    assert carry._failing_alike(facts, run) == []
+
+
+def test_a_hint_that_fails_leaves_the_verdict_and_the_failure_report_as_they_are(
+        conn, forge_root, tmp_path, image, model_server, monkeypatch):
+    def broken(rows, green):
+        raise RuntimeError("the hint broke")
+    monkeypatch.setattr(carry.matrix, "failing_alike", broken)
+
+    outcome, _, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                       _files(BROKEN))
+
+    assert outcome == "failed"
+    refused = [row for row in attempts if row["stage"] == "implementation"]
+    assert refused and all(row["reason"].startswith("green: ") for row in refused)
+    assert refused[0]["failure_report"].startswith("gate: green\ndetail: ")
+    assert SAME_WAY not in refused[0]["failure_report"]
+    assert SAME_WAY not in forge.created[0]["body"]
 
 
 def test_a_green_gate_that_fails_otherwise_says_nothing_of_the_kind(

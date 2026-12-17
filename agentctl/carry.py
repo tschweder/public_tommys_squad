@@ -2992,22 +2992,31 @@ def _failing_alike(facts: _Facts, acceptance) -> list:
     (:func:`matrix.failing_alike`), read from the Scheduler's own reports;
     ``[]`` where the matrix read no red run. A test with a mistake of its own
     crashes before the implementation exists, which is red, and crashes the
-    same way after it: the Failure Report names it, and nothing else changes."""
-    if "red" not in facts.matrix:
-        return []
+    same way after it: the Failure Report names it, and nothing else changes.
+
+    A test the Cross-check appended is left out: its red run was made with the
+    implementation there, so failing as it did is what the round after the
+    Cross-check is for, not a sign that the test is wrong. Its red run is not
+    merged in, and its name is dropped besides.
+
+    It runs inside the green gate's refusal and is a hint: whatever it meets —
+    a report the parser refuses, facts it cannot read — it raises nothing and
+    names nothing, and the verdict and the rest of the report are the gate's."""
     try:
+        if "red" not in facts.matrix:
+            return []
         green = _details(acceptance)
-        cross = (facts.matrix.get("cross") or {}).get("details")
-        red = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"), cross,
-                                 facts.matrix.get("base"))
-               if cross else facts.matrix["red"])
-        rows = matrix.build(facts.matrix.get("base"), red, green,
+        rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"], green,
                             stubbed=facts.matrix.get("stubbed"),
                             pattern=_assertion(facts), **facts.matrix["told"])
-    except ValueError:
-        # A report the parser refuses is the gate's to say; a hint says nothing.
+        appended = set((facts.matrix.get("cross") or {}).get("added") or ())
+        return [name for name in matrix.failing_alike(rows, green)
+                if name not in appended]
+    except Exception as error:  # noqa: BLE001 — a hint never reaches a verdict
+        debuglog.emit(COMPONENT, "scheduler.hint_failed",
+                      **getattr(facts, "correlation", {}), hint="failing_alike",
+                      error=f"{type(error).__name__}: {error}")
         return []
-    return matrix.failing_alike(rows, green)
 
 
 def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
@@ -4956,7 +4965,7 @@ def _failure_text(run: _Run) -> str:
     and this function renders the text that scan is applied to.
     """
     lines = [f"gate: {run.gate}", f"detail: {run.detail}",
-             *(f"{name}: {reports.SAME_FAILURE}" for name in run.failing_alike),
+             *reports.same_failure_lines(run.failing_alike),
              *_endpoint_lines(run),
              f"stage: {run.stage['type']}", f"worker: {run.worker['ordinal']}",
              f"attempt: {_budget_status(run)}", f"note: {run.note or '(none)'}",

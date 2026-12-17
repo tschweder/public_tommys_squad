@@ -285,3 +285,19 @@ def test_without_such_a_test_the_failure_report_reads_as_it_did():
     assert "itself may be wrong" not in plain
     assert ("Acceptance command: python3 -m pytest -q --junitxml=$TOMSQUAD_JUNIT tests"
             "\n\nLast 50 lines of output:") in plain
+
+
+def test_the_tests_that_failed_alike_are_named_up_to_a_bound():
+    """A Worker reads the list; a suite of crashing tests does not flood it."""
+    names = [f"tests.test_add::test_{number}" for number in range(12)]
+    lines = reports.same_failure_lines(names)
+
+    assert len(lines) == reports.SAME_FAILURE_SHOWN + 1
+    assert lines[0] == f"tests.test_add::test_0: {reports.SAME_FAILURE}"
+    assert lines[-1] == (f"… and {12 - reports.SAME_FAILURE_SHOWN} more tests that"
+                         " fail the same way")
+    body = reports.failure_report({**FAILURE_FACTS, "failing_alike": names})
+    assert body.count(reports.SAME_FAILURE) == reports.SAME_FAILURE_SHOWN
+    assert reports.same_failure_lines(names[:2]) == [
+        f"{name}: {reports.SAME_FAILURE}" for name in names[:2]]
+    assert reports.same_failure_lines([]) == []

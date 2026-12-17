@@ -145,13 +145,28 @@ SAME_FAILURE = ("this test fails the same way with and without the implementatio
                 " the test itself may be wrong")
 
 
-def _alike_lines(names) -> str:
+#: How many of those tests the report names; the rest are counted.
+SAME_FAILURE_SHOWN = 5
+
+
+def same_failure_lines(names) -> list:
     """One sentence per test that fails the same way with and without the
-    implementation, set apart by blank lines; ``""`` when there is none, so
-    the report reads as it always did."""
-    if not names:
-        return ""
-    return "\n" + "\n".join(f"{name}: {SAME_FAILURE}" for name in names) + "\n"
+    implementation, the first :data:`SAME_FAILURE_SHOWN` of them, and a line
+    that counts the rest — what the attempt's Failure Report and the draft
+    pull request both carry."""
+    names = list(names or ())
+    lines = [f"{name}: {SAME_FAILURE}" for name in names[:SAME_FAILURE_SHOWN]]
+    if len(names) > SAME_FAILURE_SHOWN:
+        lines.append(f"… and {len(names) - SAME_FAILURE_SHOWN} more tests that fail"
+                     f" the same way")
+    return lines
+
+
+def _alike_lines(names) -> str:
+    """:func:`same_failure_lines` set apart by blank lines; ``""`` when there
+    is none, so the report reads as it always did."""
+    lines = same_failure_lines(names)
+    return "\n" + "\n".join(lines) + "\n" if lines else ""
 
 
 def _worker_rows(workers) -> str:
