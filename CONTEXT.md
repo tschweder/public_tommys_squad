@@ -189,8 +189,8 @@ One Markdown file of guidance for Workers or the Planner, approved by the human 
 _Avoid_: rule (on its own), plugin, prompt
 
 **Skill Suggestion**:
-Evidence that a pattern repeats — from the Scheduler's facts, the Planner or the human — with a proposed scope and no skill text.
-_Avoid_: idea, ticket
+Evidence that a pattern repeats — from the Scheduler's facts, the Planner or the human — with a proposed scope and no skill text. One kind proposes no Skill: a program Workers kept asking the Sandbox for and it did not have, as the Sandbox's shell named it, in three attempts across two Tasks of one project within thirty days. It installs nothing — the human adds the program to the project's overlay image himself — and dismissing it keeps the program from being suggested again until the human reopens it.
+_Avoid_: idea, ticket, tool request, wish
 
 **Skill Proposal**:
 The text of a new Skill or a new version, drafted by the Planner at the human's request and waiting in the Queue for the human's decision. Never loadable.

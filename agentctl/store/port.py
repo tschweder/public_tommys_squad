@@ -69,7 +69,7 @@ OUTCOMES = ("pass", "fail", "infra_error")
 ATTEMPT_FACTS = (
     "head_sha", "exit_code", "tests_total", "tests_failed", "tests_errors",
     "tests_skipped", "tokens_in", "tokens_out", "turns", "model_id",
-    "failure_report", "evidence", "skills", "model_usage",
+    "failure_report", "evidence", "skills", "model_usage", "missing_programs",
 )
 
 

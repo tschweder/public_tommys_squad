@@ -29,6 +29,7 @@
     retry_lesson: { label: 'Retry lesson', icon: 'bulb' },
     planner: { label: 'Planner observation', icon: 'planning' },
     human: { label: 'Your suggestion', icon: 'user' },
+    missing_program: { label: 'Missing program', icon: 'alert' },
   };
   const PSTATE = {
     pending: ['Pending', 'warning'],
@@ -172,7 +173,7 @@
       const open = list.filter((s) => s.state === 'open');
       const earlier = list.filter((s) => s.state !== 'open');
       const intro = TS.ui.notice('neutral', null, h('span', {},
-        'The builder raises a suggestion when a failure repeats (three attempts across two Tasks in thirty days); you raise one from any Task or attempt; the Planner records its own with a proposal. To turn one into a skill, ',
+        'The builder raises a suggestion when a failure repeats (three attempts across two Tasks in thirty days), and when Workers keep calling a program the Sandbox does not have (at the same counts); you raise one from any Task or attempt; the Planner records its own with a proposal. To turn one into a skill, ',
         h('a', { href: '#/planning', text: 'ask the Planner' }), ' to draft it — nothing drafts on its own.'), 'info');
       const blocks = [intro];
       if (!open.length) {
@@ -190,6 +191,10 @@
 
     suggestionCard(s) {
       const kind = KIND[s.kind] || { label: s.kind, icon: 'info' };
+      // A missing program asks for no Skill: the suggestion installs nothing,
+      // and the owner adds the program to the project's overlay image himself.
+      const missing = s.kind === 'missing_program';
+      const program = missing && s.evidence && s.evidence.program ? s.evidence.program : 'the program';
       const request = `Please draft a ${s.audience} skill for suggestion #${s.id}${s.project ? ` in ${s.project}` : ''} — ${s.signature}. Read its evidence and every rejection with skill_suggestions first.`;
       return h('div', { class: 'suggestion' },
         h('div', { class: 'suggestion-head' },
@@ -199,14 +204,19 @@
               h('b', { text: kind.label }),
               h('span', { class: 'id', text: `#${s.id}` }),
               stateBadge(s.state),
-              TS.ui.chip(s.audience === 'planner' ? 'Planner skill' : 'Worker skill'),
+              TS.ui.chip(missing ? 'Overlay image' : s.audience === 'planner' ? 'Planner skill' : 'Worker skill'),
               scopeChip(s.scope === 'global' ? null : s.project),
               s.occurrences > 1 ? TS.ui.chip(`×${s.occurrences}`, 'chip-warn', { title: 'Occurrences of this signature' }) : null),
             h('div', { class: 'muted', text: `Raised ${fmt.ago(s.created_at)} by ${s.raised_by || 'the builder'}${s.updated_at && s.updated_at !== s.created_at ? ` · last seen ${fmt.ago(s.updated_at)}` : ''}` }))),
         h('code', { class: 'signature', text: s.signature }),
         evidenceView(s.evidence, s.kind),
         s.state === 'dismissed' && s.reason ? TS.ui.notice('neutral', 'Dismissed', s.reason) : null,
-        s.state === 'open' ? h('div', { class: 'row-wrap' },
+        missing && s.state === 'open' ? TS.ui.notice('neutral', 'What you do',
+          `This suggestion installs nothing. If Workers should have ${program}, add it to this project's overlay image yourself (the Dockerfile its project file names as worker_image), then dismiss this suggestion. A project whose worker_image is null runs on the base image and has no overlay yet: write a Dockerfile that starts FROM tomsquad-worker-base:1 and installs the program, as docker/worker/overlays/example.Dockerfile does, and name it as worker_image in the project file.`, 'info') : null,
+        missing && s.state === 'open' ? h('div', { class: 'row-wrap' },
+          h('span', { class: 'grow' }),
+          TS.ui.button('Dismiss', { small: true, kind: 'ghost', icon: 'x', onClick: () => this.dismiss(s) })) : null,
+        !missing && s.state === 'open' ? h('div', { class: 'row-wrap' },
           TS.ui.button('Copy request for the Planner', { small: true, icon: 'copy', onClick: () => TS.ui.copyText(request) }),
           h('a', { class: 'btn btn-sm btn-ghost', href: '#/planning' }, icon('planning'), 'Open Planning'),
           h('span', { class: 'grow' }),
@@ -214,12 +224,15 @@
     },
 
     async dismiss(s) {
+      const missing = s.kind === 'missing_program';
       const v = await TS.ui.dialog({
         title: `Dismiss suggestion #${s.id}?`,
         icon: 'x',
         tone: 'warning',
-        body: 'It stays in the history with your reason. The same pattern can be raised again later.',
-        fields: [{ name: 'reason', label: 'Reason', type: 'textarea', required: true, rows: 3, placeholder: 'Why this is not worth a skill' }],
+        body: missing
+          ? 'It stays in the history with your reason, and this program is not suggested again for this project until you reopen its signature under Suppressed.'
+          : 'It stays in the history with your reason. The same pattern can be raised again later.',
+        fields: [{ name: 'reason', label: 'Reason', type: 'textarea', required: true, rows: 3, placeholder: missing ? 'Added to the overlay image, or why Workers do not need it' : 'Why this is not worth a skill' }],
         confirm: { label: 'Dismiss' },
       });
       if (!v) return;
@@ -489,7 +502,7 @@
     renderSuppressed() {
       const list = this.data.suppressions || [];
       const intro = TS.ui.notice('neutral', null,
-        'A rejection suppresses the suggestion’s signature and the rejected name, so neither the detector nor the Planner raises them again. Reopen one to allow it.',
+        'A rejection suppresses the suggestion’s signature and the rejected name, so neither the detector nor the Planner raises them again. Dismissing a missing-program suggestion keeps its signature here as well, so that program is not suggested again. Reopen one to allow it.',
         'info');
       replace(this.host, [intro, TS.ui.table({
         columns: [
@@ -587,7 +600,11 @@
     // detector records how many). A count is never drawn as an id.
     const ids = (many, one) => [].concat(Array.isArray(many) ? many : [], one ? [one] : []);
     if (ev.gate) refs.push(TS.ui.chip(`gate: ${ev.gate}`, 'mono'));
+    // A missing program: the name the Sandbox's shell gave, and the Tasks it
+    // was missing in (ids, listed apart from their count).
+    if (ev.program) refs.push(TS.ui.chip(`program: ${ev.program}`, 'mono'));
     for (const t of ids(ev.tasks, ev.task)) refs.push(TS.ui.taskLink(t));
+    for (const t of Array.isArray(ev.task_ids) ? ev.task_ids : []) refs.push(TS.ui.taskLink(t));
     const attempts = ids(ev.attempts, ev.attempt);
     if (attempts.length) refs.push(h('span', { text: `attempt${attempts.length > 1 ? 's' : ''} ${attempts.map((a) => '#' + a).join(', ')}` }));
     const counted = [];
@@ -596,6 +613,10 @@
     if (counted.length) refs.push(h('span', { text: counted.join(' across ') }));
     if (refs.length) out.appendChild(h('div', { class: 'evidence-refs' }, h('span', { text: 'Evidence:' }), refs));
     if (ev.detail) out.appendChild(h('div', { class: 'tc-reason', text: ev.detail }));
+    if (Array.isArray(ev.flags) && ev.flags.length) {
+      out.appendChild(h('div', { class: 'evidence-refs' }, h('span', { text: 'The scan found:' }),
+        ev.flags.map((f) => TS.ui.chip(String(f), 'chip-warn'))));
+    }
     if (ev.note) {
       out.appendChild(h('div', { class: 'notice tone-neutral' }, icon('user'),
         h('div', { class: 'stack-s' }, h('div', { class: 'notice-title', text: 'Your note' }), h('div', { text: ev.note }))));
@@ -608,7 +629,7 @@
         TS.ui.untrusted(item.text, item.label ? `${item.label} — shown as plain text` : null)));
     }
     // Anything this view does not know is shown, as plain text, rather than dropped.
-    const KNOWN = ['gate', 'detail', 'tasks', 'task', 'attempts', 'attempt', 'note', 'observation', 'label', 'excerpts'];
+    const KNOWN = ['gate', 'detail', 'tasks', 'task', 'attempts', 'attempt', 'note', 'observation', 'label', 'excerpts', 'program', 'task_ids', 'flags'];
     const rest = Object.keys(ev).filter((k) => !KNOWN.includes(k));
     if (rest.length) {
       const extra = {};

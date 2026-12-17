@@ -150,7 +150,10 @@ def test_the_request_and_the_result_carry_the_contract_s_fields():
         "turns", "tokens_in", "tokens_out", "stop_reason", "usage", "models",
         "exit_code", "junit", "changed_paths", "verdict",
         # A stall's kind, last and optional, beside the stop reason.
-        "stall_kind"]
+        "stall_kind",
+        # The programs the Sandbox's shell said it did not find, last and
+        # with a default, so every result built without it is built as before.
+        "missing_programs"]
 
 
 def test_the_seam_defines_no_engine_of_its_own():
@@ -200,6 +203,33 @@ def test_a_stall_is_recorded_with_its_kind_beside_the_stop_reason():
     assert attempt.stop_detail("stalled", "") == "stalled"
     assert attempt.stop_detail("max_turns", "") == "max_turns"
     assert attempt.stop_detail("deadline", "") == "deadline"
+
+
+def test_reading_the_missing_programs_never_raises_and_never_skips_the_destroy(
+        monkeypatch):
+    """The record is an instrument: a Sandbox whose list cannot be read records
+    nothing, and the Sandbox is destroyed whatever the read did."""
+
+    class Unreadable:
+        @property
+        def missing_programs(self):
+            raise RuntimeError("the record cannot be read")
+
+    class Plain:
+        missing_programs = ["rg", "jq"]
+
+    assert attempt._missing_programs(Unreadable()) == ()
+    assert attempt._missing_programs(object()) == ()
+    assert attempt._missing_programs(Plain()) == ("rg", "jq")
+
+    # In the seam, the read sits in a try whose finally destroys the Sandbox.
+    tree = ast.parse(Path(attempt.__file__).read_text(encoding="utf-8"))
+    guarded = [node for node in ast.walk(tree) if isinstance(node, ast.Try)
+               and any("_missing_programs" in ast.unparse(statement)
+                       for statement in node.body)]
+    assert len(guarded) == 1
+    assert [ast.unparse(statement) for statement in guarded[0].finalbody] == [
+        "sandbox.destroy()"]
 
 
 # --- the two paths, over one repository -----------------------------------------

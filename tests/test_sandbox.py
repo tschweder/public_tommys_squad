@@ -482,6 +482,118 @@ def test_exec_ignores_a_broken_stdin_pipe(monkeypatch):
     assert result.output == "refused\n"
 
 
+# --- a program the Sandbox did not have ---------------------------------------
+#
+# A command the shell cannot find ends with exit code 127, and the shell itself
+# names the program in its message. That name is a fact of the Sandbox, read
+# from what the shell wrote and never from the command a model sent; it is
+# still output of a Sandbox, so only what a program name can be is kept, and
+# the record is bounded.
+
+
+def test_the_missing_program_names_are_read_from_each_shell_s_own_message():
+    # dash, the Worker image's /bin/sh, and the shell every `run` call uses
+    assert sb.missing_programs("sh: 1: rg: not found\n") == ["rg"]
+    # bash, as `bash -c` and as a POSIX `sh`, and busybox's ash
+    assert sb.missing_programs("bash: line 1: jq: command not found\n") == ["jq"]
+    assert sb.missing_programs("bash: jq: command not found") == ["jq"]
+    assert sb.missing_programs("sh: line 3: yq: command not found\n") == ["yq"]
+    assert sb.missing_programs("sh: shellcheck: not found\r\n") == ["shellcheck"]
+    assert sb.missing_programs("/bin/sh: 1: g++-14: not found") == ["g++-14"]
+    # several programs, in the order the shell named them, each once
+    assert sb.missing_programs(
+        "collecting\nsh: 1: rg: not found\nsh: 1: fd: not found\n"
+        "sh: 2: rg: not found\n") == ["rg", "fd"]
+
+
+def test_only_a_shell_s_message_naming_a_program_is_taken():
+    for output in (
+        "sh: 1: ./build.sh: not found",           # a path in the Workspace, not a program
+        "sh: 1: /usr/local/bin/tool: not found",  # a path again
+        "make: rg: not found",                    # not a shell's own message
+        "error: thing: not found",
+        "please install rg: not found",           # a sentence
+        "sh: 1: r$g: not found",                  # not a program name
+        "sh: 1: " + "x" * 65 + ": not found",     # longer than a name can be
+        "rg: not found",
+        "sh: 1: rg: not found here",
+        "",
+    ):
+        assert sb.missing_programs(output) == [], output
+
+
+def test_the_names_one_output_yields_are_bounded():
+    output = "".join(f"sh: 1: tool{index}: not found\n" for index in range(40))
+    found = sb.missing_programs(output)
+    assert found == [f"tool{index}" for index in range(sb.MAX_MISSING_PROGRAMS)]
+    assert len(max(found, key=len)) <= sb.PROGRAM_NAME_CHARS
+
+
+def test_exec_records_a_missing_program_on_its_sandbox_only_at_exit_127(monkeypatch):
+    box = sb.Sandbox("fake")
+    assert box.missing_programs == []
+
+    # The same words with any other exit code are output, not the shell's verdict.
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream([b"sh: 1: rg: not found\n"]), _FakeStream(), exit_code=1))
+    box.exec("grep -r x .; echo 'sh: 1: rg: not found'; exit 1", timeout=5)
+    assert box.missing_programs == []
+
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: rg: not found\n"]), exit_code=127))
+    result = box.exec("rg needle", timeout=5)
+    assert result.exit_code == 127
+    assert box.missing_programs == ["rg"]
+
+    # A second command of the same attempt adds what is new, and nothing twice.
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: jq: not found\nsh: 1: rg: not found\n"]),
+        exit_code=127))
+    box.exec("jq . x.json || rg needle", timeout=5)
+    assert box.missing_programs == ["rg", "jq"]
+
+
+def test_a_missing_program_is_emitted_at_exit_127_with_its_names_and_only_then(
+        monkeypatch):
+    emitted = []
+    monkeypatch.setattr(debuglog, "emit",
+                        lambda component, kind, **fields: emitted.append(
+                            (component, kind, fields)))
+    box = sb.Sandbox("fake", labels=LABELS)
+
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: rg: not found\n"]), exit_code=2))
+    box.exec("rg needle", timeout=5)
+    assert [kind for _c, kind, _f in emitted if kind == "sandbox.missing_program"] == []
+
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: rg: not found\nsh: 1: jq: not found\n"]),
+        exit_code=127))
+    box.exec("rg needle; jq .", timeout=5)
+    missing = [(component, fields) for component, kind, fields in emitted
+               if kind == "sandbox.missing_program"]
+    assert missing == [("sandbox", {"task": 7, "epoch": 2, "programs": ["rg", "jq"]})]
+
+    # Nothing new at the next 127: no second event.
+    _fake_docker_process(monkeypatch, _FakeProc(
+        _FakeStream(), _FakeStream([b"sh: 1: rg: not found\n"]), exit_code=127))
+    box.exec("rg needle", timeout=5)
+    assert len([kind for _c, kind, _f in emitted
+                if kind == "sandbox.missing_program"]) == 1
+
+
+def test_one_sandbox_records_at_most_the_bound(monkeypatch):
+    box = sb.Sandbox("fake")
+    for index in range(3):
+        burst = "".join(f"sh: 1: p{index}x{n}: not found\n"
+                        for n in range(sb.MAX_MISSING_PROGRAMS))
+        _fake_docker_process(monkeypatch, _FakeProc(
+            _FakeStream(), _FakeStream([burst.encode()]), exit_code=127))
+        box.exec("many", timeout=5)
+    assert len(box.missing_programs) == sb.MAX_MISSING_PROGRAMS
+    assert box.missing_programs[0] == "p0x0"
+
+
 # --- a report read is bounded, and never follows a hostile path ----------
 
 
@@ -812,6 +924,16 @@ def test_docker_writes_no_bytecode(sandbox):
         " && find /workspace -name __pycache__", timeout=30)
     assert without.exit_code == 0, without.output
     assert "__pycache__" in without.output, without.output
+
+
+@requires_docker
+def test_docker_a_program_the_image_lacks_is_recorded_by_name(sandbox):
+    """Against the real Worker image: its shell's own message, read back."""
+    result = sandbox.exec("tomsquad-no-such-program --version", timeout=10)
+    assert result.exit_code == 127, result.output
+    assert sandbox.missing_programs == ["tomsquad-no-such-program"], result.output
+    assert sandbox.exec("true", timeout=10).exit_code == 0
+    assert sandbox.missing_programs == ["tomsquad-no-such-program"]
 
 
 @requires_docker
