@@ -502,7 +502,7 @@
     renderSuppressed() {
       const list = this.data.suppressions || [];
       const intro = TS.ui.notice('neutral', null,
-        'A rejection suppresses the suggestion’s signature and the rejected name, so neither the detector nor the Planner raises them again. Reopen one to allow it.',
+        'A rejection suppresses the suggestion’s signature and the rejected name, so neither the detector nor the Planner raises them again. Dismissing a missing-program suggestion keeps its signature here as well, so that program is not suggested again. Reopen one to allow it.',
         'info');
       replace(this.host, [intro, TS.ui.table({
         columns: [

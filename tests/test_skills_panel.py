@@ -1099,6 +1099,14 @@ def test_a_missing_program_suggestion_says_what_the_owner_does_himself():
     dismiss = dismiss[:dismiss.index("\n    },\n")]
     assert "until you reopen" in dismiss
 
+    # The dismissal sends the owner to the Suppressed tab, which says why the
+    # program's signature is there.
+    suppressed = view[view.index("renderSuppressed() {"):]
+    suppressed = suppressed[:suppressed.index("\n    },\n")]
+    assert "Dismissing a missing-program suggestion keeps its signature here" in suppressed
+    manual = (ROOT / "manual" / "index.html").read_text(encoding="utf-8")
+    assert "the missing programs whose suggestion you dismissed" in manual
+
     evidence = view[view.index("function evidenceView(ev) {"):]
     evidence = evidence[:evidence.index("\n  }\n")]
     for key in ("'program'", "'task_ids'", "'flags'"):
