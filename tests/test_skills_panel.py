@@ -1090,7 +1090,11 @@ def test_a_missing_program_suggestion_says_what_the_owner_does_himself():
     card = card[:card.index("\n    },\n")]
     assert "s.kind === 'missing_program'" in card
     assert "overlay image" in card
-    assert "installs nothing" in card
+    assert "This suggestion installs nothing" in card
+    assert "Accepting" not in card       # the card offers no accept action
+    # A project on the base image has no overlay yet: the card says what to do.
+    assert "worker_image is null" in card
+    assert "FROM tomsquad-worker-base:1" in card
     # The Planner's request is offered for the kinds a Skill can come from only.
     assert "!missing && s.state === 'open'" in card or \
         "s.state === 'open' && !missing" in card

@@ -191,7 +191,7 @@
 
     suggestionCard(s) {
       const kind = KIND[s.kind] || { label: s.kind, icon: 'info' };
-      // A missing program asks for no Skill: accepting it installs nothing,
+      // A missing program asks for no Skill: the suggestion installs nothing,
       // and the owner adds the program to the project's overlay image himself.
       const missing = s.kind === 'missing_program';
       const program = missing && s.evidence && s.evidence.program ? s.evidence.program : 'the program';
@@ -212,7 +212,7 @@
         evidenceView(s.evidence, s.kind),
         s.state === 'dismissed' && s.reason ? TS.ui.notice('neutral', 'Dismissed', s.reason) : null,
         missing && s.state === 'open' ? TS.ui.notice('neutral', 'What you do',
-          `Accepting this installs nothing. If Workers should have ${program}, add it to this project's overlay image yourself (the Dockerfile its project file names as worker_image), then dismiss this suggestion.`, 'info') : null,
+          `This suggestion installs nothing. If Workers should have ${program}, add it to this project's overlay image yourself (the Dockerfile its project file names as worker_image), then dismiss this suggestion. A project whose worker_image is null runs on the base image and has no overlay yet: write a Dockerfile that starts FROM tomsquad-worker-base:1 and installs the program, as docker/worker/overlays/example.Dockerfile does, and name it as worker_image in the project file.`, 'info') : null,
         missing && s.state === 'open' ? h('div', { class: 'row-wrap' },
           h('span', { class: 'grow' }),
           TS.ui.button('Dismiss', { small: true, kind: 'ghost', icon: 'x', onClick: () => this.dismiss(s) })) : null,
