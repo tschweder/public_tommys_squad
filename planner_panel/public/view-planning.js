@@ -688,8 +688,10 @@
       TS.ui.toast('error', 'No Task of this plan runs or waits: there is nothing to end.');
       return;
     }
+    // A template literal: a single-quoted `title:` line is what names a view's
+    // own heading, and the browser pass reads the first one in the file.
     const ok = await TS.ui.confirm({
-      title: 'Cancel this plan?',
+      title: `Cancel this plan?`,
       icon: 'ban',
       tone: 'danger',
       body: h('div', { class: 'stack-s' },
