@@ -152,7 +152,7 @@ implementation Stage and the green run were never reached by this model.
   it was measured under the removed ageing rule, which stubbed the model's
   reading from the third turn. What a small model can do in the test Stage is
   to be measured again under the present rule. The implementation and report
-  Stages were not reached. The Planner needs about 14,000 tokens before its
+  Stages were not reached. The Planner needs about 10,000 tokens before its
   first word (LOCAL.md) and stays on a large model.
 - **Time on a CPU.** At 10 output tokens per second a test attempt needs
   10–20 minutes: the profiles' 900 s deadline ended several. A CPU deployment

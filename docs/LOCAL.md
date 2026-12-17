@@ -27,7 +27,7 @@ assumed, and what was done about it. "Open" rows are proposals, not yet built.
 | 8 | `agentctl/probe.py` | A reply in prose passes: any answer is a working endpoint. | The probe records capabilities (tool call, served window, speed; migration 0056) and refuses, with a warning, a model that cannot call the tool or whose window cannot hold the profile. |
 | 9 | Briefing: repository map (8 KB), Architecture Excerpt (6 KB), skills (up to 32 KB), an uncapped previous report; tool results kept up to 12,000 characters | The window is large. | `briefing: compact`: no map, excerpt or skills; of the previous report only the gate's lines, the first failing assertion and the diff stat of what the attempt changed; capped messages; tool results capped at 3,000 characters (a `run` result keeps its last 2,000 and its first 800, a test run's summary standing last). Old tool results are aged by the rule of every endpoint (row 1): only when the window forces it. Until 2026-12-16 a compact endpoint stubbed every tool result older than two turns from the third turn on, however empty its window was. |
 | 10 | Tool-call format: only the OpenAI `tool_calls` field, arguments as JSON | The model emits structured calls. Small models often write the call as text (`<tool_call>{…}</tool_call>`), or as invalid JSON, which ends the request as a malformed reply. | The probe now detects it and refuses such a model per profile. With `--jinja`, llama.cpp's server reads the calls of a model whose chat template supports tools and answers them in the structured field. **Open:** an opt-in text-call parser per provider, and a malformed argument returned to the model as a tool error instead of failing the request. |
-| 11 | `prompts/planner.md` and the board's tools | The Planner's model holds about 14,000 tokens before the conversation starts (below). | Measured. **Open:** keep the Planner on a large model, or give a small Planner a narrower tool set. |
+| 11 | `prompts/planner.md` and the board's tools | The Planner's model holds about 9,900 tokens before the conversation starts in the default set of tools (below; it was about 14,000 before the prompt was rewritten by case and the tools were split into groups). Each Tool Group the owner switches on for a session, and the architecture tools of a project with the model enabled, add their tools. | Measured; a test holds the default set at 10,000 tokens or less. **Open:** whether a small model plans well with it. |
 | 12 | Prompts that only capable models follow | A test Worker writes tests that fail before the implementation exists and name their criterion (`ASSERTION_NOTE`, `CRITERIA_NOTE`). Every Worker works through many tool calls. The reviewer and the holdout Worker judge code. | The Worker prompts are small (300 to 575 tokens). The night trial ([NIGHT.md](NIGHT.md)) ran a 4B model under an ageing rule that has since been removed (row 9): its tool results were stubbed from the third turn with three quarters of the window empty, and its test Worker failed by reading the same thing again. No test attempt passed, so the implementation and report Stages were never reached. What a small model can do in the test Stage is open until it is measured under the present rule. Run `gates.matrix.mode` and `gates.criteria.mode` as `advisory` for a small model, and give a CPU deployment's roles a `timeout` of 1,800–3,600 s. |
 | 13 | `docker/worker/Dockerfile.base`: `FROM python:3.12-slim`, `pip install pytest` | A rebuild builds the same toolchain. It does not: the tag moves. | The base is pinned by digest and pytest by version. `sandbox.image_digest` pins a project's Sandbox to one image id. |
 | 14 | Overlays install from a package index at build time | A build has internet. | `scripts/wheelhouse.py` downloads an overlay's wheels once into its own context; `example-offline.Dockerfile` installs with `--no-index`. `sandbox.offline` builds with `--network none` and refuses, by the gate `offline`, a run that failed for want of the network. |
@@ -43,14 +43,15 @@ caps, one skill, a previous report and a message. A real Task costs less.
 
 ```
 role                   stage            prompt   tools    full  compact
-implementer-small      implementation      303     230    6045     1518
-reporter               report              516     230    6282     1755
-reporter-small         report              516     230    6282     1755
-reviewer               report              575     164    6274     1747
-testwriter             test                359     230    6214     1687
-testwriter-security    test                532     230    6387     1860
-testwriter-small       test                359     230    6214     1687
-planner                -                  2942   11097   14112    14112
+crosscheck             report              527     458    6519     1611
+implementer-small      implementation      315     458    6286     1378
+reporter               report              516     458    6511     1603
+reporter-small         report              516     458    6511     1603
+reviewer               report              575     246    6357     1449
+testwriter             test                369     458    6627     1719
+testwriter-security    test                550     458    6807     1899
+testwriter-small       test                369     458    6627     1719
+planner                -                  1859    8024    9945     9945
 ```
 
 Add the answer's room (`max_output`, or 2,048 tokens) and the conversation
@@ -115,9 +116,10 @@ steps for the owner.
    refuses a model that cannot call tools or whose window cannot hold the
    profile, naming the profile. A local endpoint needs no
    `allow_remote_source`.
-5. **The Planner** needs about 14,000 tokens before its first word. Keep it on
-   a large model, local or remote, or plan Tasks from outside through the
-   board.
+5. **The Planner** needs about 10,000 tokens before its first word, with its
+   default set of tools; a group the owner switches on for a session adds its
+   tools. Keep it on a large model, local or remote, or plan Tasks from outside
+   through the board.
 6. **A project without internet**: set `sandbox.offline: true` in its project
    file. If it has an overlay, fill the overlay's wheels once with
    `python3 scripts/wheelhouse.py docker/worker/overlays/<project>` and install

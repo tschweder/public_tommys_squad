@@ -30,7 +30,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import attempt, briefing, budget, endpoints  # noqa: E402
+from agentctl import attempt, briefing, budget, endpoints, profiles  # noqa: E402
 from agentctl.agent import loop  # noqa: E402
 from agentctl.agent.model import EndpointRefused, Reply  # noqa: E402
 from agentctl.sandbox import ExecResult  # noqa: E402
@@ -397,6 +397,24 @@ def test_the_measure_names_every_role_in_both_forms():
             assert 0 < row["compact"] < row["full"], row
     planner = next(row for row in rows if row["role"] == "planner")
     assert planner["full"] == budget.profile_floor("planner")
+
+
+#: What the Planner may hold before the conversation starts, in the default
+#: set of its tools: the prompt and the schemas of the planning tools and the
+#: two that end a turn. It was about 14,000; the prompt rewritten by case and
+#: the tools split into groups the owner switches on brought it under this.
+PLANNER_DEFAULT_SET_MAX = 10_000
+
+
+def test_the_planner_holds_at_most_ten_thousand_tokens_in_its_default_set():
+    rows = _script().measure()
+    planner = next(row for row in rows if row["role"] == "planner")
+    assert planner["full"] <= PLANNER_DEFAULT_SET_MAX, planner
+    # Measured on the committed profile's default set, nothing switched on.
+    assert profiles.load_planner_profile()["tools"] == ["planner", "ask_user_question"]
+    guide = (REPO / "docs" / "LOCAL.md").read_text(encoding="utf-8")
+    row = next(line for line in guide.splitlines() if line.startswith("| 11 |"))
+    assert "about 9,900 tokens" in row and "default set" in row
 
 
 def test_the_measure_prints_a_table(capsys):
