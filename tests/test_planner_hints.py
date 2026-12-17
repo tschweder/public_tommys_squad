@@ -207,8 +207,9 @@ def test_an_update_answers_with_the_hints_of_the_task_it_leaves(conn, tmp_path):
 
 def documented(conn, tmp_path, slug: str, *, covers=("shop/money.py",)) -> int:
     project_id = graphed(conn, tmp_path, slug, docs=True)
-    conn.execute("INSERT INTO doc_units (project_id, path, status, covers)"
-                 " VALUES (%s, 'docs/money.md', 'fresh', %s)",
+    conn.execute("INSERT INTO doc_units (project_id, path, status, covers,"
+                 " read_commit, read_at) VALUES (%s, 'docs/money.md', 'fresh', %s,"
+                 " 'c0ffee', now())",
                  (project_id, None if covers is None else list(covers)))
     conn.commit()
     return project_id
@@ -246,6 +247,48 @@ def test_a_new_path_a_unit_covers_already_has_no_hint(conn, tmp_path):
     assert "Documentation Unit" not in said
 
 
+def test_before_any_unit_is_recorded_there_is_no_hint(conn, tmp_path):
+    graphed(conn, tmp_path, "hints-nounits", docs=True)
+
+    said = messages(warnings_of(conn, "preview_task", {"project": "hints-nounits",
+                                                       **NEW_PATHS}))
+
+    assert "Documentation Unit" not in said
+
+
+def test_a_unit_the_latest_pass_did_not_read_is_not_counted(conn, tmp_path):
+    """A row the default branch no longer holds keeps what it had, and may have
+    no globs recorded: the hint reads the units of the latest pass."""
+    project_id = graphed(conn, tmp_path, "hints-old-unit", docs=True)
+    conn.execute("INSERT INTO doc_units (project_id, path, status, covers,"
+                 " read_commit, read_at) VALUES (%s, 'docs/gone.md', 'fresh', NULL,"
+                 " 'old', now() - interval '1 day')", (project_id,))
+    conn.execute("INSERT INTO doc_units (project_id, path, status, covers,"
+                 " read_commit, read_at) VALUES (%s, 'docs/money.md', 'fresh', %s,"
+                 " 'new', now())", (project_id, ["shop/money.py"]))
+    conn.commit()
+
+    said = messages(warnings_of(conn, "preview_task", {"project": "hints-old-unit",
+                                                       **NEW_PATHS}))
+
+    assert "`impl_paths` creates shop/ledger.py" in said
+
+
+def test_a_cut_outline_names_no_new_path(conn, tmp_path):
+    project_id = documented(conn, tmp_path, "hints-cut")
+    conn.execute(
+        "INSERT INTO project_outlines (project_id, commit_sha, body, bytes)"
+        " VALUES (%s, 'cut', %s::jsonb, 0)",
+        (project_id, json.dumps({"files": [{"path": "shop/money.py"}], "truncated": True})))
+    conn.commit()
+
+    said = messages(warnings_of(conn, "preview_task", {"project": "hints-cut", **NEW_PATHS}))
+
+    assert "Documentation Unit" not in said
+    # The existing tests are not filtered by a cut outline either.
+    assert "tests/test_money.py" in said
+
+
 def test_without_documentation_or_with_covers_not_recorded_there_is_no_hint(
         conn, tmp_path):
     graphed(conn, tmp_path, "hints-nodocs")
@@ -276,6 +319,18 @@ def test_a_path_no_element_covers_is_named(conn, tmp_path, name):
 
     assert ("`impl_paths` src/calc/rate.py: no element of the Architecture Model"
             " covers it, and this Task states no intended architecture for it") in said
+
+
+def test_several_paths_no_element_covers_are_named_together(conn, tmp_path):
+    modelled(conn, tmp_path, "hints-model-two")
+
+    said = messages(warnings_of(conn, "preview_task", {
+        "project": "hints-model-two",
+        **intent(impl_paths=["src/calc/rate.py", "src/calc/fee.py"])}))
+
+    assert ("`impl_paths` src/calc/rate.py, src/calc/fee.py: no element of the"
+            " Architecture Model covers them, and this Task states no intended"
+            " architecture for them") in said
 
 
 def test_a_path_the_intended_architecture_maps_has_no_hint(conn, tmp_path):
@@ -364,6 +419,69 @@ def test_the_longest_chain_is_found_among_branches():
     assert planner_hints.longest_chain(["a"], []) == ["a"]
 
 
+def test_each_task_of_a_plan_is_told_its_own_hints(conn, tmp_path):
+    documented(conn, tmp_path, "hints-plan")
+    plan = plan_of(2)
+    plan["tasks"][0]["impl_paths"] = ["shop/money.py"]
+    plan["tasks"][1]["impl_paths"] = ["shop/ledger.py"]
+
+    found = warnings_of(conn, "create_plan", {"project": "hints-plan", **plan})
+
+    by_ref = {}
+    for warning in found:
+        by_ref.setdefault(warning.get("ref"), []).append(warning["message"])
+    assert any("tests/test_money.py" in said for said in by_ref["t1"])
+    assert any("creates shop/ledger.py" in said for said in by_ref["t2"])
+
+
+def test_an_update_is_told_the_documentation_and_model_hints_too(conn, tmp_path):
+    project_id = documented(conn, tmp_path, "hints-update-sections")
+    conn.execute("UPDATE projects SET architecture_enabled = true WHERE id = %s",
+                 (project_id,))
+    conn.commit()
+    make_snapshot(conn, project_id)
+    task = filed(call_as_planner(conn, "create_task", project="hints-update-sections",
+                                 **intent(impl_paths=["src/web/page.py"])))
+    as_owner(conn)
+
+    said = messages(warnings_of(conn, "update_parked_task",
+                                {"task": task, "impl_paths": ["src/calc/rate.py"]}))
+
+    assert "creates src/calc/rate.py, which no Documentation Unit covers" in said
+    assert "no element of the Architecture Model covers it" in said
+
+
+@pytest.mark.parametrize("name", ["create_task", "update_parked_task"])
+def test_a_hint_that_fails_to_read_never_costs_the_filing(conn, tmp_path, monkeypatch,
+                                                         name):
+    """The hints are read before anything is written: a read that fails, and
+    rolls back what it read in, leaves the Task the call files."""
+    graphed(conn, tmp_path, "hints-broken")
+    task = None
+    if name == "update_parked_task":
+        task = filed(call_as_planner(conn, "create_task", project="hints-broken",
+                                     **intent(impl_paths=["shop/fees.py"])))
+        as_owner(conn)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the graph cannot be read")
+
+    monkeypatch.setattr(codegraph_store, "latest", broken)
+    if name == "create_task":
+        result = call_as_planner(conn, "create_task", project="hints-broken",
+                                 **intent(title="Kept"))
+        as_owner(conn)
+        task = filed(result)
+        row = conn.execute("SELECT title FROM tasks WHERE id = %s", (task,)).fetchone()
+        assert row == ("Kept",)
+    else:
+        call_as_planner(conn, "update_parked_task", task=task, title="Renamed")
+        as_owner(conn)
+        row = conn.execute("SELECT title FROM tasks WHERE id = %s", (task,)).fetchone()
+        assert row == ("Renamed",)
+    conn.commit()
+
+
 def test_no_hint_refuses_anything(conn, tmp_path):
     """Every hint at once, and the Task is filed."""
     documented(conn, tmp_path, "hints-all")
@@ -394,6 +512,16 @@ def test_a_change_task_without_the_rule_it_replaces_is_refused(conn, name):
                  "the rule as it shall be", "where the owner said so",
                  "in the owner's words where possible"):
         assert said in planner_tools.RULE_REFUSAL, said
+
+
+def test_a_section_of_one_line_is_not_the_three_things(conn):
+    make_project(conn, "rule-one-line")
+    args = intent(type="change", goal="Rounded once.\n\n## Rule it replaces\n\nTODO")
+
+    problems = filing_problems(conn, "preview_task", {"project": "rule-one-line", **args})
+
+    assert planner_tools.RULE_REFUSAL in problems
+    assert stages.states_rule("## Rule it replaces\n\nwar so\nsoll so\nim Auftrag")
 
 
 def test_an_empty_section_is_no_section(conn):

@@ -2518,7 +2518,8 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         problems.append(
             f"`kind` must be one of {', '.join(TASK_KINDS)}, got {kind!r}")
         kind = "code"
-    known = _known_project(conn, project, problems) is not None
+    project_id = _known_project(conn, project, problems)
+    known = project_id is not None
     if kind == "docs":
         if args.get("planner_key") is not None:
             problems.append(
@@ -2553,12 +2554,14 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     if problems:
         conn.rollback()
         raise FilingRefused(problems)
+    # The hints are read before anything is written: a read of theirs that
+    # fails, or that ends the transaction it reads in, can then never touch
+    # the Task this call files.
+    hints = _hints(conn, project_id, data, slug=project)
     task_id = _create_code_task_row(conn, project=project, data=data,
                                     actor=ctx.actor, session=ctx.session)
-    project_id = conn.execute(
-        "SELECT project_id FROM tasks WHERE id = %s", (task_id,)
-    ).fetchone()[0]
-    warnings = _conflicts(conn, project_id, data, slug=project, exclude={task_id})
+    warnings = _conflicts(conn, project_id, data, slug=project,
+                          exclude={task_id}) + hints
     conn.commit()
 
     debuglog.emit(COMPONENT, "mcp.task_created", project=project_id, task=task_id,
@@ -2587,8 +2590,9 @@ REMOVALS_WARNING = (f"the section \"{matrix.REMOVALS}\" has no effect: no Task"
 
 def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[dict]:
     """What a code Task is warned of when it is previewed or filed — warnings
-    only: the open Tasks its ``impl_paths`` overlap, a section of its body
-    that nothing reads, and the hints ``agentctl.planner_hints`` computes.
+    only: the open Tasks its ``impl_paths`` overlap, and a section of its body
+    that nothing reads. The hints ``agentctl.planner_hints`` computes stand
+    beside them, read by each caller before it writes (:func:`_hints`).
 
     ``conflicts.for_paths`` over the plan the server built, so what is compared
     is what the path gate will be given. It refuses nothing and changes
@@ -2605,7 +2609,7 @@ def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[d
     if found:
         debuglog.emit(COMPONENT, "mcp.task_conflicts", project=project_id,
                       slug=slug, with_tasks=[warning["task"] for warning in found])
-    return unread + found + _hints(conn, project_id, data, slug=slug)
+    return unread + found
 
 
 def _hints(conn, project_id, data: dict, *, slug) -> list[dict]:
@@ -2652,7 +2656,8 @@ def _plan_conflicts(conn, project_id, project, entries, built, links) -> list[di
         if data.get("kind") != "code":
             continue
         paths = conflicts.impl_paths(data.get("plan"))
-        for warning in _conflicts(conn, project_id, data, slug=project):
+        for warning in (_conflicts(conn, project_id, data, slug=project)
+                        + _hints(conn, project_id, data, slug=project)):
             warnings.append({"ref": ref, **warning})
         linked = chained(ref)
         for other_ref, other in earlier:
@@ -2782,8 +2787,9 @@ RULE_HEADING = stages.RULE_HEADING
 #: the three things it must say.
 RULE_REFUSAL = (
     f"`goal`: a Task of type `change` carries a section `{RULE_HEADING}` in its"
-    f" goal that says three things: the rule as it is, the rule as it shall be,"
-    f" and where the owner said so — in the owner's words where possible")
+    f" goal that says three things, each on a line of its own: the rule as it is,"
+    f" the rule as it shall be, and where the owner said so — in the owner's"
+    f" words where possible")
 
 
 def _rule_problem(task_type, body) -> list[str]:
@@ -3106,7 +3112,8 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     except (stages.StagesError, ToolError) as error:
         problems.extend(_problems_of(error))
     warnings = ([] if data is None or problems
-                else _conflicts(conn, project_id, data, slug=project))
+                else _conflicts(conn, project_id, data, slug=project)
+                + _hints(conn, project_id, data, slug=project))
     conn.commit()
 
     answer = {
@@ -3626,6 +3633,10 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         conn.rollback()
         raise FilingRefused(problems)
 
+    # Read before anything is written, as a create reads them.
+    hints = _hints(conn, current["project_id"],
+                   {"kind": "code", "type": stages.intent_type(intent),
+                    "plan": plan, "body": body}, slug=current["slug"])
     changed = conn.execute(
         "SELECT tomsquad_planner_update_parked(%s, %s, %s, %s, %s, %s, %s)",
         (task, title, body, acceptance, Jsonb(plan), priority, ctx.actor),
@@ -3642,9 +3653,7 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     # Only a change of the paths can newly overlap; the Task itself and the
     # ones a Blocking Relation orders it with are not compared.
     warnings = conflicts.for_task(conn, task) if "impl_paths" in named else []
-    warnings += _hints(conn, current["project_id"],
-                       {"kind": "code", "type": stages.intent_type(intent),
-                        "plan": plan, "body": body}, slug=current["slug"])
+    warnings += hints
     conn.commit()
 
     debuglog.emit(COMPONENT, "mcp.task_updated", project=current["project_id"],

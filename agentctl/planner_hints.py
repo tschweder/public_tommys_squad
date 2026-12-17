@@ -36,8 +36,12 @@ there.
 A hint that cannot be computed is **absent, not wrong**: no code graph yet, a
 graph that is not ``valid``, no Project Outline where one is needed, a unit
 whose ``covers`` the builder has not recorded yet, no Architecture Snapshot.
-Every read is a ``SELECT``; a failure to read is the same as nothing to read,
-so a hint never costs the Planner its filing.
+Every read is a ``SELECT``; a failure to read is the same as nothing to read.
+The filing tools read the hints before they write anything (``_hints`` in
+``agentctl/planner_tools.py``), because a read here may end the transaction it
+reads in: so a hint never costs the Planner its filing. A Project Outline cut
+at its file limit is not read for which paths are new, and the units' globs are
+those of the latest pass that recorded them.
 """
 
 # debug: exempt — read-only queries and pure rules; the tools that call it emit
@@ -118,6 +122,8 @@ def _outline_files(conn, project_id):
     if row is None:
         return None
     body = row[0] if isinstance(row[0], dict) else json.loads(row[0] or "{}")
+    if body.get("truncated"):
+        return None     # a cut outline does not say which paths are new
     return {entry["path"] for entry in body.get("files") or ()
             if isinstance(entry, dict) and isinstance(entry.get("path"), str)}
 
@@ -138,10 +144,14 @@ def _waiting(conn, project_id):
 
 @_quiet
 def _unit_covers(conn, project_id):
-    """Every unit's globs, or ``None`` when one of them was not recorded yet."""
-    rows = conn.execute("SELECT covers FROM doc_units WHERE project_id = %s",
-                        (project_id,)).fetchall()
-    if any(row[0] is None for row in rows):
+    """The globs of every unit the latest pass read, or ``None`` when no pass
+    has recorded a unit yet or one of them has no ``covers`` recorded."""
+    rows = conn.execute(
+        "SELECT covers FROM doc_units WHERE project_id = %s AND read_commit ="
+        " (SELECT read_commit FROM doc_units WHERE project_id = %s"
+        "  AND read_commit IS NOT NULL ORDER BY read_at DESC LIMIT 1)",
+        (project_id, project_id)).fetchall()
+    if not rows or any(row[0] is None for row in rows):
         return None
     return [glob for row in rows for glob in row[0]]
 
@@ -275,9 +285,11 @@ def for_task(conn, project_id, data: dict) -> list[dict]:
                 hints.append({
                     "hint": "unmapped", "paths": loose,
                     "message": (f"`impl_paths` {_listed(loose)}: no element of the"
-                                f" Architecture Model covers it, and this Task states"
-                                f" no intended architecture for it"
-                                f" (`intended_architecture`)")})
+                                f" Architecture Model covers "
+                                + ("it" if len(loose) == 1 else "them")
+                                + ", and this Task states no intended architecture"
+                                f" for " + ("it" if len(loose) == 1 else "them")
+                                + " (`intended_architecture`)")})
     return hints
 
 

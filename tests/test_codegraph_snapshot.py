@@ -975,13 +975,17 @@ def _importers(root: Path) -> dict:
 def test_only_the_scheduler_imports_the_store():
     """The store is written by the Scheduler and read by a surface — nothing else.
 
-    There are two surfaces, and both only read:
-    the Planner's ``code_graph`` tool (``latest`` and ``document``) and the
-    panel's ``GET /api/projects/<slug>/codegraph`` (``latest``). Neither is a
-    decision path — ``DECISION_MODULES`` below still names none of them.
+    There are three surfaces, and all only read:
+    the Planner's ``code_graph`` tool (``latest`` and ``document``), the
+    Filing Hints of the Planner's filing tools (``agentctl/planner_hints.py``,
+    the same two reads, for the test files that import or call the modules a
+    Task changes) and the panel's ``GET /api/projects/<slug>/codegraph``
+    (``latest``). None is a decision path — ``DECISION_MODULES`` below still
+    names none of them.
     """
     found = _importers(REPO)
-    assert set(found) == {"agentctl.carry", "agentctl.planner_tools",
+    assert set(found) == {"agentctl.carry", "agentctl.planner_hints",
+                          "agentctl.planner_tools",
                           "planner_panel.routes.docs"}, sorted(found)
 
 

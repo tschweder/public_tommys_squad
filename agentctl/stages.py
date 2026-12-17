@@ -1019,20 +1019,29 @@ def render_body(goal, acceptance_criteria, *, previous=None) -> str:
 RULE_HEADING = "## Rule it replaces"
 
 
+#: The three things the section says, each on a line of its own: the rule as
+#: it is, the rule as it shall be, and where the owner said so.
+RULE_LINES = 3
+
+
 def states_rule(text) -> bool:
     """Whether ``text`` — a goal, or a body rendered from one — carries the
-    section :data:`RULE_HEADING` with something written under it before the
-    next heading."""
+    section :data:`RULE_HEADING` with at least :data:`RULE_LINES` lines written
+    under it before the next heading. The lines are not read for their words:
+    the Planner writes in the owner's language."""
     inside = False
+    written = 0
     for line in (text or "").splitlines():
         if line.strip() == RULE_HEADING:
-            inside = True
+            inside, written = True, 0
             continue
         if inside and line.startswith("## "):
+            if written >= RULE_LINES:
+                return True
             inside = False
         if inside and line.strip():
-            return True
-    return False
+            written += 1
+    return inside and written >= RULE_LINES
 
 
 def _intent_paths(intent: dict, name: str, problems: list[str]) -> list[str]:
