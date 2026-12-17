@@ -3338,7 +3338,8 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     if not named:
         raise ToolError(
             "`update_parked_task` needs at least one of `title`, the intent's"
-            " fields, `priority` or `replaces`: there is nothing to change")
+            " fields, `priority`, `replaces` or `new_doc_units`: there is nothing"
+            " to change")
 
     # Everything past this point is collected, so one refusal names every
     # problem of the call and nothing is written.
