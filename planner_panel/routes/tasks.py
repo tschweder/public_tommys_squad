@@ -708,7 +708,13 @@ def _edited(connection, task_id, row, data: dict):
     if goal is None:
         new_body = body
     else:
-        new_body = stages.render_body(goal, criteria, previous=body)
+        # The intended architecture and the new units the Task states are
+        # sections of the body the server writes, not of the goal: an edit of
+        # the goal keeps them as the Task holds them.
+        new_body = stages.with_new_units(
+            stages.with_intended(stages.render_body(goal, criteria, previous=body),
+                                 stages.intended_of(body)),
+            stages.new_units_of(body))
 
     # The fields the call names replace what the Task holds, and the fields it
     # does not name keep it — the Planner update's own rule at the human's door.

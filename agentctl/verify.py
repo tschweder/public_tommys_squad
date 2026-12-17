@@ -510,7 +510,9 @@ def _planned(held, manifest, package=None) -> Point:
         try:
             body = _spec(package, manifest).get("body")
         except (OSError, ValueError):
-            body = None
+            return Point("planned against built", REFUTED,
+                         "the Specification the package stores cannot be read, so"
+                         " what the Task planned cannot be read either")
     base = architecture.Graph.from_json((held.get("base") or {}).get("graph"))
     head = (architecture.Graph.from_json((held.get("head") or {}).get("graph"))
             if held.get("updated") else base)

@@ -362,7 +362,8 @@ def test_built_but_not_planned_is_a_lesson_with_the_task_and_both_models(conn):
     assert lesson["reason"] == "built but not planned"
     assert lesson["signature"] == lessons.signature(lesson_detector.BUILT_NOT_PLANNED,
                                                     "built but not planned")
-    assert (lesson["task_id"], lesson["epoch"], lesson["stage"]) == (task_id, 3, None)
+    assert (lesson["task_id"], lesson["epoch"], lesson["stage"]) == (
+        task_id, 3, "architecture")
     assert f"Task {task_id}" in lesson["evidence"]
     assert "the Planner's model planner-model" in lesson["evidence"]
     assert "the Worker's model worker-model" in lesson["evidence"]
