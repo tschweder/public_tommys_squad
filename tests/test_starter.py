@@ -128,6 +128,16 @@ def test_a_section_is_there_when_its_file_is_and_one_switched_off_awaits_nothing
         "docs": True, "architecture": False}
     assert starter.present(lister(), OFF_DOCS, OFF_ARCH) == {
         "docs": True, "architecture": True}
+    # A model that sits directly in the docs directory hides nothing but itself.
+    flat = {"enabled": True, "path": "docs/workspace.dsl"}
+    assert starter.found(lister("docs/README.md", "docs/workspace.dsl"), DOCS, flat) == {
+        "docs": True, "architecture": True}
+    assert starter.found(lister("docs/workspace.dsl"), DOCS, flat) == {
+        "docs": False, "architecture": True}
+    # A model outside the docs directory hides nothing in it.
+    outside = {"enabled": True, "path": "model/workspace.dsl"}
+    assert starter.found(lister("docs/README.md", "model/workspace.dsl"), DOCS,
+                         outside) == {"docs": True, "architecture": True}
     # What is found is found whatever the switches say.
     assert starter.found(lister(), OFF_DOCS, ARCH) == {"docs": False,
                                                         "architecture": False}
