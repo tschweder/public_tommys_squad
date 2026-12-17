@@ -248,6 +248,31 @@ def _planner_totals(plans) -> dict:
     return total
 
 
+def agent_events(conn, task_ids) -> dict:
+    """What a Worker's loop recorded about its own context and its stalls.
+
+    ``aged_results`` is how many tool results were stubbed out of a Worker's
+    context, summed over the ``agent.aged`` events (``aged_events``), and
+    ``warned`` how many warnings the loop gave before a stall
+    (``agent.warned``), for the Tasks ``task_ids``.
+    """
+    found = {"aged_results": 0, "aged_events": 0, "warned": 0}
+    if not task_ids:
+        return found
+    rows = conn.execute(
+        "SELECT kind, count(*), COALESCE(sum(CASE WHEN jsonb_typeof(payload->'results')"
+        " = 'number' THEN (payload->>'results')::bigint ELSE 0 END), 0)"
+        " FROM events WHERE kind IN ('agent.aged', 'agent.warned')"
+        " AND task_id = ANY(%s) GROUP BY kind", (list(task_ids),)).fetchall()
+    conn.commit()
+    for kind, count, results in rows:
+        if kind == "agent.aged":
+            found.update(aged_events=count, aged_results=int(results))
+        else:
+            found["warned"] = count
+    return found
+
+
 def mutation(conn, task_ids) -> dict:
     """The mutation score of the changed lines, per scored Task's last
     measurement. The Worker that turns surviving mutants into tests is a later
@@ -453,6 +478,10 @@ def cause(attempt: dict) -> str | None:
     gate, _, detail = reason.partition(":")
     if gate == "budget":
         return f"budget: {detail.strip().split()[0]}" if detail.strip() else "budget"
+    if gate == "stalled":
+        # The engine writes the stall's kind after it in brackets —
+        # `stalled: stalled (re-read)` — and each kind is a cause of its own.
+        return detail.strip() or "stalled"
     return gate.strip()
 
 
@@ -628,6 +657,19 @@ def executions(tasks, attempts) -> dict:
                     and any(key[0] == task["id"] for key in seen))
     return {"executions": len(seen), "stopped": stopped, "running": len(running),
             "failed": max(0, len(seen) - stopped - delivered - len(running))}
+
+
+def overlapping(spans: dict) -> dict:
+    """Per plan, the other plans whose spans cross its own.
+
+    ``spans`` maps a plan's key to ``(start, end)``. Two plans that ran at
+    the same time share the provider's readings in between: each one's
+    figure holds what the other spent meanwhile. Spans that only touch do
+    not cross.
+    """
+    return {key: [other for other, (start, end) in spans.items()
+                  if other != key and start < mine[1] and mine[0] < end]
+            for key, mine in spans.items()}
 
 
 def union_seconds(intervals) -> float:
@@ -857,7 +899,7 @@ def arm_document(conn, run, suite, prices) -> dict:
             "time": {"wall_seconds": round(sum(plan["time"]["wall_seconds"]
                                                for plan in ordered), 1)}}
         return doc
-    every_attempt, every_task, whole, busy = [], [], [], []
+    every_attempt, every_task, whole, busy, spans = [], [], [], [], {}
     for project, wave in pairs:
         plan, rows, tasks, (span, ran) = _squad_plan(conn, run, project, wave, lines,
                                                      prices, usage_lines)
@@ -866,6 +908,16 @@ def arm_document(conn, run, suite, prices) -> dict:
         every_task += tasks
         whole += [span] if span else []
         busy += ran
+        if span:
+            spans[(project.key, wave.number)] = span
+    # The provider's figure of a plan is what it rose by between the plan's
+    # first and last reading; plans that ran side by side share those
+    # readings, so their figures overlap and are never added up.
+    crossed = overlapping(spans)
+    for plan in doc["plans"]:
+        if plan["ordered"]:
+            plan["cost"]["overlaps"] = [list(key) for key in crossed.get(
+                (plan["project"], plan["wave"]), [])]
     ordered = [plan for plan in doc["plans"] if plan["ordered"]]
     table, limit_totals = limits(every_attempt)
     merged = sum(plan["tasks"]["merged"] for plan in ordered)
@@ -886,6 +938,7 @@ def arm_document(conn, run, suite, prices) -> dict:
             "tasks": {key: sum(plan["tasks"][key] for plan in ordered)
                       for key in ("filed", "merged", "failed", "cancelled", "open")},
             "waste": total_waste, "failures": failures(every_attempt),
+            "agent": agent_events(conn, [task["id"] for task in every_task]),
             "limits_totals": limit_totals, "crashes": crashes(every_attempt),
             "cost": {"usd": _money(usd),
                      "tasks_usd": _money(sum(Decimal(str(plan["cost"]["tasks"]["usd"]))

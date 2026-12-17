@@ -77,7 +77,8 @@
 #   projects[]          `key`, `title`, `note` (what the project tests),
 #                       `decisions` (the seed holds a DECISIONS.md, so the
 #                       Decision Record is on), `protected_paths` (what the
-#                       order says only the owner changes) and `waves`.
+#                       order says only the owner changes, and `DECISIONS.md`
+#                       where the run of 2026-12-14 protected it) and `waves`.
 #   waves[]             `number` (1, 2, … in order), `title`, `kind` (`order`
 #                       or `task`), `commit`, `task`, `hidden`, `reference`,
 #                       `refusals`, `baseline`.
@@ -141,6 +142,7 @@ projects:
   - docs/VERTRAG.md
   - docs/AENDERUNG-2.md
   - beispiele/**
+  - DECISIONS.md
   waves:
   - number: 1
     title: The library, built to the contract
@@ -182,6 +184,7 @@ projects:
   - docs/VERTRAG.md
   - docs/AENDERUNG-2.md
   - beispiele/**
+  - DECISIONS.md
   waves:
   - number: 1
     title: The command line, built to the contract
@@ -223,6 +226,7 @@ projects:
   - docs/VERTRAG.md
   - docs/AENDERUNG-2.md
   - beispiele/**
+  - DECISIONS.md
   waves:
   - number: 1
     title: The service, built to the contract

@@ -19,6 +19,7 @@ counted (`docs/BENCH.md` has the whole walk-through):
     commit          the owner's own commit that begins a wave
     order           the wave's order: one Planner session and its first message
     reorder         the same order in a new session, after the first one died
+    archive         end the plan's live Planner session, when it loops or went quiet
     approve-protected
                     approve one `protected` Task by itself, naming its Protected Paths
     yes, answer, continue, say
@@ -74,7 +75,8 @@ TOKEN_ENV = "FORGEJO_USER_TOKEN"
 OWNER_USER_ENV = "BENCH_OWNER_USER"
 
 #: Commands that are one action of the owner on one plan.
-_PLAN = ("commit", "order", "reorder", "go", "cancel-plan", "events", "plan")
+_PLAN = ("commit", "order", "reorder", "archive", "go", "cancel-plan", "events",
+         "plan")
 OWNER_NAME_ENV, OWNER_EMAIL_ENV = "BENCH_OWNER_NAME", "BENCH_OWNER_EMAIL"
 _MESSAGE = {"yes": "yes", "continue": "continue"}
 
@@ -128,6 +130,10 @@ def parser() -> argparse.ArgumentParser:
                       metavar="PROVIDER=USD")
     step.add_argument("--source", action="append", default=[],
                       metavar="PROVIDER=SOURCE")
+    step.add_argument("--allowance", action="append", default=[],
+                      metavar="PROVIDER=USD",
+                      help="room under the cap for what may be in flight when it"
+                           " is reached; 5 %% of the cap when not given")
     add("step-close")
     add("guard")
     add("resume")
@@ -154,6 +160,12 @@ def parser() -> argparse.ArgumentParser:
     watcher = add("watch", plan=True)
     watcher.add_argument("--max-seconds", type=float, default=1500.0)
     watcher.add_argument("--poll", type=float, default=20.0)
+    watcher.add_argument("--read-every", type=float, default=watch.READ_EVERY,
+                         help="how often the Money Guard reads the figures while"
+                              " the watcher waits, besides after every Task")
+    watcher.add_argument("--quiet-seconds", type=float, default=watch.QUIET_SECONDS,
+                         help="how long a Planner turn may produce no event, with"
+                              " nothing else of the plan running, before it is named")
     add("grade", plan=True)
     add("claude-code", plan=True)
     prepare = add("review-prepare")
@@ -170,6 +182,21 @@ def parser() -> argparse.ArgumentParser:
     reporter.add_argument("--beside", action="append", default=[],
                           help="another run to put beside this one")
     return top
+
+
+def allowances_of(texts) -> dict:
+    """``--allowance provider=amount`` as a mapping."""
+    found = {}
+    for text in texts:
+        provider, _, amount = text.partition("=")
+        if not provider or not amount:
+            raise Refused(f"an allowance is written provider=amount, got {text!r}")
+        try:
+            found[provider] = Decimal(amount)
+        except InvalidOperation:
+            raise Refused(f"the allowance for {provider} is an amount in USD,"
+                          f" got {amount!r}") from None
+    return found
 
 
 def caps_and_sources(caps, sources) -> tuple[dict, dict]:
@@ -499,10 +526,11 @@ def _step_open(args, run, guard) -> int:
         raise Refused("the arm spends at " + ", ".join(missing) + " and the step"
                       " names no cap for it: a cap is given per provider, by the"
                       " provider's name in the arm")
+    allowances = allowances_of(args.allowance)
     sources = counted_sources(run.arm, sources)
     before = guard.summary()
     step = guard.open_step(args.step, by=args.go_by, at=args.go_at, caps=caps,
-                           sources=sources, note=args.go_note)
+                           sources=sources, note=args.go_note, allowances=allowances)
     paused = before[-1].get("paused") if before else []
     if paused:
         # The step before this one ended paused, at its cap or halted: a new
@@ -549,13 +577,22 @@ def _read_plan(run, project: str, wave: int):
     mine = actions.of_plan(lines, project, wave)
     handed = {line.get("task") for line in mine if line.get("ok", True)
               and line["kind"] in ("replan", "carry-failure")}
+    # A merge the owner made through the harness: the product settles its
+    # Task from `reviewing` to `done` some seconds later, and until then the
+    # Action Log is what knows it. The forge is not asked: the log holds
+    # every merge of the run, since the owner merges through nothing else.
+    merges = {(line.get("task"), line.get("pull")) for line in mine
+              if line["kind"] == "merge" and line.get("ok", True)}
     for task in tasks:
         task["handed_over"] = task["id"] in handed
+        task["merged"] = (task["id"], task.get("pr_number")) in merges
     if not rows:
         return tasks, watch.turn_state([])
     row = rows[-1]
     turn = watch.turn_state([{"seq": entry[0], "kind": entry[1], "payload": entry[2]}
                              for entry in rows])
+    # When the session last spoke, for a turn that has gone quiet.
+    turn["last_at"] = row[3].timestamp()
     if row[1] == "assistant" and calls is not None and (calls[0] or 0) > 0:
         # The reply's tool calls are not written yet: not its last word.
         turn.update(ended=False, replied=True, how=None, answer=None)
@@ -746,7 +783,7 @@ def _owner_command(args, run, guard, owner) -> int:
         for event in events:
             payload = event.get("payload") or {}
             print(event.get("seq"), str(event.get("kind")).upper(),
-                  json.dumps(payload, ensure_ascii=False)[:4000])
+                  json.dumps(payload, ensure_ascii=False))
             if event.get("kind") == "tool_call" and payload.get("name") == watch.REPLY:
                 replies[payload.get("id")] = (payload.get("arguments") or {}).get(
                     "message")
@@ -762,6 +799,9 @@ def _owner_command(args, run, guard, owner) -> int:
         turn = watch.turn_state(events)
         print(f"the Planner's turn has ended ({turn['how']})" if turn["ended"]
               else "the Planner's turn is still running, or nothing was sent yet")
+        repeated = turn.get("repeated")
+        if repeated:
+            print("it ended at its step limit after " + watch.loop_words(repeated))
         return 0
     if command == "plan":
         _say(owner.plan(args.project, args.wave))
@@ -794,7 +834,7 @@ def _owner_command(args, run, guard, owner) -> int:
             watch.Deps(read=lambda: _read_plan(run, args.project, args.wave),
                        check=check),
             project=args.project, wave=args.wave, max_seconds=args.max_seconds,
-            poll=args.poll)
+            poll=args.poll, quiet=args.quiet_seconds, read_every=args.read_every)
         for item in found:
             print("WAITS:", item["say"])
         if found and found[0]["what"] == "guard":

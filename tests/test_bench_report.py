@@ -121,6 +121,16 @@ def test_every_failed_attempt_is_counted_under_the_gate_or_budget_that_ended_it(
     assert listed[0]["share_tokens"] == round(5000 / 6180, 4)
 
 
+def test_the_stalls_of_a_run_are_counted_by_their_kind():
+    """The engine writes a stall's kind after it in brackets."""
+    rows = [attempt("fail", "stalled: stalled (re-read)", tokens_in=50),
+            attempt("fail", "stalled: stalled (re-read)", tokens_in=30),
+            attempt("fail", "stalled: stalled (same-call)", tokens_in=20),
+            attempt("fail", "stalled: stalled", tokens_in=10)]
+    assert [(row["cause"], row["attempts"]) for row in facts.failures(rows)] == [
+        ("stalled (re-read)", 2), ("stalled (same-call)", 1), ("stalled", 1)]
+
+
 # --- the limits table -------------------------------------------------------------------
 
 
@@ -862,3 +872,163 @@ def test_the_blind_review_is_in_the_report_when_it_was_scored(conn, tmp_path):
     assert "| all-cheap | 110 of 175 |" in text
     assert "review prompt `review-prompt.txt` (7 criteria, 1 to 5 each)" in text
     assert "not run for this report" not in text
+
+
+# --- the money of a step, as the report says it ---------------------------------------------
+
+
+def _step(**changes):
+    step = {"name": "checkpoint-1",
+            "go": {"by": "Thomas", "at": "2026-12-17T08:00:00Z", "note": ""},
+            "caps": {"openrouter": "8"}, "sources": {"openrouter": ["key"]},
+            "allowances": {"openrouter": "1.20"},
+            "allowance_set": {"openrouter": "default: 15 % of the cap"},
+            "opened_at": "2026-12-17T08:59:00Z", "before": {"openrouter": "1.00"},
+            "after": {"openrouter": "5.00"}, "spent": {"openrouter": "4.00"},
+            "closed_at": "2026-12-17T11:00:00Z", "stopped": None, "refused": [],
+            "paused": []}
+    step.update(changes)
+    return step
+
+
+def _money_text(*steps) -> str:
+    doc = {"labels": ["all-cheap"], "arms": [{"money": list(steps)}]}
+    return "\n".join(report._money_section(doc))
+
+
+def test_the_report_names_each_steps_allowance_and_how_it_was_set():
+    text = _money_text(_step())
+    assert "allowance 1.20 USD for openrouter (default: 15 % of the cap)" in text
+    assert "over its cap" not in text
+
+
+def test_the_report_says_in_words_by_how_much_a_closed_step_overran_its_cap():
+    """The first paid checkpoint: 8.0027 at the stop, 8.0458 at the close."""
+    text = _money_text(_step(
+        after={"openrouter": "9.0458"}, spent={"openrouter": "8.0458"},
+        stopped={"provider": "openrouter", "spent": "8.0027", "cap": "8",
+                 "allowance": "0", "at": "2026-12-17T10:40:00Z",
+                 "when": "after-task"}))
+    assert ("**Over its cap:** openrouter spent 8.0458 USD, 0.0458 USD more than its"
+            " cap of 8 USD") in text
+    assert "what was in flight when the step stopped" in text
+
+
+def test_a_step_recorded_before_allowances_is_reported_without_one():
+    step = _step()
+    for name in ("allowances", "allowance_set"):
+        step.pop(name)
+    text = _money_text(step)
+    assert "no allowance" in text
+
+
+# --- what the cost columns say when they cannot add up -----------------------------------
+
+
+def test_plans_whose_spans_cross_are_named_as_overlapping():
+    spans = {("zins", 1): (at(0), at(100)), ("abgleich", 1): (at(50), at(200)),
+             ("termine", 1): (at(300), at(400)), ("zins", 2): (at(400), at(500))}
+    assert facts.overlapping(spans) == {
+        ("zins", 1): [("abgleich", 1)], ("abgleich", 1): [("zins", 1)],
+        ("termine", 1): [], ("zins", 2): []}, "touching ends do not overlap"
+
+
+def _side_by_side(conn, tmp_path, prices=PRICES):
+    """zins and abgleich, Wave 1, ordered at the same time, with readings of
+    the provider's figure for both."""
+    seeded = Seeded(conn)
+    run = a_run(tmp_path, seeded)
+    project = make_project(conn, "bd-abgleich")
+    session = make_session(conn, project)
+    planner_event(conn, session, 1, "user", {"content": "the order"}, at(10))
+    planner_event(conn, session, 2, "assistant", {"content": "filed"}, at(400),
+                  model="strong", tokens_in=1_000, tokens_out=100)
+    actions.append(run.actions, kind="order", project="abgleich", wave=1,
+                   session=session, at=BASE.timestamp() + 10)
+    with run.usage.open("w") as out:
+        for figure, project_key in (("1.00", "zins"), ("1.10", "abgleich"),
+                                    ("1.60", "zins"), ("1.90", "abgleich")):
+            out.write(json.dumps({"step": "checkpoint-1", "when": "after-task",
+                                  "provider": "openrouter", "usage": figure,
+                                  "project": project_key, "wave": 1}) + "\n")
+    return run, facts.arm_document(conn, run, STANDING, prices)
+
+
+def test_the_providers_figures_of_plans_that_ran_side_by_side_are_marked_overlapping(
+        conn, tmp_path):
+    _run, arm = _side_by_side(conn, tmp_path)
+    plans = {(plan["project"], plan["wave"]): plan for plan in arm["plans"]}
+    assert plans[("zins", 1)]["cost"]["overlaps"] == [["abgleich", 1]]
+    assert plans[("abgleich", 1)]["cost"]["overlaps"] == [["zins", 1]]
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert "openrouter 0.6000 (overlaps abgleich 1)" in text
+    assert "openrouter 0.8000 (overlaps zins 1)" in text
+    assert "are not added up" in text
+    # The cost of the run is the step's own figure.
+    assert ("The cost of the run, as the provider counts it, is each paid step's"
+            " own figure") in text
+    assert "Step `checkpoint-1`: openrouter 1.00 USD before, 1.90 USD after," \
+           " 0.90 USD spent." in text
+
+
+def test_a_model_without_a_price_reads_not_priced_and_never_0(conn, tmp_path):
+    _run, arm = _side_by_side(conn, tmp_path, prices={})
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert "| zins | 1 | not priced | not priced | not priced |" in text
+    assert "| Workers | `cheap` | 5 | 200000 | 500 | not priced |" in text
+    assert "0.0000 (not priced)" not in text
+
+
+def test_aged_tool_results_and_warnings_before_a_stall_are_counted_from_the_events(
+        conn, tmp_path):
+    seeded = Seeded(conn)
+    for task, kind, payload in ((seeded.a, "agent.aged", {"results": 3}),
+                                (seeded.b, "agent.aged", {"results": 2}),
+                                (seeded.b, "agent.warned", {"tool": "read_file"}),
+                                (seeded.b, "agent.warned", {"tool": "read_file"})):
+        conn.execute("INSERT INTO events (component, kind, task_id, payload)"
+                     " VALUES ('agent', %s, %s, %s::jsonb)",
+                     (kind, task, json.dumps(payload)))
+    conn.commit()
+    assert facts.agent_events(conn, [seeded.a, seeded.b]) == {
+        "aged_results": 5, "aged_events": 2, "warned": 2}
+    assert facts.agent_events(conn, []) == {"aged_results": 0, "aged_events": 0,
+                                            "warned": 0}
+    arm = facts.arm_document(conn, a_run(tmp_path, seeded), STANDING, PRICES)
+    assert arm["totals"]["agent"] == {"aged_results": 5, "aged_events": 2,
+                                      "warned": 2}
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert ("- Tool results aged out of a Worker's context: 5, in 2 agings"
+            " (`agent.aged`).") in text
+    assert "- Warnings given before a stall: 2 (`agent.warned`)." in text
+
+
+def test_a_stop_below_the_cap_is_not_said_to_be_at_the_cap():
+    text = _money_text(_step(stopped={
+        "provider": "openrouter", "spent": "6.80", "cap": "8", "allowance": "1.20",
+        "at": "2026-12-17T10:40:00Z", "when": "interval"}))
+    assert "stopped at the cap" not in text
+    assert ("**stopped** with 6.80 USD spent of the cap of 8 USD for openrouter,"
+            " the allowance of 1.20 USD kept for what was still in flight"
+            " (interval, 2026-12-17T10:40:00Z)") in text
+
+
+def test_a_stop_at_the_cap_is_said_to_be_at_the_cap():
+    text = _money_text(_step(stopped={
+        "provider": "openrouter", "spent": "8.0027", "cap": "8",
+        "at": "2026-12-17T10:40:00Z", "when": "after-task"}))
+    assert ("**stopped at the cap** of openrouter (8.0027 USD, after-task,"
+            " 2026-12-17T10:40:00Z)") in text
+
+
+def test_an_overrun_of_a_step_that_was_never_stopped_says_so():
+    text = _money_text(_step(after={"openrouter": "9.10"},
+                             spent={"openrouter": "8.10"}))
+    assert "when the step stopped" not in text
+    assert ("**Over its cap:** openrouter spent 8.10 USD, 0.10 USD more than its cap"
+            " of 8 USD, and the step was never stopped: the figure passed the stop"
+            " line between two readings, or after the last of them, and the close"
+            " read it") in text
