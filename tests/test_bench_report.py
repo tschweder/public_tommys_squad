@@ -618,7 +618,9 @@ def test_the_measures_documentation_counts_the_proof_runs_refusals_as_recorded()
     unrecorded = [entry for entry in facts.later([]).values()
                   if entry["value"] == facts.NOT_RECORDED]
     assert len(unrecorded) == 5
-    assert "Five measures" in paragraph
+    # Of those five places, the hints' place is filled from the Tasks' stored
+    # hints whenever a run is reported, so the document names four.
+    assert "Four measures" in paragraph
     assert "proof-run" not in paragraph
     assert "| Proof-run refusals:" in text
 
