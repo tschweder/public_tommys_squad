@@ -1249,3 +1249,64 @@ def test_the_loader_reads_a_checker_wave_of_a_throwaway_suite(tmp_path):
     hidden = tiny.project("demo").wave(1).hidden
     assert (hidden.kind, hidden.points, hidden.files, hidden.seed_tests) \
         == ("checker", 3, (), None)
+
+
+# --- the ledger Reference Solutions are the ledger suite's own ------------------------------
+
+LEDGER_SUITE = ROOT / "scripts" / "bench" / "suites" / "ledger"
+_GIT = ["git", "-c", "user.name=bench", "-c", "user.email=bench@tomsquad.invalid",
+        "-c", "commit.gpgsign=false"]
+
+
+def _ledger_with(tmp_path, patches) -> dict:
+    """The `ledger` suite's seed with its reference patches merged, each from
+    the seed: ``{path: bytes}``. The patches do not apply one after the other —
+    two of them change neighbouring lines — so each gets a branch and git
+    merges them, as the merge simulation of that suite does."""
+    repo = tmp_path / "ledger"
+    shutil.copytree(LEDGER_SUITE / "seed", repo,
+                    ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+
+    def git(*args):
+        subprocess.run([*_GIT, *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "seed")
+    git("add", "-A")
+    git("commit", "-q", "-m", "seed")
+    for name in patches:
+        git("checkout", "-q", "-b", name, "seed")
+        git("apply", "--whitespace=nowarn",
+            str(LEDGER_SUITE / "reference" / f"{name}.patch"))
+        git("add", "-A")
+        git("commit", "-q", "-m", name)
+    git("checkout", "-q", "seed")
+    for name in patches:
+        git("merge", "-q", "--no-edit", name)
+    return {path: content for path, content in _tree_files(repo).items()
+            if not path.startswith(".git/")}
+
+
+@pytest.mark.parametrize("key, number, patches", [
+    ("ledger-fix", 1, ["negative-rounding", "period-boundary", "multi-currency"]),
+    ("ledger-fix", 2, ["negative-rounding", "period-boundary", "multi-currency",
+                       "csv-german"]),
+    ("ledger-refactor", 1, ["report-tables"]),
+])
+def test_a_ledger_reference_solution_is_the_ledger_suites_seed_and_patches(
+        tmp_path, key, number, patches):
+    project = STANDING.project(key)
+    solved = _tree_files(orders.tree(project, number, tmp_path / "solved",
+                                     solved=True))
+    merged = _ledger_with(tmp_path, patches)
+    code = {path: content for path, content in solved.items()
+            if path.startswith(("ledger/", "tests/")) or path == "README.md"}
+    assert code == merged, sorted(path for path in set(code) | set(merged)
+                                  if code.get(path) != merged.get(path))
+
+
+def test_the_ledger_reference_solutions_are_nine_files_and_no_more():
+    files = sorted(
+        path.relative_to(STANDING.directory).as_posix()
+        for key in ("ledger-fix", "ledger-refactor")
+        for path in (STANDING.project(key).directory / "reference").rglob("*.py"))
+    assert len(files) == 9, files
