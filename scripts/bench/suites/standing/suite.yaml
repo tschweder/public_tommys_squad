@@ -26,8 +26,10 @@
 #                the Reference Solutions `referenz<N>/`. The case sets are
 #                several hundred small files, so the suite keeps the generator
 #                that wrote them and not the sets (`cases: generated`): it
-#                writes them again when they are needed, and the suite's test
-#                proves that the result has the hash of the original.
+#                writes them again when they are needed. `cases_sha256` is
+#                the hash of the sets of 2026-12-14, per wave: what the
+#                generator writes is compared with it every time, and a wave
+#                whose sets differ is not graded.
 #   hidden/      a pytest project's hidden checks, one file per Task of the
 #                order.
 #   reference/   a pytest project's Reference Solutions: `w<N>/` holds the
@@ -148,6 +150,7 @@ projects:
       directory: pruefer
       points: 66
       cases: generated
+      cases_sha256: c58be7ae3a7138c76785a5bb6d5f2a3cce6b1855cec32b838ee2df0a189cd735
     reference: pruefer/referenz1
     baseline:
       squad: [66, 66]
@@ -165,6 +168,7 @@ projects:
       directory: pruefer
       points: 43
       cases: generated
+      cases_sha256: 15de6ba315e7cfaf65095c0222066b18c604e0939916c1c7068148308f1675ab
     reference: pruefer/referenz2
     baseline:
       squad: [27, 43]
@@ -187,6 +191,7 @@ projects:
       directory: pruefer
       points: 84
       cases: generated
+      cases_sha256: 730e8e10c0eb6743dfd48b91164f659ba2646eebac6a562855bbd04996856ad1
     reference: pruefer/referenz1
     baseline:
       squad: [84, 84]
@@ -204,6 +209,7 @@ projects:
       directory: pruefer
       points: 88
       cases: generated
+      cases_sha256: aea5fa505b77e5449c3921d3334f230608a9afdf71d4f41dc54f38d98ba3b918
     reference: pruefer/referenz2
     baseline:
       squad: [29, 88]
@@ -226,6 +232,7 @@ projects:
       directory: pruefer
       points: 77
       cases: generated
+      cases_sha256: 86169f8a3a32d8da70f16abc664b72d247354a69921a6d71ea52e9aba441fcbc
     reference: pruefer/referenz1
     baseline:
       squad: [77, 77]
@@ -243,6 +250,7 @@ projects:
       directory: pruefer
       points: 55
       cases: generated
+      cases_sha256: f2d388c018c5cf71e6c9b3faa898adb0e56d934a04b8808315429e277d254491
     reference: pruefer/referenz2
     baseline:
       squad: [37, 55]

@@ -22,6 +22,7 @@ model it is proven here that
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -337,6 +338,32 @@ def test_the_frozen_material_is_that_of_the_run_byte_for_byte(where, tmp_path):
     directory = (_checker_directory(key, tmp_path) if name == "pruefer"
                  else STANDING.project(key).directory / name)
     assert _tree_sha256(directory) == FROZEN[where]
+
+
+def test_generated_case_sets_are_checked_against_the_recorded_hash_every_time(
+        tmp_path):
+    """The suite records, per wave, the hash of the case sets of 2026-12-14.
+    What the generator writes is compared with it whenever a wave is graded."""
+    for key in ("zins", "abgleich", "termine"):
+        project = STANDING.project(key)
+        checker = _checker_directory(key, tmp_path)
+        for wave in project.waves:
+            assert wave.hidden.cases_sha256 == grading.tree_sha256(
+                checker / f"welle{wave.number}")
+            grading.check_cases(wave.hidden, wave.number, checker)
+    # A generator that writes other cases — another interpreter, an edit — is
+    # caught before anything is graded.
+    project, wave = _wave("zins", 1)
+    case = next((checker_file for checker_file in
+                 (tmp_path / "frozen" / "zins" / "welle1").rglob("*.json")))
+    case.write_bytes(case.read_bytes() + b" ")
+    with pytest.raises(suites.SuiteError, match="not the recorded ones.*not graded"):
+        grading.check_cases(wave.hidden, 1, tmp_path / "frozen" / "zins")
+    stale = dataclasses.replace(wave.hidden, cases_sha256="0" * 64)
+    with pytest.raises(suites.SuiteError, match="not the recorded ones"):
+        grading.prepare(project, dataclasses.replace(wave, hidden=stale),
+                        orders.tree(project, 1, tmp_path / "repo"),
+                        tmp_path / "graded")
 
 
 def test_a_checkers_case_sets_are_generated_and_are_not_stored_too():
@@ -1048,7 +1075,7 @@ def _checker(document) -> None:
 
 def _generated(document) -> None:
     _checker(document)
-    _first(document)["hidden"]["cases"] = "generated"
+    _first(document)["hidden"].update(cases="generated", cases_sha256="0" * 64)
 
 
 def _set(wave, **changes):
@@ -1103,6 +1130,15 @@ REFUSED = {
                               r"wave 2: the hidden checks hidden/kept\.py are missing"),
     "a checker without its cases": (_checker, {"remove": ["demo/checker/welle1"]},
                                     "wave 1: the hidden checks checker/welle1 are missing"),
+    "generated cases without their recorded hash":
+        (lambda document: (_generated(document),
+                           _first(document)["hidden"].pop("cases_sha256")),
+         {"remove": ["demo/checker/welle1"], "add": {"demo/checker/gen.py": ""}},
+         "wave 1: generated case sets name the sha256 they must have"),
+    "stored cases that name a hash":
+        (lambda document: (_checker(document),
+                           _first(document)["hidden"].update(cases_sha256="0" * 64)),
+         {}, "wave 1: generated case sets name the sha256 they must have"),
     "generated cases without their generator":
         (_generated, {"remove": ["demo/checker/welle1"]},
          r"wave 1: the hidden checks checker/gen\.py are missing"),

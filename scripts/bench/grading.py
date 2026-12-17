@@ -23,6 +23,7 @@ the result file says, so hidden checks that did not run cost their points.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -116,6 +117,33 @@ def materialise(hidden, dest: Path) -> Path:
     return dest
 
 
+def tree_sha256(directory: Path) -> str:
+    """One hash over every file of a directory: its path and its content."""
+    digest = hashlib.sha256()
+    for path in sorted(entry for entry in Path(directory).rglob("*")
+                       if entry.is_file() and not set(_SKIPPED) & set(entry.parts)):
+        digest.update(path.relative_to(directory).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def check_cases(hidden, number: int, checker: Path) -> None:
+    """Refuse case sets the generator wrote that are not the recorded ones.
+
+    A generator's output can rest on the interpreter that runs it. The sets of
+    a wave are therefore hashed every time they are generated and compared
+    with the hash of the sets of 2026-12-14 that the suite records: on a
+    mismatch nothing is graded, because points from other cases would not
+    compare with any other run.
+    """
+    found = tree_sha256(Path(checker) / f"welle{number}")
+    if found != hidden.cases_sha256:
+        raise SuiteError(
+            f"the case sets {hidden.directory.parent.name}/welle{number} the"
+            f" generator wrote here are not the recorded ones (sha256 {found},"
+            f" recorded {hidden.cases_sha256}): the wave is not graded")
+
+
 def prepare(project, wave, repo: Path, dest: Path) -> Prepared:
     """Build under ``dest`` the tree that is graded, and name the command.
 
@@ -149,6 +177,8 @@ def prepare(project, wave, repo: Path, dest: Path) -> Prepared:
         with tempfile.TemporaryDirectory(prefix="bench-cases-") as tmp:
             whole = (materialise(hidden, Path(tmp) / "pruefer") if hidden.generated
                      else hidden.directory)
+            if hidden.generated:
+                check_cases(hidden, wave.number, whole)
             _copy(whole / f"welle{wave.number}", checker / f"welle{wave.number}")
         command = (f"python3 pruefer/check.py --welle {wave.number} --repo repo"
                    f" --json \"${RESULT_ENV}\"")

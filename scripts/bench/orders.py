@@ -66,7 +66,9 @@ _PROJECT_KEYS = ("key", "title", "note", "decisions", "protected_paths", "waves"
 _WAVE_KEYS = ("number", "title", "kind", "commit", "task", "hidden", "reference",
               "refusals", "baseline")
 _COMMIT_KEYS = ("files", "message", "replaces")
-_HIDDEN_KEYS = ("kind", "directory", "points", "files", "seed_tests", "cases")
+_HIDDEN_KEYS = ("kind", "directory", "points", "files", "seed_tests", "cases",
+                "cases_sha256")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 #: Where a checker's case sets come from: files of the suite, or the checker's
 #: own generator, run when they are needed.
 CASES = ("files", "generated")
@@ -94,6 +96,7 @@ class Hidden:
     files: tuple = ()         # pytest: ((stem, points), …) in order; checker: ()
     seed_tests: Path | None = None   # pytest: the seed's tests in the original
     generated: bool = False   # checker: its case sets are written by its `gen.py`
+    cases_sha256: str = ""    # generated: the hash the wave's sets must have
 
 
 @dataclass(frozen=True)
@@ -255,9 +258,14 @@ def _hidden(raw, directory: Path, number: int, where: str) -> Hidden:
             if not (checks / needed).exists():
                 raise SuiteError(f"{where}: the hidden checks {name}/{needed} are"
                                  f" missing")
+        recorded = raw.get("cases_sha256") or ""
+        if generated != bool(recorded) or (recorded and not (
+                isinstance(recorded, str) and _SHA256.match(recorded))):
+            raise SuiteError(f"{where}: generated case sets name the sha256 they"
+                             f" must have as `hidden.cases_sha256`, and only they")
         return Hidden(kind=kind, points=raw["points"], directory=checks,
-                      generated=generated)
-    if "cases" in raw:
+                      generated=generated, cases_sha256=recorded)
+    if "cases" in raw or "cases_sha256" in raw:
         raise SuiteError(f"{where}: only a checker names where its `cases` come"
                          f" from")
     if "points" in raw:
