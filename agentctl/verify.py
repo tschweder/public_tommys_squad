@@ -999,12 +999,52 @@ def _strengthened(package, manifest) -> Point:
         return Point("strengthen", REFUTED,
                      "the package holds no mutation measurement for the survivors and"
                      " the score before to come from")
+    if not measured:
+        renewed = _renewed_survivors(package, manifest, found, killed + left)
+        if renewed is not None:
+            return renewed
     return Point("strengthen", CONFIRMED,
                  f"{len(added)} appended tests, each passes on the implementation and"
                  f" fails against a surviving mutant; {len(killed)} mutants now"
                  f" killed, {len(left)} left"
                  + ("" if measured else "; the score before and the survivors are the"
                                        " ones of the package this one renews"))
+
+
+def _renewed_survivors(package, manifest, found, survivors):
+    """For a package the merge queue renewed: the score before and the
+    survivors are the ones of the package it renews — the one beside it, by
+    the name and the root its ``previous`` gives. ``None`` when they are; else
+    the point that says why not."""
+    previous = manifest.get("previous") or {}
+    directory = Path(package).parent / str(previous.get("package") or "")
+    if not previous.get("package") or not directory.is_dir():
+        return Point("strengthen", NOT_CHECKED,
+                     "the package this one renews is not beside it, so the score"
+                     " before and the survivors cannot be held to it")
+    whole = chain_points(directory, root=previous.get("root"))
+    broken = [point.name for point in whole if point.verdict == REFUTED
+              and point.name in ("chain", "blobs", "files", "manifest", "anchor")]
+    if broken:
+        return Point("strengthen", REFUTED,
+                     f"the package this one renews is not the one its root names"
+                     f" ({', '.join(broken)})")
+    try:
+        earlier = ((evidence.read_manifest(directory).get("tests") or {})
+                   .get("strengthen") or {})
+    except evidence.EvidenceError as error:
+        return Point("strengthen", NOT_CHECKED, f"the package it renews: {error}")
+
+    def named(entries):
+        return [[entry.get(key) for key in ("file", "mutation", "original", "changed")]
+                for entry in sorted(entries, key=lambda entry: entry.get("number") or 0)]
+    if (found.get("before") != earlier.get("before")
+            or named(survivors) != named([*(earlier.get("killed") or ()),
+                                          *(earlier.get("left") or ())])):
+        return Point("strengthen", REFUTED,
+                     "the score before and the survivors are not the ones of the"
+                     " package this one renews")
+    return None
 
 
 def record_points(package, manifest) -> list:
