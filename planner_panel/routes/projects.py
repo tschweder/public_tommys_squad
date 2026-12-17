@@ -68,8 +68,8 @@ AFTER_CREATE = (
     " next scan starts its loop (within about a minute). Run `bootstrap` (or the"
     " next `up`) to add the bot's access, the labels and the branch protection."
     " The builder then opens the project's starter pull request, which adds the"
-    " documentation directory and an empty Architecture Model: merge it to switch"
-    " both on. Until then the project's Tasks run without them.")
+    " documentation directory and an empty Architecture Model: merge it and both"
+    " take effect. Until then the project's Tasks run without them.")
 #: A create whose file was written and whose learning did not finish: the file
 #: is what ``bootstrap`` reads, so it is kept and the answer says what is missing.
 AFTER_CREATE_UNLEARNED = (

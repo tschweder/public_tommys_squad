@@ -21,10 +21,11 @@ protected_paths: []
 # whatever this template says, and gets one starter pull request that adds the
 # docs directory and an empty model. Until the owner merges it, the project
 # runs as one without documentation and without a model. A file copied from
-# this template by hand gets no starter pull request: add the two yourself, or
-# switch them off. Either switch is in the project's settings.
+# this template by hand keeps both off, as written here, and gets no starter
+# pull request: commit the two yourself before you switch them on. Either
+# switch is in the project's settings.
 docs:
-  enabled: true
+  enabled: false
   directory: docs
 
 # One C4 model in Structurizr DSL. `enabled: true` opts
@@ -37,7 +38,7 @@ docs:
 # decides no gate and only whether the Model Worker runs. A project that
 # leaves this section out, or disables it, keeps no model and sees no change.
 architecture:
-  enabled: true
+  enabled: false
   path: docs/architecture/workspace.dsl
 
 # Optional: the Decision Record — one Markdown file in this project's own

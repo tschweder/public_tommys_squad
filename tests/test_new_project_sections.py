@@ -77,10 +77,8 @@ def test_a_newly_created_project_file_carries_both_sections_enabled(tmp_path):
 def test_a_template_that_switches_them_off_does_not_switch_off_a_new_project(tmp_path):
     """One function writes the two sections for every creation, so a
     deployment's own template cannot leave a new project without them."""
-    shipped = TEMPLATE.read_text(encoding="utf-8")
-    off = shipped.replace("docs:\n  enabled: true", "docs:\n  enabled: false").replace(
-        "architecture:\n  enabled: true", "architecture:\n  enabled: false")
-    assert off != shipped
+    off = TEMPLATE.read_text(encoding="utf-8")
+    assert "docs:\n  enabled: false" in off and "architecture:\n  enabled: false" in off
     directory = _directory(tmp_path, off)
 
     loaded = projects.load_project(
@@ -118,11 +116,13 @@ def test_the_sections_are_written_by_one_function():
         "def create_project_file", 1)[0]
 
 
-def test_the_shipped_template_says_both_are_on():
+def test_a_file_copied_by_hand_from_the_template_keeps_both_off():
+    """Only a creation switches them on, because only a creation asks for the
+    starter pull request that adds their files."""
     raw = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
 
-    assert raw["docs"]["enabled"] is True
-    assert raw["architecture"] == {"enabled": True,
+    assert raw["docs"]["enabled"] is False
+    assert raw["architecture"] == {"enabled": False,
                                    "path": projects.DEFAULT_ARCHITECTURE_PATH}
 
 
