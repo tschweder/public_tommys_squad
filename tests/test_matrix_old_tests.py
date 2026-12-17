@@ -588,6 +588,11 @@ def test_two_tests_that_share_a_list_are_each_read_by_their_own_cases():
     lambda text: text + "\nFAELLE[1] = (1000, 360, 50)\n",
     lambda text: text + "\n\ndef test_k9_erster():\n    FAELLE[0] = (1, 1, 1)\n",
     lambda text: text + "\n\ndef _aendert():\n    global FAELLE\n    FAELLE = []\n",
+    # Bound again where no assignment shows it.
+    lambda text: text + "\nmatch [(1000, 360, 50)]:\n    case [*FAELLE]:\n        y = 1\n",
+    lambda text: text + ("\ntry:\n    y = 1 / 0\nexcept ZeroDivisionError as FAELLE:\n"
+                         "    y = 2\n"),
+    lambda text: text + "\n\ndef _holt():\n    import faelle as FAELLE\n",
     # Not this file's.
     lambda text: text.replace("FAELLE = [\n    (1000, 30, 4),\n    (1000, 360, 50),\n]",
                               "from faelle import FAELLE"),

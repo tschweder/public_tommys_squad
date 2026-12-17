@@ -1090,6 +1090,11 @@ class _Module:
                 mentions += 1
             elif isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
                 mentions += 2
+            elif name in (getattr(node, "name", None), getattr(node, "rest", None),
+                          getattr(node, "asname", None)):
+                # Bound where no assignment shows it: an `except … as`, a
+                # capture of a `match`, an import under that name, a `def`.
+                mentions += 2
             elif _is_parametrize(node) and len(node.args) >= 2 \
                     and isinstance(node.args[1], ast.Name) and node.args[1].id == name:
                 uses += 1
