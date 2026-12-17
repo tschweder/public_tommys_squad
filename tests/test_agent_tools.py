@@ -547,3 +547,24 @@ def test_a_profile_may_name_exactly_the_tools_the_sandbox_implements():
 
     assert set(profiles.TOOLS) == {tool["function"]["name"] for tool in tools.TOOLS}
     assert "edit_file" in profiles.TOOLS
+
+
+@pytest.mark.parametrize("tail,total,closing", [
+    ("\nsecond\n", 2, "Read on with first_line 2.]"),
+    ("\n", 1, "It is the last line.]"),
+    ("", 1, "It is the last line.]")])
+def test_a_first_line_past_the_sandboxs_output_bound_shows_its_start(
+        box, tail, total, closing):
+    """A minified bundle or a one-line JSON fixture: the Sandbox keeps only the
+    first 64 KiB of `cat`, all of it inside the first line. The answer is the
+    start of that line and the closing line that says so — never an empty
+    range."""
+    (box.root / "bundle.js").write_text("a" * 100_000 + tail)
+    answer = execute(box, "read_file", {"path": "bundle.js"}, cap=12_000)
+    assert len(answer) <= 12_000
+    assert answer.startswith("a" * 11_000)
+    closing_line = answer.rpartition("\n")[2]
+    assert "only its start is shown" in closing_line, closing_line
+    assert f"the file has {total} line" in closing_line, closing_line
+    assert closing_line.endswith(closing), closing_line
+    assert "lines 1–0" not in answer

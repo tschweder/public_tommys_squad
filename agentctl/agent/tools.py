@@ -197,6 +197,16 @@ def _split_lines(text: str) -> list[str]:
     return lines
 
 
+def _whole_lines(text: str) -> str:
+    """``text`` without its last line, which an output bound may have cut.
+
+    Unless that line is the only one: a first line longer than the bound is
+    then all there is, and its start is what the answer shows.
+    """
+    lines = _split_lines(text)
+    return "".join(lines[:-1] if len(lines) > 1 else lines)
+
+
 def _line_total(text: str) -> int:
     """How many lines ``text`` holds, counted the way ``sed -n '$='`` counts."""
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
@@ -259,8 +269,7 @@ def _read(sandbox, path: str, args: dict, cap: int | None) -> str:
         if counted.exit_code != 0:
             return f"exit {counted.exit_code}\n{counted.output}"
         total = int(counted.output.strip() or 0)
-        return _piece(path, "".join(_split_lines(result.output)[:-1]), 1, total,
-                      budget)
+        return _piece(path, _whole_lines(result.output), 1, total, budget)
     first = first or 1
     # One command: anything but a regular file gets `cat`'s own answer; then
     # the file's number of lines on a line of its own, then the range. The
@@ -283,7 +292,7 @@ def _read(sandbox, path: str, args: dict, cap: int | None) -> str:
         return f"exit {result.exit_code}\n{result.output}"
     _licence(sandbox, path)
     if result.truncated:
-        text = "".join(_split_lines(text)[:-1])
+        text = _whole_lines(text)
     return _piece(path, text, first, int(header or 0), budget)
 
 
