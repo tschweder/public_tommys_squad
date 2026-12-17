@@ -4967,7 +4967,7 @@ def _authors(runs) -> dict | None:
     test_models = [item["model"] for item in tests]
     built_models = [item["model"] for item in built]
     return {"tests": tests, "implementation": built,
-            "same": len(set(test_models)) == 1 and set(test_models) == set(built_models),
+            "same": reports.same_model(test_models, built_models),
             "line": reports.authors_line(test_models, built_models)}
 
 

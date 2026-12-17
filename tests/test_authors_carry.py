@@ -150,6 +150,21 @@ def test_an_attempt_without_a_recorded_model_says_so():
                                " `model-b`.")
 
 
+def test_two_unrecorded_sides_are_not_called_the_same_model():
+    authors = carry._authors([_run("test", 11, None),
+                              _run("implementation", 12, None, stage=2)])
+    line = ("Who wrote what: the tests were written by an unrecorded model, the"
+            " implementation by an unrecorded model.")
+    assert authors["same"] is False
+    assert authors["line"] == line
+    assert reports.authors_line([None], [None]) == line
+    # Nor is an unrecorded model on both sides among others said to have
+    # written part of both: nothing says it was one model.
+    assert reports.authors_line([None, "model-a"], [None]) == (
+        "Who wrote what: the tests were written by an unrecorded model and"
+        " `model-a`, the implementation by an unrecorded model.")
+
+
 # --- the line in the Success Report --------------------------------------------
 
 

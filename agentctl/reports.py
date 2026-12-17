@@ -148,15 +148,28 @@ def _named(models) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
+def same_model(tests, implementation) -> bool:
+    """Whether one recorded model wrote both the tests and the implementation.
+
+    True only when each side names a single model and it is the same recorded
+    id: two attempts with no recorded model are not known to be one model.
+    """
+    tests, implementation = set(tests or ()), set(implementation or ())
+    return len(tests) == 1 and tests == implementation and None not in tests \
+        and "" not in tests
+
+
 def authors_line(tests, implementation) -> str:
     """Who wrote what: the line a code Task's pull request carries.
 
     ``tests`` and ``implementation`` are the model ids of the attempts that
     wrote each, in the order they ran, as the attempt rows record them; each
     model is named once. The words "the same model wrote both" are kept for
-    the one case they describe — one model on each side, and it is the same
-    one. A model among several on both sides is named as having written part
-    of both. Either side empty — a Task with no test Stage — is no line: ``""``.
+    the one case they describe — one recorded model on each side, and it is the
+    same one (``same_model``). A recorded model among several on both sides is
+    named as having written part of both; an unrecorded one is never said to
+    be one model. Either side empty — a Task with no test Stage — is no line:
+    ``""``.
     """
     tests = list(dict.fromkeys(tests or ()))
     implementation = list(dict.fromkeys(implementation or ()))
@@ -164,9 +177,9 @@ def authors_line(tests, implementation) -> str:
         return ""
     line = (f"Who wrote what: the tests were written by {_named(tests)},"
             f" the implementation by {_named(implementation)}")
-    if len(tests) == 1 and tests == implementation:
+    if same_model(tests, implementation):
         return line + "; the same model wrote both."
-    shared = [model for model in tests if model in implementation]
+    shared = [model for model in tests if model and model in implementation]
     if shared:
         verb = "wrote" if len(shared) == 1 else "each wrote"
         return line + f"; {_named(shared)} {verb} part of both."
