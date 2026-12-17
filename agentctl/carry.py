@@ -4235,9 +4235,19 @@ def _strengthen_lines(found) -> list:
 # exhausted budget or a refusal never fails the Task: the checkout goes back to
 # where it was, the model stays as it was, the Findings are reported as they
 # always were, and the pull request says at its top that the model was not
-# updated and why. A Task whose change the model already describes runs no
-# such Worker. Whether the Task states an intended architecture is no reason to
-# run yet: the Task carries no such statement today.
+# updated and why. A Task whose change the model already describes, and that
+# states no intended architecture, runs no such Worker.
+#
+# A Task may state the architecture it is meant to add — elements by
+# identifier, the element each stands in and its path globs, relationships by
+# their two ends — in its body, which the owner approved. That statement is a
+# third reason to run, and the Worker's briefing carries its identifiers so it
+# uses them. Planned against built is then computed with no model from the
+# statement and the model before and after the Worker, in three lists — planned
+# and built, built but not planned, planned but not built — and stands at the
+# top of the pull request; the lists are kept with the Worker's attempt in the
+# queue and in the Evidence Package, where verify computes them again. They
+# decide nothing.
 
 #: The Model Worker's position, as the Scheduler runs it inside a code Task. It
 #: is no Worker of the plan: it stands where the report Stage does, with this
@@ -4271,13 +4281,18 @@ def _model_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
     graph = architecture.Graph.from_json(snapshot.get("graph"))
     added = sorted(changed for status, changed in checkout.changes(facts.base)
                    if status == "A" and changed != path)
+    intended = stages.intended_of(facts.task.get("body"))
     found = {"path": path, "uncovered": architecture.uncovered(graph, added),
              "dependencies": _model_dependencies(checkout, facts, snapshot),
+             "intended": intended,
              "added_files": added, "attempt": None, "updated": False, "problem": "",
              "added": {"elements": [], "relationships": []}, "commit": None,
              "base": {"sha256": snapshot.get("dsl_sha256"), "graph": graph.to_json()},
-             "head": None, "diff": ""}
-    if not found["uncovered"] and not found["dependencies"]:
+             "head": None, "diff": "",
+             # Until the Worker adds something, nothing of the statement is built.
+             "planned": architecture.planned_against_built(intended, graph, graph)}
+    if not found["uncovered"] and not found["dependencies"] \
+            and not stages.states_intended(intended):
         return
     facts.model_worker = found
     skip = _model_skip(checkout, facts, snapshot)
@@ -4307,11 +4322,14 @@ def _model_worker(conn, claim, project, deps, checkout, facts: _Facts) -> None:
         found["problem"] = "the Model Worker left the model unchanged"
     else:
         found.update(updated=True, commit=run.head_sha, head=done["head"],
-                     added=done["added"], diff=_model_diff(checkout, run, path))
+                     added=done["added"], diff=_model_diff(checkout, run, path),
+                     planned=done["planned"])
     debuglog.emit(COMPONENT, "model.finished", **facts.correlation,
                   attempt=run.attempt_id, updated=found["updated"],
                   elements=len(found["added"]["elements"]),
-                  relationships=len(found["added"]["relationships"]))
+                  relationships=len(found["added"]["relationships"]),
+                  **{name: sum(len(items) for items in found["planned"][name].values())
+                     for name in architecture.PLANNED_LISTS})
 
 
 def _model_skip(checkout, facts: _Facts, snapshot) -> str:
@@ -4378,6 +4396,11 @@ holds only what exists.
   it, or add a glob to the `tomsquad.paths` of the element it belongs to.
 - For each import under "Imports the model has no relationship for", add the
   relationship between the two elements where the import belongs there.
+- The Task states the architecture it is meant to add, under "The architecture
+  this Task states". Where the code built one of those elements, give it
+  exactly that identifier as its name, inside the element named as its parent;
+  name a relationship's two ends the same way. Add nothing the code did not
+  build, stated or not.
 - Only add. Every element, relationship and path glob the model holds now must
   stay exactly as it is — the same name, the same place, the same technology
   and description. Changing or removing what exists is the owner's own commit.
@@ -4395,6 +4418,10 @@ If your change is refused, the model stays as it was and the Task stays green.
 ## Imports the model has no relationship for
 
 {dependencies}
+
+## The architecture this Task states
+
+{intended}
 
 ## What the Task is for
 
@@ -4421,10 +4448,22 @@ def _model_briefing(task, found: dict, *, failure=None, skills=(), record=None,
     dependencies = "\n".join(
         f"- `{item['path']}` line {item['line']}: {textscan.scan(item['text'])[0]}"
         for item in found["dependencies"]) or "(none)"
+    stated = found.get("intended") or {}
+    intended = "\n".join(
+        [f"- element `{element['identifier']}`"
+         + (f" in `{element['parent']}`" if element.get("parent") else
+            " at the top level")
+         + (" covering " + ", ".join(f"`{glob}`" for glob in element["paths"])
+            if element.get("paths") else "")
+         for element in stated.get("elements") or ()]
+        + [f"- relationship `{item['from']}` -> `{item['to']}`"
+           for item in stated.get("relationships") or ()]) \
+        or "(none: the Task states no intended architecture)"
     previous = f"\n## Previous attempt\n\n{failure}\n" if failure else ""
     return MODEL_BRIEFING.format(
         task_id=task["id"], task_title=task["title"], path=found["path"],
-        uncovered=uncovered, dependencies=dependencies, goal=task["body"],
+        uncovered=uncovered, dependencies=dependencies, intended=intended,
+        goal=task["body"],
         rules="\n".join(f"- {rule}" for rule in briefing.BINDING_RULES),
         messages=briefing._messages_section(messages),
         skills=briefing._decisions_section(record) + briefing._skills_section(skills),
@@ -4490,7 +4529,8 @@ def _model_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate
     found = facts.model_worker
     path = found["path"]
     task_id = facts.task["id"]
-    run.model = {"head": None, "added": {"elements": [], "relationships": []}}
+    run.model = {"head": None, "added": {"elements": [], "relationships": []},
+                 "planned": found["planned"]}
     others = [pattern for pattern in facts.protected
               if not gates.matches(path, pattern)]
     _check(facts, run, "paths",
@@ -4551,7 +4591,9 @@ def _model_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate
     run.head_sha = checkout.commit(f"Task {task_id}: architecture model")
     run.model = {"head": {"sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                           "graph": head.to_json()},
-                 "added": architecture.added(base, head)}
+                 "added": architecture.added(base, head),
+                 "planned": architecture.planned_against_built(
+                     found.get("intended"), base, head)}
     return attempt.AttemptGate()
 
 
@@ -4576,7 +4618,8 @@ def _model_manifest(manifest: dict, facts: _Facts) -> None:
         manifest["commits"]["model"] = found["commit"]
     manifest["model"] = {key: found[key] for key in
                          ("path", "uncovered", "dependencies", "added_files",
-                          "attempt", "updated", "problem", "added", "base", "head")}
+                          "attempt", "updated", "problem", "added", "base", "head",
+                          "planned")}
 
 
 def _model_top(facts: _Facts) -> list:
@@ -4594,6 +4637,31 @@ def _model_top(facts: _Facts) -> list:
     return [f"**Architecture Model not updated:** `{found['path']}` stays as it was:"
             f" {_scanned_line(reason)}. The Findings below name what it does not"
             f" describe."]
+
+
+#: The three lists of planned against built, as the pull request names them.
+PLANNED_WORDS = {"planned_and_built": "planned and built",
+                 "built_not_planned": "built but not planned",
+                 "planned_not_built": "planned but not built"}
+
+
+def _planned_top(facts: _Facts) -> list:
+    """Planned against built, at the top of a green Task's pull request: what
+    the Task stated it would add to the model beside what the Model Worker
+    added, in three lists. Nothing when the Worker was not considered, or when
+    the Task stated nothing and nothing was added."""
+    found = getattr(facts, "model_worker", None)
+    planned = (found or {}).get("planned")
+    if not planned or not any(items for name in architecture.PLANNED_LISTS
+                              for items in planned[name].values()):
+        return []
+    lines = [f"**Planned against built** — what this Task stated it would add to"
+             f" the Architecture Model `{found['path']}`, beside what was added to it:"]
+    for name in architecture.PLANNED_LISTS:
+        parts = [f"{kind} " + _model_listed(planned[name][kind])
+                 for kind in ("elements", "relationships") if planned[name][kind]]
+        lines.append(f"- {PLANNED_WORDS[name]}: " + ("; ".join(parts) or "none"))
+    return ["\n".join(lines)]
 
 
 def _model_section(facts: _Facts) -> str:
@@ -5787,6 +5855,7 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
         # update it; then its documentation: the units the docs Worker did not
         # bring up to date, and the files no unit covers.
         lines.extend(_model_top(facts))
+        lines.extend(_planned_top(facts))
         lines.extend(_docs_top(facts))
     return "".join(f"{line}\n\n" for line in lines)
 
@@ -6411,6 +6480,12 @@ def _evidence_facts(run: _Run) -> dict:
         # it appended tests, the score they leave, the tests and how many
         # mutants they kill and leave. What the cost of this Worker is read by.
         return {"evidence": {STRENGTHEN: _strengthen_fact(run.strengthen)}}
+    if run.model is not None:
+        # The Model Worker's attempt: whether it changed the model, and planned
+        # against built as its gate left it — what the lesson detector and the
+        # benchmark's report read.
+        return {"evidence": {"model": {"updated": bool(run.model.get("head")),
+                                       "planned": run.model.get("planned")}}}
     if not run.scanned:
         # A test attempt that retired existing tests keeps which, with the
         # text each had on the base commit: the queue's record of what this
@@ -6484,6 +6559,11 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
         # A Mutation Worker's attempt that appended nothing is still told
         # apart from every other attempt, with the score it started from.
         kept[STRENGTHEN] = {"before": run.strengthen.get("before")}
+    found = getattr(facts, "model_worker", None) if facts is not None else None
+    if found and (run.stage or {}).get("type") == MODEL_KIND:
+        # A refused Model Worker added nothing: what the Task stated is planned
+        # and not built, and its attempt says so like a passing one would.
+        kept["model"] = {"updated": False, "planned": found.get("planned")}
     if facts is not None:
         # The refused change never reaches the branch, so the package is the
         # only place it survives whole — the row above keeps its first bytes.
