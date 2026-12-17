@@ -806,7 +806,12 @@ def test_every_snapshot_status_leaves_the_run_identical_to_a_disabled_project(
         closed_port = probe.getsockname()[1]
     httpd_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     httpd_server.requests = []
-    httpd_server.plan = always(parsed_reply())
+    # The valid model covers every file the Task adds: a model that does not
+    # runs the Model Worker after the implementation, which is that Worker's
+    # business (tests/test_model_worker.py) and not the snapshot's status.
+    covering = _parsed_document()
+    covering["model"]["softwareSystems"][0]["properties"]["tomsquad.paths"] = "**"
+    httpd_server.plan = always(tool_reply(json.dumps(covering)))
     start_server(httpd_server)
     invalid_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     invalid_server.requests = []
