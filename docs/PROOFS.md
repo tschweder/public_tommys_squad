@@ -342,7 +342,9 @@ request lists the tests removed and the tests changed apart from the table,
 each by name. `verify` reads the changed definitions and the cases again from
 git (the point `test changes`), and the retired tests with their texts (the
 point `retired tests`); the merge queue reads all of it again on the replayed
-commits.
+commits. Where the matrix is off at a replay no rows are read: the renewed
+package then lists the retired tests of the package it renews, with their
+texts read again, so that it never says less about what was retired.
 
 **No list permits removing a test.** Until a Task had to be of type `change`
 to retire a test, any Task could change an existing test that was red first,

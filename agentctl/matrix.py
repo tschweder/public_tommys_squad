@@ -1587,7 +1587,16 @@ def retired_record(rows, before: dict, after: dict, *, base, commit):
     no entry there. Everything in it is read from the rows and from git, so
     ``verify`` builds it again.
     """
-    found = retired(rows)
+    return retired_again(retired(rows), before, after, base=base, commit=commit)
+
+
+def retired_again(found, before: dict, after: dict, *, base, commit):
+    """:func:`retired_record` for tests that are already known to be retired:
+    ``found`` names each with how (``test``, ``how``), and the texts are read
+    from ``before`` and ``after``. What the merge queue writes where it reads
+    no rows — the matrix is off at the replay — so that the package it seals
+    says no less about what was retired than the one it renews."""
+    found = [{"test": entry["test"], "how": entry["how"]} for entry in found or ()]
     if not found:
         return None
     tests = [{**entry, "definition": definition(entry["test"])} for entry in found]

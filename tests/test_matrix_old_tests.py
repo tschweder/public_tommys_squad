@@ -1619,9 +1619,20 @@ STAYS = ("an existing test stays as it is in this Task; a Task that replaces a r
          " is filed with `type: \"change\"`")
 
 
-def _prove_again(conn, fresh_db, forge_root, tmp_path, world):
+def _matrix_mode(patch, mode) -> None:
+    """The project's `gates.matrix.mode`, for what runs while ``patch`` holds."""
+    from agentctl import projects, settings
+
+    resolved = settings.resolve({"gates.matrix.mode": mode})
+    patch.setattr(projects, "settings_for",
+                  lambda slug, directory=None, *, deployment=None:
+                  (resolved, {"found": True, "refused": ""}))
+
+
+def _prove_again(conn, fresh_db, forge_root, tmp_path, world, *, expect="proven"):
     """The merge queue's proof of a reviewing Task on a default branch that
-    moved on; the renewed package's directory."""
+    moved on; the renewed package's directory — or, for a proof that is
+    expected to be refused, the queue's answer."""
     import psycopg
 
     from agentctl import reprove
@@ -1638,7 +1649,9 @@ def _prove_again(conn, fresh_db, forge_root, tmp_path, world):
                                   world.forge))
     assert prover.run_once() == 1
     answer = queue.proofs(conn, world.task)[-1]
-    assert (answer["state"], answer["result"]) == ("done", "proven"), answer
+    assert (answer["state"], answer["result"]) == ("done", expect), answer
+    if expect != "proven":
+        return answer
     return evidence.package_dir(world.project, world.task, world.epoch, 1)
 
 
@@ -1794,6 +1807,89 @@ def test_a_package_sealed_with_a_list_of_tests_it_may_remove_still_verifies(
     assert "per_case" not in again and "retires" not in again
     assert "retired" not in evidence.read_manifest(again_dir)["tests"]
     _confirmed(again_dir, world.remote)
+
+
+def _feature_with_the_matrix_off(conn, forge_root, tmp_path, monkeypatch):
+    """Task 111 as a `feature`, carried while the project's matrix was off:
+    nothing read what it did to the tests that were there, so it is green,
+    and its package holds no matrix."""
+    with monkeypatch.context() as patch:
+        _matrix_mode(patch, "off")
+        world = _run_111(conn, forge_root, tmp_path, {
+            "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
+            "report": REPORT}, task_type="feature")
+    assert world.outcome == "reviewing", world.attempts
+    tests = evidence.read_manifest(world.package)["tests"]
+    assert tests["matrix"] is None and tests["retired"] is None
+    return world
+
+
+@requires_docker
+def test_a_package_without_a_matrix_sealed_before_is_replayed_by_the_rule_before(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """A package sealed before a Task had to be of type `change` holds no word
+    of retired tests. Where it holds no matrix either — the matrix was off —
+    that is how the merge queue tells it apart: replayed with the matrix on,
+    the Task is read per function and by its Specification's list, as the rule
+    of its day would have read it, and is not refused for what that rule
+    allowed."""
+    from test_evidence_carry import _reseal
+
+    world = _feature_with_the_matrix_off(conn, forge_root, tmp_path, monkeypatch)
+    manifest = evidence.read_manifest(world.package)
+    del manifest["tests"]["retired"]
+    _reseal(world.package, manifest)
+
+    again_dir = _prove_again(conn, fresh_db, forge_root, tmp_path, world)
+    renewed = evidence.read_manifest(again_dir)["tests"]
+    assert "retired" not in renewed
+    held = renewed["matrix"]
+    assert "per_case" not in held and "retires" not in held
+    assert held["removable"] == ["tests/test_geld.py::test_k3_float_gesamt_abgelehnt"]
+    assert sorted(row["kind"] for row in held["rows"]) == [
+        "changed", "existing", "existing", "new", "new"]
+    _confirmed(again_dir, world.remote)
+
+
+@requires_docker
+def test_a_package_without_a_matrix_sealed_since_is_replayed_by_the_rule_now(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """The same Task Execution, its package as it is sealed now: it says of
+    retired tests that it knows none, which only a package sealed since
+    says. Replayed with the matrix on it is read case by case, and a `feature`
+    that changed an existing test is not proven."""
+    world = _feature_with_the_matrix_off(conn, forge_root, tmp_path, monkeypatch)
+
+    answer = _prove_again(conn, fresh_db, forge_root, tmp_path, world,
+                          expect="needs_rebase")
+    assert answer["detail"].startswith(
+        "matrix: tests.test_geld::test_k2_rest_an_letzte_zeile is an existing test"
+        f" and was changed — {STAYS}")
+
+
+@requires_docker
+def test_a_replay_with_the_matrix_off_keeps_what_the_task_retired(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """The renewed package never says less about what was retired than the
+    package it renews. With the matrix off the replay reads no rows, so it
+    takes the retired tests from the package it renews and reads their texts
+    again from the replayed commits."""
+    world = _run_111(conn, forge_root, tmp_path, {
+        "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
+        "report": REPORT})
+    assert world.outcome == "reviewing", world.attempts
+    retired = evidence.read_manifest(world.package)["tests"]["retired"]
+    assert [entry["how"] for entry in retired["tests"]] == ["changed", "removed"]
+
+    with monkeypatch.context() as patch:
+        _matrix_mode(patch, "off")
+        again_dir = _prove_again(conn, fresh_db, forge_root, tmp_path, world)
+    renewed = evidence.read_manifest(again_dir)
+    assert renewed["tests"]["matrix"] is None
+    assert renewed["tests"]["retired"] == {
+        **retired, "base": renewed["commits"]["base"], "commit": renewed["commits"]["test"]}
+    names = _confirmed(again_dir, world.remote)
+    assert names["retired tests"].detail.startswith("2 existing tests retired")
 
 
 @requires_docker
