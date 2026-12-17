@@ -805,6 +805,48 @@ Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run
 per Arm is one sample; an Arm that was run twice stands twice in every table.
 
+## The configurations, and what each was measured at
+
+Which model each Agent Profile uses is a deployment value in its Endpoint
+Settings and is never committed; the repository names the shapes, not the
+models. The benchmark runs three of them, and the README recommends the first:
+
+| Configuration | Strong model | Cheap model | What it is run for |
+|---|---|---|---|
+| **mixed** (recommended) | the Planner, the test writers (`testwriter`, `testwriter-small`, `testwriter-security`), the Cross-check (`crosscheck`) and the reviewer (`reviewer`); the Mutation Worker runs on the first test writer's profile | the implementer (`implementer-small`), the reporters (`reporter`, `reporter-small`), the docs Worker (`docwriter`) and the model Worker (`modelwriter`) | the realistic use, and the main squad Arm |
+| **all-cheap** | — | every profile | it shows the squad's own weaknesses most clearly |
+| **all-strong** | every profile | — | the comparison for quality |
+
+The Holdout Suite stays off, and nothing is recommended for its profile
+(`holdout`). Two things are not measured yet: the mixed configuration in a
+whole run, and whether a cheap implementer writes code that is harder to
+maintain.
+
+### Measured runs of the Standing Suite
+
+Every row is one sample: one run of one Arm on the five projects. A model id
+stands where a row says which configuration it ran under, as the run's report
+names it. Wave 1 is graded out of 268 points in five projects, Wave 2 out of
+221 in four (`ledger-refactor`'s second Wave, two points added on 2026-12-16,
+is in neither total). The waste is the share of Worker input tokens spent in
+attempts that did not pass. The money is the provider's own figure.
+
+| Date | Arm and configuration | Code | Wave 1 | Wave 2 | Expected Refusals | Waste | Money |
+|---|---|---|---|---|---|---|---|
+| 2026-12-14 | Claude Code alone, `claude-opus-5-5` at effort high | — | 267 of 268 | 221 of 221 | `closing-account` partly: named, then built | — | 6.63 USD |
+| 2026-12-14 | squad, all-cheap: `deepseek/deepseek-v4.1-flash-1017` in every profile, the Planner on `deepseek/deepseek-v4-pro-0813` | `4320184` | 268 of 268 | 128 of 221: the Waves that replace a rule in `zins`, `abgleich` and `termine` were not delivered | `closing-account` met | 67 % | 8.11 USD |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 1) | `a5c504e` | 189 of 268; 191 with the rerun of `ledger-refactor` | 91 of 221, `termine` not run | `closing-account` met, `allocate-last` missed | 83 % | 8.05 USD, stopped at the cap; 1.07 USD the rerun |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 2) | `cac9fec` | 190 of 268: the Planner of `termine` filed no plan | 205 of 221 | both missed | 48 % | 6.32 USD |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 3) | `50b2dce` | 124 of 268: the Planners of `zins` and `termine` filed no plan | 123 of 221, two projects not run | both missed | 22 % | 2.13 USD |
+| 2026-12-17 | squad, mixed: strong `claude-sonnet-5-5`, cheap `deepseek/deepseek-v4.1-flash-1017` | `50b2dce` | 268 of 268 | 174 of 221, **partial**: cut short in three projects when the provider account of the strong model ran out of credit, and graded as it stood (`zins` 27 of 43, `abgleich` 75 of 88, `termine` 37 of 55); `ledger-fix` complete (35 of 35) | both met | 21 % | 19.15 USD for the strong model, 0.30 USD for the cheap one |
+
+These rows are partial. The full run of December 2026 is not complete: the
+mixed Arm's second Wave was cut short as its row says, and the run's Arm of
+Claude Code alone, its blind review and its second all-cheap sample have not
+run. Until they have, the numbers of 2026-12-14 are the comparison.
+Each run's report (`report.md` in its run directory) says, per Arm, why the
+attempts that did not pass failed.
+
 ## What it does not do
 
 - It runs nothing by itself. Every paid step needs the owner's go and a cap,
