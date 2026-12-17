@@ -237,8 +237,14 @@ PROOF_RUN_NOTE = (
 
 # What the test Workers of a Task are told when the execution before this one
 # was refused by the proof run: the gate's own sentences, each naming a test
-# that was retired without need. They are the Scheduler's facts from that
-# execution's Failure Report; nothing a model wrote is among them.
+# that was retired without need. They are the Scheduler's sentences about
+# that execution; none quotes what a run printed or what a Worker noted —
+# where the Failure Report quotes a collection error, these say that it
+# stands there. The full form carries so many of them, the compact form as
+# many whole ones as fit its bound; each says how many more there are.
+PREVIOUS_EXECUTION_SENTENCES = 20
+PREVIOUS_EXECUTION_MORE = ("… and {count} more: the Failure Report of that execution"
+                           " holds them all.")
 PREVIOUS_EXECUTION_HEADING = "## The execution before this one"
 PREVIOUS_EXECUTION_NOTE = (
     "This Task was built once before, and the proof run refused it: a test "
@@ -713,14 +719,27 @@ def _security_section(plan_stages) -> str:
 def _previous_execution_section(sentences, *, compact: bool = False) -> str:
     """What the proof run said when it refused the execution before this one.
 
-    One list item per sentence of the gate, each naming a test. The compact
-    form keeps the whole within ``COMPACT_FAILURE_CHARS``, cut at a line.
+    One list item per sentence of the gate, each naming a test: the first
+    ``PREVIOUS_EXECUTION_SENTENCES`` of them, then how many more there are.
+    The compact form keeps the whole within ``COMPACT_FAILURE_CHARS``, cut at
+    a line: whole sentences only, so that no test's name is cut, and then how
+    many more there are.
     """
-    lines = "\n".join(f"- {sentence}" for sentence in sentences)
+    sentences = [str(sentence) for sentence in sentences]
+
+    def listed(count: int) -> str:
+        items = [f"- {sentence}" for sentence in sentences[:count]]
+        if count < len(sentences):
+            items.append("- " + PREVIOUS_EXECUTION_MORE.format(
+                count=len(sentences) - count))
+        return "\n".join(items)
+
+    count = min(len(sentences), PREVIOUS_EXECUTION_SENTENCES)
     if compact:
-        lines = _cut(lines, COMPACT_FAILURE_CHARS)
+        while count and len(listed(count)) > COMPACT_FAILURE_CHARS:
+            count -= 1
     return (f"\n{PREVIOUS_EXECUTION_HEADING}\n\n{PREVIOUS_EXECUTION_NOTE}\n\n"
-            f"{lines}\n")
+            f"{listed(count)}\n")
 
 
 def _fenced(text: str) -> str:

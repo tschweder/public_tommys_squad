@@ -648,6 +648,23 @@ def test_proof_run_refusals_are_counted_from_the_reasons_the_queue_records():
                for key, entry in facts.later(rows).items() if key != "proof_run_refusals")
 
 
+def test_the_measures_documentation_counts_the_proof_runs_refusals_as_recorded():
+    """`docs/BENCH.md` names what the report says "not recorded by this
+    version" of: the measures a run's attempts leave unrecorded, and not the
+    proof run's refusals, which it counts and lists among its measures."""
+    text = (ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8")
+    start = text.index("(`facts.later`)")
+    paragraph = text[text.rindex("\n\n", 0, start):text.index("\n\n", start)]
+    unrecorded = [entry for entry in facts.later([]).values()
+                  if entry["value"] == facts.NOT_RECORDED]
+    assert len(unrecorded) == 5
+    # Of those five places, the mutation Worker's is filled from its attempts
+    # whenever a run has any, so the document names four.
+    assert "Four measures" in paragraph
+    assert "proof-run" not in paragraph
+    assert "| Proof-run refusals:" in text
+
+
 def test_what_a_later_version_records_has_its_place_and_says_so_today():
     later = facts.later()
     assert set(later) == {"proof_run_refusals", "mutation_worker", "model_worker",

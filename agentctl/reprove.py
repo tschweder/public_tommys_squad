@@ -308,6 +308,14 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     else:
         told["removable"] = matrix.removable(previous.get("spec_body") or "")
     retired = proof_run = None
+    # Whether the Task was held to the proof run when it was built: it is of
+    # type `change`, or the package this one renews holds a proof run. A Task
+    # built while the matrix read nothing was told of no such run. At a replay
+    # under another setting the matrix is read and says what it finds, but the
+    # renewed package says of retired tests what the package it renews said:
+    # it records none it never held to a proof, and makes no proof run.
+    held_to_proof = (bool(earlier.get("proof_run"))
+                     or previous.get("spec_type") == "change")
     paths: list = []
     base, red, stubbed, stub_paths, traced = details(base_run), None, None, None, None
     cross = None
@@ -341,12 +349,13 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             rows = matrix.build(base, red, None, stubbed=stubbed, pattern=pattern,
                                 **told)
         judged.problems("matrix", matrix.red_problems(rows), mode)
-        if per_case and mode != "off":
+        if per_case and mode != "off" and (
+                held_to_proof or (earlier.get("retired") or {}).get("tests")):
             # The tests the Task retired, as they read on today's base commit.
             retired = matrix.retired_record(
                 rows, *texts(mapping[old["base"]], test),
                 base=mapping[old["base"]], commit=test)
-        elif per_case:
+        elif per_case and mode == "off":
             # The matrix is off at this replay: no rows are read, and without
             # the stubbed run they could not say what the red run said then.
             # The renewed package must not say less about what was retired
@@ -502,14 +511,10 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                 **({"per_case": True, "retires": told["retires"],
                     "cases": told.get("cases") or {}} if per_case
                    else {"removable": told["removable"]})}
-    if retired and retired.get("tests") and (
-            earlier.get("proof_run") or previous.get("spec_type") == "change"):
+    if retired and retired.get("tests") and held_to_proof:
         # The proof run, made again: the tests the Task retired, as they are on
         # today's base commit, run unchanged against the replayed
-        # implementation. Each must fail there, as when the Task was built —
-        # for a Task that was held to the proof run then: one built while the
-        # matrix read nothing was told of no such run, and is not refused by
-        # it now.
+        # implementation. Each must fail there, as when the Task was built.
         start = mapping[old["base"]]
         files = matrix.proof_files(
             base, {path for _mode, _sha, path in checkout._tree(start)},
@@ -541,7 +546,9 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                  "stubbed": reports.get("proof-run-stubbed"),
                  "stub_paths": proof_paths,
                  "base_report": reports.get("base"), "tests": entries,
-                 "problems": problems}
+                 "problems": problems,
+                 "told": matrix.proof_problems(entries, plain, again, retired=retired,
+                                               quote=False)}
         judged.problems(matrix.PROOF_GATE, problems, "required",
                         detail=f"{len(entries)} retired tests, each fails unchanged"
                                f" on the new implementation")

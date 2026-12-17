@@ -377,7 +377,7 @@ def static_points(manifest, repository, package=None) -> list:
     if "changed" in held:
         points.append(_test_changes(repository, held, manifest))
     if held.get("per_case") or (manifest.get("tests") or {}).get("retired"):
-        points.append(_retired(repository, held, manifest))
+        points.append(_retired(repository, held, manifest, package))
     if (manifest.get("tests") or {}).get("proof_run") and package is not None:
         points.append(_proof_files(package, repository, manifest))
 
@@ -512,7 +512,43 @@ def _python_texts(repository, start, head) -> tuple:
             {path: _text_at(repository, head, path) for path in files})
 
 
-def _retired(repository, held, manifest) -> Point:
+def _renews_unread(manifest, package) -> bool:
+    """Whether this is the merge queue's package of a Task that was built
+    while the matrix read nothing: it renews another package, its stored
+    Specification is not of type `change`, and it lists no retired test and
+    holds no proof run — and the package it renews says the same. That one is
+    read where the merge queue puts it, beside this one, and only when it is
+    whole under the root this package names; one that cannot be read so
+    proves nothing. The package it renews said nothing of retired tests, and
+    this one says the same, whatever the matrix it now holds calls retired:
+    the Task is held at a replay to no proof it was not held to when it was
+    built."""
+    tests = manifest.get("tests") or {}
+    renews = manifest.get("previous") or {}
+    if not renews or tests.get("retired") or tests.get("proof_run") or package is None:
+        return False
+    name = renews.get("package")
+    if not isinstance(name, str) or not name or Path(name).name != name \
+            or name in (".", ".."):
+        return False
+    try:
+        if _spec(package, manifest).get("type") == "change":
+            return False
+        earlier = Path(package).parent / name
+        whole = {point.name: point.verdict
+                 for point in chain_points(earlier, root=renews.get("root"))}
+        if any(whole.get(point) != CONFIRMED
+               for point in ("chain", "blobs", "files", "manifest", "anchor")):
+            return False
+        before = evidence.read_manifest(earlier)
+        said = before.get("tests") or {}
+        return (not ((said.get("retired") or {}).get("tests") or said.get("proof_run"))
+                and _spec(earlier, before).get("type") != "change")
+    except (OSError, ValueError, AttributeError, evidence.EvidenceError):
+        return False
+
+
+def _retired(repository, held, manifest, package=None) -> Point:
     """The tests the Task retired, with the text each had on the base commit:
     the cases the matrix's rows name, and the texts read again from git."""
     name = "retired tests"
@@ -520,10 +556,20 @@ def _retired(repository, held, manifest) -> Point:
     rows = held.get("rows") if held.get("per_case") else None
     if rows is not None:
         # The rows are the stored reports' (the point "matrix"); what they
-        # call retired is what the package must list, no more and no less.
+        # call retired is what the package must list, no more and no less —
+        # but for the merge queue's package of a Task built while nothing was
+        # read, which lists none as the package it renews listed none.
         listed = [{"test": entry.get("test"), "how": entry.get("how")}
                   for entry in (stated or {}).get("tests") or ()]
-        if matrix.retired(rows) != listed:
+        named = matrix.retired(rows)
+        if named != listed and _renews_unread(manifest, package):
+            return Point(name, CONFIRMED,
+                         f"{len(named)} test{'' if len(named) == 1 else 's'} the matrix"
+                         f" calls retired {'is' if len(named) == 1 else 'are'} not"
+                         f" listed: the package this one renews recorded none, and a"
+                         f" Task that is not of type `change` is held at a replay to"
+                         f" no proof it was not held to when it was built")
+        if named != listed:
             return Point(name, REFUTED,
                          "the retired tests the package lists are not the ones its"
                          " matrix names")
@@ -1217,10 +1263,13 @@ def _proof(package, manifest):
         entries = matrix.proof_entries(retired, plain, stubbed, base=base,
                                        pattern=held.get("assertion") or matrix.ASSERTION)
         problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+        told = matrix.proof_problems(entries, plain, stubbed, retired=retired,
+                                     quote=False)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return Point(name, REFUTED,
                      f"the proof run cannot be read: {type(error).__name__}: {error}")
-    if entries != held.get("tests") or problems != (held.get("problems") or []):
+    if entries != held.get("tests") or problems != (held.get("problems") or []) \
+            or told != (held.get("told") or []):
         return Point(name, REFUTED,
                      "how the retired tests ended in the proof run is not what the"
                      " stored reports give")

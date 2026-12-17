@@ -1834,7 +1834,8 @@ def proven(entry) -> bool:
     return entry["end"] in (ASSERTED, CRASHED, NO_TEST)
 
 
-def proof_problems(entries, plain, stubbed=None, *, retired=None) -> list:
+def proof_problems(entries, plain, stubbed=None, *, retired=None,
+                   quote: bool = True) -> list:
     """Why the proof run does not prove what it should; ``[]`` when it does.
 
     One sentence per retired test that did not fail: one that still passes or
@@ -1848,6 +1849,14 @@ def proof_problems(entries, plain, stubbed=None, *, retired=None) -> list:
     nothing a test Worker can do while it changes the case beside it: those
     cases are one sentence per test, which says what the test gate says of the
     same test — who can give it a shape that is read case by case.
+
+    ``quote`` is whether a sentence may quote a run. A collection error is the
+    word of a run that executed a Worker's files: with it, the sentence quotes
+    the error and says whose words they are — what a Failure Report and a pull
+    request carry, for the owner. Without it, the sentence says that the test
+    was not collected and that the error stands in the Failure Report — what a
+    later execution's Task Briefing carries. Every other sentence is the same
+    in both.
     """
     unread = {name: held["why"]["unread"]
               for name, held in ((retired or {}).get("definitions") or {}).items()
@@ -1879,7 +1888,7 @@ def proof_problems(entries, plain, stubbed=None, *, retired=None) -> list:
             again = ", nor with the missing names stubbed" if stubbed is not None else ""
             problems.append(
                 f"{name} was not collected in the proof run{again}"
-                f"{_why_uncollected(name, plain if stubbed is None else stubbed)}"
+                f"{_why_uncollected(name, plain if stubbed is None else stubbed, quote)}"
                 f" — {_MUST_RUN}")
     return problems
 
@@ -1902,15 +1911,40 @@ def _unread_proof_sentence(target: str, entries, unread: dict) -> str:
             f" entry in its place and add a new one at the end")
 
 
-def _why_uncollected(name: str, details) -> str:
-    """What a run said of the file of a test it did not collect, in brackets."""
+def _file_of(name: str) -> str:
+    """The dotted name of a test's file: what its id names before ``::``,
+    without the classes the test stands in (a part that begins with a capital
+    letter)."""
+    parts = name.split("::", 1)[0].split(".")
+    while len(parts) > 1 and parts[-1][:1].isupper():
+        parts.pop()
+    return ".".join(parts)
+
+
+#: Where a sentence that may quote no run sends its reader for the error.
+_IN_THE_REPORT = "; what the run said of its file stands in the Failure Report"
+
+
+def _why_uncollected(name: str, details, quote: bool = True) -> str:
+    """Why a run did not collect a test, as the sentence about it goes on: the
+    run reported no test at all; or it reported the test's file as one
+    pseudo-test, and then what it said of the file — the first line, bounded,
+    marked as the run's own words, or where ``quote`` is false only where
+    those words stand; or it collected other tests of the file, and the test
+    is not among them; or it never ran the file."""
     details = details or {}
     if not details:
         return " (the run reported no test)"
     for found, detail in sorted(details.items()):
         if found.startswith("::") and _under(name, [found[2:]]):
-            return _quoted(_said(detail)) or " (its file could not be collected)"
-    return " (its file was collected and does not hold it)"
+            words = _said(detail).splitlines()[0:1]
+            if not words:
+                return " (its file could not be collected)"
+            return f" (the run said: {words[0][:160]})" if quote else _IN_THE_REPORT
+    if any(not found.startswith("::") and _file_of(found) == _file_of(name)
+           for found in details):
+        return " (its file was collected and does not hold it)"
+    return " (the run did not run its file)"
 
 
 def proof_phrase(entry) -> str:
@@ -1927,7 +1961,7 @@ def proof_phrase(entry) -> str:
             f" — the change does not contradict it")
 
 
-#: How much of the old tests a pull request shows: so many rows of the list,
+#: How much of the retired tests a pull request shows: so many rows of the list,
 #: so many definitions with their texts, so many lines of one text. The
 #: Evidence Package holds all of it (``tests.retired``, ``tests.proof_run``).
 OLD_TESTS_ROWS, OLD_TESTS_TEXTS, OLD_TEST_LINES = 40, 12, 40
@@ -1976,7 +2010,8 @@ def old_tests_section(retired, proof=None) -> str:
               "|---|---|---|---|"]
     for entry in tests[:OLD_TESTS_ROWS]:
         found = ended.get(entry["test"])
-        lines.append(f"| `{entry['test']}` | {_HOW.get(entry['how'], entry['how'])} |"
+        lines.append(f"| {_code(entry['test'], cell=True)} |"
+                     f" {_HOW.get(entry['how'], entry['how'])} |"
                      f" {_ON_BASE.get(found['base'], found['base']) if found else '—'} |"
                      f" {proof_phrase(found) if found else '—'} |")
     if len(tests) > OLD_TESTS_ROWS:
@@ -1985,7 +2020,7 @@ def old_tests_section(retired, proof=None) -> str:
                   if entry["base"] in ("failure", "error") and entry["end"] != NO_TEST]
     if red_before:
         lines += ["", f"{len(red_before)} of them did not pass on the base commit"
-                      f" either ({', '.join(f'`{name}`' for name in red_before[:5])}"
+                      f" either ({', '.join(_code(name) for name in red_before[:5])}"
                       f"{' and more' if len(red_before) > 5 else ''}): that such a"
                       f" test fails in the proof run says nothing about the change."]
     definitions = retired.get("definitions") or {}
@@ -2006,13 +2041,14 @@ def old_tests_section(retired, proof=None) -> str:
 
 def _definition_lines(name: str, held: dict) -> list:
     """One retired definition as the section shows it: before, and now."""
-    lines = ["", f"`{name}` in `{held.get('path')}` — as it was on the base commit:", "",
+    lines = ["", f"{_code(name)} in {_code(held.get('path') or '')} — as it was on the"
+                 f" base commit:", "",
              *_fenced(held.get("old") or "")]
     through = (held.get("why") or {}).get("through") or []
     if held.get("new") is None:
         lines += ["", "As it is now: removed."]
     elif held["new"] == held.get("old"):
-        cause = ", ".join(f"`{helper}`" if helper != TOP_LEVEL else helper
+        cause = ", ".join(_code(helper) if helper != TOP_LEVEL else helper
                           for helper in through)
         lines += ["", "As it is now: the same text"
                       + (f"; it reads differently through {cause}, which the test"
@@ -2022,10 +2058,30 @@ def _definition_lines(name: str, held: dict) -> list:
     return lines
 
 
+def _longest_backticks(text: str) -> int:
+    """The longest run of backticks in a text."""
+    return max((len(run) for run in re.findall(r"`+", text)), default=0)
+
+
+def _code(text, *, cell: bool = False) -> str:
+    """A text that is not the Scheduler's — a test's id, a file's path — as
+    one Markdown code span: on one line, fenced by more backticks than its
+    longest run of them, so that it cannot end the span; and in a table's
+    cell with each ``|`` escaped, so that it cannot end the cell."""
+    text = " ".join(str(text).splitlines())
+    fence = "`" * (_longest_backticks(text) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    if cell:
+        text = text.replace("|", "\\|")
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def _fenced(text: str) -> list:
-    """A text as a Markdown code block, cut to :data:`OLD_TEST_LINES` lines."""
+    """A text as a Markdown code block, cut to :data:`OLD_TEST_LINES` lines,
+    fenced by more backticks than its longest run of them, so that no line of
+    it can close the block."""
     body = text.splitlines()
     more = len(body) - OLD_TEST_LINES
-    fence = "````" if "```" in text else "```"
+    fence = "`" * max(3, _longest_backticks(text) + 1)
     return [f"{fence}python", *body[:OLD_TEST_LINES],
             *([f"# … {more} more lines"] if more > 0 else []), fence]

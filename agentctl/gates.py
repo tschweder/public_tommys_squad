@@ -263,7 +263,7 @@ def put_over(tree, contents) -> list:
             target.unlink()
         elif target.is_dir():
             # What the base commit holds as a file, the green commit holds as
-            # a directory: the base commit's file is what the old tests ran.
+            # a directory: the base commit's file is what the retired tests ran.
             shutil.rmtree(target)
         target.write_bytes(data)
         written.append(path)
