@@ -229,62 +229,87 @@ def _attempts(conn, task_id: int) -> list[dict]:
 
 def carry_out(deps: Deps, conn, suite, filed: dict, budget: Decimal, *,
               timeout: float = TASK_TIMEOUT_S,
-              until: float | None = None) -> tuple[list, bool, str]:
-    """Release the Tasks one at a time under the budget.
+              until: float | None = None,
+              at_once: int = 1) -> tuple[list, bool, str]:
+    """Release the Tasks in the suite's order under the budget.
 
     ``(the keys released, whether the budget ended it, why it stopped early)``.
     ``until`` is the run's hard end: past it nothing more is released and a
-    Task still running is no longer waited for.
+    Task still running is no longer waited for. ``at_once`` is how many of the
+    run's Tasks may be released and not yet ended at the same time: one for
+    the benchmark, two for a Local Trial on a machine that serves two
+    (``scripts/bench/trial.py``). The budget is read before every release
+    either way, so a run can overshoot it by the Tasks in flight.
     """
-    released = []
-    for task in suite.tasks:
-        task_id = filed[task.key]
-        if until is not None and deps.clock() >= until:
-            return released, False, (
-                f"the run's deadline {_stamp(until)} passed before {task.key}"
-                f" was released")
-        spent = costs.spent(conn, [filed[key] for key in released], deps.prices)["usd"]
-        if spent >= budget:
-            deps.say(f"bench: {spent:.4f} $ spent of {budget:.2f} $ — the budget"
-                     f" is reached, nothing more is released")
-            return released, True, ""
-        state = _task(conn, task_id).get("state")
-        if state == "parked":
-            # The bench is the owner's own run of a suite he chose: starting it
-            # is his approval of every specification in it.
-            try:
-                queue.approve(conn, task_id, ACTOR)
-            except queue.SpecRefused as refused:
-                return released, False, f"Task {task_id} ({task.key}): {refused}"
-            if not queue.release(conn, task_id, ACTOR):
-                return released, False, f"Task {task_id} ({task.key}) could not be released"
-        elif state not in ENDED and state not in ("queued", "claimed", "building"):
-            return released, False, f"Task {task_id} ({task.key}) is {state}"
-        released.append(task.key)
-        deps.say(f"bench: {task.key} released as Task {task_id}"
-                 f" ({spent:.4f} $ spent so far)")
-        deadline = deps.clock() + timeout
-        while True:
+    if at_once < 1:
+        raise Refused("at least one Task is released at a time")
+    released: list = []
+    running: dict = {}          # key -> the moment it is no longer waited for
+    waiting = list(suite.tasks)
+    while waiting or running:
+        while waiting and len(running) < at_once:
+            task = waiting[0]
+            task_id = filed[task.key]
+            if until is not None and deps.clock() >= until:
+                return released, False, (
+                    f"the run's deadline {_stamp(until)} passed before {task.key}"
+                    f" was released")
+            spent = costs.spent(conn, [filed[key] for key in released],
+                                deps.prices)["usd"]
+            if spent >= budget:
+                deps.say(f"bench: {spent:.4f} $ spent of {budget:.2f} $ — the budget"
+                         f" is reached, nothing more is released")
+                return released, True, ""
             state = _task(conn, task_id).get("state")
-            if state in ENDED:
-                deps.say(f"bench: {task.key} is {state}")
-                break
+            if state == "parked":
+                # The bench is the owner's own run of a suite he chose: starting
+                # it is his approval of every specification in it.
+                try:
+                    queue.approve(conn, task_id, ACTOR)
+                except queue.SpecRefused as refused:
+                    return released, False, f"Task {task_id} ({task.key}): {refused}"
+                if not queue.release(conn, task_id, ACTOR):
+                    return released, False, (f"Task {task_id} ({task.key}) could"
+                                             f" not be released")
+            elif state not in ENDED and state not in ("queued", "claimed", "building"):
+                return released, False, f"Task {task_id} ({task.key}) is {state}"
+            waiting.pop(0)
+            released.append(task.key)
+            running[task.key] = deps.clock() + timeout
+            deps.say(f"bench: {task.key} released as Task {task_id}"
+                     f" ({spent:.4f} $ spent so far)")
+        ended = False
+        for key in list(running):
+            task_id = filed[key]
+            row = _task(conn, task_id)
+            state = row.get("state")
+            if state not in ENDED:
+                continue
+            deps.say(f"bench: {key} is {state}")
+            del running[key]
+            ended = True
+            reason = row.get("failure_reason") or ""
+            if state == "failed" and reason.startswith(CONFIG_REFUSAL):
+                # The engine refused the project's configuration before any
+                # model was asked: every other Task would be refused in the
+                # same words.
+                return released, False, (
+                    f"Task {task_id} ({key}) was refused by the engine —"
+                    f" {reason} — and the Tasks after it would be too")
+        if ended or not running:
+            continue
+        for key, deadline in running.items():
+            task_id = filed[key]
+            state = _task(conn, task_id).get("state")
             if until is not None and deps.clock() >= until:
                 return released, False, (
                     f"the run's deadline {_stamp(until)} passed while Task"
-                    f" {task_id} ({task.key}) was {state}")
+                    f" {task_id} ({key}) was {state}")
             if deps.clock() >= deadline:
                 return released, False, (
-                    f"Task {task_id} ({task.key}) was still {state} after"
+                    f"Task {task_id} ({key}) was still {state} after"
                     f" {timeout:g} s — is the project's builder running?")
-            deps.sleep(POLL_S)
-        reason = _task(conn, task_id).get("failure_reason") or ""
-        if state == "failed" and reason.startswith(CONFIG_REFUSAL):
-            # The engine refused the project's configuration before any model
-            # was asked: every other Task would be refused in the same words.
-            return released, False, (
-                f"Task {task_id} ({task.key}) was refused by the engine —"
-                f" {reason} — and the Tasks after it would be too")
+        deps.sleep(POLL_S)
     return released, False, ""
 
 
@@ -383,8 +408,8 @@ def _configuration(conn, task_ids) -> dict:
 
 def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
         keep: bool = False, timeout: float = TASK_TIMEOUT_S,
-        until: float | None = None) -> dict:
-    """One whole run; its report document."""
+        until: float | None = None, at_once: int = 1) -> dict:
+    """One whole run; its report document. ``at_once`` as :func:`carry_out`."""
     if budget <= 0:
         raise Refused("the budget is an amount above 0")
     started = deps.clock()
@@ -401,7 +426,8 @@ def run(deps: Deps, suite, slug: str, *, budget: Decimal, run_id: str,
         deps.say(f"bench: {len(filed)} Tasks filed in {slug}, parked")
         try:
             released, over_budget, stopped = carry_out(
-                deps, conn, suite, filed, budget, timeout=timeout, until=until)
+                deps, conn, suite, filed, budget, timeout=timeout, until=until,
+                at_once=at_once)
             ids = [filed[key] for key in released]
             rows = {key: _task(conn, filed[key]) for key in released}
             heads = {key: rows[key]["head_sha"] for key in released

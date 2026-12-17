@@ -590,6 +590,57 @@ def test_a_run_of_some_tasks_files_and_reports_those_alone(world, conn):
     assert doc["totals"]["released"] == 3
 
 
+def _counting_queued(world) -> list:
+    """How many Tasks waited in the queue each time the run slept."""
+    seen: list = []
+    original = world.sleep
+
+    def sleep(seconds):
+        with psycopg.connect(world.dsn) as owner:
+            seen.append(owner.execute(
+                "SELECT count(*) FROM tasks WHERE state = 'queued'").fetchone()[0])
+        original(seconds)
+
+    world.sleep = sleep
+    return seen
+
+
+def test_a_run_keeps_one_task_in_the_queue_at_a_time_by_default(world):
+    seen = _counting_queued(world)
+
+    a_run(world)
+
+    assert seen and max(seen) == 1, seen
+
+
+def test_a_run_may_keep_two_tasks_in_the_queue_at_once(world, conn):
+    """A Local Trial on a machine that serves two Tasks releases the second
+    before the first has ended; each is still filed, released and reported."""
+    seen = _counting_queued(world)
+
+    doc = a_run(world, at_once=2)
+
+    assert max(seen) == 2, seen
+    assert doc["totals"]["released"] == doc["totals"]["green"] == 7
+    assert [entry["key"] for entry in doc["tasks"]] == [t.key for t in SHOP.tasks]
+    released = [text for text in world.said if " released as Task " in text]
+    assert len(released) == 7
+
+
+def test_two_at_once_still_stop_at_the_budget_before_the_next_release(world):
+    """0.04 $ a Task and 0.10 $ to spend: the budget is read before every
+    release, so the run overshoots it by at most the Tasks in flight."""
+    doc = a_run(world, budget="0.10", at_once=2)
+
+    assert doc["stopped_by_budget"] is True
+    assert doc["totals"]["released"] == 4
+
+
+def test_a_run_releases_at_least_one_task_at_a_time(world):
+    with pytest.raises(bench.Refused):
+        a_run(world, at_once=0)
+
+
 def test_a_subset_names_a_task_the_suite_has():
     with pytest.raises(suites.SuiteError) as refusal:
         suites.subset(SHOP, ["vat-rounding", "teleport"])
