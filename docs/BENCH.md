@@ -280,6 +280,51 @@ and name them relative to the checkout (`bench-results/arms/all-cheap.yaml`).
 A key file for Claude Code holds that session's key alone; never point it at
 the deployment's `providers.env`.
 
+**A wrapper sets these values from files, so that no agent handles a token.**
+The person who runs a checkpoint keeps each value in a file of its own,
+readable by that person alone and outside every checkout, and writes one small
+script that exports them and starts `host.py`. The agents that play the owner
+call the script; the token is on no command line, in no prompt and in no
+answer of theirs. An example, every value a placeholder:
+
+```bash
+#!/usr/bin/env bash
+# bench-drive — one harness command, with the deployment's values read from files.
+set -euo pipefail
+values=<a directory outside every checkout, readable by you alone>
+export FORGEJO_USER_TOKEN="$(cat "$values/owner-token")"
+export BENCH_OWNER_USER="$(cat "$values/owner-user")"
+export BENCH_OWNER_NAME="$(cat "$values/owner-name")"
+export BENCH_OWNER_EMAIL="$(cat "$values/owner-email")"
+export BENCH_PANEL_URL="$(cat "$values/panel-url")"   # http://panel:<the panel's port>
+exec python3 <the target's checkout>/scripts/bench/host.py <target> drive "$@"
+```
+
+An owner then runs `bench-drive merge --run cp1 --project zins --wave 1 --pull 3`
+and never sees the token.
+
+**Reading a pull request as the owner, before merging it.** Owner Policy
+rule 4 asks the owner to read each pull request before its merge. The harness
+has no command for that: the owner reads it through the forge's API, with
+the owner's own token, read from its file in the same way — for example in a
+second script beside the wrapper (placeholders again):
+
+```bash
+#!/usr/bin/env bash
+# bench-read-pull <repository> <number> — what the owner reads before a merge.
+# <the directory of your values>/owner-auth-header holds one line, mode 600:
+#   Authorization: token <the owner's token>
+# curl reads the header from that file itself, so the token is on no command line.
+set -euo pipefail
+header=<the directory of your values>/owner-auth-header
+api=<the forge's address>/api/v1/repos/<the projects' owner>/$1/pulls/$2
+curl -fsS -H @"$header" "$api"          # title, body, draft, base and head
+curl -fsS -H @"$header" "$api/files"    # the files it changes
+curl -fsS -H @"$header" "$api.diff"     # the change itself
+```
+
+A draft pull request carries a Failure Report and is never merged (rule 4).
+
 ## A run, step by step
 
 Every command below is `python3 scripts/bench/host.py <target> drive <command>
@@ -317,18 +362,39 @@ drive grade --run cp1 --project zins --wave 1       # and the other four: 0, 0, 
 
 `create` makes the run's directory, stores the Owner Policy in it with its
 hash, and writes one finished project file per project under `projects/`:
-slug `<prefix><project>`, the acceptance convention, the Protected Paths, the
+slug `<prefix><project>`, the acceptance convention, the Protected Paths
+(for `zins`, `abgleich` and `termine` the Decision Record's `DECISIONS.md`
+among them, as the project files of the run of 2026-12-14 had it), the
 Decision Record on where the seed holds a `DECISIONS.md`, and **documentation
 and the Architecture Model written out as off** — the five projects run
 without both, so that their numbers stay comparable with the baseline. An Arm
 with `holdout: true` gets `proof.holdout.mode: advisory`; nothing else
 differs between Arms. `host.py … projects` copies those files into the
-deployment's `projects/` folder, never over a file that is there, and runs
-`bootstrap` once, which creates the repositories, the bot's access and the
-branch protection. Fresh projects need a fresh prefix. `seed` pushes a
-project's seed to its default branch as the owner, one commit, never forced,
-and only onto an empty repository. The builder sees a new project within a
-minute.
+deployment's `projects/` folder and runs `bootstrap` once, which creates the
+repositories, the bot's access and the branch protection. It never writes
+over a file that is there. Called again — after one file was placed by hand,
+say — it writes the run's files that are missing, leaves and names the ones
+that are there with the same bytes, runs `bootstrap`, and refuses before
+writing anything when a file that is there differs from the run's.
+`host.py <target> bootstrap` runs the target's `bootstrap` alone. Fresh
+projects need a fresh prefix. `seed` pushes a project's seed to its default
+branch as the owner, one commit, never forced, and only onto an empty
+repository. The builder sees a new project within a minute.
+
+**A run needs a board without projects of similar names.** On a deployment
+that still holds the projects of an earlier run (`bd-zins`, …) the Planner's
+list of projects is cut short, and in the first paid checkpoint it worked in
+the old project of the similar name in three of five projects. So
+`host.py … projects` refuses, before it writes anything, a deployment whose
+`projects/` folder holds another project — one that is not retired — whose
+slug is a project name of the suite or ends in `-` and that name (`c2-zins`
+beside the run's `c3-zins`, not `magazins`), and names each. The slug is read
+from each file's `slug:` line, as the product reads it, and a file whose name
+begins with `_` is skipped, as the product skips it. Retire them first:
+move their files out of the deployment's `projects/` folder and run
+`host.py <target> bootstrap`, which retires a project whose file is gone.
+Their repositories and Tasks stay; moving a file back and running `bootstrap`
+again takes the retirement back.
 
 **Grade every fresh project once, right after its seed.** It is the first
 step of every run and it is free: it exercises the clone, the Sandbox and
@@ -342,7 +408,8 @@ measure anything.
 ```bash
 drive step-open --run cp1 --step checkpoint-1 \
     --go-by "<who gave the go>" --go-at <when, ISO 8601> --go-note "<the request's words>" \
-    --cap openrouter=8 --source openrouter=openrouter-key:OPENROUTER_API_KEY@/run/bench/providers.env
+    --cap openrouter=8 --source openrouter=openrouter-key:OPENROUTER_API_KEY@/run/bench/providers.env \
+    --allowance openrouter=1.20          # room for what is in flight; 15 % of the cap when left out
 drive arm --run cp1                        # the Arm's Endpoint Settings, each with its Capability Probe
 …
 drive step-close --run cp1
@@ -364,11 +431,13 @@ drive watch  --run cp1 --project zins --wave 1      # returns when something wai
 drive events --run cp1 --project zins --wave 1      # read what the Planner said
 drive answer --run cp1 --project zins --wave 1 --text "…"
 drive yes    --run cp1 --project zins --wave 1 --text "…"
+drive continue --run cp1 --project zins --wave 1    # sends "continue"; --text sends your own words
 drive approve-protected --run cp1 --project zins --wave 1 --task 11 --path pyproject.toml --path conftest.py
 drive go     --run cp1 --project zins --wave 1
 drive merge  --run cp1 --project zins --wave 1 --pull 3
 drive requeue --run cp1 --project zins --wave 1 --task 12
 drive replan  --run cp1 --project zins --wave 1 --task 12
+drive archive --run cp1 --project zins --wave 1     # end a live session that loops or went quiet
 drive reorder --run cp1 --project zins --wave 1     # only after a Planner session that died
 drive cancel-plan --run cp1 --project zins --wave 1
 drive give-up --run cp1 --project zins --wave 1 --cause "matrix, three times at the same test"
@@ -384,17 +453,57 @@ Stalled Task, a finished plan, the Money Guard's stop, or the end of
 Planner's harness recorded that it called no tool; a message sent while a
 turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
 
+What `watch` says, in more detail:
+
+- **How the Planner's turn ended**: the Planner answered (or its answer was
+  cut off at the output limit, which is said), asked a question,
+  ended in an error (the error's words follow), reached its step limit or its
+  time limit, or was stopped. A turn that reached its step limit with three
+  or more refused calls of one tool, whatever words the refusals had, has
+  looped, and is named so: the tool, how many times and in how many wordings,
+  and its last refusal word for word. Where two tools were refused as often,
+  the one refused last is named and the other beside it. The Owner Policy
+  says what the owner does then (rule 8). `events` ends with the same lines.
+- **What is shortened where.** `watch` gives an error's text on one line of
+  at most 400 characters; the refusal of a looping turn it gives whole.
+  `events` prints every event's payload in full, and the Planner's answer and
+  a looping turn's refusal in full as well: quote a refusal from there or
+  from `watch`, never from a shortened error line.
+- **A turn that has gone quiet.** When the Planner's turn has begun and not
+  ended, its session has produced no event for `--quiet-seconds` (600 by
+  default: twice the model client's default request timeout, so one slow
+  request alone does not trip it) and no Task of the plan is claimed or
+  building, `watch` returns and says what it saw: no event for that long and
+  no recorded end. That does not prove that nothing runs: an endpoint may be
+  allowed a request of more than 300 s, and the model client retries a busy
+  endpoint without writing a session event. Read the session with `events`;
+  if the turn is dead, `archive` ends it and `reorder` gives the Order again.
+- **Drafts wait for the go** once the Planner's turn has ended — and always in
+  a session no turn was ever asked of, which is where the harness files the
+  pre-written Task of Wave 2 of `ledger-refactor`.
+- **A pull request the owner has merged is not named again.** The product
+  settles a merged Task from `reviewing` to `done` some seconds after the
+  merge (10 to 60 s were seen). `watch` reads the merges from the Action Log:
+  every merge of the run goes through `merge`, so the log knows each one at
+  once and no read of the forge is needed. A merge the forge refused is no
+  merge there, and its pull request is named again.
+
 **Keep a watcher running whenever Tasks of the run are queued or running.**
-The Money Guard reads the providers' figures at the owner's actions and when
-a Task of a watched plan ends. Tasks nobody watches spend without a reading
-until the next owner action. `watch` refuses when no step is open.
+The Money Guard reads the providers' figures at the owner's actions, when a
+Task of a watched plan ends, and every `--read-every` seconds (60 by default)
+while `watch` waits. Tasks nobody watches spend without a reading until the
+next owner action. `watch` refuses when no step is open.
 
 `answer` goes to the question the Planner asked through its question tool,
 and is refused when none is open. What the Planner asked in plain text is
 answered with `yes`, when it proposed Tasks, or with `say`. `yes` and
 `continue` are both a message to the Planner, and so is `say`: the harness
 sends the text as it is and logs the kind of the command the owner chose.
-Nothing in the harness tells a yes from a "continue" by its words.
+Nothing in the harness tells a yes from a "continue" by its words. Every
+message needs a text (`--text` or `--text-file`) but one: `continue` given no
+text sends the fixed word `continue` — what the Planner's harness itself tells
+the human to say for the next turn — and its line keeps the kind `continue`
+and records `"fixed_text": "continue"` in its detail.
 
 `approve-protected` approves one Task of type `protected` by itself, saying
 back the Protected Paths the Task view names. A plan's approval, and so
@@ -405,7 +514,22 @@ decision in the sense of the targets is Thomas' to say.
 
 `reorder` gives the Wave's Order once more in a new session when the first
 session ended in an error or was archived. It is overhead — starting a tool
-again — and the report lists it.
+again — and the report lists it. A session that is alive but useless — a
+Planner that repeats one refused call turn after turn, or a turn that went
+quiet — is ended first with `archive`: the panel's own route
+(`POST /tph/sessions/<id>/archive`, with the panel's login), which also stops
+a turn that still runs. It is overhead with a kind of its own, `archive`,
+spends nothing, and is refused for a session archived already and for a Wave
+that is a pre-written Task. The Owner Policy (rule 8) says when the owner
+does it.
+
+After `archive` and `reorder` the plan is every session the run started for
+it, and the Tasks the first session filed stay the plan's: `plan` lists them,
+`merge` takes their pull requests, and `cancel-plan` and `give-up` end them —
+the product's cancel of a plan is asked once per session, the archived one
+included, and the harness's own step stands in per session where the product
+has none; it is still one line. `go`, the messages and `answer` are the last
+session's. `watch` and the report read every session too.
 
 **Exit codes** of every command: 0 done; 1 the product refused the action,
 and the logged line says why; 2 the harness refused before acting, and
@@ -415,6 +539,20 @@ done.
 
 Grade a Wave when it has ended and before the next Wave's commit: the hidden
 checks run on the default branch as it stands then.
+
+**The five projects may run side by side.** Their Waves do not depend on
+each other, so an owner — or one owner agent per project — may give all five
+Orders and keep one `watch` per plan running at once; only the Waves of one
+project run in order. The Money Guard serves them all from one step: its
+file is locked per reading, and every reading counts the whole provider.
+What that does to the numbers: the time totals of an Arm count a moment
+once, however many plans ran in it; but a plan's own provider figure — what
+the provider's usage rose by between that plan's first and last reading —
+then holds what the other plans spent meanwhile. The report marks such
+figures as overlapping and never adds them up; the five per-plan figures of
+the first paid checkpoint added up to more than its step spent. The cost of
+the run is the step's own figure (before, after, spent), which the report
+gives first.
 
 **5. The report.**
 
@@ -432,7 +570,7 @@ its group:
 | Group | Kinds |
 |---|---|
 | decision | `order` (the session and its first message are one), `yes`, `answer`, `go`, `merge`, `requeue`, `replan`, `go-replacement`, `cancel-plan`, `commit` |
-| overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop`, `reorder`, `approve-protected` |
+| overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop`, `reorder`, `archive`, `approve-protected` |
 | setup, guard (in neither sum) | `seed`, `arm`; `halt`, `resume` |
 
 The targets the report holds a run to: overhead 0, each overhead action being
@@ -458,7 +596,17 @@ with `harness:` when a step of the harness stood in:
 A go on a plan that holds a Replacement — a parked Task that names the Task
 it replaces — is logged as `go-replacement`: the product's release ends the
 replaced Task and moves its dependents in the same action.
-`give-up` is `cancel-plan` with its cause recorded.
+`give-up` is `cancel-plan` with its cause recorded. The line of either names
+the Tasks it `cancelled` — a failed Task among them, whose draft pull request
+its cancel closes — the running ones it `stopped`, and under `left` only the
+Tasks left as they are because a ready pull request of theirs waits for the
+owner's merge. An empty `left` says that no such pull request was there, not
+that no draft pull request was.
+
+Every line about a plan carries the plan's Planner session, the lines of a
+merge, a requeue, a cancel, a stop and a single approval included. The one
+line without a session is the owner's `commit`: it begins the Wave, before
+the Wave's session exists.
 
 The routes are looked for at the paths in `ROUTES` of
 `scripts/bench/owner.py`: go (`POST /api/planning/sessions/<id>/go`) and
@@ -476,7 +624,9 @@ merges a plan, and the product has none either.
 
 **The Owner Policy** (`scripts/bench/OWNER-POLICY.md`) is copied into the
 run's directory by `create`, and its sha256 is in `run.json` and in the
-report. Every action first checks that the stored copy is unchanged. The
+report. Every action first checks that the stored copy is unchanged. A change
+to the policy's text between two runs changes its hash; that is expected, and
+the report names the hash each run was held to. The
 policy's countable rules are enforced: a second requeue of a Task is refused.
 What it forbids outright — weakening a gate, writing a test, raising a limit,
 approving a proposal — the harness has no command for.
@@ -503,15 +653,44 @@ session, the reviewer's included, is started only under a cap that counts
 it and has room for the most it may spend (`max_usd`).
 
 The figures are read before the step, before every action that can spend,
-when `watch` starts and after every Task it sees end, before and after every
-Claude Code session, and after the step; each reading is a line of
-`usage.jsonl`.
+when `watch` starts, after every Task it sees end and every `--read-every`
+seconds while it waits (60 by default), before and after every Claude Code
+session, and after the step; each reading is a line of `usage.jsonl`. The
+reading on an interval is there because a provider posts its figure in lumps
+and a Task can run for many minutes: in the first paid checkpoint the gaps
+between readings were up to 401 s, and one rise between two readings was
+0.91 USD. A reading costs nothing: an `openrouter-key` source asks the key's
+own usage route, which is not billed; a `queue` source reads the queue's own
+tables; a `claude-code` source reads the run's files.
 
-**At the cap the step is stopped.** Every project of the run is paused in
-the builder's control row, a running Planner turn is stopped, every further
-action that can spend is refused with exit code 3, and the report says so.
-Nothing is cancelled. A new step — a new go, a new cap — resumes the
-projects.
+**At the cap the step is stopped — with room for what is in flight.** A
+provider's figure is read after the spending, and a Planner turn or a
+Worker's attempt may still run when the figure reaches the cap: in the first
+paid checkpoint a step stopped at 8.0027 USD of a cap of 8 and closed at
+8.0458. So every cap has an **allowance**, and the step stops when what is
+spent plus the allowance reaches the cap. Give it at the go with
+`--allowance <provider>=<USD>`; without one it is 15 % of the cap (1.20 USD on
+a cap of 8). The step records each allowance and how it was set
+(`allowances`, `allowance_set` in `money.json`), and the report names both. A
+closed step that still spent more than its cap is named in the report with
+the overrun in words.
+
+The default is sized from one record, that of the first paid checkpoint: the
+largest rise of the figure between two readings was 0.91 USD of a cap of 8
+(11.4 %), and a Planner turn in flight added 0.0458 after the stop. **The
+allowance does not bound a step.** A provider that posts its figure later, or
+in larger lumps, can still close a step above its cap. Whoever must never
+exceed a figure opens the step with a cap below that figure.
+
+A Claude Code session's room is the cap less what is spent, not narrowed by
+the allowance: each session is held by its own `max_usd`, which must fit in
+that room before it starts. A step that counts only Claude Code sessions may
+therefore be opened with `--allowance <provider>=0`.
+
+When the step is stopped, every project of the run is paused in the builder's
+control row, a running Planner turn is stopped, every further action that can
+spend is refused with exit code 3, and the report says so. Nothing is
+cancelled. A new step — a new go, a new cap — resumes the projects.
 
 **A figure that cannot be read halts the step.** An action that can spend is
 refused while its figure cannot be read. When `watch` cannot read a figure
@@ -539,8 +718,9 @@ the Tasks it blocked start. Cancelling, stopping, an approval, the owner's
 commit, grading and the report cost nothing and are never refused by the
 guard.
 
-A Worker that is running when the cap is reached finishes its attempt, so a
-step can overshoot by what one attempt costs.
+A Worker that is running when the step stops finishes its attempt, and a
+Planner turn ends at its next step: the allowance is there for them, and the
+report shows by how much a step overran when they cost more.
 
 ## Claude Code alone, and the blind review
 
@@ -586,9 +766,11 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Hidden checks, and whether an Expected Refusal was met | the grades; `tasks`, `attempts`, `planner_events` for who named the contradicted test — a Task's hint "possible Specification problem" names the tests it rests on |
 | Owner actions by kind, decisions and overhead apart, per plan, beside the target | the Action Log |
 | The Planner: its plain-reply notices, its retried replies, its filing calls and the share of them the board refused | `planner_events` (notices by `cause`, `tool_call` rows), `planner.tool_refused` events |
-| Cost and tokens per model, the Planner apart | `model.response` events and `planner_events`, priced; the provider's own figure from the Money Guard's readings |
+| The cost of the run: each paid step's own figure — before, after, spent — as the provider counts it | `money.json` |
+| Cost and tokens per model, the Planner apart. A model without a price in `config/prices.yaml` reads "not priced", never 0; the price list is a deployment's knowledge and is completed there | `model.response` events and `planner_events`, priced; the provider's own figure per plan from the Money Guard's readings, marked as overlapping where plans ran at the same time — such figures are never added up |
 | Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
-| Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them | `attempts` (outcome, reason, tokens_in, duration_ms) |
+| Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them, a stall by its kind (`stalled (re-read)`, …) | `attempts` (outcome, reason, tokens_in, duration_ms) |
+| How many tool results were aged out of a Worker's context, and how many warnings a Worker's loop gave before a stall | `agent.aged` events (their `results`), `agent.warned` events |
 | Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
 | Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
 | Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |

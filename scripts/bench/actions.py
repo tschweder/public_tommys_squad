@@ -14,9 +14,10 @@ Each line names its **kind** and is counted in one of two groups:
   plan, the owner's own commit;
 - **overhead** is everything else the owner had to do: a "continue", carrying
   a failure to the Planner by hand, any other message, a cancel or a Stop
-  Request that only tidies the board, a second order after a Planner session
-  that died (starting a tool again), and the approval of a `protected` Task by
-  itself, which a plan's go refuses to carry.
+  Request that only tidies the board, archiving a Planner session that loops
+  or went quiet so that it can be given its Order again, a second order after
+  a Planner session that died (starting a tool again), and the approval of a
+  `protected` Task by itself, which a plan's go refuses to carry.
 
 The targets the report holds a run to: overhead is 0, and a clean plan of N
 Tasks costs exactly 3 + N decisions (order, yes, go, N merges); each failed
@@ -48,7 +49,7 @@ DECISIONS = ("order", "yes", "answer", "go", "merge", "requeue", "replan",
              "go-replacement", "cancel-plan", "commit")
 #: Everything else the owner had to do. Each one in a run is a defect to file.
 OVERHEADS = ("continue", "carry-failure", "message", "cancel", "stop", "reorder",
-             "approve-protected")
+             "approve-protected", "archive")
 #: What the harness did that is no owner action of the run.
 SETUPS = ("seed", "arm")
 GUARDS = ("halt", "resume")

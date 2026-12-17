@@ -213,6 +213,23 @@ def test_the_suite_is_the_five_projects_with_their_waves():
     assert STANDING.project("ledger-refactor").wave(2).commit is None
 
 
+def test_the_protected_paths_of_each_project_are_those_the_run_of_2026_12_14_used():
+    """The project files of that run on the test deployment protected the
+    Decision Record of the three new builds too; the suite now says so, and
+    the project file `create` writes carries it."""
+    contract = ["docs/BRIEF.md", "docs/VERTRAG.md", "docs/AENDERUNG-2.md",
+                "beispiele/**", "DECISIONS.md"]
+    ledger = ["docs/BRIEF.md", "docs/AENDERUNG-2.md"]
+    assert {project.key: list(project.protected_paths)
+            for project in STANDING.projects} == {
+        "zins": contract, "abgleich": contract, "termine": contract,
+        "ledger-fix": ledger, "ledger-refactor": ledger}
+    for key in ("zins", "abgleich", "termine"):
+        written = yaml.safe_load(orders.project_file(
+            STANDING, STANDING.project(key), slug=f"bd-{key}", owner="bench"))
+        assert "DECISIONS.md" in written["protected_paths"]
+
+
 def test_the_expected_refusals_are_the_one_of_the_run_and_the_added_one():
     found = {(project.key, wave.number): [refusal.key for refusal in wave.refusals]
              for project in STANDING.projects for wave in project.waves

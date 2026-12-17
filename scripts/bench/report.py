@@ -472,15 +472,45 @@ def _by_model(arm, who: str) -> dict:
     return summed
 
 
+def _priced_cell(usage: dict) -> str:
+    """A cost that holds a model without a price says so; it never reads 0."""
+    if not usage.get("unpriced"):
+        return f"{usage['usd']:.4f}"
+    if not usage["usd"]:
+        return "not priced"
+    return f"{usage['usd']:.4f} + not priced"
+
+
+def _steps_cost(arm) -> list[str]:
+    """The cost of the run as the provider counts it: each step's own figure."""
+    lines = []
+    for step in arm.get("money") or []:
+        if not step.get("spent"):
+            lines.append(f"- Step `{step['name']}`: not closed, or closed without a"
+                         f" last reading — its cost is not known yet.")
+            continue
+        lines.append(f"- Step `{step['name']}`: " + "; ".join(
+            f"{provider} {step['before'][provider]} USD before,"
+            f" {(step.get('after') or {}).get(provider, '?')} USD after,"
+            f" {amount} USD spent" for provider, amount
+            in sorted(step["spent"].items())) + ".")
+    return lines or ["- No paid step is recorded for this run."]
+
+
 def _cost_section(doc) -> list[str]:
     lines = ["", "## Cost and tokens", "",
-             "Every model request priced with `config/prices.yaml`, per model,"
-             " the Planner apart. The provider's own figure is what its usage"
-             " rose by between a plan's first and last reading of the Money"
-             " Guard; it is that plan's cost only when nothing else ran in"
-             " between."]
+             "The cost of the run, as the provider counts it, is each paid step's"
+             " own figure: what the provider's usage rose by from the step's"
+             " opening to its close. Below it, every model request priced with"
+             " `config/prices.yaml`, per model, the Planner apart; a model without"
+             " a price reads \"not priced\" and is counted as nothing. The"
+             " provider's own figure per plan is what its usage rose by between"
+             " the plan's first and last reading of the Money Guard; it is that"
+             " plan's cost only when nothing else ran in between."]
     for label, arm in zip(doc["labels"], doc["arms"]):
-        lines += ["", f"### {label}", ""]
+        lines += ["", f"### {label}", "", "The cost of the run, as the provider"
+                  " counts it, is each paid step's own figure:", ""]
+        lines += _steps_cost(arm) + [""]
         if arm["kind"] == "claude-code":
             lines += ["What each session reported for itself. A session that"
                       " was ended before it reported is counted with the most"
@@ -509,24 +539,38 @@ def _cost_section(doc) -> list[str]:
                   " Cost (USD) |", "|---|---|---|---|---|---|"]
         for who, name in (("tasks", "Workers"), ("planner", "Planner")):
             for model, entry in sorted(_by_model(arm, who).items()):
+                usd = f"{entry['usd']:.4f}" if entry["priced"] else "not priced"
                 lines.append(
                     f"| {name} | `{model}` | {entry['requests']} |"
-                    f" {entry['tokens_in']} | {entry['tokens_out']} |"
-                    f" {entry['usd']:.4f}{'' if entry['priced'] else ' (not priced)'} |")
-        lines += ["", f"Sum: {cost['usd']:.4f} USD — Workers"
+                    f" {entry['tokens_in']} | {entry['tokens_out']} | {usd} |")
+        lines += ["", ("Sum of what is priced" if cost["unpriced"] else "Sum")
+                  + f": {cost['usd']:.4f} USD — Workers"
                       f" {cost['tasks_usd']:.4f}, Planner {cost['planner_usd']:.4f}.",
                   "", "| Project | Wave | Workers (USD) | Planner (USD) | Sum (USD) |"
                       " Provider's own figure (USD) |", "|---|---|---|---|---|---|"]
+        crossed = False
         for plan in arm["plans"]:
             if not plan["ordered"]:
                 continue
-            delta = ", ".join(f"{provider} {amount:.4f}" for provider, amount
+            overlaps = plan["cost"].get("overlaps") or []
+            mark = (" (overlaps " + ", ".join(f"{project} {wave}"
+                                               for project, wave in overlaps) + ")"
+                    if overlaps else "")
+            crossed = crossed or bool(overlaps and plan["cost"]["provider_delta"])
+            delta = ", ".join(f"{provider} {amount:.4f}{mark}" for provider, amount
                               in sorted(plan["cost"]["provider_delta"].items()))
+            whole = {"usd": plan["cost"]["usd"], "unpriced": plan["cost"]["unpriced"]}
             lines.append(
                 f"| {plan['project']} | {plan['wave']} |"
-                f" {plan['cost']['tasks']['usd']:.4f} |"
-                f" {plan['cost']['planner']['usd']:.4f} |"
-                f" {plan['cost']['usd']:.4f} | {delta or '—'} |")
+                f" {_priced_cell(plan['cost']['tasks'])} |"
+                f" {_priced_cell(plan['cost']['planner'])} |"
+                f" {_priced_cell(whole)} | {delta or '—'} |")
+        if crossed:
+            lines += ["", "Plans marked as overlapping ran at the same time: each"
+                          " one's figure holds what the others spent meanwhile, so"
+                          " these figures are not added up and no sum of them is a"
+                          " cost. The cost of the run is the steps' own figure"
+                          " above."]
     return lines
 
 
@@ -613,6 +657,13 @@ def _waste_section(doc) -> list[str]:
         lines += [f"| `{row['cause']}` | {row['attempts']} | {row['tokens_in']} |"
                   f" {_percent(row['share_tokens'])} | {_number(row['seconds'])} |"
                   for row in arm["totals"]["failures"]] or ["| none | 0 | 0 | — | 0 |"]
+        agent = arm["totals"].get("agent")
+        if agent is not None:
+            lines += ["", f"- Tool results aged out of a Worker's context:"
+                          f" {agent['aged_results']}, in {agent['aged_events']}"
+                          f" agings (`agent.aged`).",
+                      f"- Warnings given before a stall: {agent['warned']}"
+                      f" (`agent.warned`)."]
     return lines
 
 
@@ -809,11 +860,14 @@ def _review_section(doc) -> list[str]:
 
 
 def _money_section(doc) -> list[str]:
+    from scripts.bench import money
+
     lines = ["", "## Money", "",
              "Every paid step runs under a recorded go and a cap per provider."
              " The Money Guard reads the provider's own usage figure before the"
              " step, before every action that can spend, after every Task and"
-             " after the step, and stops the step at the cap."]
+             " after the step, and stops the step when what is spent plus the"
+             " cap's allowance for what may still be in flight reaches the cap."]
     for label, arm in zip(doc["labels"], doc["arms"]):
         lines += ["", f"### {label}", ""]
         if not arm["money"]:
@@ -821,6 +875,12 @@ def _money_section(doc) -> list[str]:
         for step in arm["money"]:
             caps = ", ".join(f"cap {cap} USD for {provider}"
                              for provider, cap in sorted(step["caps"].items()))
+            allowances = step.get("allowances") or {}
+            caps += ("; " + ", ".join(
+                f"allowance {allowances[provider]} USD for {provider}"
+                f" ({(step.get('allowance_set') or {}).get(provider, 'set')})"
+                for provider in sorted(allowances)) if allowances
+                     else "; no allowance (recorded before the guard had one)")
             spent = ", ".join(f"{provider} {amount} USD" for provider, amount
                               in sorted((step.get("spent") or {}).items()))
             stopped = step.get("stopped")
@@ -828,9 +888,7 @@ def _money_section(doc) -> list[str]:
                 f"- Step `{step['name']}`: go by {step['go']['by']} at"
                 f" {step['go']['at']}; {caps}; "
                 + (f"spent {spent}; " if spent else "not closed yet; ")
-                + (f"**stopped at the cap** of {stopped['provider']}"
-                   f" ({stopped['spent']} USD, {stopped['when']},"
-                   f" {stopped['at']}); " if stopped else "not stopped; ")
+                + (_stopped_words(stopped) if stopped else "not stopped; ")
                 + f"{len(step.get('refused') or [])} actions refused.")
             halts = list(step.get("halts") or []) + (
                 [step["halted"]] if step.get("halted") else [])
@@ -841,7 +899,32 @@ def _money_section(doc) -> list[str]:
                       for halt in halts]
             if step.get("unread"):
                 lines.append(f"  - Closed without a last reading: {step['unread']}.")
+            for provider, over in money.overrun(step).items():
+                said = (f"  - **Over its cap:** {provider} spent"
+                        f" {step['spent'][provider]} USD, {over} USD more than its cap"
+                        f" of {step['caps'][provider]} USD")
+                if stopped:
+                    said += (f": what was in flight when the step stopped cost more"
+                             f" than its allowance of"
+                             f" {money.allowance_of(step, provider)} USD.")
+                else:
+                    said += (", and the step was never stopped: the figure passed the"
+                             " stop line between two readings, or after the last of"
+                             " them, and the close read it.")
+                lines.append(said)
     return lines
+
+
+def _stopped_words(stopped: dict) -> str:
+    """How a step was stopped: at its cap, or short of it by its allowance."""
+    when = f"{stopped['when']}, {stopped['at']}"
+    if Decimal(stopped["spent"]) >= Decimal(stopped["cap"]):
+        return (f"**stopped at the cap** of {stopped['provider']}"
+                f" ({stopped['spent']} USD, {when}); ")
+    return (f"**stopped** with {stopped['spent']} USD spent of the cap of"
+            f" {stopped['cap']} USD for {stopped['provider']}, the allowance of"
+            f" {stopped.get('allowance') or '0'} USD kept for what was still in"
+            f" flight ({when}); ")
 
 
 def run_markdown(doc: dict) -> str:

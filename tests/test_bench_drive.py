@@ -569,7 +569,8 @@ def test_a_turn_has_ended_when_the_planners_last_event_is_its_own_last_word():
     assert watch.turn_state(asked) == {"ended": True, "question": "call_1_0",
                                        "last_seq": 3, "replied": False,
                                        "how": "question", "answer": None,
-                                       "answer_outside": False}
+                                       "answer_outside": False, "idle": False,
+                                       "repeated": None}
     assert watch.turn_state(events("user", "error"))["ended"] is True
     going = events("user", "notice")
     going[-1]["payload"] = {"content": "the deadline ended this turn in the middle of"
@@ -577,7 +578,8 @@ def test_a_turn_has_ended_when_the_planners_last_event_is_its_own_last_word():
     assert watch.turn_state(going)["ended"] is False
     assert watch.turn_state([]) == {"ended": False, "question": None, "last_seq": 0,
                                     "replied": True, "how": None, "answer": None,
-                                    "answer_outside": False}
+                                    "answer_outside": False, "idle": True,
+                                    "repeated": None}
 
 
 # --- how a Planner turn ends, as its harness writes it ------------------------------------
@@ -669,6 +671,18 @@ def test_an_answer_cut_off_at_the_output_limit_has_still_ended_the_turn():
         ("notice", {"content": "the answer was cut off at the output limit after"
                                " 4096 output tokens"})))
     assert (found["ended"], found["answer"]) == (True, "The plan is")
+
+
+def test_a_cut_off_answer_is_said_to_be_cut_off():
+    turn = watch.turn_state(_turn(
+        ("assistant", {"content": "The plan is"}),
+        ("notice", {"content": "the answer was cut off at the output limit after"
+                               " 4096 output tokens"})))
+    assert turn["how"] == "cut_off"
+    item, = watch.waiting([], turn)
+    assert item["how"] == "cut_off"
+    assert "the Planner's answer was cut off at the output limit" in item["say"]
+    assert "the Planner answered" not in item["say"]
 
 
 def test_an_error_ends_the_turn():
@@ -768,6 +782,253 @@ def test_the_watcher_gives_up_waiting_when_the_time_is_up():
                                              " 60 s"}]
 
 
+def test_the_watcher_reads_the_guard_on_its_interval_while_it_waits():
+    """The provider posts its figure in lumps, and a Task may run for many
+    minutes: the watcher reads the figure every `read_every` seconds as well,
+    so a figure that rises between two Task ends stops the step there."""
+    busy = {"ended": False, "question": None, "last_seq": 5, "replied": True}
+    world = WatchWorld([([_task(1, "building")], busy)])
+
+    def check(when, **where):
+        world.checks.append((when, world.now))
+        return {"stopped": when == "interval" and world.now >= 120,
+                "reason": "the cap of 8 USD for openrouter is reached"}
+
+    world.check = check
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=3600,
+                        poll=20, read_every=60)
+    assert found == [{"what": "guard",
+                      "say": "the cap of 8 USD for openrouter is reached"}]
+    assert world.checks == [("watch-start", 0.0), ("interval", 60.0),
+                            ("interval", 120.0)]
+
+
+def test_a_reading_after_a_task_starts_the_interval_again():
+    busy = {"ended": False, "question": None, "last_seq": 5, "replied": True}
+    world = WatchWorld([([_task(1, "building"), _task(2, "building")], busy),
+                        ([_task(1, "building"), _task(2, "building")], busy),
+                        ([_task(1, "failed", handed_over=True),
+                          _task(2, "building")], busy)])
+    world.check = lambda when, **where: world.checks.append(
+        (when, world.now)) or {"stopped": False}
+    watch.watch(world.deps(), project="zins", wave=1, max_seconds=130, poll=20,
+                read_every=60)
+    assert world.checks == [("watch-start", 0.0), ("after-task", 40.0),
+                            ("interval", 100.0)]
+
+
+def test_the_watch_command_reads_on_an_interval_of_sixty_seconds_by_default():
+    args = drive.parser().parse_args(["watch", "--run", "r1", "--project", "zins",
+                                      "--wave", "1"])
+    assert args.read_every == 60.0 == watch.READ_EVERY
+    args = drive.parser().parse_args(["watch", "--run", "r1", "--project", "zins",
+                                      "--wave", "1", "--read-every", "30"])
+    assert args.read_every == 30.0
+
+
+# --- what the first paid checkpoint showed the watcher missed ---------------------------------
+
+
+def test_a_draft_of_a_session_no_turn_was_asked_of_waits_for_the_go():
+    """The pre-written Task of a Wave is filed by the harness into a session
+    nobody sent a message to: no Planner turn runs or ever ran, and its
+    draft waits for the go as any other does."""
+    idle = watch.turn_state([])
+    assert idle["idle"] is True and idle["ended"] is False
+    found = watch.waiting([_task(901, "parked", approved=False)], idle)
+    assert [(item["what"], item.get("task")) for item in found] == [("go", 901)]
+    world = WatchWorld([([_task(901, "parked", approved=False)], idle)])
+    found = watch.watch(world.deps(), project="ledger-refactor", wave=2,
+                        max_seconds=480, poll=20)
+    assert [item["what"] for item in found] == ["go"]
+
+
+def test_a_turn_that_has_begun_is_never_idle():
+    assert watch.turn_state(_turn())["idle"] is False
+    assert watch.turn_state(_turn(("assistant", {"content": "Done."})))["idle"] is False
+
+
+def test_a_pull_request_the_owner_merged_is_not_named_again_while_it_settles():
+    """The product settles a merged Task from `reviewing` to `done` some
+    seconds after the merge: the Action Log already knows the merge."""
+    tasks = [_task(2, "reviewing", pr_number=7, merged=True),
+             _task(3, "reviewing", pr_number=8)]
+    found = watch.waiting(tasks, {"ended": False, "question": None, "last_seq": 5})
+    assert [(item["what"], item.get("pull")) for item in found] == [("merge", 8)]
+
+
+def _quiet(last_at=None, **turn):
+    return {"ended": False, "question": None, "last_seq": 5, "replied": True,
+            "idle": False, "last_at": last_at, **turn}
+
+
+#: A Task that neither runs nor waits for the owner.
+_BLOCKED = _task(1, "queued", blockers_open=1)
+
+
+def test_a_turn_that_has_produced_nothing_for_the_stated_time_is_named():
+    """A turn that stopped mid-sentence and recorded no end: nothing else of
+    the plan runs, and the session has been silent for the stated time."""
+    world = WatchWorld([([_BLOCKED], _quiet(last_at=0.0))])
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=3600,
+                        poll=20, quiet=600)
+    assert [item["what"] for item in found] == ["silent"]
+    assert found[0]["how"] == "silent"
+    assert "no event for 600 s" in found[0]["say"]
+    assert "session event 5" in found[0]["say"]
+    # What was seen, and the way out: not a claim that nothing runs, since an
+    # endpoint may take longer than that and a retry writes no event.
+    assert "nothing is running" not in found[0]["say"]
+    assert "nothing else of the plan runs" not in found[0]["say"]
+    assert "no Task of the plan is claimed or building" in found[0]["say"]
+    assert "if it is dead, `archive` ends it" in found[0]["say"]
+    assert world.now == 600, "named as soon as the stated time has passed"
+
+
+def test_a_quiet_turn_is_not_named_while_something_else_of_the_plan_runs():
+    world = WatchWorld([([_task(1, "building")], _quiet(last_at=0.0))])
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=1200,
+                        poll=20, quiet=600)
+    assert [item["what"] for item in found] == ["time"]
+
+
+def test_a_quiet_turn_is_timed_from_when_the_watcher_saw_it_without_a_time_of_its_own():
+    world = WatchWorld([([], _quiet())])
+    world.now = 5000.0
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=3600,
+                        poll=20, quiet=300)
+    assert [item["what"] for item in found] == ["silent"]
+    assert world.now == 5300.0
+
+
+def test_a_turn_that_produces_events_is_not_quiet():
+    script = [([], _quiet(last_at=float(seconds), last_seq=seconds))
+              for seconds in range(0, 2000, 20)]
+    world = WatchWorld(script)
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=1000,
+                        poll=20, quiet=300)
+    assert [item["what"] for item in found] == ["time"]
+
+
+@pytest.mark.parametrize("events, how, words", [
+    ([("assistant", {"content": "Two Tasks are filed."})], "answered",
+     "the Planner answered"),
+    ([("error", {"content": "malformed reply: the JSON ends early"})], "error",
+     "ended in an error: malformed reply: the JSON ends early"),
+    ([("notice", {"content": "40 steps ended this turn"})], "max_steps",
+     "ended at its step limit"),
+    ([("notice", {"content": "the deadline ended this turn"})], "deadline",
+     "ended at its time limit"),
+    ([("notice", {"content": "the human stopped this turn"})], "stopped",
+     "was stopped"),
+])
+def test_the_watcher_says_how_a_turn_ended(events, how, words):
+    turn = watch.turn_state(_turn(*events))
+    found = watch.waiting([], turn)
+    assert [(item["what"], item.get("how")) for item in found] == [("reply", how)]
+    assert words in found[0]["say"]
+
+
+def _refused_calls(times, *, tool="create_task",
+                   refusal="error: the plan names no Acceptance Command", first=0):
+    events = []
+    for step in range(first, first + times):
+        events += [("tool_call", {"id": f"call_{step}_0", "name": tool,
+                                  "arguments": {"title": f"try {step}"}}),
+                   ("tool_result", {"id": f"call_{step}_0", "content": refusal})]
+    return events
+
+
+_LIMIT = ("notice", {"content": "40 steps ended this turn"})
+
+
+def test_a_turn_that_repeated_one_refused_call_to_its_step_limit_is_named_so():
+    turn = watch.turn_state(_turn(*_refused_calls(4), _LIMIT))
+    assert turn["how"] == "max_steps"
+    assert turn["repeated"] == {"tool": "create_task", "times": 4, "wordings": 1,
+                                "refusal": "error: the plan names no Acceptance"
+                                           " Command", "tied": []}
+    item, = watch.waiting([], turn)
+    assert item["how"] == "max_steps" and item["repeated"]["times"] == 4
+    assert "after repeating one refused call 4 times (`create_task`)" in item["say"]
+    assert "error: the plan names no Acceptance Command" in item["say"]
+    assert "Owner Policy" in item["say"]
+
+
+def test_two_tools_refused_as_often_as_each_other_are_a_loop_named_by_the_last():
+    alternating = []
+    for step in range(20):
+        alternating += _refused_calls(1, first=2 * step, refusal="error: no plan")
+        alternating += _refused_calls(1, tool="update_parked_task", first=2 * step + 1,
+                                      refusal="error: no such Task")
+    turn = watch.turn_state(_turn(*alternating, _LIMIT))
+    assert turn["repeated"] == {"tool": "update_parked_task", "times": 20,
+                                "wordings": 1, "refusal": "error: no such Task",
+                                "tied": ["create_task"]}
+    item, = watch.waiting([], turn)
+    assert "20 times (`update_parked_task`, and `create_task` as often)" in item["say"]
+
+
+def test_one_tool_refused_in_several_wordings_is_a_loop_quoting_the_last():
+    calls = []
+    for wording in range(5):
+        calls += _refused_calls(8, first=8 * wording,
+                                refusal=f"error: wording {wording} of the refusal")
+    turn = watch.turn_state(_turn(*calls, _LIMIT))
+    assert turn["repeated"] == {"tool": "create_task", "times": 40, "wordings": 5,
+                                "refusal": "error: wording 4 of the refusal",
+                                "tied": []}
+    item, = watch.waiting([], turn)
+    assert "in 5 wordings; the last: error: wording 4 of the refusal" in item["say"]
+
+
+def test_watch_gives_a_looping_refusal_uncut():
+    refusal = "error: " + " ".join(f"word{index}" for index in range(120))
+    assert len(refusal) > 400
+    turn = watch.turn_state(_turn(*_refused_calls(3, refusal=refusal), _LIMIT))
+    item, = watch.waiting([], turn)
+    assert refusal in item["say"]
+
+
+@pytest.mark.parametrize("events", [
+    # A refused call twice is no loop yet.
+    _refused_calls(2) + [_LIMIT],
+    # Two refusals of one tool and a success after them.
+    _refused_calls(2) + [("tool_call", {"id": "call_9_0", "name": "create_task",
+                                        "arguments": {}}),
+                         ("tool_result", {"id": "call_9_0", "content": "Task 7 filed"}),
+                         _LIMIT],
+    # A turn that ended otherwise did not run into its step limit.
+    _refused_calls(4) + [("assistant", {"content": "I cannot file it."})],
+])
+def test_a_turn_without_one_refused_call_repeated_to_its_limit_is_not_said_to_loop(
+        events):
+    assert watch.turn_state(_turn(*events))["repeated"] is None
+
+
+def test_the_events_command_prints_every_payload_whole(tmp_path, capsys):
+    run = a_run(tmp_path)
+    long = "x" * 6000
+    owner = SimpleNamespace(events=lambda project, wave, after=0: _turn(
+        ("assistant", {"content": long})))
+    args = SimpleNamespace(command="events", project="zins", wave=1, after=0)
+    drive._owner_command(args, run, None, owner)
+    assert long in capsys.readouterr().out
+
+
+def test_the_events_command_says_when_a_turn_repeated_one_refused_call(tmp_path, capsys):
+    run = a_run(tmp_path)
+    window = _turn(*_refused_calls(3),
+                   ("notice", {"content": "40 steps ended this turn"}))
+    owner = SimpleNamespace(events=lambda project, wave, after=0: window)
+    args = SimpleNamespace(command="events", project="zins", wave=1, after=0)
+    assert drive._owner_command(args, run, None, owner) == 0
+    out = capsys.readouterr().out
+    assert "the Planner's turn has ended (max_steps)" in out
+    assert ("it ended at its step limit after repeating one refused call 3 times"
+            " (`create_task`): error: the plan names no Acceptance Command") in out
+
+
 # --- grading in a sealed Sandbox ------------------------------------------------------------------
 
 
@@ -834,7 +1095,7 @@ def test_every_command_the_owner_needs_is_one_command():
         "create", "seed", "arm", "step-open", "step-close", "guard", "resume",
         "commit", "order", "reorder", "approve-protected", "yes", "answer",
         "continue", "say", "go", "merge",
-        "requeue", "replan", "cancel-plan", "give-up", "cancel", "stop",
+        "requeue", "replan", "cancel-plan", "give-up", "cancel", "stop", "archive",
         "events", "plan", "watch", "grade", "claude-code", "review-prepare",
         "review-session", "review-score", "report"}
     for forbidden in ("approve-setting", "set", "edit", "raise-limit", "release"):
@@ -934,21 +1195,120 @@ def test_an_order_driven_run_is_refused_on_a_protected_target_too():
                               protected=True), ["drive", "plan"])
 
 
-def test_the_host_writes_the_runs_project_files_into_the_deployment_once(tmp_path):
+def _placed_run(tmp_path, run="cp1", prefix="bd-", keys=("zins", "termine")):
+    """A target, and a run of it whose `create` wrote two project files."""
     target = a_target(root=tmp_path)
-    run_dir = target.checkout / "bench-results" / "cp1" / "projects"
-    run_dir.mkdir(parents=True)
-    (run_dir / "bd-zins.yaml").write_text("slug: bd-zins\n")
-    (run_dir / "bd-termine.yaml").write_text("slug: bd-termine\n")
-    (target.folder / "projects").mkdir(parents=True)
-    written = host.place_projects(target, "cp1")
+    directory = target.checkout / "bench-results" / run
+    (directory / "projects").mkdir(parents=True)
+    (directory / "run.json").write_text(json.dumps({"run": run, "projects": {
+        key: {"slug": f"{prefix}{key}", "owner": "bench", "repo": f"{prefix}{key}"}
+        for key in ("zins", "abgleich", "termine", "ledger-fix", "ledger-refactor")}}))
+    for key in keys:
+        (directory / "projects" / f"{prefix}{key}.yaml").write_text(
+            f"slug: {prefix}{key}\n")
+    (target.folder / "projects").mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def test_the_host_writes_the_runs_project_files_into_the_deployment_once(tmp_path):
+    target = _placed_run(tmp_path)
+    written, there = host.place_projects(target, "cp1")
     assert sorted(path.name for path in written) == ["bd-termine.yaml", "bd-zins.yaml"]
+    assert there == []
     assert (target.folder / "projects" / "bd-zins.yaml").read_text() == (
         "slug: bd-zins\n")
-    with pytest.raises(host.deploy.Refused, match="exists"):
-        host.place_projects(target, "cp1")
     with pytest.raises(host.deploy.Refused, match="no project files"):
         host.place_projects(target, "another-run")
+
+
+def test_placing_again_writes_what_is_missing_and_never_over_a_file_that_is_there(
+        tmp_path):
+    """A second call — after one file was placed by hand, or to run the
+    bootstrap once more — writes the files that are not there, leaves the
+    ones that are there with the same bytes, and refuses before writing
+    anything when one that is there differs."""
+    target = _placed_run(tmp_path)
+    folder = target.folder / "projects"
+    (folder / "bd-zins.yaml").write_text("slug: bd-zins\n")     # placed by hand
+    written, there = host.place_projects(target, "cp1")
+    assert [path.name for path in written] == ["bd-termine.yaml"]
+    assert [path.name for path in there] == ["bd-zins.yaml"]
+    assert host.place_projects(target, "cp1") == ([], [folder / "bd-termine.yaml",
+                                                       folder / "bd-zins.yaml"])
+    (folder / "bd-termine.yaml").write_text("slug: bd-termine\nowner: someone\n")
+    (folder / "bd-zins.yaml").unlink()
+    with pytest.raises(host.deploy.Refused, match="bd-termine.yaml.*differs"):
+        host.place_projects(target, "cp1")
+    assert not (folder / "bd-zins.yaml").exists(), "nothing is written then"
+    assert (folder / "bd-termine.yaml").read_text().endswith("owner: someone\n")
+
+
+def test_a_deployment_that_holds_another_project_of_a_similar_name_is_refused(tmp_path):
+    """The Planner's list of projects is cut short on such a deployment, and
+    it worked in the old project of the similar name."""
+    target = _placed_run(tmp_path, run="c1", prefix="c1-")
+    folder = target.folder / "projects"
+    (folder / "bd-zins.yaml").write_text("slug: bd-zins\n")
+    (folder / "bd-ledger-fix.yaml").write_text("slug: bd-ledger-fix\n")
+    (folder / "shop.yaml").write_text("slug: shop\n")
+    with pytest.raises(host.deploy.Refused) as refused:
+        host.place_projects(target, "c1")
+    said = str(refused.value)
+    assert "bd-ledger-fix, bd-zins" in said and "shop" not in said
+    assert "slugs" in said, "the refusal says what the rule reads"
+    assert "Move their files out of" in said and "bootstrap" in said
+    assert not (folder / "c1-zins.yaml").exists(), "nothing is written then"
+    # Moved away and retired by the bootstrap, they are in the way no more.
+    (folder / "bd-zins.yaml").unlink()
+    (folder / "bd-ledger-fix.yaml").unlink()
+    written, _there = host.place_projects(target, "c1")
+    assert sorted(path.name for path in written) == ["c1-termine.yaml", "c1-zins.yaml"]
+
+
+def test_a_similar_name_is_a_suite_projects_name_or_one_that_ends_in_dash_and_it(
+        tmp_path):
+    """The rule reads each file's slug, as the product does, and skips the
+    files whose names begin with `_`."""
+    target = _placed_run(tmp_path, run="c3", prefix="c3-")
+    folder = target.folder / "projects"
+    (folder / "magazins.yaml").write_text("slug: magazins\n")
+    (folder / "_template.yaml").write_text("slug: zins\n")
+    (folder / "ledger-fixes.yaml").write_text("slug: ledger-fixes\n")
+    written, _there = host.place_projects(target, "c3")
+    assert sorted(path.name for path in written) == ["c3-termine.yaml", "c3-zins.yaml"]
+    for name, slug in (("old.yaml", "c2-zins"), ("zins.yaml", "zins")):
+        (folder / name).write_text(f"slug: {slug}\nowner: bench\n")
+        with pytest.raises(host.deploy.Refused, match=slug):
+            host.place_projects(target, "c3")
+        (folder / name).unlink()
+    assert host.similar_projects(folder, ["zins", "ledger-fix"], {"c3-zins"}) == []
+
+
+def test_the_host_command_runs_the_bootstrap_alone_and_after_every_placing(
+        tmp_path, monkeypatch, capsys):
+    target = _placed_run(tmp_path)
+    ran = []
+    monkeypatch.setattr(host.deploy, "home", lambda: ({"test": target}, None, None))
+    monkeypatch.setattr(host.subprocess, "run", lambda argv: ran.append(argv)
+                        or SimpleNamespace(returncode=0))
+    assert host.main(["test", "bootstrap"]) == 0
+    assert ran == [host.bootstrap_command(target)]
+    assert host.main(["test", "projects", "cp1"]) == 0
+    assert "written:" in capsys.readouterr().out
+    assert host.main(["test", "projects", "cp1"]) == 0, "a second call is no refusal"
+    assert "there already, with the same bytes" in capsys.readouterr().out
+    assert ran == [host.bootstrap_command(target)] * 3
+    assert host.main(["test", "bootstrap", "more"]) == 2
+    assert "takes nothing more" in capsys.readouterr().err
+    assert len(ran) == 3
+
+
+def test_the_targets_bootstrap_runs_alone(tmp_path):
+    argv = host.bootstrap_command(a_target())
+    assert argv[-3:] == ["run", "--rm", "bootstrap"]
+    with pytest.raises(host.deploy.Refused, match="protected"):
+        host.bootstrap_command(a_target(name="live", project="tomsquad", ports={},
+                                        protected=True))
 
 
 # --- the commands, end to end, with nothing real behind them ---------------------------------------
@@ -1036,6 +1396,21 @@ def test_the_commands_drive_the_owner_and_the_guard_end_to_end(tmp_path, monkeyp
     assert [entry["name"] for entry in steps] == ["s1", "s2"]
     assert steps[0]["stopped"]["provider"] == "openrouter"
     assert [entry["kind"] for entry in steps[0]["refused"]] == ["yes", "continue"]
+
+
+def test_a_step_takes_an_allowance_per_provider_on_the_command_line(tmp_path, capsys):
+    common = ["--run", "cp1", "--results", str(tmp_path)]
+    drive.main(["create", *common, "--arm", str(_arm_file(tmp_path)),
+                "--prefix", "bd-", "--owner", "bench"])
+    opening = ["step-open", *common, "--step", "s1", "--go-by", "Thomas", "--go-at",
+               "2026-12-17T09:00:00Z", "--cap", "openrouter=8", "--source",
+               "openrouter=claude-code"]
+    assert drive.main([*opening, "--allowance", "openrouter=lots"]) == 2
+    assert "allowance" in capsys.readouterr().err
+    assert drive.main([*opening, "--allowance", "openrouter=0.75"]) == 0
+    step = json.loads((tmp_path / "cp1" / "money.json").read_text())["steps"][0]
+    assert step["allowances"] == {"openrouter": "0.75"}
+    assert step["allowance_set"] == {"openrouter": "given at the go"}
 
 
 def test_a_step_is_not_closed_while_tasks_of_the_run_can_still_spend(tmp_path,
@@ -1186,6 +1561,49 @@ def test_the_plan_reads_a_turn_that_ended_with_reply_as_ended_with_its_message(
     assert (turn["ended"], turn["replied"], turn["answer"]) == (
         True, False, "Two Tasks are filed.")
     assert turn["last_seq"] == 5
+
+
+def test_the_plan_knows_the_merges_the_owner_made_and_when_the_planner_last_spoke(
+        conn, tmp_path, monkeypatch):
+    from test_bench_report import at, make_project, make_session, make_task, planner_event
+
+    monkeypatch.setattr(drive, "_human", lambda: _Kept(conn))
+    run = a_run(tmp_path)
+    project = make_project(conn, "bd-zins")
+    session = make_session(conn, project)
+    merged = make_task(conn, project, session, "reviewing", pr_number=3)
+    refused = make_task(conn, project, session, "reviewing", pr_number=4)
+    planner_event(conn, session, 1, "user", {"content": "the order"}, at(0))
+    planner_event(conn, session, 2, "tool_call",
+                  {"id": "call_1_0", "name": "board_status", "arguments": {}}, at(30))
+    actions.append(run.actions, kind="order", project="zins", wave=1,
+                   session=session, at=at(0).timestamp())
+    actions.append(run.actions, kind="merge", project="zins", wave=1, task=merged,
+                   pull=3, session=session, at=at(60).timestamp())
+    actions.append(run.actions, kind="merge", project="zins", wave=1, task=refused,
+                   pull=4, ok=False, session=session, at=at(70).timestamp())
+    tasks, turn = drive._read_plan(run, "zins", 1)
+    assert [(task["id"], task["merged"]) for task in tasks] == [
+        (merged, True), (refused, False)]
+    assert [item.get("pull") for item in watch.waiting(tasks, turn)] == [4]
+    assert turn["last_at"] == at(30).timestamp() and turn["idle"] is False
+
+
+def test_the_plan_of_a_pre_written_task_names_its_draft_for_the_go(
+        conn, tmp_path, monkeypatch):
+    from test_bench_report import at, make_project, make_session, make_task
+
+    monkeypatch.setattr(drive, "_human", lambda: _Kept(conn))
+    run = a_run(tmp_path)
+    project = make_project(conn, "bd-ledger-refactor")
+    session = make_session(conn, project)
+    draft = make_task(conn, project, session, "parked")
+    actions.append(run.actions, kind="order", project="ledger-refactor", wave=2,
+                   session=session, task=draft, at=at(0).timestamp())
+    tasks, turn = drive._read_plan(run, "ledger-refactor", 2)
+    assert turn["idle"] is True
+    assert [(item["what"], item["task"]) for item in watch.waiting(tasks, turn)] == [
+        ("go", draft)]
 
 
 def test_the_queues_figure_for_the_guard_is_the_runs_projects_priced(

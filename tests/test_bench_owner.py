@@ -56,7 +56,8 @@ def test_every_kind_is_a_decision_or_overhead_as_the_decision_lists_them():
     assert all(actions.group_of(kind) == "decision" for kind in actions.DECISIONS)
     assert all(actions.group_of(kind) == "overhead" for kind in actions.OVERHEADS)
     assert {"continue", "carry-failure", "cancel", "stop", "reorder",
-            "approve-protected"} <= set(actions.OVERHEADS)
+            "approve-protected", "archive"} <= set(actions.OVERHEADS)
+    assert "archive" not in actions.SPENDING
     # What the harness does that is no owner action is in neither sum.
     assert actions.group_of("seed") == "setup" and actions.group_of("halt") == "guard"
 
@@ -180,6 +181,20 @@ def test_the_shipped_policy_says_what_the_decision_asks_of_the_owner():
     assert "nobody answers questions" in text and "no turn limit" in text
 
 
+def test_the_shipped_policy_says_what_the_owner_does_with_a_planner_that_cannot_file():
+    """Two owners of the first paid checkpoint had to decide this on their own."""
+    text = " ".join(record.POLICY.read_text(encoding="utf-8").split())
+    for sentence in (
+            "ends at its step limit after repeating one refused call",
+            "one message that quotes the refusal word for word",
+            "archives the session and gives the Order once more in a new one",
+            "gives the Wave up, naming the cause",
+            "does not start a later Wave that builds on it",
+            "a project the Order does not name",
+            "answers from the Order which repository is meant"):
+        assert sentence in text, sentence
+
+
 def test_a_policy_changed_after_the_start_refuses_the_run(tmp_path):
     run = a_run(tmp_path)
     run.check_policy()
@@ -215,6 +230,7 @@ class FakePanel:
         self.sessions: dict = {}
         self.tasks: dict = {}
         self.refuse_approve = ""
+        self.refuse_archive = ""
         self.control: dict = {}
 
     def task(self, task_id, session, state="parked", **fields):
@@ -234,12 +250,19 @@ class FakePanel:
             self.sessions[session] = {"project": body["project"],
                                       "title": body["title"], "events": []}
             return 200, {"id": session}
-        found = re.fullmatch(r"/tph/sessions/([^/]+)/(messages|answers|stop)", path)
+        found = re.fullmatch(r"/tph/sessions/([^/]+)/(messages|answers|stop|archive)",
+                             path)
         if found and method == "POST":
             session, what = found.groups()
             events = self.sessions[session]["events"]
             if what == "stop":
                 return 409, {"error": "no turn is running"}
+            if what == "archive":
+                if self.refuse_archive:
+                    return 404, {"error": self.refuse_archive}
+                self.sessions[session]["archived_at"] = "2026-12-17T10:00:00Z"
+                return 200, {"id": session,
+                             "archived_at": self.sessions[session]["archived_at"]}
             kind = "user" if what == "messages" else "answer"
             events.append({"seq": len(events) + 1, "kind": kind, "payload": body})
             return 200, {"ok": True}
@@ -582,6 +605,34 @@ def test_a_message_is_logged_with_the_kind_the_owner_names(world, kind, group):
     assert (line["kind"], line["group"], line["session"]) == (kind, group, session)
 
 
+def test_continue_without_a_text_sends_its_own_fixed_text_and_stays_a_continue(world):
+    owner, session = ordered(world)
+    line = owner.say("zins", 1, "", kind="continue")
+    assert world.panel.posts()[-1] == (f"/tph/sessions/{session}/messages",
+                                       {"content": owners.CONTINUE_TEXT})
+    assert owners.CONTINUE_TEXT == "continue"
+    assert (line["kind"], line["group"]) == ("continue", "overhead")
+    assert line["detail"] == {"fixed_text": "continue"}
+    # A continue with a text of the owner's is sent as written and says so.
+    assert owner.say("zins", 1, "Weiter.", kind="continue")["detail"] == {}
+
+
+@pytest.mark.parametrize("kind", ["yes", "message", "carry-failure"])
+def test_any_other_message_without_a_text_is_refused_saying_how_to_give_one(world, kind):
+    owner, _session = ordered(world)
+    with pytest.raises(owners.Refused, match="--text or --text-file"):
+        owner.say("zins", 1, "  ", kind=kind)
+    assert [line["kind"] for line in world.log()] == ["order"]
+
+
+def test_the_continue_command_needs_no_text(tmp_path):
+    from scripts.bench import drive
+
+    args = drive.parser().parse_args(["continue", "--run", "r1", "--project", "zins",
+                                      "--wave", "1"])
+    assert args.text == "" and args.text_file is None
+
+
 def test_say_takes_no_kind_that_is_not_a_message(world):
     owner, _session = ordered(world)
     for kind in ("go", "merge", "order", "seed"):
@@ -748,6 +799,7 @@ def test_a_protected_task_is_approved_by_itself_naming_its_protected_paths(world
         "approve-protected", "overhead", 12, True)
     assert line["detail"] == {"protected_paths": ["conftest.py", "pyproject.toml"]}
     assert line["via"].startswith("product:")
+    assert line["session"] == session, "the single approval names the plan's session"
     # The plan's go then takes the rest and releases all of it.
     assert owner.go("zins", 1)["ok"]
     assert {task["state"] for task in world.panel.tasks.values()} == {"queued"}
@@ -793,6 +845,85 @@ def test_an_archived_session_is_dead_too_and_a_wave_never_ordered_has_none(world
         owner.reorder("abgleich", 1)
 
 
+def test_a_live_session_that_loops_is_archived_by_its_own_command_and_that_is_overhead(
+        world):
+    """A Planner that repeats one refused call turn after turn neither ends
+    in an error nor gets archived by itself: the owner archives it through
+    the panel's own route, and the Order can then be given again."""
+    owner, session = ordered(world)
+    with pytest.raises(owners.Refused, match="`archive` ends it"):
+        owner.reorder("zins", 1)
+    line = owner.archive("zins", 1)
+    assert (line["kind"], line["group"], line["ok"]) == ("archive", "overhead", True)
+    assert line["session"] == session and line["via"] == owners.VIA_ARCHIVE
+    assert line["via"].startswith("product:")
+    assert world.panel.posts()[-1] == (f"/tph/sessions/{session}/archive", {})
+    assert "archive" not in world.allowed, "archiving spends nothing"
+    # Archived, the session is dead, and the Order is given once more.
+    again = owner.reorder("zins", 1)
+    assert again["ok"] and again["detail"] == {"after": session}
+    assert [line["kind"] for line in world.log()] == ["order", "archive", "reorder"]
+
+
+def _restarted(world):
+    """A plan whose first session filed 11 and 12 and was archived, and whose
+    second session, after `reorder`, filed the draft 21."""
+    owner, first = ordered(world)
+    world.panel.tasks[11].update(state="reviewing", pr_number=5)
+    world.panel.tasks[12].update(state="queued")
+    owner.archive("zins", 1)
+    second = owner.reorder("zins", 1)["session"]
+    world.panel.task(21, second)
+    return owner, first, second
+
+
+def test_after_a_reorder_the_plan_is_every_session_the_run_started_for_it(world):
+    owner, first, second = _restarted(world)
+    assert [task["id"] for task in owner.plan("zins", 1)] == [11, 12, 21]
+    # The first session's pull request is the plan's, and is merged.
+    line = owner.merge("zins", 1, 5)
+    assert line["ok"] and line["task"] == 11
+    # The go stays the last session's: its drafts alone are approved.
+    go = owner.go("zins", 1)
+    assert go["ok"] and go["detail"]["approved"] == [21]
+    assert world.panel.tasks[12]["state"] == "queued"
+
+
+@pytest.mark.parametrize("routes", [(), ("cancel",)])
+def test_giving_up_after_a_reorder_ends_the_tasks_of_every_session(tmp_path, routes):
+    world = World(tmp_path, routes=routes)
+    owner, first, second = _restarted(world)
+    line = owner.give_up("zins", 1, "the Planner looped twice on create_task")
+    assert line["ok"] and line["kind"] == "cancel-plan"
+    assert sorted(line["detail"]["cancelled"]) == [12, 21]
+    assert line["detail"]["left"] == [11]
+    assert line["detail"]["sessions"] == [first, second]
+    assert world.panel.tasks[12]["state"] == "cancelled"
+    assert world.panel.tasks[21]["state"] == "cancelled"
+    assert [entry["kind"] for entry in world.log()].count("cancel-plan") == 1
+
+
+def test_a_session_is_archived_once_and_only_one_that_holds_a_conversation(world):
+    owner, session = ordered(world)
+    owner.archive("zins", 1)
+    with pytest.raises(owners.Refused, match="archived already"):
+        owner.archive("zins", 1)
+    task_wave = world.owner()
+    task_wave.order("ledger-refactor", 2)
+    with pytest.raises(owners.Refused, match="pre-written Task"):
+        task_wave.archive("ledger-refactor", 2)
+    with pytest.raises(owners.Refused, match="give the order first"):
+        owner.archive("abgleich", 1)
+    assert [line["kind"] for line in world.log()] == ["order", "archive", "order"]
+
+
+def test_an_archive_the_product_refuses_is_logged_as_refused(world):
+    owner, session = ordered(world)
+    world.panel.refuse_archive = "no such session"
+    line = owner.archive("zins", 1)
+    assert line["ok"] is False and line["detail"] == {"error": "no such session"}
+
+
 # --- the merge ---------------------------------------------------------------------------------
 
 
@@ -807,12 +938,47 @@ def test_a_merge_is_one_pull_request_with_the_owners_token_and_one_line(world):
     assert world.tokens == 1, "the token is read when it is needed, once"
 
 
+def test_the_lines_of_a_plans_task_actions_carry_the_plans_session(world):
+    """Every line of an action on a plan's Task names the session the plan
+    lives in. The owner's commit begins a Wave before its session exists
+    and carries none."""
+    owner, session = ordered(world)
+    world.panel.tasks[11].update(state="reviewing", pr_number=5)
+    world.panel.tasks[12].update(state="failed", failure_reason="matrix: x")
+    world.panel.task(13, session, state="building", epoch=2)
+    world.panel.task(14, session)
+    lines = [owner.merge("zins", 1, 5), owner.requeue("zins", 1, 12),
+             owner.stop("zins", 1, 13), owner.cancel("zins", 1, 14)]
+    assert [(line["kind"], line["session"]) for line in lines] == [
+        ("merge", session), ("requeue", session), ("stop", session),
+        ("cancel", session)]
+
+
+def test_the_document_says_what_left_means_on_a_give_up_and_why_a_commit_has_no_session():
+    text = " ".join((ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8").split())
+    assert ("under `left` only the Tasks left as they are because a ready pull"
+            " request of theirs waits for the owner's merge") in text
+    assert "a failed Task among them, whose draft pull request its cancel closes" in text
+    assert "The one line without a session is the owner's `commit`" in text
+
+
+def test_the_documents_way_to_read_a_pull_request_puts_the_token_on_no_command_line():
+    text = (ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8")
+    script = text[text.index("# bench-read-pull"):]
+    script = script[:script.index("```")]
+    curls = [line for line in script.splitlines() if line.startswith("curl")]
+    assert len(curls) == 3
+    assert all('-H @"$header"' in line for line in curls)
+    assert "token" not in " ".join(curls) and "$token" not in script
+
+
 def test_a_refused_merge_is_logged_with_the_guards_reason(world):
-    owner, _session = ordered(world)
+    owner, session = ordered(world)
     world.panel.tasks[11].update(state="failed", pr_number=5)
     world.merge_refusal = product_merge.MergeRefused("pull #5 is a draft")
     line = owner.merge("zins", 1, 5)
     assert not line["ok"] and line["detail"]["error"] == "pull #5 is a draft"
+    assert line["session"] == session, "a refused merge names the plan's session too"
     assert world.merged == []
 
 
@@ -1224,7 +1390,7 @@ def test_the_owner_has_no_command_that_changes_a_setting_a_limit_or_a_proposal()
                   "/revise", "/prove", "/note"):
         assert route not in source, f"owner.py names {route}"
     commands = {name for name in vars(owners.Owner) if not name.startswith("_")}
-    assert commands == {"order", "reorder", "commit", "say", "answer", "go",
+    assert commands == {"order", "reorder", "archive", "commit", "say", "answer", "go",
                         "approve_protected", "merge", "requeue", "replan",
                         "cancel_plan", "give_up", "cancel", "stop", "seed", "halt",
                         "events", "plan"}
