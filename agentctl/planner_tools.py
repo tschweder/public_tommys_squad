@@ -1523,9 +1523,7 @@ def _update_description(profiles_by_stage: dict[str, list[str]]) -> str:
     return (
         "Rewrite a parked Task you filed yourself: the fields you name replace"
         " what the Task holds, and the plan is rebuilt and validated exactly as"
-        " `create_task` builds one — the Acceptance Command must still reference"
-        " $TOMSQUAD_JUNIT, and the paths must still be relative, inside the"
-        " project, and owned by one Worker each. A field you do not name keeps"
+        " `create_task` builds one. A field you do not name keeps"
         " what the Task already has, so one wrong path is one argument rather"
         " than a second Task. `selector` names the one test to run and is filled"
         " into the project's own Acceptance convention, exactly as it is on"
@@ -1537,8 +1535,7 @@ def _update_description(profiles_by_stage: dict[str, list[str]]) -> str:
         " another actor created, and a Task that is"
         " no longer parked, are refused and changed not at all — you cannot"
         " release, cancel, requeue or approve anything here, and the Task stays"
-        " parked until the human releases it."
-        f" The profiles that exist: {_profiles_listed(profiles_by_stage)}.")
+        " parked until the human releases it.")
 
 
 #: The arguments ``update_parked_task`` still describes: each says a rule of
