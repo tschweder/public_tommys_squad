@@ -230,7 +230,11 @@ def test_verify_reads_a_package_sealed_under_the_rule_before_by_that_rule(
 def test_a_package_cannot_claim_the_rule_it_was_not_read_by(
         conn, forge_root, tmp_path, image, model_server):
     """Rows of the red rule without its word, and the word without its rows,
-    are not the matrix the stored reports give."""
+    are not the matrix the stored reports give — where a cell is `crashed`,
+    which is where the two rules write different rows. A package with no
+    `crashed` cell rebuilds the same under both; its marker is kept by the
+    seal (the manifest's hash in the chain, the root the pull request names),
+    which this test does not reach: it reseals what it forges."""
     from test_evidence_carry import _reseal
 
     _, package, _, _ = _run(conn, forge_root, tmp_path, model_server, _files(PROVEN))
