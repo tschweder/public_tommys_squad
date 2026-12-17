@@ -2,7 +2,9 @@
 
 ![tommy's squad — a cross draped with a red stole, wired into circuit traces, beside the wordmark](planner_panel/public/logo.svg)
 
-tommy's squad is a self-hosted system that has language models write code for you under fixed rules. You describe what you want in a chat with a planning model; it files the work as small **Tasks**; you release the ones you want; and for each released Task the system writes tests, then an implementation, in sealed containers, checks both mechanically, and opens **one pull request** in its own Forgejo instance. Nothing is merged unless you merge it.
+tommy's squad has language models write code under fixed rules and hands you proof for every change: tests written first by a different Worker, mechanical gates, and a sealed record you can verify yourself. Nothing is merged unless you merge it. It is for better code and for larger projects that stay maintainable over time — fewer bugs, and no code that is hard to maintain — and it may cost more than a single coding agent to get there.
+
+It is self-hosted. You describe what you want in a chat with a planning model; it files the work as small **Tasks**; you release the ones you want; and for each released Task the system writes tests, then an implementation, in sealed containers, checks both mechanically, and opens **one pull request** in its own Forgejo instance. [One real Task](#one-real-task-and-how-to-check-it) shows what that pull request and its record look like.
 
 It runs as one Docker Compose project. No model runs inside it: every model call goes to an OpenAI-compatible endpoint you supply.
 
@@ -125,6 +127,43 @@ Then:
 3. **Plan** in the Planning view, then **approve** and **release** a parked Task on the Board — or, for a plan of several Tasks, give it one **Go** (below).
 4. **Read the pull request** in Forgejo and merge it yourself.
 
+### One real Task, and how to check it
+
+[`docs/example/`](docs/example/README.md) holds what one real green Task left behind: Task 249 of a benchmark project, which added a German dialect to a bookkeeping package's CSV export on 2026-12-17. [Its pull request body](docs/example/t249-pull-request.md) is shown as the Scheduler assembled it: who wrote the tests and who the implementation, the frozen test file, each acceptance criterion with its tests, the red/green matrix, the coverage and mutation score of the changed lines before and after the Mutation Worker, and the whole suite against the base commit. [Its Evidence Package](docs/example/t249-e1/) is the sealed record, as it was sealed. Check it from the root of a clone, once the application image is built (`docker build -f docker/app/Dockerfile -t tomsquad-app .`):
+
+```bash
+scripts/verify.sh docs/example/t249-e1 --root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
+```
+
+```
+Evidence package /package
+Task 249 execution 1 of f1-ledger-fix — recorded outcome: green
+
+  CONFIRMED    chain         503 entries, each linked to the last
+  CONFIRMED    blobs         183 blobs match their hashes
+  CONFIRMED    files         30 files match the log
+  CONFIRMED    manifest      root e8aac41ca8e1f9ca0c67d13151d7c1ecee2d60e616ba38a832f85a8260ed1265
+  CONFIRMED    complete      nothing was lost while recording
+  CONFIRMED    anchor        the root is the one given
+  NOT CHECKED  signature     the package is unsigned
+  CONFIRMED    verdicts      30 gate verdicts, as the log recorded them
+  CONFIRMED    spec          the stored specification hashes to f6375be7c2ed952a9f706595eb21687654d3386dfea143fe6af4c08c39454777
+  CONFIRMED    approval      version 1, approved by panel at 2026-12-17T16:13:04.310780+00:00
+  CONFIRMED    green report  junit/attempt-840.xml holds 17 tests, 0 failed, 0 errors
+  CONFIRMED    red report    junit/attempt-839.xml holds 17 tests, 17 failed, 0 errors
+  CONFIRMED    matrix        21 tests, each as the stored reports say
+  CONFIRMED    strengthen    4 appended tests, each passes on the implementation and fails against a surviving mutant; 3 mutants now killed, 0 left
+  CONFIRMED    criteria      9 criteria, each traced to its tests
+  CONFIRMED    regression    170 tests on the base commit, 187 on the implementation: every test that passed before passes now
+  NOT CHECKED  commits       bundle: error: Repository lacks these prerequisite commits:
+error: f0b6200a0e52ffe9c1e68f00e7e30981f8be5765
+  NOT CHECKED  gates         the commits could not be read, so no gate was judged
+
+NOT CONFIRMED — nothing was refuted, but not every point could be checked.
+```
+
+Nothing was refuted, and the command exits with 2 because three points were not checked: the package is unsigned, and the commits and the gates need the project's own repository, which is not published yet. [`docs/example/README.md`](docs/example/README.md) says what each missing point needs.
+
 ### A plan of several Tasks
 
 The Tasks one planning session filed are a **plan**. For a plan of N Tasks that runs cleanly you act 3 + N times, and each time because the decision is yours:
@@ -208,7 +247,7 @@ docker compose run --rm release release rollback
 
 ## Checking a result
 
-Every Task Execution leaves an **Evidence Package**: every model request and reply, tool result and gate verdict in order and hash-chained, with the specification, the JUnit reports, the image's id and the Task's commits, under one root the pull request repeats. `scripts/verify.sh <package> --repo <repository> --root <root>` checks one with Docker alone — the chain, the commits against git, and the gates run again in the recorded image — and answers confirmed or refuted, point by point. [`docs/EVIDENCE.md`](docs/EVIDENCE.md) has the format, the points and the optional signature.
+Every Task Execution leaves an **Evidence Package**: every model request and reply, tool result and gate verdict in order and hash-chained, with the specification, the JUnit reports, the image's id and the Task's commits, under one root the pull request repeats. `scripts/verify.sh <package> --repo <repository> --root <root>` checks one with Docker alone — the chain, the commits against git, and the gates run again in the recorded image — and answers confirmed or refuted, point by point. [`docs/EVIDENCE.md`](docs/EVIDENCE.md) has the format, the points and the optional signature, and [`docs/example/`](docs/example/README.md) holds one real package to try it on.
 
 ### What "green" has to mean
 
@@ -216,9 +255,14 @@ Beyond *red, then green*, a Task is held to proofs its project can set ([`docs/P
 
 A Task has a **type**. A `feature` is the above, and it leaves every existing test as it is. A `change` is a feature that replaces a rule: it is the one type that may change or remove an existing test, and the owner is told so in words when approving it. A `refactor` writes no test: no test file may change, the whole suite is green before and after, the public interface of the changed files stays the same and the mutation score does not fall. A `protected` Task changes a Protected Path, which only the owner's approval of that Task allows, and its pull request shows that diff on its own.
 
-### Any model, on one machine
+### Local models: an open experiment
 
-The core presupposes no vendor and no large model: a local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps. [`docs/NIGHT.md`](docs/NIGHT.md) is the night trial that ran the whole chain with a 4B model on a CPU: every failure put where it belongs, every Evidence Package confirmed by `verify`, and what it takes later.
+Whether the squad can work with local models is not known yet. What there is:
+
+- **What is configured.** A local OpenAI-compatible server (llama.cpp's server, vLLM, Ollama, or the generic `local` provider) is configured like any other provider, with its context window, maximum output, request timeout and a compact briefing for a small window. Saving an endpoint probes what the model can do and refuses one that cannot serve the profile. `compose.local.yml` adds an optional model server to the stack, and a project can run without internet (`sandbox.offline`). [`docs/LOCAL.md`](docs/LOCAL.md) has the audit behind it, the measured cost of each role and the steps.
+- **What was measured.** One trial, on 9 December 2026: a 4B model on a CPU, under an ageing rule that has since been removed. No Task turned green; no test attempt passed. The chain around the model held: every failure was put where it belongs, and `verify` confirmed every Evidence Package ([`docs/NIGHT.md`](docs/NIGHT.md)).
+- **What is not known.** Whether any local model carries the test Stage: writes tests that fail for the right reason before the implementation exists.
+- **How to help.** Run a Local Trial on your machine (`python3 scripts/bench/host.py --here trial --preset cpu`, or `--preset gpu`; [`docs/LOCAL.md`](docs/LOCAL.md), "A Local Trial"). It writes one result file, `result.json` with `result.md` beside it; report it with the GitHub issue template "Local model result".
 
 ## Measuring a change
 
