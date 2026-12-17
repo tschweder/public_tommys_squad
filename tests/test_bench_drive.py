@@ -1255,6 +1255,7 @@ def test_a_deployment_that_holds_another_project_of_a_similar_name_is_refused(tm
         host.place_projects(target, "c1")
     said = str(refused.value)
     assert "bd-ledger-fix, bd-zins" in said and "shop" not in said
+    assert "slugs" in said, "the refusal says what the rule reads"
     assert "Move their files out of" in said and "bootstrap" in said
     assert not (folder / "c1-zins.yaml").exists(), "nothing is written then"
     # Moved away and retired by the bootstrap, they are in the way no more.
@@ -1262,6 +1263,25 @@ def test_a_deployment_that_holds_another_project_of_a_similar_name_is_refused(tm
     (folder / "bd-ledger-fix.yaml").unlink()
     written, _there = host.place_projects(target, "c1")
     assert sorted(path.name for path in written) == ["c1-termine.yaml", "c1-zins.yaml"]
+
+
+def test_a_similar_name_is_a_suite_projects_name_or_one_that_ends_in_dash_and_it(
+        tmp_path):
+    """The rule reads each file's slug, as the product does, and skips the
+    files whose names begin with `_`."""
+    target = _placed_run(tmp_path, run="c3", prefix="c3-")
+    folder = target.folder / "projects"
+    (folder / "magazins.yaml").write_text("slug: magazins\n")
+    (folder / "_template.yaml").write_text("slug: zins\n")
+    (folder / "ledger-fixes.yaml").write_text("slug: ledger-fixes\n")
+    written, _there = host.place_projects(target, "c3")
+    assert sorted(path.name for path in written) == ["c3-termine.yaml", "c3-zins.yaml"]
+    for name, slug in (("old.yaml", "c2-zins"), ("zins.yaml", "zins")):
+        (folder / name).write_text(f"slug: {slug}\nowner: bench\n")
+        with pytest.raises(host.deploy.Refused, match=slug):
+            host.place_projects(target, "c3")
+        (folder / name).unlink()
+    assert host.similar_projects(folder, ["zins", "ledger-fix"], {"c3-zins"}) == []
 
 
 def test_the_targets_bootstrap_runs_alone(tmp_path):

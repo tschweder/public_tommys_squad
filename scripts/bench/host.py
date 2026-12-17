@@ -24,9 +24,11 @@ branch protection. It never writes over a file that is there: a file of the
 run that is there already with the same bytes is left and named, one that is
 missing is written, and one that is there with other bytes refuses the whole
 command before anything is written. It also refuses, before anything is
-written, a deployment that holds another project whose name ends in one of
-the suite's project names: the Planner's list of projects is cut short on such
-a deployment, and it has worked in the old project of the similar name.
+written, a deployment that holds another project whose slug — read from its
+file's `slug:` line, files beginning with `_` skipped — is one of the suite's
+project names or ends in `-` and that name: the Planner's list of projects is
+cut short on such a deployment, and it has worked in the old project of the
+similar name.
 
 `bootstrap` runs the target's `bootstrap` alone: it learns project files
 that were placed, and retires the projects whose files were moved away (a
@@ -39,6 +41,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -108,16 +111,34 @@ def _suite_keys(run_directory: Path) -> list:
                              f" writes it") from None
 
 
+_SLUG_LINE = re.compile(r"^slug:\s*['\"]?([a-z0-9-]+)['\"]?\s*$", re.MULTILINE)
+
+
+def slug_of(path: Path) -> str:
+    """A project file's slug, read from its own `slug:` line as the product
+    reads it; the file's name when no such line can be read."""
+    try:
+        found = _SLUG_LINE.search(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        found = None
+    return found.group(1) if found else Path(path).stem
+
+
 def similar_projects(folder: Path, keys, own) -> list:
-    """The deployment's other projects whose names end in a project name of
-    the suite: each is a file in its `projects/` folder, so not retired."""
+    """The deployment's other projects whose slug is a project name of the
+    suite or ends in `-<that name>`. Each is a file of its `projects/` folder,
+    so not retired; a file whose name begins with `_` is no project, as for
+    the product."""
     found = []
     for path in sorted(Path(folder).glob("*.yaml")):
-        if path.stem in own:
+        if path.name.startswith("_"):
             continue
-        if any(path.stem.endswith(key) for key in keys):
-            found.append(path.stem)
-    return found
+        slug = slug_of(path)
+        if slug in own:
+            continue
+        if any(slug == key or slug.endswith(f"-{key}") for key in keys):
+            found.append(slug)
+    return sorted(found)
 
 
 def place_projects(target, run: str) -> tuple[list, list]:
@@ -137,11 +158,12 @@ def place_projects(target, run: str) -> tuple[list, list]:
                              f" `drive create` writes them")
     folder = Path(target.folder) / "projects"
     similar = similar_projects(folder, _suite_keys(directory),
-                               {path.stem for path in files})
+                               {slug_of(path) for path in files})
     if similar:
         raise deploy.Refused(
             f"the deployment holds {', '.join(similar)}: projects that are not"
-            f" retired and whose names end in a project name of the suite. The"
+            f" retired and whose slugs are a project name of the suite or end in"
+            f" `-` and that name. The"
             f" Planner's list of projects is cut short on such a deployment, and it"
             f" works in the old project of the similar name. Move their files out"
             f" of {folder} and run `host.py {target.name} bootstrap`, which retires"

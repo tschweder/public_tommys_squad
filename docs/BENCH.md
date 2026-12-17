@@ -387,7 +387,10 @@ list of projects is cut short, and in the first paid checkpoint it worked in
 the old project of the similar name in three of five projects. So
 `host.py … projects` refuses, before it writes anything, a deployment whose
 `projects/` folder holds another project — one that is not retired — whose
-name ends in a project name of the suite, and names each. Retire them first:
+slug is a project name of the suite or ends in `-` and that name (`c2-zins`
+beside the run's `c3-zins`, not `magazins`), and names each. The slug is read
+from each file's `slug:` line, as the product reads it, and a file whose name
+begins with `_` is skipped, as the product skips it. Retire them first:
 move their files out of the deployment's `projects/` folder and run
 `host.py <target> bootstrap`, which retires a project whose file is gone.
 Their repositories and Tasks stay; moving a file back and running `bootstrap`
