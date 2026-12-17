@@ -396,7 +396,10 @@ retired test ended, with the gate's sentences, one per test, however many. The
 owner requeues, which is a human action as always, and the test Workers of the
 next execution read those sentences under *The execution before this one*, in
 the full and the compact briefing — and of every execution after it, also when
-one in between ended some other way.
+one in between ended some other way. The full briefing carries the first
+twenty of them and the compact one as many whole sentences as fit its bound;
+each then says how many more there are, and that the Failure Report holds
+them all.
 
 What a run printed is not among them. The proof run executes the refused
 execution's implementation and every file its test Stage added, so a
