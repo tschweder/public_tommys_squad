@@ -143,13 +143,15 @@ SURFACES: dict[str, dict] = {
         # Task and move its dependents by hand, which five of the owner's 25
         # failure actions on 2026-12-16 were. Saying it in the glossary's
         # terms — the Planner re-cuts, the new Task is the Replacement — raised
-        # it to 13,308 on its own line of changes; the two lines of changes, made
-        # side by side, taken together give 13,418. Both
+        # it to 13,308 on its own line of changes. The line on the tests that were
+        # there was shortened to what no tool tells the Planner when it files
+        # (13,085 on its own line of changes); the two lines of changes, made
+        # side by side, taken together give 13,252. Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13418 + HEADROOM,
-        "recorded": 13418,
+        "ceiling": 13252 + HEADROOM,
+        "recorded": 13252,
     },
 }
 
