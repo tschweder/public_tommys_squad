@@ -569,7 +569,8 @@ def test_a_turn_has_ended_when_the_planners_last_event_is_its_own_last_word():
     assert watch.turn_state(asked) == {"ended": True, "question": "call_1_0",
                                        "last_seq": 3, "replied": False,
                                        "how": "question", "answer": None,
-                                       "answer_outside": False}
+                                       "answer_outside": False, "idle": False,
+                                       "repeated": None}
     assert watch.turn_state(events("user", "error"))["ended"] is True
     going = events("user", "notice")
     going[-1]["payload"] = {"content": "the deadline ended this turn in the middle of"
@@ -577,7 +578,8 @@ def test_a_turn_has_ended_when_the_planners_last_event_is_its_own_last_word():
     assert watch.turn_state(going)["ended"] is False
     assert watch.turn_state([]) == {"ended": False, "question": None, "last_seq": 0,
                                     "replied": True, "how": None, "answer": None,
-                                    "answer_outside": False}
+                                    "answer_outside": False, "idle": True,
+                                    "repeated": None}
 
 
 # --- how a Planner turn ends, as its harness writes it ------------------------------------
@@ -766,6 +768,155 @@ def test_the_watcher_gives_up_waiting_when_the_time_is_up():
     found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=60, poll=20)
     assert found == [{"what": "time", "say": "nothing waited for the owner within"
                                              " 60 s"}]
+
+
+# --- what the first paid checkpoint showed the watcher missed ---------------------------------
+
+
+def test_a_draft_of_a_session_no_turn_was_asked_of_waits_for_the_go():
+    """The pre-written Task of a Wave is filed by the harness into a session
+    nobody sent a message to: no Planner turn runs or ever ran, and its
+    draft waits for the go as any other does."""
+    idle = watch.turn_state([])
+    assert idle["idle"] is True and idle["ended"] is False
+    found = watch.waiting([_task(901, "parked", approved=False)], idle)
+    assert [(item["what"], item.get("task")) for item in found] == [("go", 901)]
+    world = WatchWorld([([_task(901, "parked", approved=False)], idle)])
+    found = watch.watch(world.deps(), project="ledger-refactor", wave=2,
+                        max_seconds=480, poll=20)
+    assert [item["what"] for item in found] == ["go"]
+
+
+def test_a_turn_that_has_begun_is_never_idle():
+    assert watch.turn_state(_turn())["idle"] is False
+    assert watch.turn_state(_turn(("assistant", {"content": "Done."})))["idle"] is False
+
+
+def test_a_pull_request_the_owner_merged_is_not_named_again_while_it_settles():
+    """The product settles a merged Task from `reviewing` to `done` some
+    seconds after the merge: the Action Log already knows the merge."""
+    tasks = [_task(2, "reviewing", pr_number=7, merged=True),
+             _task(3, "reviewing", pr_number=8)]
+    found = watch.waiting(tasks, {"ended": False, "question": None, "last_seq": 5})
+    assert [(item["what"], item.get("pull")) for item in found] == [("merge", 8)]
+
+
+def _quiet(last_at=None, **turn):
+    return {"ended": False, "question": None, "last_seq": 5, "replied": True,
+            "idle": False, "last_at": last_at, **turn}
+
+
+#: A Task that neither runs nor waits for the owner.
+_BLOCKED = _task(1, "queued", blockers_open=1)
+
+
+def test_a_turn_that_has_produced_nothing_for_the_stated_time_is_named():
+    """A turn that stopped mid-sentence and recorded no end: nothing else of
+    the plan runs, and the session has been silent for the stated time."""
+    world = WatchWorld([([_BLOCKED], _quiet(last_at=0.0))])
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=3600,
+                        poll=20, quiet=600)
+    assert [item["what"] for item in found] == ["silent"]
+    assert found[0]["how"] == "silent"
+    assert "no event for 600 s" in found[0]["say"]
+    assert "session event 5" in found[0]["say"]
+    assert world.now == 600, "named as soon as the stated time has passed"
+
+
+def test_a_quiet_turn_is_not_named_while_something_else_of_the_plan_runs():
+    world = WatchWorld([([_task(1, "building")], _quiet(last_at=0.0))])
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=1200,
+                        poll=20, quiet=600)
+    assert [item["what"] for item in found] == ["time"]
+
+
+def test_a_quiet_turn_is_timed_from_when_the_watcher_saw_it_without_a_time_of_its_own():
+    world = WatchWorld([([], _quiet())])
+    world.now = 5000.0
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=3600,
+                        poll=20, quiet=300)
+    assert [item["what"] for item in found] == ["silent"]
+    assert world.now == 5300.0
+
+
+def test_a_turn_that_produces_events_is_not_quiet():
+    script = [([], _quiet(last_at=float(seconds), last_seq=seconds))
+              for seconds in range(0, 2000, 20)]
+    world = WatchWorld(script)
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=1000,
+                        poll=20, quiet=300)
+    assert [item["what"] for item in found] == ["time"]
+
+
+@pytest.mark.parametrize("events, how, words", [
+    ([("assistant", {"content": "Two Tasks are filed."})], "answered",
+     "the Planner answered"),
+    ([("error", {"content": "malformed reply: the JSON ends early"})], "error",
+     "ended in an error: malformed reply: the JSON ends early"),
+    ([("notice", {"content": "40 steps ended this turn"})], "max_steps",
+     "ended at its step limit"),
+    ([("notice", {"content": "the deadline ended this turn"})], "deadline",
+     "ended at its time limit"),
+    ([("notice", {"content": "the human stopped this turn"})], "stopped",
+     "was stopped"),
+])
+def test_the_watcher_says_how_a_turn_ended(events, how, words):
+    turn = watch.turn_state(_turn(*events))
+    found = watch.waiting([], turn)
+    assert [(item["what"], item.get("how")) for item in found] == [("reply", how)]
+    assert words in found[0]["say"]
+
+
+def _refused_calls(times, *, tool="create_task",
+                   refusal="error: the plan names no Acceptance Command"):
+    events = []
+    for step in range(times):
+        events += [("tool_call", {"id": f"call_{step}_0", "name": tool,
+                                  "arguments": {"title": f"try {step}"}}),
+                   ("tool_result", {"id": f"call_{step}_0", "content": refusal})]
+    return events
+
+
+def test_a_turn_that_repeated_one_refused_call_to_its_step_limit_is_named_so():
+    turn = watch.turn_state(_turn(*_refused_calls(4),
+                                  ("notice", {"content": "40 steps ended this turn"})))
+    assert turn["how"] == "max_steps"
+    assert turn["repeated"] == {"tool": "create_task", "times": 4,
+                                "refusal": "error: the plan names no Acceptance"
+                                           " Command"}
+    item, = watch.waiting([], turn)
+    assert item["how"] == "max_steps" and item["repeated"]["times"] == 4
+    assert "after repeating one refused call 4 times (`create_task`)" in item["say"]
+    assert "error: the plan names no Acceptance Command" in item["say"]
+    assert "Owner Policy" in item["say"]
+
+
+@pytest.mark.parametrize("events", [
+    # A refused call twice is no loop yet.
+    _refused_calls(2) + [("notice", {"content": "40 steps ended this turn"})],
+    # Refused calls that differ are not one call repeated.
+    _refused_calls(1, refusal="error: a") + _refused_calls(1, refusal="error: b")
+    + _refused_calls(1, refusal="error: c")
+    + [("notice", {"content": "40 steps ended this turn"})],
+    # A turn that ended otherwise did not run into its step limit.
+    _refused_calls(4) + [("assistant", {"content": "I cannot file it."})],
+])
+def test_a_turn_without_one_refused_call_repeated_to_its_limit_is_not_said_to_loop(
+        events):
+    assert watch.turn_state(_turn(*events))["repeated"] is None
+
+
+def test_the_events_command_says_when_a_turn_repeated_one_refused_call(tmp_path, capsys):
+    run = a_run(tmp_path)
+    window = _turn(*_refused_calls(3),
+                   ("notice", {"content": "40 steps ended this turn"}))
+    owner = SimpleNamespace(events=lambda project, wave, after=0: window)
+    args = SimpleNamespace(command="events", project="zins", wave=1, after=0)
+    assert drive._owner_command(args, run, None, owner) == 0
+    out = capsys.readouterr().out
+    assert "the Planner's turn has ended (max_steps)" in out
+    assert ("it repeated one refused call 3 times (`create_task`): error: the plan"
+            " names no Acceptance Command") in out
 
 
 # --- grading in a sealed Sandbox ------------------------------------------------------------------
@@ -1186,6 +1337,49 @@ def test_the_plan_reads_a_turn_that_ended_with_reply_as_ended_with_its_message(
     assert (turn["ended"], turn["replied"], turn["answer"]) == (
         True, False, "Two Tasks are filed.")
     assert turn["last_seq"] == 5
+
+
+def test_the_plan_knows_the_merges_the_owner_made_and_when_the_planner_last_spoke(
+        conn, tmp_path, monkeypatch):
+    from test_bench_report import at, make_project, make_session, make_task, planner_event
+
+    monkeypatch.setattr(drive, "_human", lambda: _Kept(conn))
+    run = a_run(tmp_path)
+    project = make_project(conn, "bd-zins")
+    session = make_session(conn, project)
+    merged = make_task(conn, project, session, "reviewing", pr_number=3)
+    refused = make_task(conn, project, session, "reviewing", pr_number=4)
+    planner_event(conn, session, 1, "user", {"content": "the order"}, at(0))
+    planner_event(conn, session, 2, "tool_call",
+                  {"id": "call_1_0", "name": "board_status", "arguments": {}}, at(30))
+    actions.append(run.actions, kind="order", project="zins", wave=1,
+                   session=session, at=at(0).timestamp())
+    actions.append(run.actions, kind="merge", project="zins", wave=1, task=merged,
+                   pull=3, session=session, at=at(60).timestamp())
+    actions.append(run.actions, kind="merge", project="zins", wave=1, task=refused,
+                   pull=4, ok=False, session=session, at=at(70).timestamp())
+    tasks, turn = drive._read_plan(run, "zins", 1)
+    assert [(task["id"], task["merged"]) for task in tasks] == [
+        (merged, True), (refused, False)]
+    assert [item.get("pull") for item in watch.waiting(tasks, turn)] == [4]
+    assert turn["last_at"] == at(30).timestamp() and turn["idle"] is False
+
+
+def test_the_plan_of_a_pre_written_task_names_its_draft_for_the_go(
+        conn, tmp_path, monkeypatch):
+    from test_bench_report import at, make_project, make_session, make_task
+
+    monkeypatch.setattr(drive, "_human", lambda: _Kept(conn))
+    run = a_run(tmp_path)
+    project = make_project(conn, "bd-ledger-refactor")
+    session = make_session(conn, project)
+    draft = make_task(conn, project, session, "parked")
+    actions.append(run.actions, kind="order", project="ledger-refactor", wave=2,
+                   session=session, task=draft, at=at(0).timestamp())
+    tasks, turn = drive._read_plan(run, "ledger-refactor", 2)
+    assert turn["idle"] is True
+    assert [(item["what"], item["task"]) for item in watch.waiting(tasks, turn)] == [
+        ("go", draft)]
 
 
 def test_the_queues_figure_for_the_guard_is_the_runs_projects_priced(

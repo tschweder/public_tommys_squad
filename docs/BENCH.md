@@ -384,6 +384,31 @@ Stalled Task, a finished plan, the Money Guard's stop, or the end of
 Planner's harness recorded that it called no tool; a message sent while a
 turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
 
+What `watch` says, in more detail:
+
+- **How the Planner's turn ended**: the Planner answered, asked a question,
+  ended in an error (the error's words follow), reached its step limit or its
+  time limit, or was stopped. A turn that reached its step limit after the
+  same refused call three times or more — one tool, refused in the same
+  words — is named so, with the refusal word for word: the Owner Policy says
+  what the owner does then. `events` ends with the same two lines.
+- **A turn that has gone quiet.** When the Planner's turn has begun and not
+  ended, its session has produced no event for `--quiet-seconds` (600 by
+  default: twice the model client's default request timeout, so one slow
+  request alone does not trip it) and no Task of the plan is claimed or
+  building, `watch` returns and says so: no end was recorded and nothing is
+  running. Read the session with `events`; a turn that died is ended with
+  `archive`, and the Order is given again with `reorder`.
+- **Drafts wait for the go** once the Planner's turn has ended — and always in
+  a session no turn was ever asked of, which is where the harness files the
+  pre-written Task of Wave 2 of `ledger-refactor`.
+- **A pull request the owner has merged is not named again.** The product
+  settles a merged Task from `reviewing` to `done` some seconds after the
+  merge (10 to 60 s were seen). `watch` reads the merges from the Action Log:
+  every merge of the run goes through `merge`, so the log knows each one at
+  once and no read of the forge is needed. A merge the forge refused is no
+  merge there, and its pull request is named again.
+
 **Keep a watcher running whenever Tasks of the run are queued or running.**
 The Money Guard reads the providers' figures at the owner's actions and when
 a Task of a watched plan ends. Tasks nobody watches spend without a reading

@@ -154,6 +154,9 @@ def parser() -> argparse.ArgumentParser:
     watcher = add("watch", plan=True)
     watcher.add_argument("--max-seconds", type=float, default=1500.0)
     watcher.add_argument("--poll", type=float, default=20.0)
+    watcher.add_argument("--quiet-seconds", type=float, default=watch.QUIET_SECONDS,
+                         help="how long a Planner turn may produce no event, with"
+                              " nothing else of the plan running, before it is named")
     add("grade", plan=True)
     add("claude-code", plan=True)
     prepare = add("review-prepare")
@@ -549,13 +552,22 @@ def _read_plan(run, project: str, wave: int):
     mine = actions.of_plan(lines, project, wave)
     handed = {line.get("task") for line in mine if line.get("ok", True)
               and line["kind"] in ("replan", "carry-failure")}
+    # A merge the owner made through the harness: the product settles its
+    # Task from `reviewing` to `done` some seconds later, and until then the
+    # Action Log is what knows it. The forge is not asked: the log holds
+    # every merge of the run, since the owner merges through nothing else.
+    merges = {(line.get("task"), line.get("pull")) for line in mine
+              if line["kind"] == "merge" and line.get("ok", True)}
     for task in tasks:
         task["handed_over"] = task["id"] in handed
+        task["merged"] = (task["id"], task.get("pr_number")) in merges
     if not rows:
         return tasks, watch.turn_state([])
     row = rows[-1]
     turn = watch.turn_state([{"seq": entry[0], "kind": entry[1], "payload": entry[2]}
                              for entry in rows])
+    # When the session last spoke, for a turn that has gone quiet.
+    turn["last_at"] = row[3].timestamp()
     if row[1] == "assistant" and calls is not None and (calls[0] or 0) > 0:
         # The reply's tool calls are not written yet: not its last word.
         turn.update(ended=False, replied=True, how=None, answer=None)
@@ -762,6 +774,10 @@ def _owner_command(args, run, guard, owner) -> int:
         turn = watch.turn_state(events)
         print(f"the Planner's turn has ended ({turn['how']})" if turn["ended"]
               else "the Planner's turn is still running, or nothing was sent yet")
+        repeated = turn.get("repeated")
+        if repeated:
+            print(f"it repeated one refused call {repeated['times']} times"
+                  f" (`{repeated['tool']}`): {repeated['refusal']}")
         return 0
     if command == "plan":
         _say(owner.plan(args.project, args.wave))
@@ -794,7 +810,7 @@ def _owner_command(args, run, guard, owner) -> int:
             watch.Deps(read=lambda: _read_plan(run, args.project, args.wave),
                        check=check),
             project=args.project, wave=args.wave, max_seconds=args.max_seconds,
-            poll=args.poll)
+            poll=args.poll, quiet=args.quiet_seconds)
         for item in found:
             print("WAITS:", item["say"])
         if found and found[0]["what"] == "guard":
