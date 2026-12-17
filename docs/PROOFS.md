@@ -454,7 +454,12 @@ files`); and it makes both runs again in the recorded image (`proof run`,
 replayed commits, with the tests as they are on today's default branch — for a
 Task of type `change`, and for any Task whose package holds a proof run: a
 Task built while the matrix read nothing was told of no such run, and is not
-refused by it at a replay.
+refused by it at a replay. Where the project has switched the matrix on since,
+the replay reads it and its package holds it, but of retired tests that
+package says what the one it renews said: it lists none and holds no proof
+run, also where its matrix calls a test retired. `verify` accepts that of the
+merge queue's package of a Task that is not of type `change`, and of no other
+package.
 
 It costs one more Sandbox run per implementation gate that passed, and a
 second one only when an old test file no longer imports.

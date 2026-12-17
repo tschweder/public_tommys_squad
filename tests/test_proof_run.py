@@ -1241,3 +1241,88 @@ def test_the_merge_queue_makes_the_proof_run_again_on_the_replayed_commits(
         (point.name, point.detail) for point in points.values()
         if point.verdict != verify.CONFIRMED]
     assert points["stubbed proof run"].verdict == verify.CONFIRMED
+
+
+def _settings(monkeypatch, values: dict) -> None:
+    """The project's settings, from here on."""
+    resolved = settings.resolve(values)
+    monkeypatch.setattr(projects, "settings_for",
+                        lambda slug, directory=None, *, deployment=None:
+                        (resolved, {"found": True, "refused": ""}))
+
+
+@requires_docker
+def test_a_task_built_while_nothing_was_read_is_held_to_no_proof_at_a_replay(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """A `feature` built with the matrix off was told of no proof run, and its
+    package says nothing of retired tests. Replayed after the project went to
+    `advisory`, the merge queue reads the matrix and reports what it finds —
+    and says of retired tests what the package it renews said: it records none
+    it never held to a proof, makes no proof run, and does not refuse. `verify`
+    confirms the package the merge queue sealed."""
+    world = _run(conn, forge_root, tmp_path, _script(TESTS_NEEDLESS, CODE_NEW),
+                 task_type="feature", monkeypatch=monkeypatch,
+                 mode={"gates.matrix.mode": "off", "gates.criteria.mode": "off"})
+    assert world.outcome == "reviewing", world.attempts
+    built = evidence.read_manifest(world.package)["tests"]
+    assert (built["matrix"], built["retired"], built["proof_run"]) == (None, None, None)
+
+    _settings(monkeypatch, {"gates.matrix.mode": "advisory",
+                            "gates.criteria.mode": "off"})
+    answer = _prove_again(conn, fresh_db, forge_root, tmp_path, world,
+                          {"CHANGES.md": "another change\n"})
+
+    assert (answer["state"], answer["result"]) == ("done", "proven"), answer
+    world.package = evidence.package_dir(world.project, world.task, world.epoch, 1)
+    renewed = evidence.read_manifest(world.package)
+    tests = renewed["tests"]
+    # The matrix is read, as the project now asks, and names what it finds …
+    assert tests["matrix"]["mode"] == "advisory"
+    assert sorted(row["test"] for row in tests["matrix"]["rows"]
+                  if row["kind"] == "retired") == [K1, K2, K3]
+    # … and the package says of retired tests what the one it renews said.
+    assert (tests["retired"], tests["proof_run"]) == (None, None)
+    assert GATE not in [gate["gate"] for gate in renewed["gates"]["verdicts"]]
+    points = _points(world, root=renewed["chain"]["root"])
+    assert verify.overall(points.values()) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points.values()
+        if point.verdict != verify.CONFIRMED]
+    assert points["retired tests"].detail == (
+        "3 tests the matrix calls retired are not listed: the package this one renews"
+        " recorded none, and a Task that is not of type `change` is held at a replay"
+        " to no proof it was not held to when it was built")
+    assert GATE not in points
+
+
+@requires_docker
+def test_rows_the_matrix_calls_retired_must_be_listed_in_every_other_package(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """What `verify` accepts of a renewed package of a Task built while nothing
+    was read, it accepts of no other: not of the Scheduler's own package, and
+    not of a renewed package of a Task of type `change`."""
+    from test_evidence_carry import _reseal
+
+    # The Scheduler's own package of a `feature` under `advisory`: it lists
+    # the retired tests and holds their proof run. Forged to list none:
+    world = _run(conn, forge_root, tmp_path, _script(TESTS_NEW, CODE_NEW),
+                 task_type="feature", monkeypatch=monkeypatch,
+                 mode={"gates.matrix.mode": "advisory", "gates.criteria.mode": "off"})
+    assert world.outcome == "reviewing", world.attempts
+    manifest = evidence.read_manifest(world.package)
+    assert manifest["previous"] is None
+    forged = json.loads(json.dumps(manifest))
+    forged["tests"].update(retired=None, proof_run=None)
+    _reseal(world.package, forged)
+    found = _points(world, rerun=False)
+    assert found["retired tests"].verdict == verify.REFUTED
+    _reseal(world.package, manifest)
+
+    # A renewed package of that Task was held to the proof run, and holds it.
+    answer = _prove_again(conn, fresh_db, forge_root, tmp_path, world,
+                          {"CHANGES.md": "another change\n"})
+    assert answer["result"] == "proven", answer
+    world.package = evidence.package_dir(world.project, world.task, world.epoch, 1)
+    renewed = evidence.read_manifest(world.package)
+    assert [entry["end"] for entry in renewed["tests"]["proof_run"]["tests"]] == [
+        "assertion", "assertion"]
+    assert _points(world, rerun=False)[GATE].verdict == verify.CONFIRMED

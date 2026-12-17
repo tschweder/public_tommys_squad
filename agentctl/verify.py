@@ -366,7 +366,7 @@ def static_points(manifest, repository, package=None) -> list:
     if "changed" in held:
         points.append(_test_changes(repository, held, manifest))
     if held.get("per_case") or (manifest.get("tests") or {}).get("retired"):
-        points.append(_retired(repository, held, manifest))
+        points.append(_retired(repository, held, manifest, package))
     if (manifest.get("tests") or {}).get("proof_run") and package is not None:
         points.append(_proof_files(package, repository, manifest))
 
@@ -490,7 +490,25 @@ def _python_texts(repository, start, head) -> tuple:
             {path: _text_at(repository, head, path) for path in files})
 
 
-def _retired(repository, held, manifest) -> Point:
+def _renews_unread(manifest, package) -> bool:
+    """Whether this is the merge queue's package of a Task that was built
+    while the matrix read nothing: it renews another package, its stored
+    Specification is not of type `change`, and it lists no retired test and
+    holds no proof run. The package it renews said nothing of retired tests,
+    and this one says the same, whatever the matrix it now holds calls
+    retired: the Task is held at a replay to no proof it was not held to when
+    it was built."""
+    tests = manifest.get("tests") or {}
+    if not manifest.get("previous") or tests.get("retired") or tests.get("proof_run") \
+            or package is None:
+        return False
+    try:
+        return _spec(package, manifest).get("type") != "change"
+    except (OSError, ValueError):
+        return False
+
+
+def _retired(repository, held, manifest, package=None) -> Point:
     """The tests the Task retired, with the text each had on the base commit:
     the cases the matrix's rows name, and the texts read again from git."""
     name = "retired tests"
@@ -498,10 +516,20 @@ def _retired(repository, held, manifest) -> Point:
     rows = held.get("rows") if held.get("per_case") else None
     if rows is not None:
         # The rows are the stored reports' (the point "matrix"); what they
-        # call retired is what the package must list, no more and no less.
+        # call retired is what the package must list, no more and no less —
+        # but for the merge queue's package of a Task built while nothing was
+        # read, which lists none as the package it renews listed none.
         listed = [{"test": entry.get("test"), "how": entry.get("how")}
                   for entry in (stated or {}).get("tests") or ()]
-        if matrix.retired(rows) != listed:
+        named = matrix.retired(rows)
+        if named != listed and _renews_unread(manifest, package):
+            return Point(name, CONFIRMED,
+                         f"{len(named)} test{'' if len(named) == 1 else 's'} the matrix"
+                         f" calls retired {'is' if len(named) == 1 else 'are'} not"
+                         f" listed: the package this one renews recorded none, and a"
+                         f" Task that is not of type `change` is held at a replay to"
+                         f" no proof it was not held to when it was built")
+        if named != listed:
             return Point(name, REFUTED,
                          "the retired tests the package lists are not the ones its"
                          " matrix names")
