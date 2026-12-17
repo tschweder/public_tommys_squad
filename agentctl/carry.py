@@ -1677,7 +1677,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             # it had — its words are a review of work that never passed — and
             # the section says the review failed, and why.
             run.review_note = ""
-            facts.review_failure = _failed_review(run)
+            facts.review_failure = _failed_review(run, correlation)
             _record_failure(conn, checkout, run, correlation,
                             outcome="fail" if failure == "model" else "infra_error",
                             facts=facts)
@@ -4233,17 +4233,24 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0) -> str:
 REVIEW_FAILURE_LIMIT = 300
 
 
-def _failed_review(run: _Run) -> str:
+def _failed_review(run: _Run, correlation) -> str:
     """Why the reviewer failed, as one line: the gate and its detail, as the
     attempt's own ``reason`` holds them, with every run of white space one
-    space, and cut at :data:`REVIEW_FAILURE_LIMIT` characters. It is the
-    Scheduler's verdict on the attempt, scanned like every text a pull request
-    carries; the reviewer wrote none of it."""
-    reason = " ".join(f"{run.gate}: {run.detail}".split())
+    space, and cut at :data:`REVIEW_FAILURE_LIMIT` characters.
+
+    The words are the Scheduler's — the gate's verdict on the attempt — but the
+    detail can name what the reviewer did, such as a path it chose, so the line
+    is scanned like every other text a model can shape before it is kept: its
+    invisible characters are removed, and what the scan flags is one
+    ``skills.text_flagged`` event with the attempt it belongs to. A flag changes
+    nothing else.
+    """
+    reason, flags = textscan.scan(" ".join(f"{run.gate}: {run.detail}".split()))
+    if flags:
+        debuglog.emit("skills", "skills.text_flagged", **correlation, flags=flags)
     if len(reason) > REVIEW_FAILURE_LIMIT:
         reason = reason[:REVIEW_FAILURE_LIMIT - 1] + "…"
-    cleaned, _flags = textscan.scan(reason)
-    return cleaned
+    return reason
 
 
 def _check(facts, run: _Run, name: str, check, *, detail: str = "") -> None:
