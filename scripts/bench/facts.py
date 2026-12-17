@@ -246,8 +246,7 @@ def _planner_totals(plans) -> dict:
 
 def mutation(conn, task_ids) -> dict:
     """The mutation score of the changed lines, per scored Task's last
-    measurement. The Worker that turns surviving mutants into tests is a later
-    version's."""
+    measurement, and what the Mutation Worker made of the survivors."""
     scores = []
     if task_ids:
         rows = conn.execute(
@@ -260,7 +259,58 @@ def mutation(conn, task_ids) -> dict:
     return {"scored_tasks": len(scores), "median": quantile(scores, 0.5),
             "lowest": scores[0] if scores else None,
             "below_80": sum(1 for score in scores if score < 80),
-            "mutation_worker": NOT_RECORDED}
+            "mutation_worker": mutation_worker(conn, task_ids)}
+
+
+def mutation_worker(conn, task_ids) -> dict:
+    """The Mutation Worker, read from its attempts' ``evidence``: in how many
+    Tasks it ran and in how many it appended tests, the median mutation score
+    of those Tasks before it and after it, and its tokens per Task.
+
+    A Task's scores are its last such attempt's; one that appended nothing
+    scores after what it scored before. Its tokens are every such attempt's,
+    refused ones included, since each is paid for."""
+    rows = []
+    if task_ids:
+        rows = conn.execute(
+            "SELECT task_id, evidence -> 'strengthen', COALESCE(tokens_in, 0),"
+            " COALESCE(tokens_out, 0) FROM attempts WHERE task_id = ANY(%s)"
+            " AND evidence ? 'strengthen' ORDER BY id", (list(task_ids),)).fetchall()
+        conn.commit()
+    last: dict = {}
+    tokens_in = tokens_out = 0
+    for task, found, spent_in, spent_out in rows:
+        last[task] = found if isinstance(found, dict) else {}
+        tokens_in, tokens_out = tokens_in + spent_in, tokens_out + spent_out
+
+    def score(numbers):
+        return (numbers or {}).get("score")
+    before = [score(found.get("before")) for found in last.values()]
+    after = [score(found.get("after") if found.get("added") else found.get("before"))
+             for found in last.values()]
+    tasks = len(last)
+    return {"tasks": tasks,
+            "appended_in": sum(1 for found in last.values() if found.get("added")),
+            "median_before": quantile([value for value in before if value is not None],
+                                      0.5),
+            "median_after": quantile([value for value in after if value is not None],
+                                     0.5),
+            "tokens_in_per_task": round(tokens_in / tasks) if tasks else None,
+            "tokens_out_per_task": round(tokens_out / tasks) if tasks else None}
+
+
+def _mutation_worker_words(found: dict) -> str:
+    if not found["tasks"]:
+        return "it ran in no Task"
+
+    def percent(value) -> str:
+        return "no score" if value is None else f"{value:g} %"
+    return (f"it ran in {found['tasks']} Task{'' if found['tasks'] == 1 else 's'} and"
+            f" appended tests in {found['appended_in']}; the median score was"
+            f" {percent(found['median_before'])} before it and"
+            f" {percent(found['median_after'])} after it; it spent"
+            f" {found['tokens_in_per_task']} input and {found['tokens_out_per_task']}"
+            f" output tokens per Task")
 
 
 def documentation(conn, slugs) -> dict:
@@ -343,19 +393,22 @@ def _proof_run_words(found: dict) -> str:
             f" they ended")
 
 
-def later(attempts=None) -> dict:
+def later(attempts=None, worker=None) -> dict:
     """The measures a later version of the product records. Each has its place
     in the report now; the package that records it replaces the value.
 
     The proof run's refusals are recorded: given a run's ``attempts`` they are
-    counted from the queue's own reasons; without any, the place says so."""
+    counted from the queue's own reasons; without any, the place says so. The
+    Mutation Worker is recorded: given ``worker``, what :func:`mutation_worker`
+    read, its place says it in words."""
     return {
         "proof_run_refusals": {
             "what": "proof-run refusals",
             "value": (NOT_RECORDED if attempts is None
                       else _proof_run_words(proof_run_refusals(attempts)))},
         "mutation_worker": {
-            "value": NOT_RECORDED,
+            "value": (NOT_RECORDED if worker is None
+                      else _mutation_worker_words(worker)),
             "what": "the mutation score before and after the mutation Worker,"
                     " and its tokens"},
         "model_worker": {
@@ -825,6 +878,7 @@ def arm_document(conn, run, suite, prices) -> dict:
     for row in every_attempt:
         configuration.setdefault(row["profile"], set()).add(row["model"])
     task_ids = [task["id"] for task in every_task]
+    mutated = mutation(conn, task_ids)
     doc.update(
         totals={
             "hidden": _hidden_totals(suite, doc["plans"]),
@@ -850,11 +904,11 @@ def arm_document(conn, run, suite, prices) -> dict:
             "cost_per_delivered_task": _money(usd / merged) if merged else None,
             "worker_seconds_per_delivered_task": (
                 round(total_waste["worker_seconds"] / merged, 1) if merged else None)},
-        limits=table, mutation=mutation(conn, task_ids),
+        limits=table, mutation=mutated,
         holdout=holdout(every_attempt),
         documentation=documentation(
             conn, [run.project(project.key)["slug"] for project in suite.projects]),
-        later=later(every_attempt),
+        later=later(every_attempt, mutated["mutation_worker"]),
         configuration={profile: sorted(models)
                        for profile, models in sorted(configuration.items())})
     return doc

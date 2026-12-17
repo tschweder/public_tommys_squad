@@ -593,6 +593,7 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
 | Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |
 | The mutation score of the changed lines | `gate.mutation` events |
+| The Mutation Worker: in how many Tasks it ran and appended tests, the median mutation score of those Tasks before and after it, its tokens per Task | its own `attempts` (`evidence.strengthen`) |
 | Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
@@ -602,7 +603,8 @@ Six measures belong to a later version of the product and read "not recorded
 by this version" until the package that records them fills the place in
 (`facts.later`): proof-run refusals, the mutation Worker, the model Worker,
 the docs Worker inside code Tasks, planned against built, and the "possible
-Specification problem" hints.
+Specification problem" hints. The mutation Worker's place is filled from its
+attempts.
 
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run
