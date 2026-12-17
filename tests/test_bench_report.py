@@ -852,3 +852,62 @@ def test_a_step_recorded_before_allowances_is_reported_without_one():
         step.pop(name)
     text = _money_text(step)
     assert "no allowance" in text
+
+
+# --- what the cost columns say when they cannot add up -----------------------------------
+
+
+def test_plans_whose_spans_cross_are_named_as_overlapping():
+    spans = {("zins", 1): (at(0), at(100)), ("abgleich", 1): (at(50), at(200)),
+             ("termine", 1): (at(300), at(400)), ("zins", 2): (at(400), at(500))}
+    assert facts.overlapping(spans) == {
+        ("zins", 1): [("abgleich", 1)], ("abgleich", 1): [("zins", 1)],
+        ("termine", 1): [], ("zins", 2): []}, "touching ends do not overlap"
+
+
+def _side_by_side(conn, tmp_path, prices=PRICES):
+    """zins and abgleich, Wave 1, ordered at the same time, with readings of
+    the provider's figure for both."""
+    seeded = Seeded(conn)
+    run = a_run(tmp_path, seeded)
+    project = make_project(conn, "bd-abgleich")
+    session = make_session(conn, project)
+    planner_event(conn, session, 1, "user", {"content": "the order"}, at(10))
+    planner_event(conn, session, 2, "assistant", {"content": "filed"}, at(400),
+                  model="strong", tokens_in=1_000, tokens_out=100)
+    actions.append(run.actions, kind="order", project="abgleich", wave=1,
+                   session=session, at=BASE.timestamp() + 10)
+    with run.usage.open("w") as out:
+        for figure, project_key in (("1.00", "zins"), ("1.10", "abgleich"),
+                                    ("1.60", "zins"), ("1.90", "abgleich")):
+            out.write(json.dumps({"step": "checkpoint-1", "when": "after-task",
+                                  "provider": "openrouter", "usage": figure,
+                                  "project": project_key, "wave": 1}) + "\n")
+    return run, facts.arm_document(conn, run, STANDING, prices)
+
+
+def test_the_providers_figures_of_plans_that_ran_side_by_side_are_marked_overlapping(
+        conn, tmp_path):
+    _run, arm = _side_by_side(conn, tmp_path)
+    plans = {(plan["project"], plan["wave"]): plan for plan in arm["plans"]}
+    assert plans[("zins", 1)]["cost"]["overlaps"] == [["abgleich", 1]]
+    assert plans[("abgleich", 1)]["cost"]["overlaps"] == [["zins", 1]]
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert "openrouter 0.6000 (overlaps abgleich 1)" in text
+    assert "openrouter 0.8000 (overlaps zins 1)" in text
+    assert "are not added up" in text
+    # The cost of the run is the step's own figure.
+    assert ("The cost of the run, as the provider counts it, is each paid step's"
+            " own figure") in text
+    assert "Step `checkpoint-1`: openrouter 1.00 USD before, 1.90 USD after," \
+           " 0.90 USD spent." in text
+
+
+def test_a_model_without_a_price_reads_not_priced_and_never_0(conn, tmp_path):
+    _run, arm = _side_by_side(conn, tmp_path, prices={})
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert "| zins | 1 | not priced | not priced | not priced |" in text
+    assert "| Workers | `cheap` | 5 | 200000 | 500 | not priced |" in text
+    assert "0.0000 (not priced)" not in text

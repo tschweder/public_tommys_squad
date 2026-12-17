@@ -472,15 +472,45 @@ def _by_model(arm, who: str) -> dict:
     return summed
 
 
+def _priced_cell(usage: dict) -> str:
+    """A cost that holds a model without a price says so; it never reads 0."""
+    if not usage.get("unpriced"):
+        return f"{usage['usd']:.4f}"
+    if not usage["usd"]:
+        return "not priced"
+    return f"{usage['usd']:.4f} + not priced"
+
+
+def _steps_cost(arm) -> list[str]:
+    """The cost of the run as the provider counts it: each step's own figure."""
+    lines = []
+    for step in arm.get("money") or []:
+        if not step.get("spent"):
+            lines.append(f"- Step `{step['name']}`: not closed, or closed without a"
+                         f" last reading — its cost is not known yet.")
+            continue
+        lines.append(f"- Step `{step['name']}`: " + "; ".join(
+            f"{provider} {step['before'][provider]} USD before,"
+            f" {(step.get('after') or {}).get(provider, '?')} USD after,"
+            f" {amount} USD spent" for provider, amount
+            in sorted(step["spent"].items())) + ".")
+    return lines or ["- No paid step is recorded for this run."]
+
+
 def _cost_section(doc) -> list[str]:
     lines = ["", "## Cost and tokens", "",
-             "Every model request priced with `config/prices.yaml`, per model,"
-             " the Planner apart. The provider's own figure is what its usage"
-             " rose by between a plan's first and last reading of the Money"
-             " Guard; it is that plan's cost only when nothing else ran in"
-             " between."]
+             "The cost of the run, as the provider counts it, is each paid step's"
+             " own figure: what the provider's usage rose by from the step's"
+             " opening to its close. Below it, every model request priced with"
+             " `config/prices.yaml`, per model, the Planner apart; a model without"
+             " a price reads \"not priced\" and is counted as nothing. The"
+             " provider's own figure per plan is what its usage rose by between"
+             " the plan's first and last reading of the Money Guard; it is that"
+             " plan's cost only when nothing else ran in between."]
     for label, arm in zip(doc["labels"], doc["arms"]):
-        lines += ["", f"### {label}", ""]
+        lines += ["", f"### {label}", "", "The cost of the run, as the provider"
+                  " counts it, is each paid step's own figure:", ""]
+        lines += _steps_cost(arm) + [""]
         if arm["kind"] == "claude-code":
             lines += ["What each session reported for itself. A session that"
                       " was ended before it reported is counted with the most"
@@ -509,24 +539,38 @@ def _cost_section(doc) -> list[str]:
                   " Cost (USD) |", "|---|---|---|---|---|---|"]
         for who, name in (("tasks", "Workers"), ("planner", "Planner")):
             for model, entry in sorted(_by_model(arm, who).items()):
+                usd = f"{entry['usd']:.4f}" if entry["priced"] else "not priced"
                 lines.append(
                     f"| {name} | `{model}` | {entry['requests']} |"
-                    f" {entry['tokens_in']} | {entry['tokens_out']} |"
-                    f" {entry['usd']:.4f}{'' if entry['priced'] else ' (not priced)'} |")
-        lines += ["", f"Sum: {cost['usd']:.4f} USD — Workers"
+                    f" {entry['tokens_in']} | {entry['tokens_out']} | {usd} |")
+        lines += ["", ("Sum of what is priced" if cost["unpriced"] else "Sum")
+                  + f": {cost['usd']:.4f} USD — Workers"
                       f" {cost['tasks_usd']:.4f}, Planner {cost['planner_usd']:.4f}.",
                   "", "| Project | Wave | Workers (USD) | Planner (USD) | Sum (USD) |"
                       " Provider's own figure (USD) |", "|---|---|---|---|---|---|"]
+        crossed = False
         for plan in arm["plans"]:
             if not plan["ordered"]:
                 continue
-            delta = ", ".join(f"{provider} {amount:.4f}" for provider, amount
+            overlaps = plan["cost"].get("overlaps") or []
+            mark = (" (overlaps " + ", ".join(f"{project} {wave}"
+                                               for project, wave in overlaps) + ")"
+                    if overlaps else "")
+            crossed = crossed or bool(overlaps and plan["cost"]["provider_delta"])
+            delta = ", ".join(f"{provider} {amount:.4f}{mark}" for provider, amount
                               in sorted(plan["cost"]["provider_delta"].items()))
+            whole = {"usd": plan["cost"]["usd"], "unpriced": plan["cost"]["unpriced"]}
             lines.append(
                 f"| {plan['project']} | {plan['wave']} |"
-                f" {plan['cost']['tasks']['usd']:.4f} |"
-                f" {plan['cost']['planner']['usd']:.4f} |"
-                f" {plan['cost']['usd']:.4f} | {delta or '—'} |")
+                f" {_priced_cell(plan['cost']['tasks'])} |"
+                f" {_priced_cell(plan['cost']['planner'])} |"
+                f" {_priced_cell(whole)} | {delta or '—'} |")
+        if crossed:
+            lines += ["", "Plans marked as overlapping ran at the same time: each"
+                          " one's figure holds what the others spent meanwhile, so"
+                          " these figures are not added up and no sum of them is a"
+                          " cost. The cost of the run is the steps' own figure"
+                          " above."]
     return lines
 
 

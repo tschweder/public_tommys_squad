@@ -547,6 +547,19 @@ def executions(tasks, attempts) -> dict:
             "failed": max(0, len(seen) - stopped - delivered - len(running))}
 
 
+def overlapping(spans: dict) -> dict:
+    """Per plan, the other plans whose spans cross its own.
+
+    ``spans`` maps a plan's key to ``(start, end)``. Two plans that ran at
+    the same time share the provider's readings in between: each one's
+    figure holds what the other spent meanwhile. Spans that only touch do
+    not cross.
+    """
+    return {key: [other for other, (start, end) in spans.items()
+                  if other != key and start < mine[1] and mine[0] < end]
+            for key, mine in spans.items()}
+
+
 def union_seconds(intervals) -> float:
     """The length of the union of ``(start, end)`` intervals, in seconds."""
     total, reach = 0.0, None
@@ -774,7 +787,7 @@ def arm_document(conn, run, suite, prices) -> dict:
             "time": {"wall_seconds": round(sum(plan["time"]["wall_seconds"]
                                                for plan in ordered), 1)}}
         return doc
-    every_attempt, every_task, whole, busy = [], [], [], []
+    every_attempt, every_task, whole, busy, spans = [], [], [], [], {}
     for project, wave in pairs:
         plan, rows, tasks, (span, ran) = _squad_plan(conn, run, project, wave, lines,
                                                      prices, usage_lines)
@@ -783,6 +796,16 @@ def arm_document(conn, run, suite, prices) -> dict:
         every_task += tasks
         whole += [span] if span else []
         busy += ran
+        if span:
+            spans[(project.key, wave.number)] = span
+    # The provider's figure of a plan is what it rose by between the plan's
+    # first and last reading; plans that ran side by side share those
+    # readings, so their figures overlap and are never added up.
+    crossed = overlapping(spans)
+    for plan in doc["plans"]:
+        if plan["ordered"]:
+            plan["cost"]["overlaps"] = [list(key) for key in crossed.get(
+                (plan["project"], plan["wave"]), [])]
     ordered = [plan for plan in doc["plans"] if plan["ordered"]]
     table, limit_totals = limits(every_attempt)
     merged = sum(plan["tasks"]["merged"] for plan in ordered)

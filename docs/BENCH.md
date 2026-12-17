@@ -657,7 +657,8 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Hidden checks, and whether an Expected Refusal was met | the grades; `tasks`, `attempts`, `planner_events` for who named the contradicted test |
 | Owner actions by kind, decisions and overhead apart, per plan, beside the target | the Action Log |
 | The Planner: its plain-reply notices, its retried replies, its filing calls and the share of them the board refused | `planner_events` (notices by `cause`, `tool_call` rows), `planner.tool_refused` events |
-| Cost and tokens per model, the Planner apart | `model.response` events and `planner_events`, priced; the provider's own figure from the Money Guard's readings |
+| The cost of the run: each paid step's own figure — before, after, spent — as the provider counts it | `money.json` |
+| Cost and tokens per model, the Planner apart. A model without a price in `config/prices.yaml` reads "not priced", never 0; the price list is a deployment's knowledge and is completed there | `model.response` events and `planner_events`, priced; the provider's own figure per plan from the Money Guard's readings, marked as overlapping where plans ran at the same time — such figures are never added up |
 | Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
 | Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them | `attempts` (outcome, reason, tokens_in, duration_ms) |
 | Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
