@@ -44,6 +44,10 @@ _Avoid_: architect, master agent, orchestrator
 Tommy's planner harness: the service and the code in this repository that run the Planner's sessions — its loop, its session store, its tool calls and the stream the panel's Planning view shows. It has no upstream and holds no repository, token or socket .
 _Avoid_: DSH, DeepSeek Harness (the harness it replaced), the planner (for the service)
 
+**Tool Group**:
+A set of the Planner's tools that TPH offers together. Every session offers the default set — the board's planning tools and the two tools that end a turn, `reply` and `ask_user_question`; a session of a project with `architecture.enabled` also offers the architecture tools; web research and the tools that propose skills, Workers and settings are groups the owner switches on for one session in the Planning view. Every tool is in exactly one group, and the board's MCP door serves all of them.
+_Avoid_: tool set (for one group), permission, mode
+
 **Project Outline**:
 A Target Project's structure at one commit of its default branch — paths and sizes, top-level names, the test layout, manifests and HTTP routes — rendered by the builder with no model and read by the Planner. It holds no file bodies.
 _Avoid_: repo map (that is the Worker's), index, summary

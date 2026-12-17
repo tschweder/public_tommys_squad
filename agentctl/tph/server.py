@@ -24,6 +24,8 @@ panel's own route and by the ``cli`` service, the human's command line.
 - ``POST /sessions/<id>/answers``  ``{id, content}`` — resumes a turn that asked
 - ``POST /sessions/<id>/archive``                   — ``{"id", "archived_at"}``
 - ``POST /sessions/<id>/stop``                      — ``{"id", "stopping": true}``
+- ``GET  /sessions/<id>/groups``                    — the session's tool groups
+- ``POST /sessions/<id>/groups``   ``{groups}``      — the owner switches groups on or off
 - ``POST /tasks/<id>/replan``                       — the owner's re-plan of a failed Task
 
 A message or an answer appends its own event (``agentctl/tph/sessions.py``)
@@ -49,6 +51,22 @@ is stored as one ``user`` event marked ``"by": "system"`` with ``"action":
 the same profile, tools and prompt. Only the panel's route and the command line
 call this route (``planner_panel/proxy.py`` refuses it to the browser): they
 record the owner's decision once TPH answered that the turn started.
+
+**The tool groups of a session** (``agentctl/tph/tools.py``): every turn
+offers the profile's default set, ``architecture`` when the session's project
+has ``architecture.enabled``, and the groups the owner switched on for this
+session in the Planning view, each one of the profile's ``switchable``.
+``POST /sessions/<id>/groups`` takes the whole list the owner wants on — an
+empty list switches every one off — and stores it as one ``notice`` event of
+the session (``tph_tools.groups_notice``), so the switch is in the session's
+own history and the Planner reads in its conversation which tools it holds
+now; the latest such event is in force from the next turn. A group the profile
+does not offer is refused ``400``, and a switch while a turn runs is refused
+``409``, because ``run_turn`` is the only writer of a session's events while it
+runs. ``GET /sessions/<id>/groups`` answers ``{"switchable", "on",
+"architecture", "groups", "tools"}``: what the owner may switch, what is on,
+whether the project adds the architecture tools, and the groups and tool names
+the next turn offers.
 
 **The human can stop a running turn**: ``POST /sessions/<id>/stop`` sets the
 turn's own stop flag, which ``run_turn`` asks before every step and before it
@@ -281,6 +299,26 @@ def _decision_record(conn, session_id):
         return None, None
 
 
+def _session_groups(conn, session_id, profile) -> tuple[list[str], list[str], bool]:
+    """``(groups, switched, architecture)`` for one session's next turn.
+
+    ``architecture`` is the session's project's ``architecture.enabled``;
+    ``switched`` the groups the owner switched on, read from the session's own
+    events; ``groups`` what :func:`agentctl.tph.tools.session_groups` makes of
+    the two and the profile.
+    """
+    row = conn.execute(
+        "SELECT p.architecture_enabled FROM planner_sessions ps"
+        " JOIN projects p ON p.id = ps.project_id WHERE ps.id = %s",
+        (str(session_id),)).fetchone()
+    conn.commit()
+    architecture = bool(row and row[0])
+    switched = tph_tools.switched_of(sessions.events(conn, session_id))
+    return (tph_tools.session_groups(profile, architecture=architecture,
+                                     switched=switched),
+            switched, architecture)
+
+
 def _session_exists(conn, session_id) -> bool:
     row = conn.execute("SELECT 1 FROM planner_sessions WHERE id = %s",
                        (str(session_id),)).fetchone()
@@ -391,6 +429,9 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
             if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "stream":
                 self._get_stream(parts[1], query)
                 return
+            if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "groups":
+                self._get_groups(parts[1])
+                return
             self._refuse(404, "not found")
 
         def do_POST(self):  # noqa: N802
@@ -434,6 +475,9 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
                     return
                 if action == "stop":
                     self._post_stop(raw_id)
+                    return
+                if action == "groups":
+                    self._post_groups(raw_id, body)
                     return
             self._refuse(404, "not found")
 
@@ -584,6 +628,82 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
                           session=str(session_id), by="human")
             self._write_json(200, {"id": str(session_id), "stopping": True})
 
+        def _groups_answer(self, conn, session_id, profile) -> dict:
+            groups, switched, architecture = _session_groups(conn, session_id, profile)
+            return {"id": str(session_id),
+                    "switchable": list(profile.get("switchable") or ()),
+                    "on": [group for group in switched
+                           if group in (profile.get("switchable") or ())],
+                    "architecture": architecture, "groups": groups,
+                    "tools": [tool["function"]["name"]
+                              for tool in tph_tools.definitions(groups)]}
+
+        def _get_groups(self, raw_id: str) -> None:
+            session_id = _parse_uuid(raw_id)
+            if session_id is None:
+                self._refuse(404, "no such session")
+                return
+            conn = conn_factory()
+            try:
+                if not _session_exists(conn, session_id):
+                    self._refuse(404, "no such session")
+                    return
+                answer = self._groups_answer(conn, session_id, profile_source())
+            except Exception as error:
+                debuglog.emit(COMPONENT, "http.error", error=_one_line(error))
+                self._refuse(500, "internal error")
+                return
+            finally:
+                conn.close()
+            self._write_json(200, answer)
+
+        def _post_groups(self, raw_id: str, body: bytes) -> None:
+            """The owner switches tool groups on or off for one session."""
+            session_id = _parse_uuid(raw_id)
+            if session_id is None:
+                self._refuse(404, "no such session")
+                return
+            payload, problem = _json_object(body)
+            if problem is not None:
+                self._refuse(400, problem)
+                return
+            wanted = payload.get("groups")
+            if not isinstance(wanted, list) or not all(
+                    isinstance(group, str) for group in wanted):
+                self._refuse(400, "groups must be a list of group names")
+                return
+            profile = profile_source()
+            switchable = list(profile.get("switchable") or ())
+            unknown = [group for group in wanted if group not in switchable]
+            if unknown:
+                self._refuse(400, f"not a group the owner switches on:"
+                                  f" {', '.join(unknown)}; the groups are"
+                                  f" {', '.join(switchable) or 'none'}")
+                return
+            key = str(session_id)
+            if not start_turn(key):
+                self._refuse(409, "a turn is running for this session — switch"
+                                  " the tools once it has ended")
+                return
+            conn = conn_factory()
+            try:
+                if not _session_exists(conn, session_id):
+                    self._refuse(404, "no such session")
+                    return
+                sessions.append(conn, session_id, "notice",
+                                tph_tools.groups_notice(wanted, profile))
+                answer = self._groups_answer(conn, session_id, profile)
+            except Exception as error:
+                debuglog.emit(COMPONENT, "http.error", error=_one_line(error))
+                self._refuse(500, "internal error")
+                return
+            finally:
+                conn.close()
+                finish_turn(key)
+            debuglog.emit(COMPONENT, "groups.switched", session=key,
+                          on=answer["on"], groups=answer["groups"])
+            self._write_json(200, answer)
+
         def _post_replan(self, raw_task: str) -> None:
             """Start the owner's re-plan turn of one failed Task (the module
             docstring). The body is not read: the Task's id is all it takes."""
@@ -701,7 +821,9 @@ def handler_class(*, conn_factory, expected_token, client, endpoint_for,
                 conn = conn_factory()
                 try:
                     profile = profile_source()
-                    tools = tph_tools.definitions(profile["tools"])
+                    groups, _switched, _architecture = _session_groups(
+                        conn, session_id, profile)
+                    tools = tph_tools.definitions(groups)
                     project, record = _decision_record(conn, session_id)
                     prompt_text = tph_prompt.system_message(
                         prompt_path, project=project, record=record)

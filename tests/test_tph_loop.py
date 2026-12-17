@@ -219,10 +219,12 @@ def test_system_message_never_reads_agents_md_against_the_real_prompt():
 def test_the_committed_planner_profile_passes_validate_planner():
     profile = profiles.load_planner_profile()
     assert profile["role"] == "planner"
-    # The two research tools' group: the Planner can
-    # search and read the web only through the sealed reader.
-    assert profile["tools"] == ["planner", "structurizr", "research",
-                                "ask_user_question"]
+    # The default set: the planning tools and the question. The two research
+    # tools' group, through which alone the Planner can search and read the
+    # web, and the proposals are the owner's to switch on for a session; the
+    # architecture tools come with a project that has `architecture.enabled`.
+    assert profile["tools"] == ["planner", "ask_user_question"]
+    assert profile["switchable"] == ["research", "proposals"]
     assert profile["max_steps"] == 40
     # Twice the 600 s it was: a weak Planner's reading and filing ran past
     # 600 s with work still to do. The step budget and the one automatic
@@ -597,7 +599,7 @@ def test_structurizr_tools_are_dispatched_through_the_client_and_labelled_untrus
     try:
         endpoint = _endpoint(base_url)
         result = _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
-                           tools=tph_tools.definitions(["structurizr"]))
+                           tools=tph_tools.definitions(["architecture"]))
     finally:
         fake.stop()
 
@@ -640,7 +642,7 @@ def test_structurizr_tools_prescreen_a_refused_directive_before_calling_the_clie
     try:
         endpoint = _endpoint(base_url)
         _run_turn(planner, session_id, endpoint_for=lambda: endpoint,
-                 tools=tph_tools.definitions(["structurizr"]))
+                 tools=tph_tools.definitions(["architecture"]))
     finally:
         fake.stop()
 

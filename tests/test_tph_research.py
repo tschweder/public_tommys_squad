@@ -260,7 +260,7 @@ def test_the_planners_tool_list_carries_the_two_research_tools_with_research_in_
 
 def test_without_research_in_the_profile_the_two_tools_are_not_offered():
     names = [tool["function"]["name"]
-             for tool in tph_tools.definitions(["planner", "structurizr",
+             for tool in tph_tools.definitions(["planner", "architecture",
                                                 "ask_user_question"])]
     assert "web_search" not in names and "web_read" not in names
 
@@ -277,7 +277,9 @@ def test_no_board_mcp_profile_serves_the_two_research_tools():
 def test_the_committed_planner_profile_names_research():
     data = yaml.safe_load((ROOT / "profiles" / "planner.yaml").read_text(encoding="utf-8"))
     validated = profiles.validate_planner(data)
-    assert "research" in validated["tools"]
+    # A group the owner switches on for one session in the Planning view.
+    assert "research" in validated["switchable"]
+    assert "research" not in validated["tools"]
 
 
 # ---------------------------------------------------------------------------

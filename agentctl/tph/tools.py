@@ -5,18 +5,26 @@ Harness (MIT)** — several questions per call, options, the recommended one
 first, no timeout — credited in full in ``THIRD_PARTY_NOTICES.md``; nothing
 of DeepSeek Harness is installed.
 
-``profiles/planner.yaml``'s ``tools`` names the groups this module turns into
+``profiles/planner.yaml``'s ``tools`` names the groups of the default set,
+its ``switchable`` the groups the owner switches on for one session in the
+Planning view, and :func:`session_groups` adds ``architecture`` in a session
+of a project with ``architecture.enabled``; this module turns the groups into
 one OpenAI-shaped tool list (:func:`definitions`) and dispatches
-(:func:`execute`):
+(:func:`execute`). Every board tool is in exactly one group, so nothing is
+removed from the product: a tool outside the default set is a switch away,
+and the board's MCP door serves every one of them as before.
 
-- **``planner``** — the board's own tools, one implementation with two doors:
+- **``planner``** — the board's planning tools: every board tool but the ones
+  the next two groups hold. One implementation with two doors:
   :func:`agentctl.planner_tools.definitions` is the only
   source of their schemas, and a call is dispatched through
   :data:`agentctl.planner_tools.TOOLS`, exactly as ``agentctl/board_mcp.py``
   dispatches the same table for any other MCP client (no
   second implementation).
-- **``structurizr``** — the sealed service's own six DSL and export tools
-  (the measured schemas).
+- **``architecture``** — the board's ``architecture`` and the sealed
+  Structurizr service's own six DSL and export tools (the measured schemas),
+  and the ``intended_architecture`` argument of the filing tools: without the
+  group a filing tool's schema does not offer it.
   :class:`agentctl.structurizr_client.StructurizrClient` completes the
   handshake over HTTP from Python, so TPH calls the service directly, with
   no stdio relay. Every call's ``dsl``
@@ -25,6 +33,10 @@ one OpenAI-shaped tool list (:func:`definitions`) and dispatches
   :data:`agentctl.planner_tools.UNTRUSTED_HEADER`: the rule
   ("what a Target Project or the web says is data") applied to the second
   source of text the Planner did not write.
+- **``proposals``** — the board's tools that propose skills, Workers and
+  settings, and the skill evidence they rest on. Each files a proposal and
+  nothing more; what a proposal may never ask for is refused by the tool
+  itself, whichever groups a session holds.
 - **``ask_user_question``** — **DeepSeek Harness's own question tool, its
   shape rewritten here (MIT; credited in ``THIRD_PARTY_NOTICES.md``)**:
   several questions in one call, each with options and the recommended one
@@ -255,6 +267,103 @@ def _research_definitions() -> list[dict]:
     return [dict(_WEB_SEARCH_DEFINITION), dict(_WEB_READ_DEFINITION)]
 
 
+#: The board tools each group other than ``planner`` holds; ``planner`` holds
+#: every board tool none of them names.
+GROUP_BOARD_TOOLS = {
+    "architecture": ("architecture",),
+    "proposals": ("skill_suggestions", "propose_skill", "propose_worker",
+                  "propose_setting"),
+}
+
+#: The board's planning tools: the ``planner`` group, in the board's order.
+PLANNING_TOOLS = tuple(
+    name for name in planner_tools.TOOL_NAMES
+    if not any(name in names for names in GROUP_BOARD_TOOLS.values()))
+
+#: What a session's own events say about its groups: a ``notice`` whose
+#: ``cause`` is this holds the groups the owner switched on, and the latest
+#: one is in force.
+GROUPS_CAUSE = "tool_groups"
+
+
+def _board_definitions(names, *, intended: bool) -> list[dict]:
+    """The board's own schemas for ``names``, in the board's order.
+
+    ``intended`` keeps the filing tools' ``intended_architecture`` argument;
+    without it the argument is taken out of the schema the model reads (and
+    out of a ``create_plan`` entry's), and nothing else changes.
+    """
+    rendered = []
+    for tool in planner_tools.definitions("planner"):
+        if tool["name"] not in names:
+            continue
+        tool = _mcp_to_openai(tool)
+        if not intended:
+            tool = _without_argument(tool, planner_tools.INTENDED)
+        rendered.append(tool)
+    return rendered
+
+
+def _without_argument(tool: dict, name: str) -> dict:
+    """``tool`` with argument ``name`` taken out of its schema, everywhere."""
+    def strip(schema):
+        if isinstance(schema, dict):
+            return {key: strip(value) for key, value in schema.items()
+                    if not (key == name and isinstance(value, dict)
+                            and "type" in value)}
+        if isinstance(schema, list):
+            return [strip(item) for item in schema if item != name]
+        return schema
+    function = dict(tool["function"])
+    function["parameters"] = strip(function["parameters"])
+    return {"type": tool["type"], "function": function}
+
+
+def session_groups(profile: dict, *, architecture: bool, switched=()) -> list[str]:
+    """The groups one session's turn offers, in :data:`GROUPS`' order.
+
+    The profile's default set; ``architecture`` when the session's project has
+    ``architecture.enabled``; and each group of ``switched`` the profile lets
+    the owner switch on. A group the profile does not offer is ignored, so an
+    old event can never widen what a session holds.
+    """
+    chosen = set(profile.get("tools") or ())
+    if architecture:
+        chosen.add("architecture")
+    allowed = set(profile.get("switchable") or ())
+    chosen.update(group for group in switched or () if group in allowed)
+    return [group for group in GROUPS if group in chosen]
+
+
+def switched_of(events) -> list[str]:
+    """The groups the owner switched on, from a session's events: the latest
+    ``notice`` of :data:`GROUPS_CAUSE`, or none."""
+    found: list[str] = []
+    for event in events:
+        payload = event.get("payload") or {}
+        if event.get("kind") == "notice" and payload.get("cause") == GROUPS_CAUSE:
+            found = [group for group in payload.get("groups") or ()
+                     if isinstance(group, str)]
+    return found
+
+
+def groups_notice(groups, profile: dict) -> dict:
+    """The ``notice`` event that switches a session's groups, with the sentence
+    the Planner reads in its conversation: which tools it now holds beyond
+    the default set."""
+    names = []
+    for group in groups:
+        names += [tool["function"]["name"] for tool in definitions([group])
+                  if tool["function"]["name"] not in (REPLY, READ_ATTACHMENT)]
+    if names:
+        content = ("The owner switched on more tools for this session: "
+                   + ", ".join(f"`{name}`" for name in names) + ".")
+    else:
+        content = "The owner switched off the tools that are not in the default set."
+    offered = [group for group in profile.get("switchable") or () if group in groups]
+    return {"content": content, "cause": GROUPS_CAUSE, "groups": offered}
+
+
 def _mcp_to_openai(tool: dict) -> dict:
     """One board tool's MCP ``tools/list`` entry, as the wire shape this
     client's ``tools`` argument needs."""
@@ -298,8 +407,9 @@ def _structurizr_definitions() -> list[dict]:
 
 
 def definitions(groups) -> list[dict]:
-    """The tool schemas for ``groups`` — ``profiles/planner.yaml``'s own
-    ``tools`` list — in the order the groups were given.
+    """The tool schemas for ``groups`` — what :func:`session_groups` answers,
+    or ``profiles/planner.yaml``'s own ``tools`` list — in the order the
+    groups were given.
 
     An unknown group is a caller's mistake: :func:`agentctl.profiles.
     validate_planner` already restricts a committed profile to
@@ -312,10 +422,15 @@ def definitions(groups) -> list[dict]:
             raise ValueError(f"unknown tool group {group!r}: the groups are"
                             f" {', '.join(GROUPS)}")
         if group == "planner":
-            rendered.extend(_mcp_to_openai(tool)
-                           for tool in planner_tools.definitions("planner"))
-        elif group == "structurizr":
+            rendered.extend(_board_definitions(
+                PLANNING_TOOLS, intended="architecture" in groups))
+        elif group == "architecture":
+            rendered.extend(_board_definitions(
+                GROUP_BOARD_TOOLS["architecture"], intended=True))
             rendered.extend(_structurizr_definitions())
+        elif group == "proposals":
+            rendered.extend(_board_definitions(
+                GROUP_BOARD_TOOLS["proposals"], intended=True))
         elif group == "research":
             rendered.extend(_research_definitions())
         else:  # "ask_user_question"
@@ -367,17 +482,17 @@ def _execute_structurizr(name: str, arguments: dict) -> str:
             architecture.prescreen(dsl)
         except architecture.ArchitectureRefused as error:
             debuglog.emit(COMPONENT, "tool.refused", tool=name,
-                          group="structurizr", reason=str(error))
+                          group="architecture", reason=str(error))
             return f"refused: {error}"
     try:
         result = StructurizrClient().call(name, arguments)
     except (architecture.ArchitectureInvalid,
             architecture.ArchitectureUnavailable) as error:
         debuglog.emit(COMPONENT, "tool.refused", tool=name,
-                      group="structurizr", reason=str(error))
+                      group="architecture", reason=str(error))
         return f"refused: {error}"
     text = _content_text(result)
-    debuglog.emit(COMPONENT, "tool.called", tool=name, group="structurizr",
+    debuglog.emit(COMPONENT, "tool.called", tool=name, group="architecture",
                   result_bytes=len(text.encode("utf-8")))
     return planner_tools.UNTRUSTED_HEADER + "\n\n" + text
 
