@@ -329,8 +329,11 @@ def commit_points(package, manifest, repository, *, repo=None) -> list:
 # --- 3. the gates say the same again ---------------------------------------------
 
 
-def static_points(manifest, repository) -> list:
-    """The gates that need the commits and no Sandbox: paths, protected, frozen."""
+def static_points(manifest, repository, package=None) -> list:
+    """The gates that need the commits and no Sandbox: paths, protected, frozen.
+
+    ``package`` is the package's directory, for the one point that reads a
+    stored report beside git: the proof run's test files."""
     points = []
     config = (manifest.get("gates") or {}).get("config") or {}
     # What a protected path may be changed by is the approval's word, read
@@ -364,6 +367,8 @@ def static_points(manifest, repository) -> list:
         points.append(_test_changes(repository, held, manifest))
     if held.get("per_case") or (manifest.get("tests") or {}).get("retired"):
         points.append(_retired(repository, held, manifest))
+    if (manifest.get("tests") or {}).get("proof_run") and package is not None:
+        points.append(_proof_files(package, repository, manifest))
 
     frozen = config.get("frozen") or {}
     commits = manifest.get("commits") or {}
@@ -530,6 +535,35 @@ def _retired(repository, held, manifest) -> Point:
                  f" each with the text it had on the base commit — as git has it")
 
 
+def _proof_files(package, repository, manifest) -> Point:
+    """The base commit's files the proof run put over the green commit, read
+    again from git: the files the stored base report names its tests by, and
+    the files the test Stage changed that the base commit holds."""
+    name = f"{matrix.PROOF_GATE} files"
+    tests = manifest.get("tests") or {}
+    held, retired = tests["proof_run"], tests.get("retired") or {}
+    base, test = held.get("base"), retired.get("commit")
+    if not all(sha and repository.has(sha) for sha in (base, test)):
+        return Point(name, NOT_CHECKED, "the commits it compared are not here")
+    if base != (manifest.get("commits") or {}).get("base"):
+        return Point(name, REFUTED, "the proof run's test files are not the Task's"
+                                    " base commit's")
+    try:
+        ran = _stored(package, held.get("base_report"))
+    except (OSError, ValueError) as error:
+        return Point(name, REFUTED, f"the stored base report cannot be read: {error}")
+    paths = {path for _mode, _sha, path in repository.checkout._tree(base)}
+    found = matrix.proof_files(ran, paths, [path for _status, path
+                                             in repository.changes(base, test)])
+    if found != list(held.get("files") or []):
+        return Point(name, REFUTED,
+                     f"read again from git, the base commit's test files are"
+                     f" {found}, and the package says {held.get('files')}")
+    return Point(name, CONFIRMED,
+                 f"{len(found)} test file{'' if len(found) == 1 else 's'} of the base"
+                 f" commit {base[:12]} put over the implementation — as git has them")
+
+
 def _interface(repository, held, manifest) -> Point:
     """The public interface of the changed files, read again from git."""
     if held.get("command"):
@@ -584,19 +618,23 @@ def _rerun(repository, sha, config, image):
 
 
 def _same_again(package, repository, name, recorded, sha, config, image,
-                paths, absent=False) -> Point:
+                paths, absent=False, over=None) -> Point:
     """A run the matrix was built from, made again: every test ends the same.
 
     ``paths`` makes it the stubbed run — the same command under the import
     hook, for the same implementation paths. ``absent`` makes it the base run
     of a package sealed since the base run stands in, empty, for a test file
-    the Acceptance Command names and the base commit does not hold.
+    the Acceptance Command names and the base commit does not hold. ``over``
+    makes it the proof run: these files of the base commit, ``{path: bytes}``,
+    are put over the export before the command runs.
     """
     limits = Limits(**config["limits"]) if config.get("limits") else None
     command = config["acceptance"]
     try:
         with tempfile.TemporaryDirectory(prefix="tsq-verify-") as tree:
             repository.checkout.export_tree(tree, sha)
+            if over:
+                gates.put_over(tree, over)
             if paths:
                 redstub.write(tree)
                 command = redstub.command(command, paths)
@@ -689,6 +727,7 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
         if recorded and sha:
             points.append(_same_again(package, repository, name, recorded, sha,
                                       how, image, paths, absent))
+    points += _proof_again(package, manifest, repository, config, image)
     red_tests = red_skipped = 0
     for name, sha in wanted:
         recorded = tests[name]
@@ -725,6 +764,30 @@ def rerun_points(package, manifest, repository, *, rerun=True) -> list:
                                 f"run again on {sha[:12]} in {image[:19]}:"
                                 f" {len(again)} tests end as recorded"))
     return points
+
+
+def _proof_again(package, manifest, repository, config, image) -> list:
+    """The proof run, and its stubbed run where one was made, made again: the
+    implementation commit exported, the files of the base commit the package
+    names read from git and put over it, the Acceptance Command run, and every
+    test ending as the stored report says. Only for the run on the
+    implementation commit: a refused attempt's commit never reached the
+    branch."""
+    tests = manifest.get("tests") or {}
+    held = tests.get("proof_run") or {}
+    commit, base = held.get("commit"), held.get("base")
+    if not commit or commit != (manifest.get("commits") or {}).get("implementation") \
+            or not repository.has(commit) or not (base and repository.has(base)):
+        return []
+    over = {path: _blob(repository, base, path) for path in held.get("files") or ()}
+    return [_same_again(package, repository, name, recorded, commit, config, image,
+                        paths, over=over)
+            for name, recorded, paths in (
+                ("proof", held.get("report"), None),
+                ("stubbed proof", held.get("stubbed"), held.get("stub_paths")))
+            # The plain run is made again whether or not the package stores
+            # its report: a run that wrote none is compared with no test.
+            if recorded or name == "proof"]
 
 
 def record_points(package, manifest) -> list:
@@ -782,6 +845,9 @@ def record_points(package, manifest) -> list:
     held = (manifest.get("tests") or {}).get("matrix")
     if held:
         points.append(_matrix(package, manifest, held))
+    proven = _proof(package, manifest)
+    if proven is not None:
+        points.append(proven)
     suite = (manifest.get("tests") or {}).get("suite")
     if suite:
         points.append(_suite(package, manifest, suite))
@@ -946,6 +1012,76 @@ def _matrix(package, manifest, held) -> Point:
                  + (f"; {len(problems)} problems, advisory" if problems else ""))
 
 
+def _proof(package, manifest):
+    """The proof run's verdict, rebuilt from the stored plain and stubbed
+    reports; ``None`` for a package whose Task retired no test and holds no
+    proof run.
+
+    How each retired test ended is read again from the reports the package
+    stores — the proof run's, the stubbed proof run's where one was made, and
+    the base run's for how the test ended before the Task — and must be what
+    the package says. A package recorded as green whose retired test did not
+    fail there is refuted, and so is one that retired tests and holds no proof
+    run at all, or one made on another commit than the implementation's.
+    """
+    name = matrix.PROOF_GATE
+    tests = manifest.get("tests") or {}
+    held, retired = tests.get("proof_run"), tests.get("retired")
+    named = (retired or {}).get("tests") or []
+    green = manifest.get("outcome") == "green"
+    try:
+        changes = _spec(package, manifest).get("type") == "change"
+    except (OSError, ValueError):
+        changes = False
+    if green and changes and (manifest.get("commits") or {}).get("test") \
+            and not (tests.get("matrix") or {}).get("per_case"):
+        # Which tests a Task of type `change` retired is read from its
+        # matrix, whatever the project's setting: a package without one says
+        # nothing of them, and so nothing of their proof.
+        return Point(name, REFUTED,
+                     "the stored Specification is of type `change`, and the package"
+                     " holds no matrix that says which tests the Task retired")
+    if not held:
+        if named and green:
+            return Point(name, REFUTED,
+                         f"the Task retired {len(named)} existing"
+                         f" test{'' if len(named) == 1 else 's'}, and the package"
+                         f" holds no proof run of them")
+        return None
+    try:
+        plain = _stored(package, held.get("report"))
+        stubbed = _stored(package, held["stubbed"]) if held.get("stubbed") else None
+        base = _stored(package, held.get("base_report"))
+        matrix_base = (tests.get("matrix") or {}).get("base")
+        if tests.get("matrix") and held.get("base_report") != matrix_base:
+            return Point(name, REFUTED, "the base run it names is not the matrix's")
+        entries = matrix.proof_entries(retired, plain, stubbed, base=base,
+                                       pattern=held.get("assertion") or matrix.ASSERTION)
+        problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return Point(name, REFUTED,
+                     f"the proof run cannot be read: {type(error).__name__}: {error}")
+    if entries != held.get("tests") or problems != (held.get("problems") or []):
+        return Point(name, REFUTED,
+                     "how the retired tests ended in the proof run is not what the"
+                     " stored reports give")
+    if green and problems:
+        return Point(name, REFUTED, f"recorded as green, but: {problems[0]}")
+    if green and held.get("commit") != (manifest.get("commits") or {}).get(
+            "implementation"):
+        return Point(name, REFUTED,
+                     "the proof run was not made on the implementation commit")
+    ends = [entry["end"] for entry in entries]
+    return Point(name, CONFIRMED,
+                 f"{len(entries)} retired test{'' if len(entries) == 1 else 's'} run"
+                 f" unchanged on the implementation: {ends.count(matrix.ASSERTED)}"
+                 f" failed an assertion, {ends.count(matrix.CRASHED)} crashed"
+                 f" ({sum(1 for entry in entries if entry['stubbed'])} read from the"
+                 f" stubbed run)"
+                 + (f"; {len(problems)} not proven, as the refusal says"
+                    if problems else ""))
+
+
 def _suite(package, manifest, held) -> Point:
     """The suite before and after, read again from the two stored reports."""
     try:
@@ -1027,7 +1163,7 @@ def verify(package, *, repo=None, root=None, public_key=None, rerun=True) -> lis
         commits = commit_points(package, manifest, repository, repo=repo)
         points += commits
         if commits and commits[0].verdict == CONFIRMED:
-            points += static_points(manifest, repository)
+            points += static_points(manifest, repository, package)
             points += rerun_points(package, manifest, repository, rerun=rerun)
         elif manifest.get("commits", {}).get("test"):
             points.append(Point("gates", NOT_CHECKED,

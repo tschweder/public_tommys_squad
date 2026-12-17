@@ -16,8 +16,8 @@ proofs race for the same default branch. For one request it:
 3. runs every gate again on the replayed commits, **with no model**: the path
    and protected gates on each position's new diff, the frozen hashes, the base
    run, the red run on the test commit with its matrix and criteria trace, the
-   green run on the implementation commit, its repetitions and the green
-   matrix;
+   green run on the implementation commit, its repetitions, the green
+   matrix and the proof run of the tests the Task retired;
 4. seals a new Evidence Package — ``…-e<epoch>-p<n>`` — whose ``previous``
    names the root of the one it renews.
 
@@ -248,6 +248,10 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                      detail=f"{len(frozen)} files at {commit[:12]}")
 
     mode = resolved.get("gates.matrix.mode")
+    if mode == "off" and previous.get("spec_type") == "change":
+        # Which tests a Task of type `change` retired is read from the matrix:
+        # for it, `off` is read as `advisory`, as the Scheduler read it.
+        mode = "advisory"
     pattern = resolved.get("gates.matrix.assertion") or matrix.ASSERTION
     # A test file the Task adds stands in, empty, where the Acceptance Command
     # names it on the base commit — as the Scheduler's base run had it.
@@ -283,7 +287,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         told["task_type"] = previous.get("spec_type")
     else:
         told["removable"] = matrix.removable(previous.get("spec_body") or "")
-    retired = None
+    retired = proof_run = None
+    paths: list = []
     base, red, stubbed, stub_paths, traced = details(base_run), None, None, None, None
     cross = None
     red_tests = red_skipped = 0
@@ -397,6 +402,49 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                 **({"per_case": True, "retires": told["retires"],
                     "cases": told.get("cases") or {}} if per_case
                    else {"removable": told["removable"]})}
+    if retired and retired.get("tests") and (
+            earlier.get("proof_run") or previous.get("spec_type") == "change"):
+        # The proof run, made again: the tests the Task retired, as they are on
+        # today's base commit, run unchanged against the replayed
+        # implementation. Each must fail there, as when the Task was built —
+        # for a Task that was held to the proof run then: one built while the
+        # matrix read nothing was told of no such run, and is not refused by
+        # it now.
+        start = mapping[old["base"]]
+        files = matrix.proof_files(
+            base, {path for _mode, _sha, path in checkout._tree(start)},
+            [path for _status, path in _name_status(checkout, start, test)])
+        contents = {path: checkout._run("cat-file", "blob", f"{start}:{path}",
+                                        check=False).stdout for path in files}
+
+        def put_over(tree):
+            gates.put_over(tree, contents)
+        plain_run = at(implementation, prepare=put_over)
+        keep("proof-run", plain_run, implementation)
+        plain, again, proof_paths = details(plain_run), None, None
+        entries = matrix.proof_entries(retired, plain, base=base, pattern=pattern)
+        if (matrix.proof_uncollected(entries) and paths
+                and resolved.get("gates.matrix.stub") == "python"):
+            def stubbed_over(tree):
+                put_over(tree)
+                redstub.write(tree)
+            stub_run = at(implementation, redstub.command(acceptance, paths),
+                          stubbed_over)
+            keep("proof-run-stubbed", stub_run, implementation)
+            again, proof_paths = details(stub_run), paths
+            entries = matrix.proof_entries(retired, plain, again, base=base,
+                                           pattern=pattern)
+        problems = matrix.proof_problems(entries, plain, again, retired=retired)
+        proof_run = {"attempt": None, "commit": implementation, "base": start,
+                 "files": files, "assertion": pattern,
+                 "report": reports.get("proof-run"),
+                 "stubbed": reports.get("proof-run-stubbed"),
+                 "stub_paths": proof_paths,
+                 "base_report": reports.get("base"), "tests": entries,
+                 "problems": problems}
+        judged.problems(matrix.PROOF_GATE, problems, "required",
+                        detail=f"{len(entries)} retired tests, each fails unchanged"
+                               f" on the new implementation")
     earlier = previous.get("tests") or {}
     proved = {"suite": None, "interface": None, "refactor": None, "protected": None}
     if suite:
@@ -442,7 +490,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                       "matrix": held,
                       # The tests the Task retired — a key only a package read
                       # case by case holds, like the Scheduler's own.
-                      **({"retired": retired} if per_case else {}),
+                      # with the proof run that holds them.
+                      **({"retired": retired, "proof_run": proof_run} if per_case else {}),
                       "repeats": repeats, "criteria": traced,
                       "coverage": None, "mutation": None, "holdout": None,
                       # What the cross-check added is what it added: the
@@ -567,7 +616,7 @@ def _prove(conn, deps, task, project, checkout, previous, last, number, main,
                                     "test": None, "implementation": None})
     manifest.setdefault("positions", [])
     manifest.setdefault("tests", {"red": None, "green": None, "matrix": None,
-                                  "retired": None,
+                                  "retired": None, "proof_run": None,
                                   "repeats": None, "criteria": None, "coverage": None,
                                   "mutation": None, "holdout": None, "suite": None,
                                   "interface": None, "refactor": None,

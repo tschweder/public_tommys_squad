@@ -318,12 +318,42 @@ def named(conn, sessions, task_ids, test_name: str) -> list[str]:
     return places
 
 
-def later() -> dict:
+#: The gate that refuses a Task whose retired test did not fail, unchanged,
+#: on the new implementation, as the Scheduler writes it in front of an
+#: attempt's reason (`agentctl.matrix.PROOF_GATE`; `tests/test_bench_report.py`
+#: holds the two together).
+PROOF_RUN_GATE = "proof-run"
+
+
+def proof_run_refusals(attempts) -> dict:
+    """The implementation attempts the proof run refused: how many, in how
+    many Tasks, and the input tokens those attempts had spent — the one
+    implementation each such refusal wastes."""
+    found = [row for row in _stage_attempts(attempts)
+             if row["outcome"] != "pass"
+             and (row.get("reason") or "").partition(": ")[0] == PROOF_RUN_GATE]
+    return {"refusals": len(found), "tasks": len({row["task"] for row in found}),
+            "tokens_in": sum(row["tokens_in"] for row in found)}
+
+
+def _proof_run_words(found: dict) -> str:
+    return (f"{found['refusals']} refusal{'' if found['refusals'] == 1 else 's'} in"
+            f" {found['tasks']} Task{'' if found['tasks'] == 1 else 's'},"
+            f" {found['tokens_in']} input tokens in the implementation attempts"
+            f" they ended")
+
+
+def later(attempts=None) -> dict:
     """The measures a later version of the product records. Each has its place
-    in the report now; the package that records it replaces the value."""
+    in the report now; the package that records it replaces the value.
+
+    The proof run's refusals are recorded: given a run's ``attempts`` they are
+    counted from the queue's own reasons; without any, the place says so."""
     return {
         "proof_run_refusals": {
-            "what": "proof-run refusals", "value": NOT_RECORDED},
+            "what": "proof-run refusals",
+            "value": (NOT_RECORDED if attempts is None
+                      else _proof_run_words(proof_run_refusals(attempts)))},
         "mutation_worker": {
             "value": NOT_RECORDED,
             "what": "the mutation score before and after the mutation Worker,"
@@ -824,7 +854,7 @@ def arm_document(conn, run, suite, prices) -> dict:
         holdout=holdout(every_attempt),
         documentation=documentation(
             conn, [run.project(project.key)["slug"] for project in suite.projects]),
-        later=later(),
+        later=later(every_attempt),
         configuration={profile: sorted(models)
                        for profile, models in sorted(configuration.items())})
     return doc

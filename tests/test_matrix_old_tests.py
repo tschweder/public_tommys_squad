@@ -1374,11 +1374,11 @@ GELD_21 = '''from decimal import ROUND_HALF_UP, Decimal
 
 def verteilen(gesamt, anteile, bezug=None):
     """Each line its share, on the cent; the line with the largest bezug —
-    the first of them on a tie — gets the rest."""
+    the first of them on a tie — gets the rest. A float is a ValueError."""
     if bezug is None:
         bezug = [abs(anteil) for anteil in anteile]
     if any(isinstance(value, float) for value in [gesamt, *anteile, *bezug]):
-        raise TypeError("float")
+        raise ValueError("float")
     summe = sum(anteile)
     werte = [(gesamt * anteil / summe).quantize(Decimal("0.01"), ROUND_HALF_UP)
              for anteil in anteile]
@@ -1427,8 +1427,10 @@ def test_k2_gleichstand_erste_zeile():
         Decimal("0.34"), Decimal("0.33"), Decimal("0.33")]
 '''
 # The file as Task 111 should have left it: the test that asked for the
-# replaced rule changed in place, the one the Specification lets go gone, the
-# new ones appended.
+# replaced rule changed in place, the one that asked for a TypeError where the
+# new rule raises a ValueError gone, the new ones appended. Both retired tests
+# are contradicted by the implementation (GELD_21) — one fails its assertion
+# there, the other crashes — which is what the proof run asks of them.
 TESTS_111 = (TESTS_BASE
              .replace('''    assert verteilen(Decimal("10.00"), DREI) == [Decimal("3.33"), Decimal("3.33"),
                                                  Decimal("3.34")]''',
@@ -1451,8 +1453,8 @@ ACCEPTANCE_111 = ("python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD
 BODY_111 = ("## Goal\n\n`verteilen` gives the rounding rest to the last line; it"
             " should go to the line with the largest bezug.\n\n"
             "## Tests it may remove\n\n"
-            "- `tests/test_geld.py::test_k3_float_gesamt_abgelehnt` — the float rule"
-            " is the one for all three arguments now\n\n"
+            "- `tests/test_geld.py::test_k3_float_gesamt_abgelehnt` — a float is a"
+            " ValueError now, for all three arguments\n\n"
             "## Acceptance criteria\n\n"
             "- K1: the rest goes to the line with the largest bezug.\n"
             "- K2: on a tie, to the first of them.\n")
@@ -1723,13 +1725,24 @@ def test_task_111_as_a_change_retires_one_old_test_in_place_and_removes_one(
     conn.commit()
     assert kept == {"retired": retired}
 
-    # The pull request shows the tests that were there apart: removed, changed.
+    # Each retired test failed, unchanged, on the new implementation: the one
+    # at its assertion, the other by a crash — the ValueError it did not expect.
+    proof = manifest["tests"]["proof_run"]
+    assert [(entry["test"].split("::")[1], entry["how"], entry["base"], entry["end"],
+             entry["stubbed"]) for entry in proof["tests"]] == [
+        ("test_k2_rest_an_letzte_zeile", "changed", "passed", "assertion", False),
+        ("test_k3_float_gesamt_abgelehnt", "removed", "passed", "crashed", False)]
+    assert proof["problems"] == [] and proof["files"] == [GELD_TESTS]
+
+    # The pull request shows the tests that were there apart: each with how it
+    # was retired and how it ended in the proof run, and its text then and now.
     body = world.forge.created[0]["body"]
-    removed = body.index("Existing tests retired — removed (1)")
-    changed = body.index("Existing tests retired — changed, each red in its new form,"
-                         " then green (1)")
-    assert "`tests.test_geld::test_k3_float_gesamt_abgelehnt`" in body[removed:changed]
-    assert "`tests.test_geld::test_k2_rest_an_letzte_zeile`" in body[changed:]
+    section = body[body.index("Existing tests retired — 2 existing tests"):]
+    assert ("| `tests.test_geld::test_k2_rest_an_letzte_zeile` | changing it | passed |"
+            " failed an assertion |") in section
+    assert ("| `tests.test_geld::test_k3_float_gesamt_abgelehnt` | removing it | passed"
+            " | crashed |") in section
+    assert f"```python\n{K3_OLD}\n```\n\nAs it is now: removed." in section
     assert "Tests it may remove" not in body.replace(BODY_111, "")
 
     # A third party reads the same rule from the package and from git.
@@ -1738,6 +1751,7 @@ def test_task_111_as_a_change_retires_one_old_test_in_place_and_removes_one(
                                                    " test Stage, 0 after it")
     assert names["matrix"].verdict == verify.CONFIRMED
     assert names["retired tests"].detail.startswith("2 existing tests retired")
+    assert names["proof-run"].verdict == verify.CONFIRMED
 
     # The merge queue computes it again on a default branch that moved on, by
     # the same rule, and says so.
@@ -1750,6 +1764,9 @@ def test_task_111_as_a_change_retires_one_old_test_in_place_and_removes_one(
     assert "removable" not in again
     assert renewed["tests"]["retired"] == {
         **retired, "base": renewed["commits"]["base"], "commit": renewed["commits"]["test"]}
+    # The merge queue makes the proof run again, on the replayed commits.
+    assert renewed["tests"]["proof_run"]["tests"] == proof["tests"]
+    assert renewed["tests"]["proof_run"]["commit"] == renewed["commits"]["implementation"]
     _confirmed(again_dir, world.remote)
 
 
@@ -1780,6 +1797,8 @@ def _as_sealed_before_the_change_type(package) -> dict:
         del held[key]
     held["removable"] = matrix.removable(spec["body"])
     del manifest["tests"]["retired"]
+    # Nor a proof run: a test was not retired then, and nothing proved it.
+    del manifest["tests"]["proof_run"]
     _reseal(package, manifest)
     return manifest
 
@@ -1878,12 +1897,17 @@ def test_a_replay_with_the_matrix_off_keeps_what_the_task_retired(
     """The renewed package never says less about what was retired than the
     package it renews. With the matrix off the replay reads no rows, so it
     takes the retired tests from the package it renews and reads their texts
-    again from the replayed commits."""
-    world = _run_111(conn, forge_root, tmp_path, {
-        "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
-        "report": REPORT})
+    again from the replayed commits — and holds them to the proof run again,
+    as when the Task was built. The Task is a `feature` built while the matrix
+    only reported: for a Task of type `change` the matrix is never off."""
+    with monkeypatch.context() as patch:
+        _matrix_mode(patch, "advisory")
+        world = _run_111(conn, forge_root, tmp_path, {
+            "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
+            "report": REPORT}, task_type="feature")
     assert world.outcome == "reviewing", world.attempts
-    retired = evidence.read_manifest(world.package)["tests"]["retired"]
+    built = evidence.read_manifest(world.package)["tests"]
+    retired = built["retired"]
     assert [entry["how"] for entry in retired["tests"]] == ["changed", "removed"]
 
     with monkeypatch.context() as patch:
@@ -1893,8 +1917,33 @@ def test_a_replay_with_the_matrix_off_keeps_what_the_task_retired(
     assert renewed["tests"]["matrix"] is None
     assert renewed["tests"]["retired"] == {
         **retired, "base": renewed["commits"]["base"], "commit": renewed["commits"]["test"]}
+    assert renewed["tests"]["proof_run"]["tests"] == built["proof_run"]["tests"]
     names = _confirmed(again_dir, world.remote)
     assert names["retired tests"].detail.startswith("2 existing tests retired")
+    assert names["proof-run"].verdict == verify.CONFIRMED
+
+
+@requires_docker
+def test_a_replay_of_a_change_task_reads_the_matrix_though_the_project_says_off(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """Which tests a Task of type `change` retired is read from the matrix, at
+    the replay as when it was built: `off` is read as `advisory` for it, so
+    the renewed package holds the matrix, the retired tests and their proof."""
+    world = _run_111(conn, forge_root, tmp_path, {
+        "test": _tests(TESTS_111), "implementation": IMPLEMENTATION_111,
+        "report": REPORT})
+    assert world.outcome == "reviewing", world.attempts
+    built = evidence.read_manifest(world.package)["tests"]
+
+    with monkeypatch.context() as patch:
+        _matrix_mode(patch, "off")
+        again_dir = _prove_again(conn, fresh_db, forge_root, tmp_path, world)
+    renewed = evidence.read_manifest(again_dir)["tests"]
+    assert renewed["matrix"]["mode"] == "advisory"
+    assert renewed["matrix"]["rows"] == built["matrix"]["rows"]
+    assert renewed["retired"]["tests"] == built["retired"]["tests"]
+    assert renewed["proof_run"]["tests"] == built["proof_run"]["tests"]
+    _confirmed(again_dir, world.remote)
 
 
 @requires_docker

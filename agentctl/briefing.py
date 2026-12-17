@@ -187,6 +187,31 @@ EXISTING_TESTS_NOTE_CHANGE = (
     "A helper, fixture or constant that existing tests use is left as it is: a "
     "test that needs it differently gets its own.")
 
+# What a test Worker is told, up front, about the proof run — in every Task
+# that may retire a test: a Task of type `change`, and any Task while the
+# project's matrix only reports (`advisory`), where a changed or removed test
+# is not refused at the test gate. A test it changes or removes is run
+# unchanged against the finished implementation, and the Task fails if it
+# still passes there; the test files are frozen by then, so the Worker that
+# reads this is the only one that can prevent it.
+PROOF_RUN_NOTE = (
+    "The Scheduler runs every test you change or remove once more, as it was "
+    "before this Task, against the finished implementation: it must fail "
+    "there. If it still passes, the new rule does not contradict it, and the "
+    "whole Task fails — so leave every test that stays true under the new "
+    "rule exactly as it was.")
+
+# What the test Workers of a Task are told when the execution before this one
+# was refused by the proof run: the gate's own sentences, each naming a test
+# that was retired without need. They are the Scheduler's facts from that
+# execution's Failure Report; nothing a model wrote is among them.
+PREVIOUS_EXECUTION_HEADING = "## The execution before this one"
+PREVIOUS_EXECUTION_NOTE = (
+    "This Task was built once before, and the proof run refused it: a test "
+    "that was changed or removed there did not fail, unchanged, on the "
+    "finished implementation. These are the Scheduler's facts, test by test; "
+    "do with each test what its sentence says.")
+
 # What a test Worker is told about how to change a file that is there, beside
 # the note above and apart from it: a Worker that writes a whole test file back
 # to add one test can drop or rename the tests around it, while an edit of one
@@ -651,6 +676,19 @@ def _security_section(plan_stages) -> str:
     return ""
 
 
+def _previous_execution_section(sentences, *, compact: bool = False) -> str:
+    """What the proof run said when it refused the execution before this one.
+
+    One list item per sentence of the gate, each naming a test. The compact
+    form keeps the whole within ``COMPACT_FAILURE_CHARS``, cut at a line.
+    """
+    lines = "\n".join(f"- {sentence}" for sentence in sentences)
+    if compact:
+        lines = _cut(lines, COMPACT_FAILURE_CHARS)
+    return (f"\n{PREVIOUS_EXECUTION_HEADING}\n\n{PREVIOUS_EXECUTION_NOTE}\n\n"
+            f"{lines}\n")
+
+
 DECISIONS_HEADING = "## Decision Record — what this project decided, and where it lives"
 DECISIONS_NOTE = ("The project's own file `{path}`, as it stands at the commit you"
                   " start from. Each entry says what was decided and links the"
@@ -768,7 +806,7 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
                     repomap="", architecture=None, profile=None,
                     guidance=None, messages=None, checks=None,
                     compact=False, red_proof=None, after_crosscheck=False,
-                    record=None) -> str:
+                    record=None, proof_run=False, previous_execution=None) -> str:
     """The one briefing a Worker receives, rendered from the Task's own facts.
 
     ``task`` is the queue's Task row, ``plan`` the queue's plan — the Stages and
@@ -812,6 +850,14 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
     ``COMPACT_FAILURE_CHARS``, and each message is cut to
     ``COMPACT_MESSAGE_CHARS``. Without it the briefing is byte for byte the
     full one, and ``failure_stat`` is not read.
+
+    ``proof_run`` says that a test this Task retires is held to the proof run
+    although the Task is not of type `change` — the project's matrix only
+    reports — so a test Worker is told of it up front, as the test Worker of a
+    `change` Task always is. ``previous_execution`` is what the proof run said
+    when it refused the execution before this one — its sentences, each naming
+    a test — or ``None``; a test Worker reads them under their own heading, in
+    both forms.
     """
     stages = plan["stages"]
     stage_type = stage["type"]
@@ -837,6 +883,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
             stage_line = f"{stage_line} {CRITERIA_NOTE}"
         stage_line = (f"{stage_line} "
                       f"{EXISTING_TESTS_NOTE_CHANGE if task.get('task_type') == 'change' else EXISTING_TESTS_NOTE}")
+        if task.get("task_type") == "change" or proof_run:
+            stage_line = f"{stage_line} {PROOF_RUN_NOTE}"
         if _offers(profile, "edit_file"):
             stage_line = f"{stage_line} {EDIT_NOTE}"
     if stage_type == "crosscheck" and criteria.of_body(task.get("body")):
@@ -869,6 +917,9 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
         # a fact the Scheduler recorded, or a model's words.
         previous = (f"\n## Previous attempt\n\n{note}\n\n"
                     f"{failure}\n")
+    if previous_execution and stage_type == "test":
+        previous = _previous_execution_section(previous_execution,
+                                               compact=compact) + previous
 
     return WORKER_BRIEFING_TEMPLATE.read_text().format(
         task_id=task["id"],

@@ -133,7 +133,7 @@ The form filled for a Task that reached green, used as the Pull Request body. As
 _Avoid_: summary, changelog, description
 
 **Task Briefing**:
-The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt, and gives of the previous report only the gate's lines, the first failing assertion the report quotes and the diff stat of what that attempt changed; one that does not fit the window is a configuration error.
+The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report; a test Worker of a Task the Proof Run refused in an earlier execution also reads that gate's sentences, each naming a test. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt, and gives of the previous report only the gate's lines, the first failing assertion the report quotes and the diff stat of what that attempt changed; one that does not fit the window is a configuration error.
 _Avoid_: prompt, context, spec
 
 **Stall**:
@@ -233,8 +233,12 @@ One row per test of a Task, a parametrized test case by case: whether the Task a
 _Avoid_: test report, coverage, results table
 
 **Retired Test**:
-An existing test — one the base commit's run held — that a Task's test Stage changed or removed; of a parametrized test, the one case whose own entry or whose function changed, and not the cases beside it. Only a Task of type `change` may retire a test. A changed one stays under its name in a new form, which must be red and then green like a new test; a removed one is gone. A test that reads differently only because a helper, fixture or constant it uses was edited is retired too. The Scheduler keeps each with the text it had on the base commit.
+An existing test — one the base commit's run held — that a Task's test Stage changed or removed; of a parametrized test, the one case whose own entry or whose function changed, and not the cases beside it. Only a Task of type `change` may retire a test. A changed one stays under its name in a new form, which must be red and then green like a new test; a removed one is gone. A test that reads differently only because a helper, fixture or constant it uses was edited is retired too. The Scheduler keeps each with the text it had on the base commit, and holds each to the Proof Run: retired with need, it fails unchanged on the new implementation.
 _Avoid_: deleted test, obsolete test, old test, replaced test
+
+**Proof Run**:
+The Acceptance Command run once more after an implementation gate passed, with no model: on the green commit, with the base commit's version of every test file it ran there put over it. Every Retired Test must fail in it, at an assertion or by a crash; a test its file's missing names kept from being collected is read from the same run made with those names stubbed. One that still passes was retired without need, and the gate `proof-run` refuses the Task with its name — a refusal no further implementation attempt can change, so none is made, and the owner's requeue is the way back to the test Stage. It follows no setting: whatever the Scheduler knows to be retired is held to it.
+_Avoid_: proof (on its own — that is the Merge Queue's, or an Evidence Package), regression run (that is the whole suite's), old-tests run, retired gate, change gate (the gate `change` refuses a Task that changed no file)
 
 **Stubbed Red Run**:
 The red run made once more with the implementation's missing modules and names stubbed, when the plain red run left a new test uncollected or crashed: a file that could not import is collected, a test that passes on an implementation that does nothing is found, and a test that crashed in the plain run and fails an assertion here counts as red at an assertion. It proves red and never green.
