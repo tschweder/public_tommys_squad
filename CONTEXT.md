@@ -109,8 +109,8 @@ The human's request to end one Task Execution of a claimed or building Task, bou
 _Avoid_: kill, abort, cancel (for a running Task), pause (that holds and resumes)
 
 **Replacement**:
-A parked Task that names one Task of its own project that it replaces: a re-cut of it, or one of the parts it was cut into. The Planner names it when it files the Task, and the name is part of the Specification. Nothing changes until the owner releases the Replacement, alone or in the go for its Plan; then, in the same transaction, the replaced Task is cancelled — or, while it runs, gets a Stop Request — and every Task that waited on it waits on every Replacement of it instead. A replaced Task that is reviewing, needs a rebase or is done refuses the release.
-_Avoid_: successor, supersede, re-cut (for the Task itself)
+A parked Task that names one Task of its own project that it replaces. The Planner files it when it re-cuts that Task — whole, or into parts, each of them a Replacement — and names it then, and the name is part of the Specification. Nothing changes until the owner releases the Replacement, alone or in the go for its Plan; then, in the same transaction, the replaced Task is cancelled — or, while it runs, gets a Stop Request — and every Task that waited on it waits on every Replacement of it instead. A replaced Task that is reviewing, needs a rebase or is done refuses the release.
+_Avoid_: successor, supersede; a re-cut is the Planner's act of filing one, not the Task
 
 **Attempt**:
 One try of one Worker position. A position gets a bounded number of attempts, and every attempt starts from the same commit.

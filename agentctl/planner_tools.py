@@ -1065,7 +1065,7 @@ def _close_paths(conn, project: str, intent: dict) -> list[str]:
     return hints
 
 
-#: The argument a re-cut names the Task it replaces with. Optional in every
+#: The argument a Replacement names the Task it replaces with. Optional in every
 #: filing call: nothing requires it, so it is not in :data:`REQUIREMENTS`.
 REPLACES_SCHEMA = {
     "type": "integer",
@@ -3045,7 +3045,8 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
         "created": {ref: ids[ref] for ref, _entry in entries},
         "blocking": [{"blocked": ids[blocked], "blocker": ids[blocker]}
                      for blocked, blocker in links],
-        # What each re-cut replaces: nothing changes until the owner releases it.
+        # What each Replacement replaces: nothing changes until the owner
+        # releases it.
         "replaces": {ref: built[ref]["replaces"] for ref, _entry in entries
                      if built[ref].get("replaces") is not None},
         # A warning about another Task of this plan names it by the id the
