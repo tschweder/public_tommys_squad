@@ -4,10 +4,10 @@
 # the specification, the tests and the implementation, tries inputs the
 # specification allows against the running code, and appends what the
 # implementation gets wrong, as tests, to the Task's own test files. Each such
-# test must fail at an assertion; the files then freeze as they stand, and the
-# implementation Stage's Workers run once more. What it may change is the test
-# Stage's paths — the plan gives it none of its own — and of those only by
-# appending. All Workers share one model unless its Endpoint Settings say
+# test must fail, at an assertion or by a crash; the files then freeze as they
+# stand, and the implementation Stage's Workers run once more. What it may
+# change is the test Stage's paths — the plan gives it none of its own — and of
+# those only by appending. All Workers share one model unless its Endpoint Settings say
 # otherwise, and a second opinion from another model is worth more.
 name: crosscheck
 stage: report

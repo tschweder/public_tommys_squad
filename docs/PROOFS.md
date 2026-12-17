@@ -337,7 +337,7 @@ execution) and the stubbed one (only when needed).
 |---|---|---|
 | `gates.matrix.mode` | `required` | `advisory` reports the same sentences and refuses nothing; `off` builds no matrix |
 | `gates.matrix.assertion` | pytest's and unittest's wording | the regular expression a failure's message matches when it is an assertion — for another runner, e.g. `expect\(` |
-| `gates.matrix.stub` | `python` | `off` for a project in another language: its tests are read by the plain red run alone, so they must reach their assertions without help |
+| `gates.matrix.stub` | `python` | `off` for a project in another language: its tests are read by the plain red run alone, so a test file must load in that run without help — one it cannot collect is refused |
 
 What the stub cannot do: it knows Python imports only; a directory pattern
 such as `src/` tells it nothing about the package names beneath it (name the
