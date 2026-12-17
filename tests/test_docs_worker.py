@@ -701,3 +701,37 @@ def test_the_merge_queue_names_a_refreshed_unit_whose_covered_file_main_moved(
 
     assert found["docs"]["moved"] == [UNIT_A]
     assert reprove._docs_again(Judged(), Checkout(), {}, [], "head") == {}
+
+
+def test_verify_reads_a_named_new_unit_from_the_approved_specification(
+        conn, remote, tmp_path, image, model_server):
+    """A new unit the docs Worker wrote is entitled by the Specification the
+    package stores; without that Specification it is entitled by nothing."""
+    from agentctl import evidence, verify
+    outcome, task_id, project_id, _forge, _seen = _run(
+        conn, remote, tmp_path, model_server,
+        {"test": [(TEST_C_PATH, TEST_C_SOURCE)], "implementation": [(C_PATH, C_SOURCE)],
+         "report": [(".tomsquad/note.md", NOTE)], "docs": [(UNIT_C, BODY_C)]},
+        stages_=STAGES_C, body=_named_body({"path": UNIT_C, "covers": [C_PATH]}))
+    assert outcome == "reviewing"
+    package = _package(conn, project_id, task_id)
+    manifest = evidence.read_manifest(package)
+    assert manifest["docs"]["written"] == [UNIT_C]
+
+    points = verify.verify(package, repo=remote["path"], root=manifest["chain"]["root"])
+
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+    named = {point.name: point for point in points}
+    docs = [name for name in named if name.startswith("paths docs-refresh")]
+    assert docs and named[docs[0]].verdict == verify.CONFIRMED
+    assert named["docs commit"].verdict == verify.CONFIRMED
+
+    # The same package read without its Specification: nothing names the unit.
+    with __import__("tempfile").TemporaryDirectory() as scratch:
+        repository = verify.Repository(scratch)
+        assert not repository.fetch(remote["path"], "repo")
+        alone = {point.name: point for point in verify.static_points(manifest, repository)}
+    refused = alone[docs[0]]
+    assert refused.verdict == verify.REFUTED and UNIT_C in refused.detail
