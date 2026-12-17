@@ -494,17 +494,35 @@ def _renews_unread(manifest, package) -> bool:
     """Whether this is the merge queue's package of a Task that was built
     while the matrix read nothing: it renews another package, its stored
     Specification is not of type `change`, and it lists no retired test and
-    holds no proof run. The package it renews said nothing of retired tests,
-    and this one says the same, whatever the matrix it now holds calls
-    retired: the Task is held at a replay to no proof it was not held to when
-    it was built."""
+    holds no proof run — and the package it renews says the same. That one is
+    read where the merge queue puts it, beside this one, and only when it is
+    whole under the root this package names; one that cannot be read so
+    proves nothing. The package it renews said nothing of retired tests, and
+    this one says the same, whatever the matrix it now holds calls retired:
+    the Task is held at a replay to no proof it was not held to when it was
+    built."""
     tests = manifest.get("tests") or {}
-    if not manifest.get("previous") or tests.get("retired") or tests.get("proof_run") \
-            or package is None:
+    renews = manifest.get("previous") or {}
+    if not renews or tests.get("retired") or tests.get("proof_run") or package is None:
+        return False
+    name = renews.get("package")
+    if not isinstance(name, str) or not name or Path(name).name != name \
+            or name in (".", ".."):
         return False
     try:
-        return _spec(package, manifest).get("type") != "change"
-    except (OSError, ValueError):
+        if _spec(package, manifest).get("type") == "change":
+            return False
+        earlier = Path(package).parent / name
+        whole = {point.name: point.verdict
+                 for point in chain_points(earlier, root=renews.get("root"))}
+        if any(whole.get(point) != CONFIRMED
+               for point in ("chain", "blobs", "files", "manifest", "anchor")):
+            return False
+        before = evidence.read_manifest(earlier)
+        said = before.get("tests") or {}
+        return (not ((said.get("retired") or {}).get("tests") or said.get("proof_run"))
+                and _spec(earlier, before).get("type") != "change")
+    except (OSError, ValueError, AttributeError, evidence.EvidenceError):
         return False
 
 

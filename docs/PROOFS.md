@@ -459,7 +459,9 @@ the replay reads it and its package holds it, but of retired tests that
 package says what the one it renews said: it lists none and holds no proof
 run, also where its matrix calls a test retired. `verify` accepts that of the
 merge queue's package of a Task that is not of type `change`, and of no other
-package.
+package; it reads the package that one renews, beside it, holds it to the root
+the renewed one names, and accepts only where that package, too, lists no
+retired test and holds no proof run.
 
 It costs one more Sandbox run per implementation gate that passed, and a
 second one only when an old test file no longer imports.

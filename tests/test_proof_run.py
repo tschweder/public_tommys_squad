@@ -1293,13 +1293,28 @@ def test_a_task_built_while_nothing_was_read_is_held_to_no_proof_at_a_replay(
         " to no proof it was not held to when it was built")
     assert GATE not in points
 
+    # What it accepts it reads from the package the renewed one renews, found
+    # beside it and whole under the root it names: without it, the rows the
+    # matrix calls retired must be listed as in any other package.
+    renewed_dir, built_dir = world.package, evidence.package_dir(
+        world.project, world.task, world.epoch)
+    aside = tmp_path / "aside"
+    built_dir.rename(aside)
+    try:
+        found = _points(world, rerun=False)
+    finally:
+        aside.rename(built_dir)
+    assert found["retired tests"].verdict == verify.REFUTED
+    assert renewed_dir == world.package
+
 
 @requires_docker
 def test_rows_the_matrix_calls_retired_must_be_listed_in_every_other_package(
         conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
     """What `verify` accepts of a renewed package of a Task built while nothing
     was read, it accepts of no other: not of the Scheduler's own package, and
-    not of a renewed package of a Task of type `change`."""
+    not of a renewed package of a Task that was held to the proof run, forged
+    to list no retired test and to hold no proof run."""
     from test_evidence_carry import _reseal
 
     # The Scheduler's own package of a `feature` under `advisory`: it lists
@@ -1326,3 +1341,12 @@ def test_rows_the_matrix_calls_retired_must_be_listed_in_every_other_package(
     assert [entry["end"] for entry in renewed["tests"]["proof_run"]["tests"]] == [
         "assertion", "assertion"]
     assert _points(world, rerun=False)[GATE].verdict == verify.CONFIRMED
+    # Forged to say of retired tests what the package of a Task built while
+    # nothing was read says: the package it renews held them to the proof run.
+    forged = json.loads(json.dumps(renewed))
+    forged["tests"].update(retired=None, proof_run=None)
+    _reseal(world.package, forged)
+    found = _points(world, rerun=False)
+    assert found["retired tests"].verdict == verify.REFUTED
+    assert found["retired tests"].detail == (
+        "the retired tests the package lists are not the ones its matrix names")
