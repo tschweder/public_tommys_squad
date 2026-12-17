@@ -605,6 +605,34 @@ def test_a_message_is_logged_with_the_kind_the_owner_names(world, kind, group):
     assert (line["kind"], line["group"], line["session"]) == (kind, group, session)
 
 
+def test_continue_without_a_text_sends_its_own_fixed_text_and_stays_a_continue(world):
+    owner, session = ordered(world)
+    line = owner.say("zins", 1, "", kind="continue")
+    assert world.panel.posts()[-1] == (f"/tph/sessions/{session}/messages",
+                                       {"content": owners.CONTINUE_TEXT})
+    assert owners.CONTINUE_TEXT == "continue"
+    assert (line["kind"], line["group"]) == ("continue", "overhead")
+    assert line["detail"] == {"fixed_text": "continue"}
+    # A continue with a text of the owner's is sent as written and says so.
+    assert owner.say("zins", 1, "Weiter.", kind="continue")["detail"] == {}
+
+
+@pytest.mark.parametrize("kind", ["yes", "message", "carry-failure"])
+def test_any_other_message_without_a_text_is_refused_saying_how_to_give_one(world, kind):
+    owner, _session = ordered(world)
+    with pytest.raises(owners.Refused, match="--text or --text-file"):
+        owner.say("zins", 1, "  ", kind=kind)
+    assert [line["kind"] for line in world.log()] == ["order"]
+
+
+def test_the_continue_command_needs_no_text(tmp_path):
+    from scripts.bench import drive
+
+    args = drive.parser().parse_args(["continue", "--run", "r1", "--project", "zins",
+                                      "--wave", "1"])
+    assert args.text == "" and args.text_file is None
+
+
 def test_say_takes_no_kind_that_is_not_a_message(world):
     owner, _session = ordered(world)
     for kind in ("go", "merge", "order", "seed"):

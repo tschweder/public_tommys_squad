@@ -364,6 +364,7 @@ drive watch  --run cp1 --project zins --wave 1      # returns when something wai
 drive events --run cp1 --project zins --wave 1      # read what the Planner said
 drive answer --run cp1 --project zins --wave 1 --text "…"
 drive yes    --run cp1 --project zins --wave 1 --text "…"
+drive continue --run cp1 --project zins --wave 1    # sends "continue"; --text sends your own words
 drive approve-protected --run cp1 --project zins --wave 1 --task 11 --path pyproject.toml --path conftest.py
 drive go     --run cp1 --project zins --wave 1
 drive merge  --run cp1 --project zins --wave 1 --pull 3
@@ -420,7 +421,11 @@ and is refused when none is open. What the Planner asked in plain text is
 answered with `yes`, when it proposed Tasks, or with `say`. `yes` and
 `continue` are both a message to the Planner, and so is `say`: the harness
 sends the text as it is and logs the kind of the command the owner chose.
-Nothing in the harness tells a yes from a "continue" by its words.
+Nothing in the harness tells a yes from a "continue" by its words. Every
+message needs a text (`--text` or `--text-file`) but one: `continue` given no
+text sends the fixed word `continue` — what the Planner's harness itself tells
+the human to say for the next turn — and its line keeps the kind `continue`
+and records `"fixed_text": "continue"` in its detail.
 
 `approve-protected` approves one Task of type `protected` by itself, saying
 back the Protected Paths the Task view names. A plan's approval, and so

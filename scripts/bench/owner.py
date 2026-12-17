@@ -65,6 +65,10 @@ ROUTES = {
 
 #: The kinds a message to the Planner may be logged as.
 MESSAGE_KINDS = ("yes", "continue", "message", "carry-failure")
+#: What `continue` sends when the owner gives no text: the word the Planner's
+#: harness itself tells the human to say for the next turn. Its line keeps the
+#: kind `continue` and records that the text was this fixed one.
+CONTINUE_TEXT = "continue"
 
 #: What a forge writes into a repository it initialises; a repository holding
 #: nothing else is empty.
@@ -430,11 +434,17 @@ class Owner:
         if kind not in MESSAGE_KINDS:
             raise Refused(f"a message's kind is one of {', '.join(MESSAGE_KINDS)},"
                           f" got {kind!r}")
+        detail = {}
         if not (text or "").strip():
-            raise Refused("a message has a text")
+            if kind != "continue":
+                raise Refused(f"a message of the kind {kind} has a text: give it"
+                              f" with --text or --text-file (only `continue` has a"
+                              f" fixed text of its own, {CONTINUE_TEXT!r})")
+            text, detail = CONTINUE_TEXT, {"fixed_text": CONTINUE_TEXT}
         session = self._session(project, wave)
         self._begin(kind, project, wave)
-        return self._send(kind, project, wave, session, text, via=VIA_MESSAGE)
+        return self._send(kind, project, wave, session, text, via=VIA_MESSAGE,
+                          detail=detail)
 
     def _send(self, kind, project, wave, session, text, *, via, **fields) -> dict:
         status, body = self.deps.panel.call(
