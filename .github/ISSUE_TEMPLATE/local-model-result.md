@@ -25,9 +25,19 @@ Paste the whole of `result.md` here.
 
 ## What you changed
 
-The preset you ran (`gpu` or `cpu`), and anything you set by hand beyond it:
-Endpoint Settings other than the example in docs/LOCAL.md, project settings,
-the model server's own options (its context size, threads, slots).
+The preset you ran (`gpu` or `cpu`), and anything you set by hand beyond it,
+as named values only:
+
+- of your Endpoint Settings: `provider`, `context_window`, `max_output`,
+  `request_timeout`, `briefing`, `temperature` and `reasoning`, where you set
+  them;
+- project settings you changed, by their key (`gates.matrix.mode: advisory`);
+- the model server's own options: its context size, threads and slots.
+
+Leave out `base_url`, the server's address, any host name and any key:
+this issue is public. Do not paste a settings file whole.
+
+If `result.md` says no GPU was found, write the GPU the model ran on here.
 
 ## Anything that broke
 

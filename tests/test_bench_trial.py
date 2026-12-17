@@ -736,6 +736,18 @@ def test_the_issue_template_asks_for_the_result_file():
     assert "host.py --here trial" in text
 
 
+def test_the_issue_template_asks_for_named_values_and_never_an_address():
+    """Endpoint Settings hold a server's address: the template asks for the
+    values it names and tells the tester to leave the address and the key out."""
+    text = (ROOT / ".github" / "ISSUE_TEMPLATE" / "local-model-result.md").read_text(
+        encoding="utf-8")
+
+    assert "Endpoint Settings other than" not in text
+    assert "`base_url`" in text and "leave" in text.lower()
+    for named in ("`context_window`", "`max_output`", "`request_timeout`", "`briefing`"):
+        assert named in text
+
+
 def test_local_md_has_the_table_of_reported_runs_with_the_night_trial():
     text = (ROOT / "docs" / "LOCAL.md").read_text(encoding="utf-8")
     header = "| Run | Hardware | Model | Tasks green | Most frequent failure cause |"
