@@ -813,13 +813,14 @@ def _carry(conn, forge_root, tmp_path, world, script):
 
 
 def _run(conn, forge_root, tmp_path, script, *, base_tests=TESTS, base_code=CODE,
-         task_type="change", plan=None, mode=None, monkeypatch=None):
+         task_type="change", plan=None, mode=None, monkeypatch=None,
+         acceptance=ACCEPTANCE):
     _seed(forge_root, tmp_path, {CODE_PATH: base_code, TESTS_PATH: base_tests})
     project_id = _project(conn)
     task_id = conn.execute(
         "SELECT tomsquad_create_parked_task('demo', 'the discount from the first unit',"
         " %s, %s, %s::jsonb, 0, 'planner')",
-        (BODY, ACCEPTANCE, json.dumps(plan or _plan()))).fetchone()[0]
+        (BODY, acceptance, json.dumps(plan or _plan()))).fetchone()[0]
     if task_type is not None:
         conn.execute("SELECT tomsquad_set_task_type(%s, %s, 'planner')",
                      (task_id, task_type))
@@ -1073,6 +1074,38 @@ def test_a_refused_proof_run_fails_the_task_after_exactly_one_implementation_att
         (K1, "passed"), (K2, "assertion"), (K3, "assertion")]
     assert held["problems"] == [f"{K1} {STILL_PASSES}"]
     assert _stored(world, held["report"]) == {K1: "passed", K2: "failure", K3: "failure"}
+
+
+# An Acceptance Command that writes no report where — and only where — the
+# tests as they were meet the new rule: in the proof run.
+SILENT = ("if grep -q 'netto // 20' preis.py && grep -q 'rabatt(500) == 0'"
+          " tests/test_preis.py; then echo 'the old threshold test meets the new"
+          " rate: no report'; exit 3; fi; " + ACCEPTANCE)
+
+
+@requires_docker
+def test_a_proof_run_that_writes_no_report_refuses_the_task_and_quotes_its_output(
+        conn, forge_root, tmp_path, image):
+    """A proof run that wrote no JUnit report proves nothing: no retired test
+    was collected, the refusal is final after the one implementation attempt,
+    and the Failure Report quotes the end of what the run printed."""
+    world = _run(conn, forge_root, tmp_path, _script(TESTS_NEW, CODE_NEW),
+                 acceptance=SILENT)
+
+    assert world.outcome == "failed", world.attempts
+    assert _stages(world) == [("test", 1, "pass"), ("implementation", 1, "fail")]
+    reason = world.attempts[-1]["reason"]
+    assert reason.startswith(f"{GATE}: {K2} was not collected in the proof run")
+    assert "(the run reported no test)" in reason
+    assert _ends(world) == [(K2, "changed", "uncollected", False),
+                            (K3, "removed", "uncollected", False)]
+    assert _proof(world)["report"] is None
+    report = world.attempts[-1]["failure_report"]
+    assert "The proof run wrote no JUnit report. Its output ended:" in report
+    assert "the old threshold test meets the new rate: no report" in report
+    assert ("no further attempt was made: the test files are frozen, and no"
+            " implementation can mend a test that was retired without need") in report
+    assert (GATE, False) in _verdicts(world)
 
 
 def _briefings(world) -> list:
