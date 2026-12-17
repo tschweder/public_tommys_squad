@@ -519,12 +519,17 @@ def _read_plan(run, project: str, wave: int):
     conn = _human()
     try:
         tasks = watch.tasks_of(conn, sessions)
-        row, calls = None, None
+        rows, calls = [], None
         if sessions:
-            row = conn.execute(
+            # The latest turn: from the owner's last message, answer or
+            # attachment on. How it ended is read from all of it, as
+            # `watch.turn_state` says, not from its last event alone.
+            rows = conn.execute(
                 "SELECT seq, kind, payload, created_at FROM planner_events"
-                " WHERE session = %s::uuid ORDER BY seq DESC LIMIT 1",
-                (sessions[-1],)).fetchone()
+                " WHERE session = %s::uuid AND seq >= COALESCE((SELECT max(seq)"
+                " FROM planner_events WHERE session = %s::uuid AND kind = ANY(%s)),"
+                " 0) ORDER BY seq",
+                (sessions[-1], sessions[-1], list(watch.TURN_STARTS))).fetchall()
             # The Planner's harness says with every reply how many tools it
             # called: a reply that called one is not the turn's last word.
             calls = conn.execute(
@@ -546,11 +551,14 @@ def _read_plan(run, project: str, wave: int):
               and line["kind"] in ("replan", "carry-failure")}
     for task in tasks:
         task["handed_over"] = task["id"] in handed
-    if row is None:
+    if not rows:
         return tasks, watch.turn_state([])
-    turn = watch.turn_state([{"seq": row[0], "kind": row[1], "payload": row[2]}])
+    row = rows[-1]
+    turn = watch.turn_state([{"seq": entry[0], "kind": entry[1], "payload": entry[2]}
+                             for entry in rows])
     if row[1] == "assistant" and calls is not None and (calls[0] or 0) > 0:
-        turn.update(ended=False, replied=True)
+        # The reply's tool calls are not written yet: not its last word.
+        turn.update(ended=False, replied=True, how=None, answer=None)
     if turn["ended"] and mine:
         # A go or a merge answers the Planner too: what the owner did after
         # the Planner's last word counts as the reply.
@@ -733,9 +741,21 @@ def _run_command(args) -> int:
 def _owner_command(args, run, guard, owner) -> int:
     command = args.command
     if command == "events":
-        for event in owner.events(args.project, args.wave, after=args.after):
-            payload = json.dumps(event.get("payload"), ensure_ascii=False)
-            print(event.get("seq"), str(event.get("kind")).upper(), payload[:4000])
+        events = owner.events(args.project, args.wave, after=args.after)
+        replies = {}
+        for event in events:
+            payload = event.get("payload") or {}
+            print(event.get("seq"), str(event.get("kind")).upper(),
+                  json.dumps(payload, ensure_ascii=False)[:4000])
+            if event.get("kind") == "tool_call" and payload.get("name") == watch.REPLY:
+                replies[payload.get("id")] = (payload.get("arguments") or {}).get(
+                    "message")
+            elif event.get("kind") == "tool_result" and payload.get("delivered"):
+                # A `reply` handed over: its message is the Planner's answer.
+                print(event.get("seq"), "ANSWER", replies.get(payload.get("id")))
+        turn = watch.turn_state(events)
+        print(f"the Planner's turn has ended ({turn['how']})" if turn["ended"]
+              else "the Planner's turn is still running, or nothing was sent yet")
         return 0
     if command == "plan":
         _say(owner.plan(args.project, args.wave))

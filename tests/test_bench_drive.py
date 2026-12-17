@@ -567,14 +567,132 @@ def test_a_turn_has_ended_when_the_planners_last_event_is_its_own_last_word():
     asked = events("user", "assistant", "question")
     asked[-1]["payload"] = {"id": "call_1_0"}
     assert watch.turn_state(asked) == {"ended": True, "question": "call_1_0",
-                                       "last_seq": 3, "replied": False}
+                                       "last_seq": 3, "replied": False,
+                                       "how": "question", "answer": None}
     assert watch.turn_state(events("user", "error"))["ended"] is True
     going = events("user", "notice")
     going[-1]["payload"] = {"content": "the deadline ended this turn in the middle of"
                                        " its tool work; TPH continues it once"}
     assert watch.turn_state(going)["ended"] is False
     assert watch.turn_state([]) == {"ended": False, "question": None, "last_seq": 0,
-                                    "replied": True}
+                                    "replied": True, "how": None, "answer": None}
+
+
+# --- how a Planner turn ends, as its harness writes it ------------------------------------
+#
+# A turn ends with `reply` handed over, a question, a plain reply the harness
+# accepted, an error, or one of four notices (cut off, the step limit, the
+# deadline, the human's stop). Three notices and a compaction do not end it.
+
+
+def _turn(*events):
+    return [{"seq": index + 1, "kind": kind, "payload": payload}
+            for index, (kind, payload) in enumerate([("user", {"content": "go on"}),
+                                                     *events])]
+
+
+def _reply(call_id, message, *, delivered=True):
+    result = {"id": call_id, "content": "your message was handed to the owner;"
+                                        " this turn has ended"}
+    if delivered:
+        result["delivered"] = True
+    else:
+        result["content"] = "error: `message` is required and must be your message"
+    return [("tool_call", {"id": call_id, "name": "reply",
+                           "arguments": {"message": message}}),
+            ("tool_result", result)]
+
+
+def test_a_reply_handed_over_ends_the_turn_and_its_message_is_the_answer():
+    found = watch.turn_state(_turn(
+        ("tool_call", {"id": "call_1_0", "name": "list_projects", "arguments": {}}),
+        ("tool_result", {"id": "call_1_0", "content": "[]"}),
+        *_reply("call_2_0", "Three Tasks are filed."),
+        ("tool_call", {"id": "call_2_1", "name": "board_status", "arguments": {}}),
+        ("tool_result", {"id": "call_2_1",
+                         "content": "not run: `reply` ended this turn before this call"})))
+    assert (found["ended"], found["how"], found["answer"]) == (
+        True, "answered", "Three Tasks are filed.")
+    assert found["replied"] is False
+
+
+def test_a_reply_that_was_not_handed_over_does_not_end_the_turn():
+    found = watch.turn_state(_turn(*_reply("call_1_0", "", delivered=False)))
+    assert found["ended"] is False
+
+
+def test_a_plain_reply_with_its_notice_does_not_end_the_turn_and_the_second_does():
+    nudged = _turn(("assistant", {"content": "Done, I think."}),
+                   ("notice", {"content": "You ended without a tool call. …",
+                               "cause": "no_tool_call"}))
+    assert watch.turn_state(nudged)["ended"] is False
+    again = nudged + [{"seq": 4, "kind": "assistant",
+                       "payload": {"content": "Done: two Tasks."}}]
+    found = watch.turn_state(again)
+    assert (found["ended"], found["how"], found["answer"]) == (
+        True, "answered", "Done: two Tasks.")
+
+
+@pytest.mark.parametrize("text, how", [
+    ("12 steps ended this turn", "max_steps"),
+    ("the deadline ended this turn", "deadline"),
+    ("the deadline ended this turn: say \"continue\" for the next turn", "deadline"),
+    ("the human stopped this turn", "stopped"),
+])
+def test_the_notices_that_end_a_turn_end_it(text, how):
+    found = watch.turn_state(_turn(("notice", {"content": text})))
+    assert (found["ended"], found["how"]) == (True, how)
+
+
+@pytest.mark.parametrize("payload", [
+    {"content": "the model's reply could not be read (bad JSON); TPH sent the same"
+                " request once more", "cause": "retried"},
+    {"content": "the deadline ended this turn in the middle of its tool work; TPH"
+                " continues it once on its own — carry on with the work you had"
+                " begun. The human can stop it."},
+    {"content": "the endpoint refused this request for context; TPH compacted the"
+                " oldest span and retried once"},
+])
+def test_the_notices_that_do_not_end_a_turn_leave_it_running(payload):
+    assert watch.turn_state(_turn(("notice", payload)))["ended"] is False
+
+
+def test_a_compaction_does_not_end_a_turn():
+    assert watch.turn_state(_turn(("compaction", {"summary": "…"})))["ended"] is False
+
+
+def test_an_answer_cut_off_at_the_output_limit_has_still_ended_the_turn():
+    found = watch.turn_state(_turn(
+        ("assistant", {"content": "The plan is"}),
+        ("notice", {"content": "the answer was cut off at the output limit after"
+                               " 4096 output tokens"})))
+    assert (found["ended"], found["answer"]) == (True, "The plan is")
+
+
+def test_an_error_ends_the_turn():
+    found = watch.turn_state(_turn(("error", {"content": "the endpoint refused"})))
+    assert (found["ended"], found["how"]) == (True, "error")
+
+
+def test_the_reply_of_an_earlier_turn_does_not_end_the_next_one():
+    earlier = _turn(*_reply("call_1_0", "Filed."))
+    found = watch.turn_state(earlier + [
+        {"seq": 4, "kind": "user", "payload": {"content": "and the second one?"}},
+        {"seq": 5, "kind": "tool_call", "payload": {"id": "call_1_0",
+                                                    "name": "list_projects"}}])
+    assert found["ended"] is False
+
+
+def test_the_events_command_shows_a_handed_over_reply_as_the_planners_answer(
+        tmp_path, capsys):
+    run = a_run(tmp_path)
+    owner = SimpleNamespace(events=lambda project, wave, after=0: _turn(
+        *_reply("call_1_0", "Two Tasks are filed; give go when you have read them.")))
+    args = SimpleNamespace(command="events", project="zins", wave=1, after=0)
+    assert drive._owner_command(args, run, None, owner) == 0
+    out = capsys.readouterr().out
+    assert "3 ANSWER Two Tasks are filed; give go when you have read them." in out
+    assert "the Planner's turn has ended (answered)" in out
 
 
 class WatchWorld:
@@ -1012,6 +1130,39 @@ def test_the_plan_is_read_with_what_the_planners_harness_and_the_log_say(
     assert turn["replied"] is True and tasks[0]["handed_over"] is True
     assert [item["what"] for item in watch.waiting(tasks, turn)] == ["go"]
     assert drive._read_plan(run, "termine", 1) == ([], watch.turn_state([]))
+
+
+def test_the_plan_reads_a_turn_that_ended_with_reply_as_ended_with_its_message(
+        conn, tmp_path, monkeypatch):
+    """The turn's last events are the `reply` call, its delivered result and a
+    call answered not run: the turn has ended, and its answer is the message —
+    though the last event is a tool result, which never ended a turn before."""
+    from test_bench_report import at, make_project, make_session, planner_event
+
+    monkeypatch.setattr(drive, "_human", lambda: _Kept(conn))
+    run = a_run(tmp_path)
+    project = make_project(conn, "bd-zins")
+    session = make_session(conn, project)
+    planner_event(conn, session, 1, "user", {"content": "the order"}, at(0))
+    planner_event(conn, session, 2, "tool_call",
+                  {"id": "call_1_0", "name": "reply",
+                   "arguments": {"message": "Two Tasks are filed."}}, at(30))
+    planner_event(conn, session, 3, "tool_result",
+                  {"id": "call_1_0", "content": "your message was handed to the"
+                   " owner; this turn has ended", "delivered": True}, at(31))
+    planner_event(conn, session, 4, "tool_call",
+                  {"id": "call_1_1", "name": "board_status", "arguments": {}}, at(31))
+    planner_event(conn, session, 5, "tool_result",
+                  {"id": "call_1_1", "content": "not run: `reply` ended this turn"
+                   " before this call"}, at(31))
+    actions.append(run.actions, kind="order", project="zins", wave=1,
+                   session=session, at=at(0).timestamp())
+
+    _tasks, turn = drive._read_plan(run, "zins", 1)
+
+    assert (turn["ended"], turn["replied"], turn["answer"]) == (
+        True, False, "Two Tasks are filed.")
+    assert turn["last_seq"] == 5
 
 
 def test_the_queues_figure_for_the_guard_is_the_runs_projects_priced(

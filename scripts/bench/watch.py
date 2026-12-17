@@ -24,6 +24,7 @@ Watching is no owner action and writes no line to the Action Log.
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -32,6 +33,38 @@ from typing import Callable
 ENDED = ("reviewing", "needs_rebase", "failed", "done", "cancelled")
 #: The notice with which TPH carries a turn on; it does not end the turn.
 _CONTINUED = "the deadline ended this turn in the middle of its tool work"
+
+#: What the owner sends that starts a Planner turn.
+TURN_STARTS = ("user", "attachment", "answer")
+#: The tool whose delivered result ends a turn with its message.
+REPLY = "reply"
+#: The causes of the notices that do not end a turn: the one nudge after a
+#: plain reply, and the request sent once more after an unreadable reply.
+_NOT_ENDING_CAUSES = ("no_tool_call", "retried")
+#: The notice after a context refusal that TPH answered by compacting.
+_COMPACTED = "the endpoint refused this request for context"
+#: The notice after an answer cut off at the output limit: the turn ended with
+#: the answer it follows.
+_CUT_OFF = "the answer was cut off at the output limit"
+_STEPS = re.compile(r"\d+ steps ended this turn")
+
+
+def _notice_end(payload: dict):
+    """How a notice ends the turn — ``max_steps``, ``deadline``, ``stopped`` —
+    or ``None`` for one that does not. These notices carry no ``cause``, so
+    their text is matched, the continuation's in full before the deadline's."""
+    if payload.get("cause") in _NOT_ENDING_CAUSES:
+        return None
+    text = str(payload.get("content") or "")
+    if text.startswith(_CONTINUED) or text.startswith(_COMPACTED):
+        return None
+    if _STEPS.match(text):
+        return "max_steps"
+    if text.startswith("the deadline ended this turn"):
+        return "deadline"
+    if text.startswith("the human stopped this turn"):
+        return "stopped"
+    return None
 
 TASKS = (
     "SELECT t.id, t.title, t.state, t.pr_number, t.failure_reason,"
@@ -57,22 +90,67 @@ def tasks_of(conn, sessions) -> list[dict]:
 def turn_state(events) -> dict:
     """Whether the Planner's turn has ended, from its session's events.
 
-    A turn has ended when the session's last event is the Planner's own last
-    word: a question, an error, a reply that called no tool, or a notice that
-    ends the turn. ``replied`` says whether the owner has answered that word;
-    the reader that knows the Action Log may correct it, because a go or a
-    merge answers the Planner too.
+    The turn is what follows the owner's last message, answer or attachment
+    (or the whole list, when it holds none). It has ended, in this order of
+    reading:
+
+    - ``answered`` by ``reply``: its result says ``delivered``, and the answer
+      is the call's ``message``; calls answered "not run" may follow;
+    - ``question``: a question event, whose ``id`` the answer must name;
+    - ``answered`` by a plain reply: an assistant event that no tool call and
+      no notice with the cause ``no_tool_call`` follows — the second plain
+      reply of a turn, the last one a step could follow, or one cut off at the
+      output limit; its ``content`` is the answer;
+    - ``error``: any error event;
+    - ``max_steps``, ``deadline``, ``stopped``: the notice that says so.
+
+    A notice with the cause ``no_tool_call`` or ``retried``, the deadline's
+    continuation, the compaction after a context refusal and a compaction
+    event do not end it. ``replied`` says whether the owner has answered the
+    turn's end; the reader that knows the Action Log may correct it, because a
+    go or a merge answers the Planner too.
     """
     if not events:
-        return {"ended": False, "question": None, "last_seq": 0, "replied": True}
-    last = events[-1]
-    kind, payload = last.get("kind"), last.get("payload") or {}
-    question = payload.get("id") if kind == "question" else None
-    ended = (kind in ("question", "error", "assistant")
-             or (kind == "notice"
-                 and not str(payload.get("content") or "").startswith(_CONTINUED)))
-    return {"ended": ended, "question": question, "last_seq": last.get("seq") or 0,
-            "replied": not ended}
+        return {"ended": False, "question": None, "last_seq": 0, "replied": True,
+                "how": None, "answer": None}
+    start = 0
+    for index, event in enumerate(events):
+        if event.get("kind") in TURN_STARTS:
+            start = index + 1
+    ended, how, answer, question = False, None, None, None
+    plain = None
+    replies: dict = {}
+    for event in events[start:]:
+        if ended:
+            break
+        kind, payload = event.get("kind"), event.get("payload") or {}
+        if kind == "tool_call":
+            plain = None
+            if payload.get("name") == REPLY:
+                arguments = payload.get("arguments") or {}
+                replies[payload.get("id")] = (arguments.get("message")
+                                              if isinstance(arguments, dict) else None)
+        elif kind == "tool_result":
+            if payload.get("delivered") and payload.get("id") in replies:
+                ended, how, answer = True, "answered", replies[payload.get("id")]
+        elif kind == "question":
+            ended, how, question = True, "question", payload.get("id")
+        elif kind == "assistant":
+            plain = payload.get("content")
+        elif kind == "error":
+            ended, how = True, "error"
+            answer = payload.get("content")
+        elif kind == "notice":
+            if payload.get("cause") == "no_tool_call":
+                plain = None
+            else:
+                how = _notice_end(payload)
+                ended = how is not None
+    if not ended and plain is not None:
+        ended, how, answer = True, "answered", plain
+    return {"ended": ended, "question": question,
+            "last_seq": events[-1].get("seq") or 0, "replied": not ended,
+            "how": how if ended else None, "answer": answer if ended else None}
 
 
 def waiting(tasks, turn: dict) -> list[dict]:
