@@ -270,6 +270,7 @@ CONNECTION_CALLS = {
     "conflicts.for_task": "read",
     "status.stalled": "read",
     "planner_requests.wait": "read",
+    "planner_requests.reads_left": "read",
     "planner_requests.request_read": "request",
     "planner_requests.request_probe": "request",
     "board_messages.append": "write",

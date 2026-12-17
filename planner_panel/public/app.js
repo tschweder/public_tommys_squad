@@ -639,8 +639,15 @@
       h('div', { class: 'row-wrap' },
         h('b', { text: stage.type }),
         h('span', { class: 'mono', text: stage.workers.map((w) => (w.paths || []).join(', ')).filter(Boolean).join(' · ') || '—' })));
+    // The Task a Replacement replaces is part of its Specification and its
+    // hash: the owner reads what the release will end before approving it.
+    const replaces = data.task.replaces;
     const body = h('div', { class: 'stack-s' },
       h('p', {}, h('b', { text: data.task.title }), ' ', TS.ui.chip(data.task.type || 'feature')),
+      replaces ? h('div', { class: 'row-wrap' },
+        h('span', { class: 'muted', text: 'Replaces' }), TS.ui.taskLink(replaces.id),
+        h('span', { text: replaces.title }), TS.ui.stateBadge(replaces.state, true)) : null,
+      replaces ? h('p', { class: 'muted', text: `Its release ends #${replaces.id} \u2014 cancelled, or stopped while it runs \u2014 and the Tasks waiting on #${replaces.id} wait on #${task.id} instead.` }) : null,
       data.task.body ? h('pre', { class: 'code', text: data.task.body }) : null,
       h('div', { class: 'stack-s' }, workers),
       h('p', {}, 'Acceptance: ', h('span', { class: 'mono', text: (data.plan && data.plan.acceptance) || '' })),
@@ -731,14 +738,30 @@
       });
       if (!ok) return null;
     }
-    const result = action === 'approve'
+    let result = action === 'approve'
       ? await approveSpec(task)
       : action === 'stop'
         ? await stopTask(task)
         : await postAction(task.id, action);
     if (result === null) return null;
+    if (action === 'cancel' && result && !result.ok && result.stop && result.stop.epoch) {
+      // A running Task is stopped, not cancelled: the queue says so and names
+      // the execution, and the stop's own dialog asks to confirm it.
+      TS.ui.toast('warning', result.error);
+      const stopped = await stopTask(task);
+      if (stopped === null) return null;
+      result = stopped;
+      action = 'stop';
+    }
     if (result && result.ok) {
       TS.ui.toast('success', `Task #${task.id} ${ACTION_TEXT[action].done}.`);
+      // A release of a Replacement ended the Task it replaces.
+      if (result.replaced) {
+        const r = result.replaced;
+        TS.ui.toast('info', r.stopping
+          ? `It replaces Task #${r.task}, which is ${r.state}: a Stop Request for execution e${r.epoch} ends it at its next Worker boundary; the Tasks that waited on it wait on #${task.id}.`
+          : `It replaces Task #${r.task}, which is ${r.state} now; the Tasks that waited on it wait on #${task.id}.`);
+      }
       // A cancelled Task never becomes done: the Tasks waiting on it are never
       // workable until a person unlinks them, so the answer names them.
       const waiting = (result.waiting || []);

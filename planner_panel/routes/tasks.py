@@ -14,7 +14,18 @@ database refuses them to every role but the panel's, the Planner's
 role cannot perform them, and no agent, loop or timer reaches them. These
 three routes and ``agentctl release|requeue|cancel`` are the two — and the
 only two — callers of ``queue.release``, ``queue.requeue`` and
-``queue.cancel``.
+``queue.cancel``. The owner's go for a plan
+(``POST /api/planning/sessions/<id>/go``) is the one caller of ``queue.go``,
+which approves and releases a plan's Tasks in one transaction through the
+queue's own SQL functions for a single approval and a single release — the
+ones ``queue.approve`` and ``queue.release`` call.
+
+A Task that replaces another (a Replacement) carries the replacement out when
+it is released, singly, in the plan's release or in the go: the queue's own
+release function cancels or stops the replaced Task and moves its dependents in
+the same transaction, and refuses with a sentence of its own when the replaced
+Task has a pull request. ``POST /api/planning/sessions/<id>/cancel`` ends a
+whole plan in one action (``queue.cancel_plan``).
 
 A claimed or building Task is not cancelled but **stopped**:
 ``POST /api/tasks/<int:id>/stop`` files the human's stop request, bound to the
@@ -23,7 +34,8 @@ holds the execution reads it at its next Worker boundary and ends it — the
 Worker that is running finishes its turn first. A request for an epoch the Task
 no longer runs does nothing. Every request is a row of ``stop_requests``,
 granted or refused, and a ``human.stop`` event: the audit. The Planner's role
-cannot file one.
+cannot file one. A cancel of a running Task is answered with that offer — the
+epoch a Stop Request would be bound to — and not with a bare refusal.
 
 An action on a Task in the wrong state is reported, never forced: the
 functions are compare-and-set in SQL, and a refusal is the Task's current
@@ -64,6 +76,15 @@ _BLOCKING = (
     "SELECT t.id, t.title, t.state FROM task_dependencies d"
     " JOIN tasks t ON t.id = d.blocked_id WHERE d.blocker_id = %s ORDER BY t.id"
 )
+
+# The Task this one replaces, and the Tasks that replace it, each as
+# {id, title, state}: what the owner approves with a Replacement, and what its
+# release will end.
+_REPLACES = ("SELECT r.id, r.title, r.state FROM tasks t JOIN tasks r"
+             " ON r.id = t.replaces WHERE t.id = %s")
+
+_REPLACED_BY = ("SELECT t.id, t.title, t.state FROM tasks t WHERE t.replaces = %s"
+                " ORDER BY t.id")
 
 # What each model spent on each of the Task's attempts. The column is
 # read here, by attempt id, because that part of the *Panel views* contract is
@@ -109,6 +130,12 @@ def _kind(row) -> str:
 def _relations(connection, sql, task_id) -> list[dict]:
     return [{"id": row[0], "title": row[1], "state": row[2]}
             for row in connection.execute(sql, (task_id,)).fetchall()]
+
+
+def _replaced(connection, task_id) -> dict | None:
+    """The Task ``task_id`` replaces, as {id, title, state}, or None."""
+    found = _relations(connection, _REPLACES, task_id)
+    return found[0] if found else None
 
 
 def _usage(counts) -> dict:
@@ -262,6 +289,8 @@ def _view_handler(deps):
                 task = _task(row, slug)
                 task["blockers"] = _relations(connection, _BLOCKERS, task_id)
                 task["blocking"] = _relations(connection, _BLOCKING, task_id)
+                task["replaces"] = _replaced(connection, task_id)
+                task["replaced_by"] = _relations(connection, _REPLACED_BY, task_id)
                 # The open Tasks that change a file this one changes too, and
                 # that no Blocking Relation orders it with: a warning for the
                 # human who will merge both, and nothing the queue acts on.
@@ -747,6 +776,8 @@ def _filed(connection, session: str) -> list[dict]:
                      "approved": standing["approved"]},
             "blockers": [row[0] for row in connection.execute(
                 _BLOCKER_IDS, (task_id,)).fetchall()],
+            # The Task its release will end, when it is a Replacement.
+            "replaces": _replaced(connection, task_id),
         })
     return tasks
 
@@ -782,13 +813,16 @@ def _session_tasks_handler(deps):
     return handle
 
 
-# --- the plan's two actions ---------------------------------------------------
+# --- the plan's actions -------------------------------------------------------
 #
-# A plan is the Tasks one Planner session filed. Approving and releasing a plan
-# of N Tasks is two actions of the owner instead of 2 × N, and nothing else
-# changes: each Task is approved by ``queue.approve`` and released by
-# ``queue.release``, the functions a single approval and a single release call,
-# so the queue's own refusals and the audit are those of N single actions.
+# A plan is the Tasks one Planner session filed. The owner's go approves and
+# releases a plan of N Tasks with one action instead of 2 × N; approving alone
+# and releasing alone stay, one action each. Nothing else changes: each Task is
+# approved and released by the queue's own SQL functions, the ones a single
+# approval and a single release call, so the queue's own refusals and the audit
+# are those of N single actions. The go runs both in one transaction
+# (``queue.go``); the other two go through ``queue.approve`` and
+# ``queue.release``, Task by Task. None of them merges anything.
 
 _PLAN_PARKED = ("SELECT id FROM tasks WHERE planner_session = %s"
                 " AND state = 'parked' ORDER BY id")
@@ -903,7 +937,9 @@ def _plan_release_handler(deps):
     """``POST /api/planning/sessions/<id>/release`` — one release for a plan.
 
     Every parked Task of the plan is released, in Task order, and only when all
-    of them are approved: a plan with a draft in it is refused whole, so a
+    of them are approved — except one that another parked Task of the plan
+    replaces, which that Replacement's release ends, and which the answer names
+    under ``replaced``: a plan with a draft in it is refused whole, so a
     release never queues half of what was planned together. Which Task runs
     when is the queue's own rule — a Task that waits on another is queued and
     not workable until its blocker is done.
@@ -918,6 +954,12 @@ def _plan_release_handler(deps):
                 return refusal
             parked = [row[0] for row in
                       connection.execute(_PLAN_PARKED, (session,)).fetchall()]
+            # A parked Task another parked Task of the plan replaces is not
+            # released: its Replacement's release ends it, and releasing it
+            # first would queue it, workable for a moment, only to cancel it.
+            # The answer names it under `replaced`, as the go's does.
+            ended = queue.replaced_among(connection, parked)
+            parked = [task_id for task_id in parked if task_id not in ended]
             drafts = [task_id for task_id in parked
                       if not spec.state(connection, task_id)["approved"]]
             if not parked:
@@ -932,7 +974,14 @@ def _plan_release_handler(deps):
             else:
                 response = None
                 for task_id in parked:
-                    if not queue.release(connection, task_id, "panel"):
+                    try:
+                        granted = queue.release(connection, task_id, "panel")
+                    except queue.ReleaseRefused as refused:
+                        response = Response.json(
+                            {"ok": False, "released": released,
+                             "error": str(refused)}, 409)
+                        break
+                    if not granted:
                         current = _state(connection, task_id)
                         response = Response.json(
                             {"ok": False, "released": released,
@@ -941,9 +990,123 @@ def _plan_release_handler(deps):
                         break
                     released.append(task_id)
                 if response is None:
-                    response = Response.json({"ok": True, "released": released})
+                    answer = {"ok": True, "released": released}
+                    replaced = [{"task": task_id, "replaced": found["id"],
+                                 "state": found["state"]}
+                                for task_id in released
+                                for found in [_replaced(connection, task_id)]
+                                if found is not None]
+                    if replaced:
+                        answer["replaced"] = replaced
+                    response = Response.json(answer)
         debuglog.emit(COMPONENT, "panel.action", action="plan_release",
                       session=session, tasks=released, ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def _plan_go_handler(deps):
+    """``POST /api/planning/sessions/<id>/go`` — the owner's go for a plan.
+
+    One action, all or nothing: every parked draft of the plan approved by the
+    hash the owner read and every parked Task of the plan released, in one
+    transaction (``queue.go``). The body is the plan approval's,
+    ``{"specs": {"<task id>": "<sha256>"}}``, naming every draft — ``{}`` when
+    no Task of the plan is a draft. Whatever refuses the plan's approval
+    refuses the go, each problem in its own sentence, and so does a release the
+    queue refuses; either way nothing was approved or released. A granted go
+    answers ``{"ok": true, "approved": [...], "released": [...]}``. It merges
+    nothing: every pull request waits for the owner's own merge of it.
+
+    A Task of the plan that replaces another carries the replacement out in the
+    same transaction, as its single release does; ``replaced`` in the answer
+    says what each did. A replaced Task with a pull request refuses the go, in
+    the queue's own sentence.
+    """
+
+    def handle(request) -> Response:
+        session = request.params["session"]
+        data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        read = data.get("specs")
+        if not isinstance(read, dict) or not all(
+                isinstance(value, str) for value in read.values()):
+            return _refusal("`specs` is required: the hash of every draft that was"
+                            " read, as {\"<task id>\": \"<sha256>\"}, or {} when the"
+                            " plan holds no draft")
+        outcome = {"approved": [], "released": [], "replaced": []}
+        with deps.db() as connection:
+            _found, refusal = _session_or_404(connection, session)
+            if refusal is not None:
+                return refusal
+            parked = [row[0] for row in
+                      connection.execute(_PLAN_PARKED, (session,)).fetchall()]
+            drafts = {}
+            for task_id in parked:
+                standing = spec.state(connection, task_id)
+                if not standing["approved"]:
+                    drafts[task_id] = standing
+            problems = _plan_approval_problems(connection, drafts, read)
+            if not parked and not problems:
+                response = _refusal("nothing to approve or release: no Task of this"
+                                    " plan is parked", 409)
+            elif problems:
+                response = _plan_refusal(problems)
+            else:
+                try:
+                    outcome = queue.go(
+                        connection, {task_id: read[str(task_id)] for task_id in drafts},
+                        parked, "panel")
+                    response = Response.json({"ok": True, **outcome})
+                except queue.GoRefused as refused:
+                    # The go was rolled back whole. A release the queue refused
+                    # is said as a single release's refusal is: the Task's state,
+                    # or the draft it became meanwhile.
+                    current = (_state(connection, refused.task)
+                               if refused.step == "release" and not refused.stated
+                               else None)
+                    response = _plan_refusal(
+                        [_release_refusal(connection, refused.task, current)
+                         if current is not None else str(refused)])
+        debuglog.emit(COMPONENT, "panel.action", action="plan_go", session=session,
+                      tasks=outcome["released"], ok=response.status == 200)
+        return response
+
+    return handle
+
+
+def _plan_cancel_handler(deps):
+    """``POST /api/planning/sessions/<id>/cancel`` — the owner ends a plan.
+
+    One action, in one transaction (``queue.cancel_plan``): every Task of the
+    plan that is parked, queued or failed is cancelled, every claimed or
+    building one gets a Stop Request for its current epoch, and the ones waiting
+    with a pull request — reviewing, or needing a rebase — are named in
+    ``left`` and left to the owner. Done and cancelled Tasks are not touched.
+    The answer is ``{"ok": true, "cancelled": [ids], "stopped": [{"task",
+    "epoch", "request"}], "left": [{"task", "state"}]}``; it merges nothing and
+    closes no pull request.
+    """
+
+    def handle(request) -> Response:
+        session = request.params["session"]
+        _data, refusal = _object_body(request)
+        if refusal is not None:
+            return refusal
+        answer = {"cancelled": [], "stopped": [], "left": []}
+        with deps.db() as connection:
+            found, refusal = _session_or_404(connection, session)
+            if refusal is not None:
+                return refusal
+            answer = queue.cancel_plan(connection, session, "panel")
+            response = Response.json({"ok": True, **answer})
+        debuglog.emit(COMPONENT, "panel.action", action="plan_cancel",
+                      project=found[0], session=session,
+                      tasks=answer["cancelled"]
+                      + [entry["task"] for entry in answer["stopped"]],
+                      ok=response.status == 200)
         return response
 
     return handle
@@ -956,30 +1119,68 @@ def _handler(action: str, deps):
             state = _state(connection, task_id)
             if state is None:
                 response = _unknown(task_id)
-            elif HUMAN_CALLS[action](connection, task_id, "panel"):
-                answer = {"ok": True}
-                if action == "cancel":
-                    # The Tasks now waiting on the cancelled one: a cancelled
-                    # blocker never releases them, so the answer names them.
-                    answer["waiting"] = _waiting_on(connection, task_id)
-                response = Response.json(answer)
             else:
-                # The SQL function refused: the Task is not in a state this
-                # action applies to, and nothing was forced. Report the state
-                # it is in, read from the queue.
-                current = _state(connection, task_id)
-                response = (_unknown(task_id) if current is None else
-                            Response.json(
-                                {"ok": False,
-                                 "error": _release_refusal(connection, task_id, current)
-                                 if action == "release" else
-                                 f"Task {task_id} is {current}"},
-                                409))
+                response = _act(action, connection, task_id)
         debuglog.emit(COMPONENT, "panel.action", action=action, task=task_id,
                       ok=response.status == 200)
         return response
 
     return handle
+
+
+#: The states of a Task that runs: it is stopped, not cancelled.
+RUNNING = ("claimed", "building")
+
+
+def _running_refusal(connection, task_id, state) -> Response:
+    """The answer to a cancel of a running Task: what to do instead, and the
+    epoch a Stop Request would be bound to."""
+    epoch = (queue.task(connection, task_id) or {}).get("claim_epoch")
+    return Response.json(
+        {"ok": False,
+         "error": (f"Task {task_id} is {state} — a running Task is stopped, not"
+                   f" cancelled: a Stop Request for execution e{epoch} ends it at"
+                   f" its next Worker boundary, with no pull request"),
+         "stop": {"epoch": epoch}}, 409)
+
+
+def _act(action: str, connection, task_id) -> Response:
+    """One human action on one Task, and the answer the view shows."""
+    try:
+        granted = HUMAN_CALLS[action](connection, task_id, "panel")
+    except queue.ReleaseRefused as refused:
+        # The queue said why in its own sentence: a replaced Task that still
+        # has a pull request. Nothing was released.
+        return Response.json({"ok": False, "error": str(refused)}, 409)
+    if granted:
+        answer = {"ok": True}
+        if action == "cancel":
+            # The Tasks now waiting on the cancelled one: a cancelled
+            # blocker never releases them, so the answer names them.
+            answer["waiting"] = _waiting_on(connection, task_id)
+        if action == "release":
+            # What the release did to the Task it replaces, if it names one:
+            # cancelled, or — while it runs — stopping at its next Worker
+            # boundary under the Stop Request for ``epoch``.
+            replaced = queue.replaced_now(connection, task_id)
+            if replaced is not None:
+                answer["replaced"] = replaced
+        return Response.json(answer)
+    # The SQL function refused: the Task is not in a state this action applies
+    # to, and nothing was forced. Report the state it is in, read from the
+    # queue.
+    current = _state(connection, task_id)
+    if current is None:
+        return _unknown(task_id)
+    if action == "cancel" and current in RUNNING:
+        # A running Task is stopped, never cancelled from outside: the answer
+        # says so and offers the Stop Request for the epoch the queue holds
+        # now, which the view asks the owner to confirm.
+        return _running_refusal(connection, task_id, current)
+    return Response.json(
+        {"ok": False,
+         "error": _release_refusal(connection, task_id, current)
+         if action == "release" else f"Task {task_id} is {current}"}, 409)
 
 
 def _waiting_on(connection, task_id) -> list[dict]:
@@ -1098,3 +1299,11 @@ def register(router, deps) -> None:
                _plan_approve_handler(deps))
     router.add("POST", "/api/planning/sessions/<session>/release",
                _plan_release_handler(deps))
+    # The owner's go: both of them as one action, in one transaction. The two
+    # above stay, for an approval without a release and a release on its own.
+    router.add("POST", "/api/planning/sessions/<session>/go",
+               _plan_go_handler(deps))
+    # The owner's end of a plan: every Task of it that runs or waits, ended at
+    # once; the ones with a pull request are named and left alone.
+    router.add("POST", "/api/planning/sessions/<session>/cancel",
+               _plan_cancel_handler(deps))

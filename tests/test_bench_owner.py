@@ -260,7 +260,11 @@ class FakePanel:
                     {"id": task["id"], "title": task["title"], "state": task["state"],
                      "type": task.get("type", "feature"),
                      "spec": {"sha256": task["sha256"], "approved": task["approved"]},
-                     "blockers": []} for task in plan]}
+                     "blockers": [],
+                     "replaces": ({"id": task["replaces"], "title": "",
+                                   "state": "failed"}
+                                  if task.get("replaces") else None)}
+                    for task in plan]}
             if what in ("go", "cancel") and what not in self.routes:
                 return 404, {"error": "not found"}
             approved = []
@@ -289,12 +293,33 @@ class FakePanel:
                     if task["id"] in released:
                         task["state"] = "queued"
                 answer = {"ok": True, "released": released}
+                if what == "go":
+                    # The product's go ends what each released Task replaces.
+                    answer["replaced"] = []
+                    for task in plan:
+                        if task["id"] in released and task.get("replaces"):
+                            self.tasks[task["replaces"]]["state"] = "cancelled"
+                            answer["replaced"].append(
+                                {"task": task["id"], "replaced": task["replaces"],
+                                 "state": "failed", "outcome": "cancelled",
+                                 "request": None, "moved": []})
                 return 200, {**answer, "approved": approved} if what == "go" else answer
             if what == "cancel":
+                # The product's answer: what was cancelled, stopped and left.
+                answer = {"ok": True, "cancelled": [], "stopped": [], "left": []}
                 for task in plan:
                     if task["state"] in ("parked", "queued", "failed"):
                         task["state"] = "cancelled"
-                return 200, {"ok": True}
+                        answer["cancelled"].append(task["id"])
+                    elif task["state"] in ("claimed", "building"):
+                        task["stop_requested"] = task["epoch"]
+                        answer["stopped"].append({"task": task["id"],
+                                                  "epoch": task["epoch"],
+                                                  "request": 7})
+                    elif task["state"] in ("reviewing", "needs_rebase"):
+                        answer["left"].append({"task": task["id"],
+                                               "state": task["state"]})
+                return 200, answer
         found = re.fullmatch(r"/api/tasks/(\d+)(?:/(requeue|cancel|stop|replan|approve))?",
                              path)
         if found:
@@ -653,7 +678,7 @@ def test_the_products_go_releases_drafts_that_are_approved_already_and_refuses_w
     world.panel.task(13, session)
     world.panel.refuse_approve = "the Planner has an open question"
     refused = owner.go("zins", 1)
-    assert not refused["ok"] and refused["kind"] == "go-replacement"
+    assert not refused["ok"] and refused["kind"] == "go"
     assert refused["detail"] == {"error": "the Planner has an open question",
                                  "problems": ["the Planner has an open question"]}
     assert world.panel.tasks[13]["state"] == "parked", "nothing was changed"
@@ -668,12 +693,32 @@ def test_a_refused_go_releases_nothing_and_is_logged_as_refused(world):
     assert not any(path.endswith("/release") for path, _body in world.panel.posts())
 
 
-def test_the_go_after_a_granted_go_is_the_go_on_a_replacement(world):
+def test_the_go_on_a_plan_that_holds_a_replacement_is_the_go_on_a_replacement(world):
+    """A plan whose parked Tasks name the Task they replace: the go ends that
+    Task too, and is logged as the go on a replacement. A second go on a plan
+    that holds none is a go."""
     owner, session = ordered(world)
     owner.go("zins", 1)
     world.panel.task(13, session)
+    assert owner.go("zins", 1)["kind"] == "go"
+    world.panel.tasks[11]["state"] = "failed"
+    world.panel.task(14, session, replaces=11)
     assert owner.go("zins", 1)["kind"] == "go-replacement"
     assert actions.group_of("go-replacement") == "decision"
+
+
+def test_the_products_go_on_a_replacement_logs_what_it_ended(tmp_path):
+    world = World(tmp_path, routes={"go"})
+    owner, session = ordered(world)
+    owner.go("zins", 1)
+    world.panel.tasks[11]["state"] = "failed"
+    world.panel.task(13, session, replaces=11)
+    line = owner.go("zins", 1)
+    assert (line["kind"], line["via"], line["ok"]) == (
+        "go-replacement", "product: go", True)
+    assert line["detail"]["replaced"] == [
+        {"task": 13, "replaced": 11, "outcome": "cancelled"}]
+    assert world.panel.tasks[11]["state"] == "cancelled"
 
 
 def test_go_with_nothing_to_approve_is_refused_before_anything_is_sent(world):
@@ -969,9 +1014,13 @@ def test_cancelling_a_plan_is_one_decision_whatever_the_product_offers(world):
 def test_cancelling_a_plan_uses_the_products_one_action_when_it_has_it(tmp_path):
     world = World(tmp_path, routes={"cancel"})
     owner, session = ordered(world)
+    world.panel.task(13, session, state="building", epoch=3)
+    world.panel.task(14, session, state="reviewing")
     line = owner.cancel_plan("zins", 1)
-    assert world.panel.posts()[-1][0] == f"/api/planning/sessions/{session}/cancel"
-    assert line["via"] == "product: cancel-plan"
+    assert world.panel.posts()[-1] == (f"/api/planning/sessions/{session}/cancel", {})
+    assert line["via"] == "product: cancel-plan" and line["ok"]
+    # The product's answer, in the shape the harness's own step logs.
+    assert line["detail"] == {"cancelled": [11, 12], "stopped": [13], "left": [14]}
 
 
 def test_giving_up_a_wave_cancels_its_plan_and_records_the_cause(world):

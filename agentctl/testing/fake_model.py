@@ -17,7 +17,8 @@ class FakeModel:
 
     The responder receives the request JSON and returns a simplified
     reply body ``{"content": ..., "tool_calls": [{"name", "arguments"}],
-    "usage": {...}}`` or an int HTTP status to fail with.
+    "usage": {...}}``, an int HTTP status to fail with, or ``bytes`` to answer
+    200 with exactly those bytes (a malformed reply).
 
     ``model_fields`` is added to the model's entry in ``/v1/models`` (vLLM
     names its ``max_model_len`` there), and ``routes`` answers other paths a
@@ -67,6 +68,10 @@ class FakeModel:
                 body = fake.responder(request)
                 if isinstance(body, int):
                     self._send(body, b'{"error": "scripted failure"}')
+                    return
+                if isinstance(body, bytes):
+                    # A reply the client cannot read: sent as it is, with 200.
+                    self._send(200, body)
                     return
                 tool_calls = []
                 for index, call in enumerate(body.get("tool_calls") or []):

@@ -2,9 +2,10 @@
 
 The specification is what a human approves and a Task Execution is held to:
 the title, the body (the goal and the acceptance criteria with their ids), the
-kind and the type, the Acceptance Command, the skills and every Stage's Workers
-with their paths. :func:`of` is its one definition on this side and
-``tomsquad_spec`` (``0055_spec_versions.sql``) the same one in the queue; the
+kind and the type, the Acceptance Command, the skills, every Stage's Workers
+with their paths, and the Task it replaces when it names one. :func:`of` is its
+one definition on this side and ``tomsquad_spec`` (``0055_spec_versions.sql``,
+``0072_replace_and_cancel_plan.sql``) the same one in the queue; the
 approval refuses a specification that is not the queue's own, so the two cannot
 drift apart unnoticed.
 
@@ -28,9 +29,11 @@ def of(task, plan) -> dict:
     """The specification of ``task`` with ``plan``, as ``tomsquad_spec`` builds it.
 
     The facts a human approves and nothing else: no state, no claim, no id of a
-    Stage or a Worker.
+    Stage or a Worker. A Task that names the Task it replaces carries
+    ``replaces`` too; one that names none has no such key, so its hash is the
+    one it always had.
     """
-    return {"task": task["id"], "title": task.get("title"),
+    found = {"task": task["id"], "title": task.get("title"),
             "body": task.get("body"), "kind": task.get("kind"),
             "type": task.get("task_type") or FEATURE,
             "acceptance": plan["acceptance"],
@@ -40,6 +43,9 @@ def of(task, plan) -> dict:
                                      "paths": list(worker.get("paths") or ())}
                                     for worker in stage["workers"]]}
                        for stage in plan["stages"]]}
+    if task.get("replaces") is not None:
+        found["replaces"] = task["replaces"]
+    return found
 
 
 def protected_named(plan, patterns) -> list[str]:

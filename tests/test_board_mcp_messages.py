@@ -158,7 +158,7 @@ def test_the_planner_profile_gains_exactly_the_exchanges_two_tools():
     # The three tools that write the Queue are still exactly the three there were.
     assert set(QUEUE_WRITES) <= set(listed)
     # `create_task` takes an intent; the arguments every Task carries are
-    # the only ones required.
+    # the only ones required in every case.
     assert set(listed["create_task"]["inputSchema"]["required"]) == {
         "project", "title"}
 

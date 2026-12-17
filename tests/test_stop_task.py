@@ -301,9 +301,12 @@ def test_the_panel_files_a_stop_for_the_epoch_the_task_view_names(conn, panel, e
     status, view = _call(port, cookie, "GET", f"/api/tasks/{task_id}")
     assert view["stop"]["epoch"] == claim.epoch
 
-    # Cancel stays what it was for a building Task: refused, nothing moved.
+    # Cancel refuses a building Task, moves nothing, and offers the Stop
+    # Request for the execution the view names.
     status, answer = _call(port, cookie, "POST", f"/api/tasks/{task_id}/cancel")
-    assert status == 409 and answer["error"] == f"Task {task_id} is building"
+    assert status == 409 and answer["error"].startswith(
+        f"Task {task_id} is building — a running Task is stopped, not cancelled")
+    assert answer["stop"] == {"epoch": claim.epoch}
 
     assert _call(port, cookie, "POST", f"/api/tasks/{task_id}/stop", {})[0] == 400
     assert _call(port, cookie, "POST", f"/api/tasks/{task_id}/stop",

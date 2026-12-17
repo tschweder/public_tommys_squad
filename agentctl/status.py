@@ -67,10 +67,12 @@ def stalled(conn, *, project_id=None, blocker_ids=None) -> list[dict]:
     A Task is **stalled** when it is ``parked`` or ``queued`` and one of its
     Blocking Relations names a blocker in :data:`DEAD_BLOCKER_STATES`.
     ``workable_tasks`` wants every blocker ``done``, so such a Task is never
-    claimed until a person or the Planner unlinks the relation, links the
-    Task to a replacement *and* unlinks the old one, cancels it, or requeues a
-    failed blocker. Nothing here decides which: a cancelled blocker never
-    releases its dependents by itself.
+    claimed until someone unlinks the relation, links the Task to a
+    replacement *and* unlinks the old one, cancels it, or requeues a failed
+    blocker. A person may unlink any relation through the panel; the Planner
+    only while the waiting Task is parked, because a queued Task would start once
+    its last blocker is gone. Nothing here decides which: a cancelled blocker
+    never releases its dependents by itself.
 
     ``project_id`` scopes the answer to one project; ``blocker_ids`` to the
     Tasks waiting on the named blockers (what a cancel answers with). Each

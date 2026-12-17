@@ -157,7 +157,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `planner_panel.routes.replay` | `planner_panel/routes/replay.py` | the replay runs and the promotion gate |
 | `planner_panel.routes.skills` | `planner_panel/routes/skills.py` | skill review in the panel; a stored proposal is re-scanned on read and answered with its flag list |
 | `planner_panel.routes.task_messages` | `planner_panel/routes/task_messages.py` | a Task's Agent Messages as the message gate recorded them, and the human's note for the next execution |
-| `planner_panel.routes.tasks` | `planner_panel/routes/tasks.py` | the Task view (with the approved skills the Planner named, what an unnamed Task takes, and an attempt's Failure-Report flags) and the human's Task actions |
+| `planner_panel.routes.tasks` | `planner_panel/routes/tasks.py` | the Task view (with the approved skills the Planner named, what an unnamed Task takes, an attempt's Failure-Report flags, and what the Task replaces) and the human's Task actions, the go for a plan and the end of one |
 | `planner_panel.routes.worker_proposals` | `planner_panel/routes/worker_proposals.py` | the Worker proposals view: one bundle, every part and its outcome, the diff, the human's two decisions, and deprecation beside retirement with the name's history and the one control the state allows |
 | `planner_panel.server` | `planner_panel/server.py` | the panel's HTTP server |
 | `planner_panel.skills_volume` | `planner_panel/skills_volume.py` | the approved Planner skills' one writer |
@@ -180,6 +180,8 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | GET | `/api/planning/sessions/<session>/tasks` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/approve` | `planner_panel/routes/tasks.py` |
 | POST | `/api/planning/sessions/<session>/release` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/go` | `planner_panel/routes/tasks.py` |
+| POST | `/api/planning/sessions/<session>/cancel` | `planner_panel/routes/tasks.py` |
 | GET | `/api/builder` | `planner_panel/routes/builder.py` |
 | POST | `/api/builder/<slug>/control` | `planner_panel/routes/builder.py` |
 | GET | `/api/release` | `planner_panel/routes/release.py` |
