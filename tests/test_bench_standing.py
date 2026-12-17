@@ -99,9 +99,8 @@ ORIGINAL_ORDERS = {
     ("ledger-refactor", 1, "claude-code"):
         "11425c1a866f3844a4e838d1c9085308bf7da883c4a8aff5ae6283113f83b820",
 }
-#: The rubric and the blind review's prompt of that run, the same way.
+#: The blind review's prompt of that run, the same way.
 ORIGINAL_REVIEW = {
-    "rubric": "db71d49e965efced27b9f13bb98a9082353cf448f32b4a714726fd1160d5177c",
     "review_prompt": "c5ab99b82415130076c982b506f2ab1472d9a07ae0cc935aafccc42ca811cc13",
 }
 #: sha256 over every file's path and content of each frozen directory, computed
@@ -317,9 +316,27 @@ def test_every_wave_has_its_orders_and_the_added_task_none_for_the_squad():
         orders.order_text(project, wave, "someone")
 
 
-def test_the_rubric_and_the_review_prompt_are_those_of_the_run():
-    assert _sha256(STANDING.rubric.read_bytes()) == ORIGINAL_REVIEW["rubric"]
-    assert _sha256(STANDING.review_prompt.read_bytes()) == ORIGINAL_REVIEW["review_prompt"]
+def test_the_review_prompt_is_that_of_the_run_and_its_scale_is_the_baselines():
+    text = STANDING.review_prompt.read_bytes()
+    assert _sha256(text) == ORIGINAL_REVIEW["review_prompt"]
+    # Seven criteria from 1 to 5 for each of five projects: the baseline's 175.
+    criteria = ("readability", "correctness_by_inspection", "robustness",
+                "tests_really_check", "usability_for_the_owner",
+                "follows_the_project_record", "no_unnecessary_changes")
+    assert all(f"- {criterion}:".encode() in text for criterion in criteria)
+    assert len(criteria) * 5 * len(STANDING.projects) == STANDING.baseline[
+        "blind_review"][1]
+
+
+def test_what_the_suite_ships_for_people_and_models_names_no_model():
+    """A model is named in an arm's file at run time, never in this tree."""
+    families = ("claude-opus", "claude-sonnet", "claude-haiku", "deepseek", "gpt-",
+                "gemini", "qwen", "llama")
+    for path in sorted(STANDING.directory.rglob("*")):
+        if path.is_file():
+            text = path.read_bytes().decode("utf-8", errors="replace").lower()
+            for family in families:
+                assert family not in text, f"{path} names {family}"
 
 
 def _checker_directory(key: str, tmp_path) -> Path:
@@ -981,7 +998,6 @@ def _tiny(root: Path, edit=None, *, remove=(), add=None) -> Path:
     files to write besides.
     """
     files = {
-        "REVIEW-RUBRIC.md": "A rubric.\n",
         "review-prompt.txt": "A prompt.\n",
         "demo/seed/pkg/__init__.py": "VALUE = 1\n",
         "demo/seed/tests/test_pkg.py":
@@ -1230,7 +1246,6 @@ REFUSED = {
         (lambda document: document["settings"]["acceptance"].update(
             command="python3 -m pytest --junitxml=$TOMSQUAD_JUNIT tests"), {},
          "`acceptance.command` writes its JUnit report"),
-    "no rubric": (None, {"remove": ["REVIEW-RUBRIC.md"]}, "suite tiny has no REVIEW-RUBRIC.md"),
     "no project": (lambda document: document.update(projects=[]), {},
                    "suite tiny names no project"),
 }

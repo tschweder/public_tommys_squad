@@ -6,10 +6,11 @@ for that — a login, the session cookie, the header every write must carry —
 and it answers ``(status, body)`` for every route, a refusal included: a 409
 with a sentence is the product's answer, and the caller logs it.
 
-The address and the password are deployment values. Both are read at run time
-— the address from ``BENCH_PANEL_URL`` (inside the Compose network the panel
-is ``http://panel:8090``), the password from ``PANEL_PASSWORD`` — and neither
-is stored, logged or put into a message.
+The address and the password are deployment values. Both are read from the
+environment at run time — the address from ``BENCH_PANEL_URL`` (the panel as
+the harness reaches it: inside the Compose network, the service `panel` and
+the port it listens on), the password from ``PANEL_PASSWORD`` — and neither
+has a default here, is stored, logged or put into a message.
 """
 from __future__ import annotations
 
@@ -19,9 +20,6 @@ import os
 import urllib.error
 import urllib.request
 
-#: The panel's address inside the Compose network, where the `check` service
-#: that runs the harness sees it.
-DEFAULT_URL = "http://panel:8090"
 URL_ENV = "BENCH_PANEL_URL"
 PASSWORD_ENV = "PANEL_PASSWORD"
 #: The header the panel's router asks of every request that changes something.
@@ -42,7 +40,12 @@ class Panel:
 
     def __init__(self, base: str | None = None, *, password=_password,
                  timeout: float = TIMEOUT_S):
-        self.base = (base or os.environ.get(URL_ENV) or DEFAULT_URL).rstrip("/")
+        self.base = (base or os.environ.get(URL_ENV) or "").rstrip("/")
+        if not self.base:
+            raise PanelError(
+                f"{URL_ENV} is not set: it holds the panel's address as the"
+                f" harness reaches it — inside the deployment, the Compose"
+                f" service `panel` and the port it listens on")
         self._password, self._timeout = password, timeout
         self._jar = http.cookiejar.CookieJar()
         self._opener = urllib.request.build_opener(

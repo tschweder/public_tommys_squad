@@ -730,7 +730,8 @@ def _review_section(doc) -> list[str]:
              f"Baseline: {_of(doc['baseline'].get('blind_review'))}."]
     if not review:
         return lines + ["", "The blind review was not run for this report."]
-    lines += ["", f"Scored with the rubric `{review.get('rubric', '?')}`; the"
+    lines += ["", f"Scored by the review prompt `{review.get('prompt', '?')}`"
+                  f" ({len(review.get('criteria') or [])} criteria, 1 to 5 each); the"
                   f" reviewer saw the repositories under blinded names.", "",
               "| Arm | Points |", "|---|---|"]
     lines += [f"| {arm} | {points} of {review['max_points']} |"

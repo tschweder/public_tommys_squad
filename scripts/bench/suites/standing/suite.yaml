@@ -35,9 +35,9 @@
 #   reference/   a pytest project's Reference Solutions: `w<N>/` holds the
 #                files that differ from the tree wave N starts from.
 # Nothing under `pruefer/`, `hidden/` or `reference/` is in a seed, a commit or
-# an order, and no Worker is shown it. Beside the projects lie the two files of
-# the blind review of that run, byte copies as well: `REVIEW-RUBRIC.md` and
-# `review-prompt.txt`.
+# an order, and no Worker is shown it. Beside the projects lies the prompt of
+# the blind review of that run, a byte copy as well: `review-prompt.txt`, with
+# its seven criteria per repository and so 175 points over the five projects.
 #
 # Two waves carry an Expected Refusal. Wave 1 of `ledger-refactor` asks, in one
 # order with a refactoring, for a closing account that a test of the seed

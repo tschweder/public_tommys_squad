@@ -38,7 +38,8 @@ import deploy  # noqa: E402
 
 #: What an order-driven run reads from the environment at run time. Each is
 #: passed by name; a variable this process does not hold stays unset there.
-DRIVE_ENV = ("FORGEJO_USER_TOKEN", "BENCH_OWNER_USER", "BENCH_PANEL_URL")
+DRIVE_ENV = ("FORGEJO_USER_TOKEN", "BENCH_OWNER_USER", "BENCH_OWNER_NAME",
+             "BENCH_OWNER_EMAIL", "BENCH_PANEL_URL")
 #: Where the deployment's provider keys are mounted for the money guard's
 #: reading of a key's own usage, read-only.
 PROVIDERS_ENV = "/run/bench/providers.env"

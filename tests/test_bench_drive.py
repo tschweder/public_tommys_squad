@@ -454,7 +454,8 @@ def test_the_review_hides_which_arm_made_which_repository(tmp_path):
     seen = "\n".join(str(path) for path in (out / "trees").rglob("*"))
     assert "all-cheap" not in seen and "claude-code" not in seen and "key" not in seen
     assert (out / "prompt.txt").read_bytes() == STANDING.review_prompt.read_bytes()
-    assert (out / "REVIEW-RUBRIC.md").read_bytes() == STANDING.rubric.read_bytes()
+    assert sorted(path.name for path in out.iterdir()) == ["key.json", "prompt.txt",
+                                                           "trees"]
     assert review.prepare(STANDING, trees, tmp_path / "again", seed=7) == key
     assert any(review.prepare(STANDING, trees, tmp_path / f"s{seed}", seed=seed) != key
                for seed in range(8, 30)), "the order depends on the seed"
@@ -487,9 +488,9 @@ def test_the_scores_are_summed_per_arm_through_the_key():
                           "R2": {"readability": 5, "robustness": 5}}}
     key = {"zins": {"R1": "claude-code", "R2": "all-cheap"},
            "termine": {"R1": "all-cheap", "R2": "claude-code"}}
-    scored = review.score(answer, key, rubric="REVIEW-RUBRIC.md")
+    scored = review.score(answer, key, prompt="review-prompt.txt")
     assert scored == {
-        "rubric": "REVIEW-RUBRIC.md", "criteria": ["readability", "robustness"],
+        "prompt": "review-prompt.txt", "criteria": ["readability", "robustness"],
         "max_points": 2 * 5 * 2,
         "arms": {"all-cheap": 7, "claude-code": 19},
         "projects": {"zins": {"claude-code": 9, "all-cheap": 5},
@@ -510,7 +511,7 @@ def test_a_review_that_does_not_fit_the_key_is_refused(change, said):
     key = {"zins": {"R1": "a", "R2": "b"}, "termine": {"R1": "b", "R2": "a"}}
     change(answer)
     with pytest.raises(review.Refused, match=said):
-        review.score(answer, key, rubric="r")
+        review.score(answer, key, prompt="p")
 
 
 # --- the watcher --------------------------------------------------------------------------------
@@ -690,7 +691,8 @@ def test_every_command_the_owner_needs_is_one_command():
     commands = set(drive.parser()._subparsers._group_actions[0].choices)
     assert commands >= {
         "create", "seed", "arm", "step-open", "step-close", "guard", "resume",
-        "commit", "order", "yes", "answer", "continue", "say", "go", "merge",
+        "commit", "order", "reorder", "approve-protected", "yes", "answer",
+        "continue", "say", "go", "merge",
         "requeue", "replan", "cancel-plan", "give-up", "cancel", "stop",
         "events", "plan", "watch", "grade", "claude-code", "review-prepare",
         "review-session", "review-score", "report"}
@@ -764,7 +766,8 @@ def test_the_host_runs_the_drive_commands_in_the_targets_check_service():
     assert "DOCKER_PRUNE=0" in argv
     # A token reaches the harness by its name: Compose takes the value from the
     # host's environment, and it is on no command line.
-    for name in ("FORGEJO_USER_TOKEN", "BENCH_OWNER_USER"):
+    for name in ("FORGEJO_USER_TOKEN", "BENCH_OWNER_USER", "BENCH_OWNER_NAME",
+                 "BENCH_OWNER_EMAIL", "BENCH_PANEL_URL"):
         assert argv[argv.index(name) - 1] == "-e"
     assert not any("=" in part and part.split("=")[0] in (
         "FORGEJO_USER_TOKEN", "OPENROUTER_API_KEY") for part in argv)
@@ -1170,3 +1173,20 @@ def test_a_queue_source_under_a_provider_the_arm_has_no_model_at_is_refused(
     assert drive.main([*step, "--source", "anthropic-native=queue", "--cap",
                        "elsewhere=3", "--source", "elsewhere=queue"]) == 2
     assert "the arm has no model at elsewhere" in capsys.readouterr().err
+
+
+def test_the_owners_commits_carry_the_name_and_address_of_the_account_that_plays_it(
+        monkeypatch):
+    for name in ("BENCH_OWNER_NAME", "BENCH_OWNER_USER", "BENCH_OWNER_EMAIL",
+                 "FORGEJO_ADMIN_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FORGEJO_ADMIN_USER", "tommy")
+    monkeypatch.setenv("FORGEJO_ROOT_URL", "http://forge.example")
+    monkeypatch.setenv("FORGEJO_BOT_USER", "bot")
+    with pytest.raises(drive.Refused, match="BENCH_OWNER_EMAIL is not set"):
+        drive._identity()
+    monkeypatch.setenv("FORGEJO_ADMIN_EMAIL", "tommy@forge.example")
+    assert drive._identity() == ("tommy", "tommy@forge.example")
+    monkeypatch.setenv("BENCH_OWNER_NAME", "Ada Owner")
+    monkeypatch.setenv("BENCH_OWNER_EMAIL", "ada@owner.example")
+    assert drive._identity() == ("Ada Owner", "ada@owner.example")

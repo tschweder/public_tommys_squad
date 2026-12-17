@@ -503,8 +503,9 @@ their history and without any link, and writes the key beside that directory.
 with the suite's review prompt, on the trees alone, mounted read-only. It is
 guarded and counted like every other session, and its answer is stored as
 `review/answer.json`. `review-score` sums each arm's marks through the key
-(`--answer` names another answer file). The prompt and the rubric are the
-ones of 2026-12-14, so the scale is the baseline's 175.
+(`--answer` names another answer file). The blind review uses the review
+prompt of the run of 2026-12-14 (seven criteria, 175 points), which grew out
+of a rubric of 2026-12-09 that is kept with that run's unversioned material.
 
 ## What the report holds
 

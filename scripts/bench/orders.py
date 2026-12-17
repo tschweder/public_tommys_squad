@@ -47,7 +47,6 @@ HIDDEN_KINDS = ("checker", "pytest")
 #: What a squad order says in place of the forge repository's name.
 PLACEHOLDER = "{repository}"
 
-RUBRIC = "REVIEW-RUBRIC.md"
 REVIEW_PROMPT = "review-prompt.txt"
 
 _KEY = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
@@ -141,7 +140,6 @@ class OrderSuite:
     settings: dict
     baseline: dict
     projects: tuple
-    rubric: Path
     review_prompt: Path
 
     def project(self, key) -> Project:
@@ -519,9 +517,8 @@ def load(name, *, root: Path = SUITES) -> OrderSuite:
     baseline = document.get("baseline") or {}
     if not isinstance(baseline, dict):
         raise SuiteError(f"suite {name}: `baseline` is a mapping")
-    for required in (RUBRIC, REVIEW_PROMPT):
-        if not (directory / required).is_file():
-            raise SuiteError(f"suite {name} has no {required}")
+    if not (directory / REVIEW_PROMPT).is_file():
+        raise SuiteError(f"suite {name} has no {REVIEW_PROMPT}")
     raw_projects = document.get("projects")
     if not isinstance(raw_projects, list) or not raw_projects:
         raise SuiteError(f"suite {name} names no project")
@@ -531,7 +528,7 @@ def load(name, *, root: Path = SUITES) -> OrderSuite:
         raise SuiteError(f"suite {name} names a project twice")
     return OrderSuite(name=name, description=str(document.get("description") or ""),
                       directory=directory, settings=settings, baseline=baseline,
-                      projects=projects, rubric=directory / RUBRIC,
+                      projects=projects,
                       review_prompt=directory / REVIEW_PROMPT)
 
 

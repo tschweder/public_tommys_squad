@@ -227,7 +227,7 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
     _open_up(home)
     record = _one_session(
         deps, arm, name=f"bench-{run.run_id}-{project}-w{wave}", tree=tree,
-        home=home, prompt=orders.order_text(found, its_wave, "claude-code"),
+        home=home, order=orders.order_text(found, its_wave, "claude-code"),
         transcript=out / f"{project}-w{wave}.transcript.jsonl")
     actions.append(run.actions, kind="order", project=project, wave=wave,
                    via=VIA_SESSION, at=record.pop("started_at"))
@@ -254,7 +254,7 @@ def _room(guard, arm: dict) -> None:
 
 
 def _one_session(deps: Deps, arm: dict, *, name: str, tree: Path, home: Path,
-                 prompt: str, transcript: Path, final_chars: int = 4000,
+                 order: str, transcript: Path, final_chars: int = 4000,
                  readonly: bool = False) -> dict:
     """Run one session and read what it reported.
 
@@ -267,7 +267,7 @@ def _one_session(deps: Deps, arm: dict, *, name: str, tree: Path, home: Path,
     started = deps.clock()
     code = deps.shell(command(arm, name=name[:60], tree=deps.host_path(tree),
                               home=deps.host_path(home), readonly=readonly),
-                      stdin=prompt, transcript=transcript,
+                      stdin=order, transcript=transcript,
                       timeout=float(arm.get("timeout") or DEFAULT_TIMEOUT_S))
     try:
         text = transcript.read_text(encoding="utf-8", errors="replace")
@@ -316,7 +316,7 @@ def review_session(deps: Deps, run, guard, arm: dict) -> dict:
     _open_up(home)
     record = _one_session(
         deps, arm, name=f"bench-{run.run_id}-review", tree=trees, home=home,
-        prompt=(run.review / "prompt.txt").read_text(encoding="utf-8"),
+        order=(run.review / "prompt.txt").read_text(encoding="utf-8"),
         transcript=run.claude_code / "review.transcript.jsonl",
         final_chars=1_000_000, readonly=True)
     record.pop("started_at")

@@ -148,7 +148,7 @@ def test_the_limits_table_is_per_profile_and_model_over_passing_attempts():
     assert writer["seconds"] == {"median": 250.0, "p90": 370.0, "most": 400.0}
     assert writer["ended_max_turns"] == 2 and writer["ended_deadline"] == 0
     assert table[0]["ended_deadline"] == 1 and table[0]["turns"]["most"] == 7
-    # The rule of D19: about twice the highest 90th percentile of passing attempts.
+    # The rule for the limits: about twice the 90th percentile of passing attempts.
     assert writer["rule"] == {"max_turns": 74, "timeout": 740}
     assert totals == {"attempts": 9, "ended_max_turns": 2, "ended_deadline": 1,
                       "share_at_a_limit": round(3 / 9, 4), "target": 0.05,
@@ -737,7 +737,9 @@ def test_the_blind_review_is_in_the_report_when_it_was_scored(conn, tmp_path):
         STANDING, [arm], generated_at="2026-12-17T12:00:00Z",
         review={"max_points": 175, "arms": {"all-cheap": 110, "claude-code": 150},
                 "projects": {"zins": {"all-cheap": 21, "claude-code": 33}},
-                "rubric": "REVIEW-RUBRIC.md"})
+                "prompt": "review-prompt.txt",
+                "criteria": ["a", "b", "c", "d", "e", "f", "g"]})
     text = report.run_markdown(doc)
-    assert "| all-cheap | 110 of 175 |" in text and "REVIEW-RUBRIC.md" in text
+    assert "| all-cheap | 110 of 175 |" in text
+    assert "review prompt `review-prompt.txt` (7 criteria, 1 to 5 each)" in text
     assert "not run for this report" not in text

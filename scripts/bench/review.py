@@ -1,14 +1,15 @@
 """review.py — the blind review: two arms' repositories, read without knowing whose.
 
 After two arms ran a suite, a reviewer that knows nothing of either reads the
-repositories they left and scores them with the suite's rubric. Two things
-are done here, and neither asks a model:
+repositories they left and scores them by the suite's review prompt. Two
+things are done here, and neither asks a model:
 
 - **prepare** copies each project's two repositories into one directory under
   the names `R1` and `R2`, in an order drawn per project from a seed, without
-  their git history and without following or copying a link. The key — which name is which arm — is written beside
-  that directory, never into it, and the reviewer is shown the directory
-  alone. The suite's review prompt and rubric are copied next to the key.
+  their git history and without following or copying a link. The key —
+  which name is which arm — is written beside that directory, never into it,
+  and the reviewer is shown the directory alone. The suite's review prompt is
+  copied next to the key.
 - **score** reads the reviewer's one JSON object, checks it against the key,
   and sums each arm's points: every numeric criterion from 1 to 5, per
   project.
@@ -82,12 +83,15 @@ def prepare(suite, trees: dict, out: Path, *, seed: int) -> dict:
             _copy(Path(trees[arm][project]), out / "trees" / project / name)
     (out / "key.json").write_text(json.dumps(key, indent=1) + "\n", encoding="utf-8")
     (out / "prompt.txt").write_bytes(suite.review_prompt.read_bytes())
-    (out / suite.rubric.name).write_bytes(suite.rubric.read_bytes())
     return key
 
 
-def score(answer: dict, key: dict, *, rubric: str) -> dict:
-    """Each arm's points from the reviewer's answer, through the key."""
+def score(answer: dict, key: dict, *, prompt: str) -> dict:
+    """Each arm's points from the reviewer's answer, through the key.
+
+    ``prompt`` names the review prompt the reviewer was given: its criteria
+    are the scale, and the report names it beside the points.
+    """
     if not isinstance(answer, dict):
         raise Refused("the reviewer's answer is one JSON object")
     criteria: list[str] = []
@@ -118,6 +122,6 @@ def score(answer: dict, key: dict, *, rubric: str) -> dict:
             arm = names[name]
             projects[project][arm] = points
             arms[arm] = arms.get(arm, 0) + points
-    return {"rubric": rubric, "criteria": criteria,
+    return {"prompt": prompt, "criteria": criteria,
             "max_points": len(criteria) * 5 * len(key),
             "arms": dict(sorted(arms.items())), "projects": projects}

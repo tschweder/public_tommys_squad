@@ -18,6 +18,9 @@ counted (`docs/BENCH.md` has the whole walk-through):
 
     commit          the owner's own commit that begins a wave
     order           the wave's order: one Planner session and its first message
+    reorder         the same order in a new session, after the first one died
+    approve-protected
+                    approve one `protected` Task by itself, naming its Protected Paths
     yes, answer, continue, say
                     a message to the Planner, by kind
     go              approve every draft of the plan by its hash and release
@@ -71,7 +74,8 @@ TOKEN_ENV = "FORGEJO_USER_TOKEN"
 OWNER_USER_ENV = "BENCH_OWNER_USER"
 
 #: Commands that are one action of the owner on one plan.
-_PLAN = ("commit", "order", "go", "cancel-plan", "events", "plan")
+_PLAN = ("commit", "order", "reorder", "go", "cancel-plan", "events", "plan")
+OWNER_NAME_ENV, OWNER_EMAIL_ENV = "BENCH_OWNER_NAME", "BENCH_OWNER_EMAIL"
 _MESSAGE = {"yes": "yes", "continue": "continue"}
 
 
@@ -141,6 +145,10 @@ def parser() -> argparse.ArgumentParser:
     for name in ("requeue", "replan", "cancel", "stop"):
         add(name, task=True)
     commands.choices["replan"].add_argument("--text", default="")
+    protected = add("approve-protected", task=True)
+    protected.add_argument("--path", action="append", default=[],
+                           help="a Protected Path the Task may change; once per"
+                                " path, as the Task view names them")
     give_up = add("give-up", plan=True)
     give_up.add_argument("--cause", required=True)
     watcher = add("watch", plan=True)
@@ -255,11 +263,28 @@ def _file_task(intent: dict, session: str) -> int:
     return row[0]
 
 
+def _identity() -> tuple:
+    """The name and the address the owner's own commits carry: those of the
+    account that plays the owner, from the deployment's environment."""
+    from agentctl import config
+
+    name = (os.environ.get(OWNER_NAME_ENV) or os.environ.get(OWNER_USER_ENV)
+            or config.forgejo().admin_user)
+    address = (os.environ.get(OWNER_EMAIL_ENV)
+               or os.environ.get("FORGEJO_ADMIN_EMAIL") or "").strip()
+    if not address:
+        raise Refused(f"{OWNER_EMAIL_ENV} is not set: the owner's own commits are"
+                      f" authored as the account that plays the owner, with its"
+                      f" name and its address")
+    return name, address
+
+
 def _owner_deps() -> owners.Deps:
     from agentctl import config, forgejo
 
     return owners.Deps(
         panel=panels.Panel(), human=_human, token=_token, clone=_clone,
+        identity=_identity,
         forge=lambda token: forgejo.ForgejoClient(config.forgejo_address(), token),
         file_task=_file_task, default_branch=_default_branch,
         pull_task=lambda slug, number: _one(
@@ -619,7 +644,7 @@ def _review_score(args, run, suite) -> int:
         key = json.loads((run.review / "key.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise Refused(f"the review cannot be read: {error}") from None
-    scored = review.score(answer, key, rubric=suite.rubric.name)
+    scored = review.score(answer, key, prompt=suite.review_prompt.name)
     (run.review / "scores.json").write_text(json.dumps(scored, indent=1) + "\n",
                                             encoding="utf-8")
     _say(scored)
@@ -775,6 +800,8 @@ def _owner_command(args, run, guard, owner) -> int:
         line = owner.merge(args.project, args.wave, args.pull)
     elif command == "replan":
         line = owner.replan(args.project, args.wave, args.task, args.text)
+    elif command == "approve-protected":
+        line = owner.approve_protected(args.project, args.wave, args.task, args.path)
     elif command == "give-up":
         line = owner.give_up(args.project, args.wave, args.cause)
     elif command in ("requeue", "cancel", "stop"):

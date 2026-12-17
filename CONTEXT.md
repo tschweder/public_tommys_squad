@@ -313,7 +313,7 @@ The written rules the agent that plays the owner of a benchmark run follows, sto
 _Avoid_: playbook, prompt, instructions
 
 **Action Log**:
-The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer, go, one merge, a requeue, re-plan, cancelling a plan, the owner's own commit — or as overhead, which is everything else.
+The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer, go, one merge, a requeue, re-plan, the go on a replacement, cancelling a plan, the owner's own commit — or as overhead, which is everything else.
 _Avoid_: audit log, intervention log, transcript
 
 **Money Guard**:
