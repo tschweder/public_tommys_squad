@@ -822,6 +822,15 @@ One Compose project, one <code>docker compose up</code>. No model runs inside
   you; you can also write it by hand:
 </p>
 
+<p>A project made with <em>New project</em> starts with documentation and the Architecture Model
+switched on, and the builder opens one <b>starter pull request</b> in its repository that adds the
+docs directory and an empty Structurizr workspace. Merge it in Forgejo. Until you do, the project's
+Tasks run without documentation and without a model — no Docs Worker, no Model Worker, no changelog
+fragment and no architecture Finding — and the Task view says that the starter pull request is
+waiting. If you want neither, close it and switch <code>docs.enabled</code> and
+<code>architecture.enabled</code> off in the project's settings. A file you write by hand keeps
+what it says, and gets no starter pull request.</p>
+
 <pre><code><span class="c"># ../tommys_squad.deploy/projects/notes-api.yaml</span>
 <span class="k">slug</span>: notes-api
 <span class="k">owner</span>: demo
@@ -848,8 +857,8 @@ starts with <code>_</code> are templates and are skipped.</p>
   <dt><code>concurrency_limit</code></dt><dd>How many Tasks of this project may build at once. Start at 1.</dd>
   <dt><code>worker_image</code></dt><dd>An overlay image for this project, or <code>null</code> for the base.</dd>
   <dt><code>protected_paths</code></dt><dd>Extra runner-configuration files no implementation Worker may touch, on top of the defaults.</dd>
-  <dt><code>docs</code></dt><dd>Opt in to maintained documentation. Every code Task then writes a changelog fragment, and a docs Worker inside the Task brings the units its changes made stale up to date and writes the new units the Task names — <b>in that Task's own pull request</b>. A unit it could not refresh is flagged stale there, and the panel's Docs view shows the default branch's units once a pull request is merged.</dd>
-  <dt><code>architecture</code></dt><dd>Opt in to a C4 model. Each claim records a snapshot as evidence. The file is a Protected Path for every Worker but the Model Worker, which may only add to it: changing or removing what it holds is your own commit. When a Task adds a file no element covers, or an import the model has no relationship for, a Model Worker adds what was built to the model <b>in that Task's own pull request</b>, which shows the model's diff; it may only add, and if its change is refused the model stays as it was and the pull request says so at its top.</dd>
+  <dt><code>docs</code></dt><dd>Opt in to maintained documentation (on for a project made with <em>New project</em>; a switch in the project's settings). Every code Task then writes a changelog fragment, and a docs Worker inside the Task brings the units its changes made stale up to date and writes the new units the Task names — <b>in that Task's own pull request</b>. A unit it could not refresh is flagged stale there, and the panel's Docs view shows the default branch's units once a pull request is merged.</dd>
+  <dt><code>architecture</code></dt><dd>Opt in to a C4 model (on for a project made with <em>New project</em>, whose starter pull request adds an empty one; a switch in the project's settings). Each claim records a snapshot as evidence. The file is a Protected Path for every Worker but the Model Worker, which may only add to it: changing or removing what it holds is your own commit. When a Task adds a file no element covers, or an import the model has no relationship for, a Model Worker adds what was built to the model <b>in that Task's own pull request</b>, which shows the model's diff; it may only add, and if its change is refused the model stays as it was and the pull request says so at its top.</dd>
   <dt><code>repo_origin</code></dt><dd><code>bootstrap</code> (default) means the bootstrap creates the repository. <code>imported</code> means an operator step creates it instead, and the bootstrap leaves it alone until it exists.</dd>
 </dl>
 
