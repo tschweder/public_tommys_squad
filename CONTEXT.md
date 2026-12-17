@@ -129,7 +129,7 @@ The form filled for a Task that reached green, used as the Pull Request body. As
 _Avoid_: summary, changelog, description
 
 **Task Briefing**:
-The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt and caps the report; one that does not fit the window is a configuration error.
+The self-contained instruction package a Worker receives: the goal, the paths it may change, the frozen and protected paths it may not, the Acceptance Command, conventions, the binding rules in Worker terms, the approved Skills for its Stage, and — on a later attempt — the previous attempt's Failure Report. A Worker receives nothing else. Its compact form, for a model with a small context window, leaves out the Skills, the repository map and the Architecture Excerpt, and gives of the previous report only the gate's lines, the first failing assertion the report quotes and the diff stat of what that attempt changed; one that does not fit the window is a configuration error.
 _Avoid_: prompt, context, spec
 
 **Stall**:

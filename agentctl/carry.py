@@ -368,6 +368,10 @@ class _Run:
     start: str
     attempt_no: int = 1
     previous: str | None = None
+    # The diff stat of what that previous attempt changed, computed in the
+    # Scheduler's own checkout before its commit was discarded: the compact
+    # briefing's report names it. None when there is no previous report.
+    previous_stat: str | None = None
     counts: dict = field(default_factory=dict)   # kind -> attempts spent so far
     budget: str = ""
     changes: list = field(default_factory=list)
@@ -406,6 +410,7 @@ class _Run:
     review_note: str = ""       # the reviewer's note, never the Reporter's
     review_flags: tuple = ()    # the flags the scan raised on that note
     failure_text: str = ""      # the scanned report the queue stores
+    diff_stat: str = ""         # `git diff --stat` of a refused attempt's change
     # What this Worker left in the exchange directory for the message
     # gate — its note for the Workers after it, and its request for the human's
     # attention — each already cut to its cap and scanned, with the scan's flags.
@@ -1488,6 +1493,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
     # attempts are numbered on from the ones the position already has.
     attempt_no = first_attempt
     previous = None      # the Failure Report the next model retry reads
+    previous_stat = None  # and the diff stat of the change it refused
 
     while True:
         # The human's control row is read *before every attempt*.
@@ -1526,7 +1532,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
 
         run = _Run(stage=stage, worker=worker, profile=profile,
                    attempt_id=attempt_id, start=start, attempt_no=attempt_no,
-                   previous=previous, counts=dict(spent), skills=skill_set,
+                   previous=previous, previous_stat=previous_stat,
+                   counts=dict(spent), skills=skill_set,
                    after_crosscheck=after_crosscheck)
         correlation = {**facts.correlation, "attempt": attempt_id}
         failure = ""
@@ -1699,6 +1706,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         # `_record_failure` just scanned and stored, so what re-enters a
         # prompt is what the queue holds — never the raw model text.
         previous = run.failure_text if failure == "model" else None
+        previous_stat = run.diff_stat if failure == "model" else None
 
 
 def _endpoint_now(deps, profile, resolved=None):
@@ -2121,6 +2129,9 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             "task": facts.task, "plan": facts.plan, "stage": stage,
             "worker": worker,
             "failure": run.previous,   # a model retry reads the previous report
+            # What that attempt changed, as git's diff stat: the compact
+            # briefing's report names it beside the gate and the assertion.
+            "failure_stat": run.previous_stat,
             # This execution's own snapshot, when it is valid, as the
             # excerpt the briefing carries after the repository map.
             # Any other status passes None, so the briefing is byte for byte the
@@ -4805,6 +4816,13 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
     """
     report, flags = _scan_report(run, correlation)
     diff = _diff(checkout, run.start)
+    # The change's shape, read before the reset below discards its commit: a
+    # compact retry's briefing names it in place of the whole report. Its paths
+    # are the Worker's choice, so it is scanned like the report it stands for.
+    run.diff_stat, stat_flags = textscan.scan(_diff_stat(checkout, run.start))
+    if stat_flags:
+        debuglog.emit("skills", "skills.text_flagged", **correlation,
+                      flags=stat_flags)
     kept = {"changes": [f"{status} {path}" for status, path in run.changes],
             "diff": diff[:FACTS_LIMIT]}
     if run.endpoint:

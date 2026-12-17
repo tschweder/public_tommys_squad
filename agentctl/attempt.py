@@ -91,7 +91,7 @@ class AttemptRequest:
     attempt starts; ``worker`` and ``stage_type`` are the
     position; ``briefing_inputs`` carries the Task facts the briefing renders
     from — ``task``, ``plan``, ``stage``, ``worker``, and the optional
-    ``failure`` and ``architecture``; ``gate_policy`` is the
+    ``failure``, ``failure_stat`` and ``architecture``; ``gate_policy`` is the
     caller's own way of judging the attempt; ``image``, ``labels`` and
     ``correlation`` are what the Sandbox is created with and what its events
     carry.
@@ -297,6 +297,7 @@ def render_briefing(request: AttemptRequest, *, compact: bool = False) -> str:
         frozen=sorted(request.frozen or ()),
         protected=tuple(request.protected or ()),
         failure=inputs.get("failure"),
+        failure_stat=inputs.get("failure_stat"),
         skills=tuple(request.skills or ()),
         repomap=request.repomap or "",
         architecture=inputs.get("architecture"),
