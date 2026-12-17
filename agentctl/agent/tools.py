@@ -212,6 +212,11 @@ def _line_total(text: str) -> int:
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
+def _lines_word(count: int) -> str:
+    """``count`` with "line" or "lines", as a sentence says it."""
+    return f"{count} line" if count == 1 else f"{count} lines"
+
+
 def _piece(path: str, text: str, first: int, total: int, budget: int | None) -> str:
     """One answer of a read that is cut: whole lines, and where to read on.
 
@@ -223,7 +228,7 @@ def _piece(path: str, text: str, first: int, total: int, budget: int | None) -> 
     answer says so.
     """
     if first > total:
-        return f"{path} has {total} lines: line {first} is past its end."
+        return f"{path} has {_lines_word(total)}: line {first} is past its end."
     lines = _split_lines(text)
     shown: list[str] = []
     size = 0
@@ -236,7 +241,7 @@ def _piece(path: str, text: str, first: int, total: int, budget: int | None) -> 
         # The line may have arrived cut by a byte bound, so its own length is
         # not known here: the answer names the budget it keeps to, which is.
         note = (f"[line {first} is longer than {budget} characters and only its"
-                f" start is shown; the file has {total} lines.")
+                f" start is shown; the file has {_lines_word(total)}.")
         note += (f" Read on with first_line {first + 1}.]" if first < total
                  else " It is the last line.]")
         return f"{lines[0][:budget]}\n{note}"

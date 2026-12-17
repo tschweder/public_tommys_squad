@@ -595,3 +595,12 @@ def test_a_read_past_the_end_shows_no_content_and_licenses_no_overwrite(box):
     assert _write(box, "ten.txt", "blind\n") == \
         "refused: read ten.txt before overwriting it"
     assert (box.root / "ten.txt").read_text() == TEN
+
+
+def test_a_file_of_one_line_is_said_to_have_one_line(box):
+    (box.root / "one.txt").write_text("only\n")
+    assert _piece(box, "one.txt", first_line=2) == (
+        "one.txt has 1 line: line 2 is past its end.")
+    (box.root / "wide.txt").write_text("c" * 20_000 + "\n")
+    answer = execute(box, "read_file", {"path": "wide.txt"}, cap=12_000)
+    assert answer.endswith("the file has 1 line. It is the last line.]"), answer[-120:]
