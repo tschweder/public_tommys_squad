@@ -1085,21 +1085,81 @@ def test_an_order_driven_run_is_refused_on_a_protected_target_too():
                               protected=True), ["drive", "plan"])
 
 
-def test_the_host_writes_the_runs_project_files_into_the_deployment_once(tmp_path):
+def _placed_run(tmp_path, run="cp1", prefix="bd-", keys=("zins", "termine")):
+    """A target, and a run of it whose `create` wrote two project files."""
     target = a_target(root=tmp_path)
-    run_dir = target.checkout / "bench-results" / "cp1" / "projects"
-    run_dir.mkdir(parents=True)
-    (run_dir / "bd-zins.yaml").write_text("slug: bd-zins\n")
-    (run_dir / "bd-termine.yaml").write_text("slug: bd-termine\n")
-    (target.folder / "projects").mkdir(parents=True)
-    written = host.place_projects(target, "cp1")
+    directory = target.checkout / "bench-results" / run
+    (directory / "projects").mkdir(parents=True)
+    (directory / "run.json").write_text(json.dumps({"run": run, "projects": {
+        key: {"slug": f"{prefix}{key}", "owner": "bench", "repo": f"{prefix}{key}"}
+        for key in ("zins", "abgleich", "termine", "ledger-fix", "ledger-refactor")}}))
+    for key in keys:
+        (directory / "projects" / f"{prefix}{key}.yaml").write_text(
+            f"slug: {prefix}{key}\n")
+    (target.folder / "projects").mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def test_the_host_writes_the_runs_project_files_into_the_deployment_once(tmp_path):
+    target = _placed_run(tmp_path)
+    written, there = host.place_projects(target, "cp1")
     assert sorted(path.name for path in written) == ["bd-termine.yaml", "bd-zins.yaml"]
+    assert there == []
     assert (target.folder / "projects" / "bd-zins.yaml").read_text() == (
         "slug: bd-zins\n")
-    with pytest.raises(host.deploy.Refused, match="exists"):
-        host.place_projects(target, "cp1")
     with pytest.raises(host.deploy.Refused, match="no project files"):
         host.place_projects(target, "another-run")
+
+
+def test_placing_again_writes_what_is_missing_and_never_over_a_file_that_is_there(
+        tmp_path):
+    """A second call — after one file was placed by hand, or to run the
+    bootstrap once more — writes the files that are not there, leaves the
+    ones that are there with the same bytes, and refuses before writing
+    anything when one that is there differs."""
+    target = _placed_run(tmp_path)
+    folder = target.folder / "projects"
+    (folder / "bd-zins.yaml").write_text("slug: bd-zins\n")     # placed by hand
+    written, there = host.place_projects(target, "cp1")
+    assert [path.name for path in written] == ["bd-termine.yaml"]
+    assert [path.name for path in there] == ["bd-zins.yaml"]
+    assert host.place_projects(target, "cp1") == ([], [folder / "bd-termine.yaml",
+                                                       folder / "bd-zins.yaml"])
+    (folder / "bd-termine.yaml").write_text("slug: bd-termine\nowner: someone\n")
+    (folder / "bd-zins.yaml").unlink()
+    with pytest.raises(host.deploy.Refused, match="bd-termine.yaml.*differs"):
+        host.place_projects(target, "cp1")
+    assert not (folder / "bd-zins.yaml").exists(), "nothing is written then"
+    assert (folder / "bd-termine.yaml").read_text().endswith("owner: someone\n")
+
+
+def test_a_deployment_that_holds_another_project_of_a_similar_name_is_refused(tmp_path):
+    """The Planner's list of projects is cut short on such a deployment, and
+    it worked in the old project of the similar name."""
+    target = _placed_run(tmp_path, run="c1", prefix="c1-")
+    folder = target.folder / "projects"
+    (folder / "bd-zins.yaml").write_text("slug: bd-zins\n")
+    (folder / "bd-ledger-fix.yaml").write_text("slug: bd-ledger-fix\n")
+    (folder / "shop.yaml").write_text("slug: shop\n")
+    with pytest.raises(host.deploy.Refused) as refused:
+        host.place_projects(target, "c1")
+    said = str(refused.value)
+    assert "bd-ledger-fix, bd-zins" in said and "shop" not in said
+    assert "Move their files out of" in said and "bootstrap" in said
+    assert not (folder / "c1-zins.yaml").exists(), "nothing is written then"
+    # Moved away and retired by the bootstrap, they are in the way no more.
+    (folder / "bd-zins.yaml").unlink()
+    (folder / "bd-ledger-fix.yaml").unlink()
+    written, _there = host.place_projects(target, "c1")
+    assert sorted(path.name for path in written) == ["c1-termine.yaml", "c1-zins.yaml"]
+
+
+def test_the_targets_bootstrap_runs_alone(tmp_path):
+    argv = host.bootstrap_command(a_target())
+    assert argv[-3:] == ["run", "--rm", "bootstrap"]
+    with pytest.raises(host.deploy.Refused, match="protected"):
+        host.bootstrap_command(a_target(name="live", project="tomsquad", ports={},
+                                        protected=True))
 
 
 # --- the commands, end to end, with nothing real behind them ---------------------------------------

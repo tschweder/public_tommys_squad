@@ -4,6 +4,7 @@
     python3 scripts/bench/host.py <target> setup --project bench-shop
     python3 scripts/bench/host.py <target> run --project bench-shop --budget 2.00
     python3 scripts/bench/host.py <target> projects <run>
+    python3 scripts/bench/host.py <target> bootstrap
     python3 scripts/bench/host.py <target> drive <command> --run <run> [...]
 
 The benchmark runs inside a deployment, as its `check` service: that is where
@@ -17,15 +18,26 @@ service **by name**: Compose takes each value from this process's own
 environment, and no value is ever on a command line or in a file.
 
 `projects <run>` copies the finished project files a run's `create` wrote
-into the deployment's own `projects/` folder — never over a file that is
-there — and runs the target's `bootstrap` once, which learns them: the
-repository, the bot's access and the branch protection.
+into the deployment's own `projects/` folder and runs the target's
+`bootstrap` once, which learns them: the repository, the bot's access and the
+branch protection. It never writes over a file that is there: a file of the
+run that is there already with the same bytes is left and named, one that is
+missing is written, and one that is there with other bytes refuses the whole
+command before anything is written. It also refuses, before anything is
+written, a deployment that holds another project whose name ends in one of
+the suite's project names: the Planner's list of projects is cut short on such
+a deployment, and it has worked in the old project of the similar name.
+
+`bootstrap` runs the target's `bootstrap` alone: it learns project files
+that were placed, and retires the projects whose files were moved away (a
+file moved back and a second `bootstrap` take the retirement back).
 
 A protected target is refused. The benchmark files Tasks, spends money on real
 models and cancels what it filed; none of that belongs on the live deployment.
 """
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -85,29 +97,77 @@ def command(target, arguments) -> list:
         "-v", f"{target.folder}/projects:/srv/config/projects:ro", "check", inner)]
 
 
-def place_projects(target, run: str) -> list:
-    """Copy a run's project files into the deployment; the files written.
+def _suite_keys(run_directory: Path) -> list:
+    """The suite's project names, from the run's `run.json`."""
+    try:
+        doc = json.loads((run_directory / "run.json").read_text(encoding="utf-8"))
+        return sorted(doc["projects"])
+    except (OSError, ValueError, KeyError, TypeError):
+        raise deploy.Refused(f"{run_directory / 'run.json'} cannot be read: it"
+                             f" names the suite's projects, and `drive create`"
+                             f" writes it") from None
 
-    Nothing is overwritten: a project the deployment already has is another
-    project's or an earlier run's, and is refused by name before any file is
-    written.
+
+def similar_projects(folder: Path, keys, own) -> list:
+    """The deployment's other projects whose names end in a project name of
+    the suite: each is a file in its `projects/` folder, so not retired."""
+    found = []
+    for path in sorted(Path(folder).glob("*.yaml")):
+        if path.stem in own:
+            continue
+        if any(path.stem.endswith(key) for key in keys):
+            found.append(path.stem)
+    return found
+
+
+def place_projects(target, run: str) -> tuple[list, list]:
+    """Copy a run's project files into the deployment: ``(written, there)``.
+
+    A file of the run that the deployment holds with the same bytes is left
+    and returned as there. Nothing is overwritten: a file that is there with
+    other bytes, or another project whose name ends in a project name of the
+    suite, refuses the whole call before any file is written.
     """
     _refuse_unfit(target)
-    source = Path(target.checkout) / "bench-results" / run / "projects"
+    directory = Path(target.checkout) / "bench-results" / run
+    source = directory / "projects"
     files = sorted(source.glob("*.yaml")) if source.is_dir() else []
     if not files:
         raise deploy.Refused(f"run {run} has no project files ({source}):"
                              f" `drive create` writes them")
     folder = Path(target.folder) / "projects"
-    taken = [path.name for path in files if (folder / path.name).exists()]
-    if taken:
-        raise deploy.Refused(f"{folder} already holds {', '.join(taken)}: a"
-                             f" project file that exists is never overwritten")
-    written = []
+    similar = similar_projects(folder, _suite_keys(directory),
+                               {path.stem for path in files})
+    if similar:
+        raise deploy.Refused(
+            f"the deployment holds {', '.join(similar)}: projects that are not"
+            f" retired and whose names end in a project name of the suite. The"
+            f" Planner's list of projects is cut short on such a deployment, and it"
+            f" works in the old project of the similar name. Move their files out"
+            f" of {folder} and run `host.py {target.name} bootstrap`, which retires"
+            f" them; then place this run's files again. Moving a file back and"
+            f" running `bootstrap` takes the retirement back")
+    differ = [path.name for path in files if (folder / path.name).exists()
+              and (folder / path.name).read_bytes() != path.read_bytes()]
+    if differ:
+        raise deploy.Refused(f"{folder} already holds {', '.join(differ)}, and it"
+                             f" differs from the run's: a project file that exists"
+                             f" is never overwritten")
+    written, there = [], []
     for path in files:
+        if (folder / path.name).exists():
+            there.append(folder / path.name)
+            continue
         (folder / path.name).write_bytes(path.read_bytes())
         written.append(folder / path.name)
-    return written
+    return written, there
+
+
+def bootstrap_command(target) -> list:
+    """The Compose command that runs the target's `bootstrap` once."""
+    _refuse_unfit(target)
+    return [str(part) for part in deploy.compose_for(target, "run", "--rm",
+                                                     "bootstrap")]
 
 
 def main(argv=None) -> int:
@@ -124,12 +184,18 @@ def main(argv=None) -> int:
         if argv[1] == "projects":
             if len(argv) != 3:
                 raise deploy.Refused("`projects` takes the run's name")
-            for path in place_projects(target, argv[2]):
+            written, there = place_projects(target, argv[2])
+            for path in written:
                 print(f"written: {path}")
+            for path in there:
+                print(f"there already, with the same bytes: {path}")
             # The bootstrap learns the new files: the repository, the bot's
             # access and the default branch's protection.
-            return subprocess.run([str(part) for part in deploy.compose_for(
-                target, "run", "--rm", "bootstrap")]).returncode
+            return subprocess.run(bootstrap_command(target)).returncode
+        if argv[1] == "bootstrap":
+            if len(argv) != 2:
+                raise deploy.Refused("`bootstrap` takes nothing more")
+            return subprocess.run(bootstrap_command(target)).returncode
         argv = command(target, argv[1:])
     except deploy.Refused as refusal:
         print(f"bench: {refusal}", file=sys.stderr)

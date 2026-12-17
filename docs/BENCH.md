@@ -323,12 +323,28 @@ and the Architecture Model written out as off** — the five projects run
 without both, so that their numbers stay comparable with the baseline. An Arm
 with `holdout: true` gets `proof.holdout.mode: advisory`; nothing else
 differs between Arms. `host.py … projects` copies those files into the
-deployment's `projects/` folder, never over a file that is there, and runs
-`bootstrap` once, which creates the repositories, the bot's access and the
-branch protection. Fresh projects need a fresh prefix. `seed` pushes a
-project's seed to its default branch as the owner, one commit, never forced,
-and only onto an empty repository. The builder sees a new project within a
-minute.
+deployment's `projects/` folder and runs `bootstrap` once, which creates the
+repositories, the bot's access and the branch protection. It never writes
+over a file that is there. Called again — after one file was placed by hand,
+say — it writes the run's files that are missing, leaves and names the ones
+that are there with the same bytes, runs `bootstrap`, and refuses before
+writing anything when a file that is there differs from the run's.
+`host.py <target> bootstrap` runs the target's `bootstrap` alone. Fresh
+projects need a fresh prefix. `seed` pushes a project's seed to its default
+branch as the owner, one commit, never forced, and only onto an empty
+repository. The builder sees a new project within a minute.
+
+**A run needs a board without projects of similar names.** On a deployment
+that still holds the projects of an earlier run (`bd-zins`, …) the Planner's
+list of projects is cut short, and in the first paid checkpoint it worked in
+the old project of the similar name in three of five projects. So
+`host.py … projects` refuses, before it writes anything, a deployment whose
+`projects/` folder holds another project — one that is not retired — whose
+name ends in a project name of the suite, and names each. Retire them first:
+move their files out of the deployment's `projects/` folder and run
+`host.py <target> bootstrap`, which retires a project whose file is gone.
+Their repositories and Tasks stay; moving a file back and running `bootstrap`
+again takes the retirement back.
 
 **Grade every fresh project once, right after its seed.** It is the first
 step of every run and it is free: it exercises the clone, the Sandbox and
