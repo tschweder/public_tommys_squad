@@ -33,7 +33,11 @@
 --      - `cancelled`: nothing more;
 --      - `reviewing`, `needs_rebase`, `done`: the release is refused, in a
 --        sentence: a pull request the owner may still merge is not cancelled
---        behind his back, and a merged one cannot be replaced.
+--        behind his back, and a merged one cannot be replaced. The sentence
+--        says what works: once the old pull request is merged the Replacement
+--        is cancelled and what is still missing filed as a Task of its own;
+--        to go on with the Replacement, the owner cancels the old Task and
+--        releases it again.
 --    Then every Blocking Relation in which the replaced Task is the blocker
 --    moves to every Task that replaces it and is not cancelled — a dependent
 --    of a Task cut into parts waits on every part. A relation that would make a
@@ -187,10 +191,10 @@ BEGIN
     FROM tasks WHERE id = v_replaced FOR UPDATE;
 
     IF v_state IN ('reviewing', 'needs_rebase') THEN
-        RAISE EXCEPTION 'Task % replaces Task %, which is % — its pull request may still be merged, and it is not cancelled behind your back: merge it or cancel Task % yourself, then release Task %', p_task, v_replaced, v_state, v_replaced, p_task;
+        RAISE EXCEPTION 'Task % replaces Task %, which is % — its pull request may still be merged, and it is not cancelled behind your back. If you merge it, Task % is done and Task % is not needed as it stands: cancel Task %, and ask the Planner to file what is still missing as a Task of its own. To go on with Task % instead, cancel Task % yourself and release Task % again', p_task, v_replaced, v_state, v_replaced, p_task, p_task, p_task, v_replaced, p_task;
     END IF;
     IF v_state = 'done' THEN
-        RAISE EXCEPTION 'Task % replaces Task %, which is done — its pull request is merged, so there is nothing left to replace: cancel Task %, or ask the Planner to file it again without naming Task %', p_task, v_replaced, p_task, v_replaced;
+        RAISE EXCEPTION 'Task % replaces Task %, which is done — its pull request is merged, so Task % is not needed as it stands: cancel Task %, and ask the Planner to file what is still missing as a Task of its own', p_task, v_replaced, p_task, p_task;
     END IF;
 
     IF v_state IN ('parked', 'queued', 'failed') THEN

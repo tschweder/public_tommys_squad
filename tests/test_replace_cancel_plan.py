@@ -391,6 +391,16 @@ def test_a_replaced_task_with_a_pull_request_refuses_the_release(conn, state):
     sentence = str(refused.value)
     assert f"Task {recut} replaces Task {replaced}, which is {state}" in sentence
     assert "pull request" in sentence
+    # Every step it names works: once the old Task's pull request is merged the
+    # Replacement is not needed as it stands, and it is cancelled — a release
+    # after that merge would be refused again; to go on with the Replacement
+    # the owner cancels the old Task and releases it again.
+    assert f"cancel Task {recut}" in sentence
+    assert "as a Task of its own" in sentence
+    assert ("release Task" not in sentence if state == "done"
+            else f"cancel Task {replaced} yourself" in sentence
+            and f"release Task {recut} again" in sentence)
+    assert "then release" not in sentence
     assert _state(conn, recut) == "parked" and _state(conn, replaced) == state
     assert _blockers(conn, dependent) == [replaced]
     releases = conn.execute("SELECT count(*) FROM task_releases WHERE task_id = %s",
@@ -398,6 +408,24 @@ def test_a_replaced_task_with_a_pull_request_refuses_the_release(conn, state):
     conn.commit()
     assert releases == 0
     assert _audit(conn, "human.cancel") == [] and _audit(conn, "blocking.moved") == []
+
+
+@pytest.mark.parametrize("state", ["reviewing", "needs_rebase"])
+def test_the_way_on_that_the_refusal_names_works(conn, state):
+    """Cancel the old Task yourself, then release the Replacement again."""
+    project = make_project(conn, f"on{state}")
+    make_session(conn, project)
+    replaced = _task(conn, project, state=state, session=OTHER_SESSION)
+    dependent = _task(conn, project, state="queued", title="the dependent",
+                      session=OTHER_SESSION)
+    _link(conn, dependent, replaced)
+    recut = _approved_replacement(conn, project, replaced)
+    with pytest.raises(queue.ReleaseRefused):
+        queue.release(conn, recut, "panel")
+
+    assert queue.cancel(conn, replaced, "panel") is True
+    assert queue.release(conn, recut, "panel") is True
+    assert _blockers(conn, dependent) == [recut]
 
 
 @pytest.mark.parametrize("state", ["parked", "queued"])
