@@ -35,6 +35,18 @@ branch, and the panel shows which commit each proof is for.
 
 The two measurements (coverage, mutation) and the holdout suite are not made
 again: they are hints about the change, and the change is the same.
+
+Tests a Mutation Worker appended are part of the branch, and their gate is run
+again like every other: the path gate on the replayed commit, the frozen
+hashes — the implementation commit holds the files as the test Stage froze
+them, the head as they were extended — the Acceptance Command on the commit
+they were appended in, where everything that was green is still green and each
+appended test passes, and the Acceptance Command against each surviving mutant
+the proven package records, generated again from the replayed implementation:
+each appended test must still fail against one of them. The mutants are the
+proven package's — the measurement that found them is not made again — and
+which of them the tests kill on today's default branch is what the new package
+says.
 """
 
 from __future__ import annotations
@@ -47,7 +59,7 @@ import time
 from pathlib import Path
 
 from . import (criteria, debuglog, evidence, gates, interface, junit, matrix,
-               projects, queue, redstub)
+               projects, proofs, queue, redstub)
 from .forgejo import ApiError
 from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity,
                       pinned_image)
@@ -222,7 +234,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         changes = _name_status(checkout, start, head)
         protected = (config.get("protected") if position["stage"] == "implementation"
                      else config.get("docs_protected")) or ()
-        if position["stage"] in ("test", "implementation", "crosscheck"):
+        if position["stage"] in ("test", "implementation", "crosscheck", "strengthen"):
             judged.check("paths", lambda: gates.check_paths(
                 [tuple(pair) for pair in changes], position.get("paths") or (),
                 protected=protected,
@@ -237,14 +249,22 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     head = checkout.head()
     frozen = config.get("frozen") or {}
 
-    def still_frozen(commit):
-        moved = [path for path, digest in sorted(frozen.items())
+    # What a Mutation Worker appended, in the package being renewed: its
+    # commit comes after the implementation commit, which holds the files it
+    # extended as they were frozen before.
+    appended = ((previous.get("tests") or {}).get("strengthen") or {}
+                if old.get("strengthen") else {})
+
+    def still_frozen(commit, held):
+        moved = [path for path, digest in sorted(held.items())
                  if checkout.file_hash(path, commit) != digest]
         if moved:
             raise gates.StageFailure(
                 "frozen files changed", {"gate": "frozen", "detail": ", ".join(moved)})
-    for commit in (implementation, head):
-        judged.check("frozen", lambda commit=commit: still_frozen(commit),
+    for commit, held in ((implementation,
+                          {**frozen, **(appended.get("frozen_before") or {})}),
+                         (head, frozen)):
+        judged.check("frozen", lambda commit=commit, held=held: still_frozen(commit, held),
                      detail=f"{len(frozen)} files at {commit[:12]}")
 
     mode = resolved.get("gates.matrix.mode")
@@ -391,11 +411,87 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         judged.problems("flaky", matrix.flaky(runs), "required",
                         detail=f"{wanted} runs end the same")
         repeats = {"runs": wanted, "reports": kept}
+    strengthened = mutants_red = now = None
+    if appended.get("added"):
+        # The tests appended against surviving mutants, judged again on the
+        # replayed commits by the three rules of their gate.
+        commit = mapping[old["strengthen"]]
+        now_run = at(commit)
+        keep("strengthen", now_run, commit)
+        now, before = details(now_run), details(green_run)
+        added = matrix.appended(before, now)
+        judged.problems("strengthen", matrix.appended_problems(before, now, added),
+                        "required", detail=f"{len(added)} tests appended, each passing"
+                                           f" on the implementation as it is")
+        judged.check("green", lambda: gates.verdict_green(
+            now_run, red_tests, red_skipped=red_skipped,
+            max_new_skips=resolved.get("gates.green.max_new_skips")))
+        # Every surviving mutant the proven package records, in the order the
+        # measurement listed them, generated again from the replayed commits.
+        recorded = sorted([*(appended.get("killed") or ()), *(appended.get("left") or ())],
+                          key=lambda entry: entry.get("number") or 0)
+        first = next(position for position in positions
+                     if position["stage"] == "implementation")
+        allowed = [path for position in positions if position["stage"] == "implementation"
+                   for path in position.get("paths") or ()]
+        lines = {path: numbers for path, numbers in proofs.changed_lines(
+            checkout._run("diff", "-U0", "--no-renames", first["start"], implementation,
+                          check=False).stdout).items()
+            if any(gates.matches(path, pattern_) for pattern_ in allowed)}
+        with tempfile.TemporaryDirectory(prefix="tsq-proof-") as tree:
+            checkout.export_tree(tree, commit)
+            candidates = proofs.candidates(tree, lines)
+            chosen = [proofs.find_mutant(candidates, entry) for entry in recorded]
+            made = proofs.against(
+                tree, acceptance, chosen, image=image, labels=labels, limits=limits,
+                timeout=resolved.get("proof.mutation.timeout"),
+                budget=resolved.get("proof.mutation.budget"))
+        runs = [details(SimpleRun(entry)) if entry and entry["report"] else None
+                for entry in made["runs"]]
+        mutants_red = matrix.mutant_red(added, runs, pattern=pattern)
+        stopped = made["stopped"]
+        judged.problems(
+            "mutants",
+            [problem + (f" ({stopped})" if stopped else "") for problem in
+             matrix.unnoticed_problems(added, mutants_red, mutants=len(recorded))],
+            "required", detail=f"{len(added)} appended tests, each failing against a"
+                               f" surviving mutant")
+        killed, left = [], []
+        for entry, mutant, run, made_run in zip(recorded, chosen, runs, made["runs"]):
+            survivor = {**{key: entry.get(key) for key in proofs.SURVIVOR_KEYS},
+                        # Where the statement stands on the replayed commit.
+                        **({"line": mutant["line"]} if mutant is not None else {}),
+                        "number": entry.get("number")}
+            noticed = matrix.noticing(run, added, pattern=pattern)
+            if not noticed:
+                left.append(survivor)
+                continue
+            name = f"mutant-{entry.get('number')}"
+            keep(name, SimpleRun(made_run), commit)
+            killed.append({**survivor, "tests": noticed, "report": reports.get(name)})
+        measured = appended.get("before") or {}
+        strengthened = {
+            "attempt": None, "problem": "", "added": sorted(added),
+            "files": list(appended.get("files") or ()), "against": implementation,
+            "commit": commit, "assertion": pattern,
+            "frozen_before": appended.get("frozen_before") or {},
+            "report": reports.get("strengthen"),
+            # The measurement is not made again: the score before, and the
+            # mutants, are the ones of the package this one renews.
+            "measured": "in the package this one renews",
+            "before": measured, "after": proofs.score_after(measured, len(killed)),
+            "killed": killed, "left": left, "stopped": stopped}
     held = None
     if mode != "off" and red is not None:
-        altered = test_changes(test, implementation)["changed"]
-        rows = matrix.build(base, matrix.with_cross(red, stubbed, cross, base)
-                            if cross else red, details(green_run), stubbed=stubbed,
+        # What changed after the red run is read up to the last commit that
+        # touched a test file: the one the tests were appended in, where there
+        # is one.
+        altered = test_changes(
+            test, mapping[old["strengthen"]] if strengthened else implementation)["changed"]
+        earlier_red = matrix.with_cross(red, stubbed, cross, base) if cross else red
+        rows = matrix.build(base, matrix.with_appended(earlier_red, mutants_red)
+                            if strengthened else earlier_red,
+                            now if strengthened else details(green_run), stubbed=stubbed,
                             pattern=pattern, altered=altered, **told)
         judged.problems("matrix", matrix.green_problems(rows), mode)
         held = {"rows": list(rows), "summary": matrix.summary(rows),
@@ -403,6 +499,10 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                 "stub_paths": stub_paths,
                 "base": reports.get("base"), "stubbed": reports.get("stubbed"),
                 "cross": reports.get("cross"),
+                "strengthen": ({"report": strengthened["report"],
+                                "mutants": [entry["report"]
+                                            for entry in strengthened["killed"]]}
+                               if strengthened else None),
                 "changed": told["changed"], "altered": altered,
                 "absent_on_base": absent,
                 # The rule the rows were read by, as the Scheduler's own
@@ -504,12 +604,27 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                       # What the cross-check added is what it added: the
                       # commits are the same ones, replayed.
                       "crosscheck": (previous.get("tests") or {}).get("crosscheck"),
+                      # The tests appended against surviving mutants, judged
+                      # again above; a Mutation Worker that appended nothing
+                      # is kept as the proven package says it.
+                      "strengthen": (strengthened if strengthened is not None
+                                     else (previous.get("tests") or {}).get("strengthen")),
                       **proved},
             "commits": {"base": mapping[old["base"]], "branch": old["branch"],
                         "head": head, "test": test, "implementation": implementation,
                         **{role: mapping[old[role]]
-                           for role in ("crosscheck", "crosschecked")
+                           for role in ("crosscheck", "crosschecked", "strengthen")
                            if old.get(role)}}}
+
+
+class SimpleRun:
+    """One run against a mutant (``proofs.against``) in the shape an
+    acceptance run has: its report, the report's summary and its exit code."""
+
+    def __init__(self, made: dict):
+        self.report = made["report"]
+        self.exit_code = made["exit_code"]
+        self.junit = junit.parse(made["report"]) if made["report"] else None
 
 
 def _text_at(checkout, commit: str, path: str):
@@ -625,7 +740,8 @@ def _prove(conn, deps, task, project, checkout, previous, last, number, main,
     manifest.setdefault("tests", {"red": None, "green": None, "matrix": None,
                                   "retired": None, "proof_run": None,
                                   "repeats": None, "criteria": None, "coverage": None,
-                                  "mutation": None, "holdout": None, "suite": None,
+                                  "mutation": None, "strengthen": None,
+                                  "holdout": None, "suite": None,
                                   "interface": None, "refactor": None,
                                   "protected": None})
     manifest["outcome"] = "green" if refusal is None else NEEDS_REBASE
