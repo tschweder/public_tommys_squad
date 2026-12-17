@@ -25,7 +25,8 @@ nothing, so the section says so in its own heading.
 ``review`` is the independent reviewer's note, under *Independent
 review — untrusted model text*, below the Findings and above the Reporter's
 note. It is one model's text about the diff, graded by nothing; a plan with no
-reviewer, or a reviewer that failed, reads ``(none)``. Only the human merges.
+reviewer reads ``(none)``, and a reviewer that failed reads the Scheduler's own
+line ``Independent review: failed (<reason>)``. Only the human merges.
 
 A fact that is missing reads `—`; a missing note reads `(none)`, so a Reporter
 that produced nothing still leaves a complete form.

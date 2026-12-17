@@ -99,8 +99,10 @@ Reporter after it runs exactly as it would have, and the only thing the
 reviewer contributes is its note. That note is kept apart from the Reporter's
 (``_Run.review_note``, never ``_Run.note``), emitted as ``gates.review`` with
 its byte count, and rendered under *Independent review — untrusted model text*
-below the Findings and above the Reporter's note. Nothing here inserts a
-reviewer: its presence is the plan's.
+below the Findings and above the Reporter's note. A reviewer that failed
+leaves no note, and that section says so — ``Independent review: failed
+(<reason>)``, the Scheduler's line, never the reviewer's words. Nothing here
+inserts a reviewer: its presence is the plan's.
 
 That note is scanned: ``_read_note`` runs ``textscan.scan``
 over it, so the note's invisible characters never reach the pull request, and a
@@ -498,6 +500,10 @@ class _Facts:
     # `protected` Task's implementation Workers may change although they are
     # protected. Empty for every other Task.
     permitted: tuple = ()
+    # Why the independent reviewer failed, in one line — the attempt's own
+    # reason — or empty when it passed or the plan holds none. The pull
+    # request says the review failed, and why, where it would say `(none)`.
+    review_failure: str = ""
 
 
 @dataclass
@@ -1668,9 +1674,10 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             # position ends there, so the Reporter after it runs exactly as it
             # would have and the Task's verdict, state, retry budget and draft
             # status are untouched. A reviewer that failed leaves the empty note
-            # it had — its words are a review of work that never passed, and the
-            # section reads `(none)`.
+            # it had — its words are a review of work that never passed — and
+            # the section says the review failed, and why.
             run.review_note = ""
+            facts.review_failure = _failed_review(run)
             _record_failure(conn, checkout, run, correlation,
                             outcome="fail" if failure == "model" else "infra_error",
                             facts=facts)
@@ -4168,9 +4175,11 @@ def _review_note(facts: _Facts) -> str:
 
     It is read from the reviewer's own position, never from the Reporter's,
     whose note is the Success Report's own section. ``facts.runs`` holds the
-    positions that passed, so a reviewer that failed contributes nothing and the
-    report renders `(none)`; a reviewer that passed but whose Task failed later
-    still contributes its note, because what it said is still true.
+    positions that passed, so a reviewer that failed contributes no note: the
+    section then reads ``Independent review: failed (<reason>)``, the
+    Scheduler's own line, so a failed review never reads like a plan that held
+    none. A reviewer that passed but whose Task failed later still contributes
+    its note, because what it said is still true.
 
     A note the scan flagged carries one ``Reviewer note flags:`` line
     after it — the flags' names, in the scan's own order — so the human reading
@@ -4184,7 +4193,26 @@ def _review_note(facts: _Facts) -> str:
                 return run.review_note
             return (f"{run.review_note}\n\nReviewer note flags:"
                     f" {', '.join(run.review_flags)}")
+    if facts.review_failure:
+        return f"Independent review: failed ({facts.review_failure})"
     return ""
+
+
+#: How much of a failed reviewer's reason the pull request carries.
+REVIEW_FAILURE_LIMIT = 300
+
+
+def _failed_review(run: _Run) -> str:
+    """Why the reviewer failed, as one line: the gate and its detail, as the
+    attempt's own ``reason`` holds them, with every run of white space one
+    space, and cut at :data:`REVIEW_FAILURE_LIMIT` characters. It is the
+    Scheduler's verdict on the attempt, scanned like every text a pull request
+    carries; the reviewer wrote none of it."""
+    reason = " ".join(f"{run.gate}: {run.detail}".split())
+    if len(reason) > REVIEW_FAILURE_LIMIT:
+        reason = reason[:REVIEW_FAILURE_LIMIT - 1] + "…"
+    cleaned, _flags = textscan.scan(reason)
+    return cleaned
 
 
 def _check(facts, run: _Run, name: str, check, *, detail: str = "") -> None:
@@ -5025,7 +5053,8 @@ def _success_facts(facts: _Facts) -> dict:
             "frozen": _frozen(facts), "note": _reporter_note(facts),
             # Every Finding of this execution, advisory only
             "findings": _findings_of(facts.runs),
-            # The reviewer's own note, or "" for its `(none)`
+            # The reviewer's own note, the line that says it failed, or ""
+            # for its `(none)`
             "review": _review_note(facts)}
 
 
@@ -5058,7 +5087,8 @@ def _failure_facts(facts: _Facts, run: _Run) -> dict:
             # The Findings of the attempts that reached the branch, and of
             # this refused one — which is none — advisory only
             "findings": _findings_of([*facts.runs, run]),
-            # The reviewer's own note, or "" for its `(none)`
+            # The reviewer's own note, the line that says it failed, or ""
+            # for its `(none)`
             "review": _review_note(facts)}
 
 

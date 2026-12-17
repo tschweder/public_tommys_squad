@@ -6,8 +6,9 @@ Scheduler's own facts and the Task's diff, changes no tracked file, and writes
 its findings to ``.tomsquad/note.md``. The Scheduler places that note in the
 pull request body under *Independent review — untrusted model text*, below the
 Findings and above the Reporter's note. Nothing it says gates anything: a
-reviewer that fails leaves the section as ``(none)``, and the Task's verdict,
-state, retry budget and draft status are untouched.
+reviewer that fails leaves the section saying so — ``Independent review: failed
+(<reason>)`` — and the Task's verdict, state, retry budget and draft status are
+untouched.
 
 The plan, profile and report tests need nothing but the repository. The tests
 that drive the real ``carry`` through real Sandboxes are skipped unless
@@ -554,9 +555,13 @@ def test_a_reviewer_that_touches_a_tracked_file_fails_alone(
     remote = forge_root / OWNER / f"{REPO_NAME}.git"
     assert _remote_file(remote, _branch(task_id), IMPL_PATH) == IMPL_SOURCE
 
+    # the section says the review failed, and why, where it said `(none)`
     body = forge.created[0]["body"]
     _before, _heading, tail = body.partition(REVIEW_HEADING)
-    assert tail.strip().startswith("(none)")
+    assert tail.strip().startswith(f"Independent review: failed ({reviewer['reason']})")
+    assert not tail.strip().startswith("(none)")
+    # a failed review is no note to read first
+    assert body.startswith("# Task ")
 
     emitted = [fields for _component, kind, fields in events if kind == "gates.review"]
     assert len(emitted) == 1
@@ -568,7 +573,8 @@ def test_a_reviewer_that_touches_a_tracked_file_fails_alone(
 def test_a_reviewer_that_runs_out_of_budget_leaves_the_task_alone(
         conn, forge_root, tmp_path, image, model_server, monkeypatch):
     """The reviewer's own budget failure is the reviewer's: the note is empty,
-    the section reads (none) and the Task still reaches `reviewing`."""
+    the section says the review failed and why, and the Task still reaches
+    `reviewing`."""
     project_id = _project(conn)
     task_id = _task(conn, stages=REVIEWER_STAGES)
     project = _project_row(conn, project_id)
@@ -596,7 +602,7 @@ def test_a_reviewer_that_runs_out_of_budget_leaves_the_task_alone(
     assert reviewer["reason"].startswith("budget: ")
     body = forge.created[0]["body"]
     _before, _heading, tail = body.partition(REVIEW_HEADING)
-    assert tail.strip().startswith("(none)")
+    assert tail.strip().startswith(f"Independent review: failed ({reviewer['reason']})")
     assert not forge.created[0]["title"].startswith("WIP: ")
     assert _status(conn, task_id)["state"] == "reviewing"
 
