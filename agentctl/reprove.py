@@ -50,6 +50,17 @@ against one of them, having passed the control run of its file. The mutants are 
 proven package's — the measurement that found them is not made again — and
 which of them the tests kill on today's default branch is what the new package
 says.
+
+The docs Worker's commits and the Scheduler's changelog fragment are part of
+the branch too, and are carried by the replay as they were written: nothing is
+written again, because no model runs here. The docs Worker's position is held
+to its path gate on the replayed diff — only the unit files it was given, none
+removed. A unit it brought up to date carries a stamp of the files it covers
+on the old base; where today's default branch moved those files, the stamp no
+longer matches on the replayed head, and the new package names the unit
+(``docs.moved``) and an advisory event says so. That refuses nothing: once the
+pull request is merged, the record read from the default branch's head says
+the unit is stale, and the owner's Refresh asks for a docs Task.
 """
 
 from __future__ import annotations
@@ -62,7 +73,7 @@ import time
 from pathlib import Path
 
 from . import (criteria, debuglog, evidence, gates, interface, junit, matrix,
-               projects, proofs, queue, redstub)
+               pdocs, projects, proofs, queue, redstub)
 from .forgejo import ApiError
 from .sandbox import (Limits, SandboxError, create_argv, image_for, image_identity,
                       pinned_image)
@@ -251,6 +262,9 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     implementation = mapping[old["implementation"]]
     head = checkout.head()
     frozen = config.get("frozen") or {}
+    # The docs Worker's units, carried as they were written: their gate again,
+    # and the stamps today's default branch moved.
+    docs = _docs_again(judged, checkout, previous, positions, head)
 
     # What a Mutation Worker appended, in the package being renewed: its
     # commit comes after the implementation commit, which holds the files it
@@ -629,7 +643,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             if any(gates.matches(path, pattern)
                    for pattern in config.get("protected") or ()))
         proved["protected"] = {"approved": list(permitted), "changed": changed}
-    return {"positions": positions,
+    return {"positions": positions, **docs,
             "tests": {"red": reports.get("red"), "green": reports.get("green"),
                       "matrix": held,
                       # The tests the Task retired — a key only a package read
@@ -650,8 +664,66 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             "commits": {"base": mapping[old["base"]], "branch": old["branch"],
                         "head": head, "test": test, "implementation": implementation,
                         **{role: mapping[old[role]]
-                           for role in ("crosscheck", "crosschecked", "strengthen")
+                           for role in ("crosscheck", "crosschecked", "strengthen",
+                                        "docs")
                            if old.get(role)}}}
+
+
+#: The docs Worker's Stage type, as the Scheduler records its position.
+DOCS_REFRESH = "docs-refresh"
+
+
+def _docs_again(judged, checkout, previous: dict, positions: list, head: str) -> dict:
+    """The docs Worker's commits, replayed: judged again and never written again.
+
+    Its units reach the new branch as the cherry-pick carries them — no model
+    runs here, so nothing is rewritten. Its position's new diff must still hold
+    only the unit files it was given, none removed. A stamp is a fact about the
+    files a unit covers, and today's default branch may have moved them: each
+    unit it brought up to date or wrote whose stamp no longer matches on the
+    replayed head is named, as advisory — the unit is marked nothing here, and
+    once merged the record read from the default branch says it is stale. The
+    renewed package keeps what the proven one said under ``docs``, with that
+    list as ``moved``.
+    """
+    held = previous.get("docs")
+    for position in positions:
+        if position["stage"] != DOCS_REFRESH:
+            continue
+        changes = [tuple(pair) for pair in position["changes"]]
+
+        def gate(changes=changes, paths=position.get("paths") or ()):
+            gates.check_paths(changes, paths)
+            removed = [f"{status} {path}" for status, path in changes
+                       if status not in ("A", "M")]
+            if removed:
+                raise gates.StageFailure(", ".join(removed), {
+                    "gate": "docs", "detail": f"{', '.join(removed)}: the docs"
+                                              f" Worker removes no unit"})
+        judged.check("paths", gate, detail=f"{position['stage']} {position['position']}")
+    if not held:
+        return {}
+    done = [*(held.get("refreshed") or ()), *(held.get("written") or ())]
+    moved = []
+    if done:
+        with tempfile.TemporaryDirectory(prefix="tsq-proof-docs-") as tree:
+            checkout.export_tree(tree, head)
+            for path in done:
+                covers = (held.get("covers") or {}).get(path) or ()
+                try:
+                    text = (Path(tree) / path).read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    moved.append(path)
+                    continue
+                unit = pdocs.load_unit(text)
+                if unit is None or unit.stamp != pdocs.stamp(tree, covers or unit.covers):
+                    moved.append(path)
+    if moved:
+        debuglog.emit(COMPONENT, "scheduler.advisory", **judged.correlation,
+                      position="proof", gate="docs", passed=False,
+                      detail="the default branch moved files these units cover: "
+                             + ", ".join(moved), problems=moved)
+    return {"docs": {**held, "moved": moved}}
 
 
 class SimpleRun:
