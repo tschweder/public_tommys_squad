@@ -283,10 +283,12 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
         # facts, with the Reporter's one line of free text
         assert NOTE.strip() in pull["body"]
 
-        # The code Task of an opted-in project leaves the documentation
-        # honest in its own pull request. The fragment is the
-        # Scheduler's, the unit it made stale names the Task, its body is byte
-        # for byte the unit's, and the pull request lists it.
+        # The code Task of an opted-in project keeps the documentation current
+        # in its own pull request. The fragment is the Scheduler's; the unit
+        # it made stale is either brought up to date by the docs Worker —
+        # fresh, with the stamp of the branch's covered file — or, where that
+        # Worker did not, stale and naming the Task with its body untouched,
+        # and the pull request lists it at its top.
         fragment = _content(admin, admin_user, repo,
                             f"docs/changes/{task_id}.md", branch).decode()
         assert f"Task {task_id} — add a function" in fragment
@@ -294,27 +296,29 @@ def test_one_task_travels_from_queued_to_an_open_pull_request(conn, fresh_db, tm
 
         unit_text = _content(admin, admin_user, repo, UNIT_PATH, branch).decode()
         unit = pdocs.load_unit(unit_text)
-        assert (unit.status, unit.stale_since) == ("stale", task_id)
         assert unit.covers == ("add.py",)
-        # the front matter moved and nothing else: the unit still carries the
-        # stamp of the revision it describes, and the branch's add.py no longer
-        # hashes to it — which is what flagged the unit
-        assert unit.stamp == seed_stamp
         add_bytes = _content(admin, admin_user, repo, IMPL_PATH, branch)
-        assert unit.stamp != hashlib.sha256(
+        branch_stamp = hashlib.sha256(
             f"{IMPL_PATH}\0{hashlib.sha256(add_bytes).hexdigest()}\n"
             .encode()).hexdigest()
-        assert unit_text.endswith(UNIT_BODY)
+        if unit.status == "fresh":
+            assert unit.stamp == branch_stamp
+            assert f"- {UNIT_PATH}" in pull["body"].split(
+                "brought up to date:")[1]
+        else:
+            assert unit.stale_since == task_id
+            assert unit.stamp == seed_stamp != branch_stamp
+            assert unit_text.endswith(UNIT_BODY)
+            assert "Documentation not refreshed" in pull["body"]
+            assert f"- {UNIT_PATH}" in pull["body"].split(
+                "Stale documentation units:")[1]
 
-        assert "Stale documentation units:" in pull["body"]
-        assert f"- {UNIT_PATH}" in pull["body"]
-
-        # the queue's own record of the flag, and the default branch untouched:
-        # the unit there is still the one the repository was seeded with
+        # the queue's own record follows the default branch: no row names this
+        # Task, and the default branch is untouched — the unit there is still
+        # the one the repository was seeded with
         assert conn.execute(
-            "SELECT status, stale_since_task FROM doc_units"
-            " WHERE project_id = %s AND path = %s",
-            (project_id, UNIT_PATH)).fetchone() == ("stale", task_id)
+            "SELECT count(*) FROM doc_units WHERE project_id = %s"
+            " AND stale_since_task = %s", (project_id, task_id)).fetchone()[0] == 0
         assert admin.file_at(admin_user, repo, UNIT_PATH,
                              DEFAULT_BRANCH).decode() == _unit_text(seed_stamp)
         assert admin.file_at(admin_user, repo, f"docs/changes/{task_id}.md",

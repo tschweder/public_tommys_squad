@@ -404,13 +404,9 @@ def test_an_opted_in_project_gets_its_fragment_and_flags_the_unit_it_made_stale(
     assert f"- {UNIT_A}" in body
     assert UNIT_B not in body
 
-    # 5. the queue's own record, for every unit the pass read: the one
-    #    this Task made stale carries the Task's id and the stamp it started
-    #    with, and the one it did not touch carries its own declaration
-    unit_b = pdocs.load_unit(remote["units"][UNIT_B])
-    assert _doc_rows(conn, project_id) == {
-        UNIT_A: ("stale", task_id, seed.stamp),
-        UNIT_B: ("fresh", None, unit_b.stamp)}
+    # 5. the queue's own record is not written by the Task: it follows the
+    #    default branch, which nothing of this Task has reached yet
+    assert _doc_rows(conn, project_id) == {}
 
     # 6. every code Worker of the Task was told the units and the fragment are
     #    off limits; the one more Worker a stale unit brings — the docs Worker,
@@ -459,12 +455,9 @@ def test_a_task_that_changes_no_covered_path_lists_none(
     assert _remote_file(remote, branch, f"docs/changes/{task_id}.md") is not None
     assert _remote_file(remote, branch, UNIT_A) == remote["units"][UNIT_A]
     assert _remote_file(remote, branch, UNIT_B) == remote["units"][UNIT_B]
-    # A Task that flagged nothing still makes the directory readable —
-    # both units are recorded, with the status and the stamp their own front
-    # matter declares.
-    assert _doc_rows(conn, project_id) == {
-        UNIT_A: ("fresh", None, pdocs.load_unit(remote["units"][UNIT_A]).stamp),
-        UNIT_B: ("fresh", None, pdocs.load_unit(remote["units"][UNIT_B]).stamp)}
+    # The record is the default branch's, read from its head: the Task writes
+    # no row.
+    assert _doc_rows(conn, project_id) == {}
 
     body = forge.created[0]["body"]
     assert "Stale documentation units:" in body

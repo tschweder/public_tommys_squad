@@ -15,9 +15,9 @@ Three properties are the whole point, and this module is where they are proved:
 * the recording **decides nothing**: it moves no stamp, no status and no front
   matter, and a unit the pass did not flag keeps the status, the stamp and the
   stale-since Task its own front matter declares;
-* the pass records **every unit it read**, not only the ones it flagged, so a
-  project's whole documentation is readable after one Task instead of only the
-  units some Task happened to touch.
+* the record is read from the default branch's head, **every unit it holds**,
+  so a project's whole documentation is readable, and it follows that branch:
+  no Task's branch writes a row (``outline_refresh.record_docs``).
 
 The Scheduler's own end-to-end pass — the fragment, the flag and the branch the
 front matter moves on — is asserted in ``tests/test_pdocs_task.py``, which runs in
@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agentctl import carry, db, pdocs  # noqa: E402
+from agentctl import carry, db, outline_refresh, pdocs  # noqa: E402
 
 MIGRATION = ROOT / "agentctl" / "migrations" / "0019_doc_unit_text.sql"
 
@@ -238,7 +238,10 @@ def test_the_schema_the_tests_run_against_is_the_expected_version(conn):
     assert db.schema_version(conn) == db.EXPECTED_SCHEMA_VERSION == 67
 
 
-# --- the pass that writes it ------------------------------------------------------
+# --- the record read from the default branch's head ------------------------------
+#
+# ``outline_refresh.record_docs`` writes one row per unit of a clean export of a
+# default-branch head; these tests hand it a tree of their own.
 
 
 def _project(conn, slug="docs") -> int:
@@ -265,49 +268,65 @@ def _row(conn, project_id, path) -> dict:
     return dict(zip(names, row)) if row is not None else {}
 
 
-def test_the_pass_records_every_unit_it_read_and_keeps_the_flag(conn):
-    """A flagged unit keeps the Task that made it stale; the rest are recorded.
+def _tree(root: Path, units: dict, sources=None) -> Path:
+    """A tree holding ``units`` (path -> Unit) and the files they cover."""
+    for path, text in (sources or {"src/a.py": "a\n", "src/b.py": "b\n"}).items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    for path, loaded in units.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(pdocs.render_unit(loaded), encoding="utf-8")
+    return root
 
-    The unflagged row claims no verdict: its status, its stamp and its
-    stale-since Task are the ones the unit's own front matter declares, because
-    the pass recomputed no stamp for a unit whose covered paths did not move.
-    """
+
+def _fresh(tree_root: Path, body: str, covers=("src/a.py",)) -> pdocs.Unit:
+    """A unit whose stamp is the one of what it covers in ``tree_root``."""
+    _tree(tree_root, {})
+    return unit(body, covers=covers, stamp=pdocs.stamp(tree_root, covers))
+
+
+def test_the_record_holds_every_unit_of_the_head_with_its_own_declaration(conn, tmp_path):
+    """A unit the front matter calls stale stays stale with the Task it names;
+    a fresh one is recorded fresh with its own stamp."""
     project_id = _project(conn)
-    task_id = _task(conn, project_id)
-    earlier = _task(conn, project_id)          # the Task that flagged it before
-    flagged = unit("# Moved\n\nThe code it covers changed.\n",
-                   covers=("src/a.py",), stamp="f" * 64)
-    untouched = unit("# Still current\n\nNothing covered it changed.\n",
-                     covers=("src/b.py",), stamp="s" * 64, status="stale",
-                     stale_since=earlier)
+    earlier = _task(conn, project_id)
+    conn.commit()
+    current = _fresh(tmp_path, "# Current\n\nIt adds.\n")
+    flagged = unit("# Moved\n\nThe code it covers changed.\n", covers=("src/b.py",),
+                   stamp="f" * 64, status="stale", stale_since=earlier)
+    tree = _tree(tmp_path, {"docs/a.md": current, "docs/b.md": flagged})
 
-    carry._upsert_units(
-        conn, project_id, task_id,
-        [("docs/a.md", flagged.stamp)],
-        {"docs/a.md": pdocs.recorded(flagged, "docs/a.md", "c0ffee"),
-         "docs/b.md": pdocs.recorded(untouched, "docs/b.md", "c0ffee")})
+    assert outline_refresh.record_docs(conn, project_id, tree, "docs", "c0ffee") == \
+        ["docs/a.md", "docs/b.md"]
 
-    moved = _row(conn, project_id, "docs/a.md")
-    assert moved["status"] == "stale" and moved["stale_since_task"] == task_id
-    assert moved["stamp"] == flagged.stamp          # the stamp it started with
-    assert moved["title"] == "Moved"
-    assert moved["body"] == flagged.body
-    assert moved["read_commit"] == "c0ffee" and moved["truncated"] is False
-
-    kept = _row(conn, project_id, "docs/b.md")
-    assert kept["status"] == "stale" and kept["stale_since_task"] == earlier
-    assert kept["stamp"] == untouched.stamp
-    assert kept["title"] == "Still current" and kept["body"] == untouched.body
+    kept = _row(conn, project_id, "docs/a.md")
+    assert kept["status"] == "fresh" and kept["stale_since_task"] is None
+    assert kept["stamp"] == current.stamp and kept["title"] == "Current"
+    assert kept["read_commit"] == "c0ffee" and kept["truncated"] is False
+    moved = _row(conn, project_id, "docs/b.md")
+    assert moved["status"] == "stale" and moved["stale_since_task"] == earlier
+    assert moved["stamp"] == flagged.stamp and moved["body"] == flagged.body
 
 
-def test_the_recording_carries_no_front_matter(conn):
+def test_a_task_the_queue_does_not_hold_is_not_named_by_a_row(conn, tmp_path):
+    project_id = _project(conn)
+    conn.commit()
+    loaded = unit("# x\n", stamp="f" * 64, status="stale", stale_since=999999)
+    tree = _tree(tmp_path, {"docs/a.md": loaded})
+
+    outline_refresh.record_docs(conn, project_id, tree, "docs", "c0ffee")
+
+    row = _row(conn, project_id, "docs/a.md")
+    assert row["status"] == "stale" and row["stale_since_task"] is None
+
+
+def test_the_recording_carries_no_front_matter(conn, tmp_path):
     """What is recorded is the unit's body, never its front matter."""
     project_id = _project(conn)
-    task_id = _task(conn, project_id)
-    loaded = unit("# Title\n\nBody only.\n")
+    conn.commit()
+    tree = _tree(tmp_path, {"docs/a.md": _fresh(tmp_path, "# Title\n\nBody only.\n")})
 
-    carry._upsert_units(conn, project_id, task_id, [],
-                        {"docs/a.md": pdocs.recorded(loaded, "docs/a.md", "c0ffee")})
+    outline_refresh.record_docs(conn, project_id, tree, "docs", "c0ffee")
 
     row = _row(conn, project_id, "docs/a.md")
     assert row["body"] == "# Title\n\nBody only.\n"
@@ -315,33 +334,14 @@ def test_the_recording_carries_no_front_matter(conn):
     assert row["status"] == "fresh" and row["stale_since_task"] is None
 
 
-def test_a_docs_task_records_the_text_of_the_unit_it_stamped(conn):
-    """The other writer: a docs Task's fresh unit is recorded too."""
-    project_id = _project(conn)
-    loaded = unit("# Rewritten\n\nAs the docs Worker left it.\n",
-                  stamp="n" * 64)
-
-    carry._upsert_fresh(conn, project_id, "docs/a.md", loaded.stamp,
-                        pdocs.recorded(loaded, "docs/a.md", "beef01"))
-
-    row = _row(conn, project_id, "docs/a.md")
-    assert row["status"] == "fresh" and row["stale_since_task"] is None
-    assert row["stamp"] == loaded.stamp and row["read_commit"] == "beef01"
-    assert row["title"] == "Rewritten"
-    assert row["body"] == loaded.body
-
-
-def test_the_recorded_text_is_what_the_database_s_own_search_matches(conn):
+def test_the_recorded_text_is_what_the_database_s_own_search_matches(conn, tmp_path):
     """The panel's search reads this column; the matching is PostgreSQL's, not ours."""
     project_id = _project(conn)
-    task_id = _task(conn, project_id)
-    carry._upsert_units(conn, project_id, task_id, [], {
-        "docs/a.md": pdocs.recorded(
-            unit("# Claims and leases\n\nThe claim is one statement.\n"),
-            "docs/a.md", "c0ffee"),
-        "docs/b.md": pdocs.recorded(
-            unit("# The board\n\nEvery Task with its state.\n"),
-            "docs/b.md", "c0ffee")})
+    conn.commit()
+    tree = _tree(tmp_path, {
+        "docs/a.md": unit("# Claims and leases\n\nThe claim is one statement.\n"),
+        "docs/b.md": unit("# The board\n\nEvery Task with its state.\n")})
+    outline_refresh.record_docs(conn, project_id, tree, "docs", "c0ffee")
 
     found = [row[0] for row in conn.execute(
         "SELECT path FROM doc_units WHERE project_id = %s"
@@ -351,20 +351,25 @@ def test_the_recorded_text_is_what_the_database_s_own_search_matches(conn):
     assert found == ["docs/a.md"]
 
 
-def test_the_upserts_update_a_row_instead_of_duplicating_it(conn):
-    """One row per (project, path): a second read moves the text, never the count."""
+def test_the_upserts_update_a_row_instead_of_duplicating_it(conn, tmp_path):
+    """One row per (project, path): a second head moves the text, never the count."""
     project_id = _project(conn)
-    task_id = _task(conn, project_id)
-    first = unit("# Before\n\nOld text.\n")
-    second = unit("# After\n\nNew text.\n")
+    conn.commit()
+    first = _tree(tmp_path / "one", {"docs/a.md": unit("# Before\n\nOld text.\n")})
+    second = _tree(tmp_path / "two", {"docs/a.md": unit("# After\n\nNew text.\n")})
 
-    carry._upsert_units(conn, project_id, task_id, [],
-                        {"docs/a.md": pdocs.recorded(first, "docs/a.md", "c1")})
-    carry._upsert_units(conn, project_id, task_id, [],
-                        {"docs/a.md": pdocs.recorded(second, "docs/a.md", "c2")})
+    outline_refresh.record_docs(conn, project_id, first, "docs", "c1")
+    outline_refresh.record_docs(conn, project_id, second, "docs", "c2")
 
     rows = conn.execute("SELECT path FROM doc_units WHERE project_id = %s",
                         (project_id,)).fetchall()
     assert [row[0] for row in rows] == ["docs/a.md"]
-    assert _row(conn, project_id, "docs/a.md")["body"] == second.body
+    assert _row(conn, project_id, "docs/a.md")["body"] == "# After\n\nNew text.\n"
     assert _row(conn, project_id, "docs/a.md")["read_commit"] == "c2"
+
+
+def test_no_task_writes_a_row():
+    """The Scheduler's pass and a docs Task write no row: the record is the
+    default branch's."""
+    source = Path(carry.__file__).read_text(encoding="utf-8")
+    assert "INSERT INTO doc_units" not in source

@@ -33,30 +33,34 @@ Once a Task has ended in its one pull request, the suggestion detector is
 asked what the Task repeated; the detector spends no tokens, reads no model
 text to decide anything, and cannot change the Task's outcome.
 
-The documentation of a project that opted in is left honest, at no token
-cost. Before the first position the Scheduler reads the units of the
+The documentation of a project that opted in is kept current inside the Task
+that changes it. Before the first position the Scheduler reads the units of the
 Task's start tree and adds every unit path and the changelog-fragment directory
-to the protected paths of every Worker, so a code Task cannot write one; after
-each Worker a file it added under the docs directory that reads as a unit fails
-the same gate. On the success path, after the report Stage and before the Task's
-one pull request, the Scheduler writes the Task's changelog fragment, recomputes
-the stamp of every unit whose covered paths the Task changed and marks the ones
-that moved stale, commits both as itself, upserts their ``doc_units`` rows, and
-lists them in the pull request body. No model runs in any of it, the failure
-path writes neither, and a project without ``docs`` is byte for byte unchanged.
+to the protected paths of every Worker of the plan, so no Worker of the plan can
+write one; after each Worker a file it added under the docs directory that reads
+as a unit fails the same gate. Once the implementation is green, a Task whose
+change moved the stamp of a unit, or that names a new unit in its body, runs the
+**docs Worker** — one Worker outside the plan on the ``docwriter`` profile,
+before the report Stage — whose path gate admits exactly those unit files; the
+Scheduler stamps what it wrote and writes the front matter itself. Its failure
+never fails the Task. On the success path, after the report Stage and before
+the Task's one pull request, the Scheduler writes the Task's changelog
+fragment, recomputes the stamp of every unit whose covered paths the Task
+changed and marks the ones that moved stale — the ones the docs Worker did not
+bring up to date — commits both as itself, and lists them in the pull request
+body. The failure path writes neither, and a project without ``docs`` is byte
+for byte unchanged.
 
-What each unit **says** is recorded, so the panel can read a project's
-documentation rather than only its stale list. The
-pass already parses every unit of the directory into a ``pdocs.Unit``, so its own
-text — title, body, inline link targets — is written from what is already in
-hand, at no token cost and with no second read of the tree. A row is written for
-**every** unit the pass read, not only the ones it flagged: a flagged unit keeps
-the Task that made it stale, and every other row carries the status, the
-stale-since Task and the stamp the unit's own front matter declares, because the
-pass recomputed nothing for it. It writes no front matter and moves no stamp.
+The queue's own record of the units (``doc_units``, which the panel reads a
+project's documentation from) is written by none of this: it follows the
+default branch, and the builder reads it from each new head of that branch
+(``outline_refresh.record_docs``). A pull request closed unmerged, and a failed
+Task, change no row; between a Task's end and its merge the record says what
+the default branch says.
 
 The **docs Task** is the Task someone asks for when a stale unit must be
-rewritten. Its Stages are ``docs`` and ``report``, it has no test
+rewritten for another reason than a Task's own change. Its Stages are ``docs``
+and ``report``, it has no test
 Stage and no Acceptance Command, and each of its ``docwriter`` Workers owns
 exactly one unit file. Its only gate is the path gate — the change must stay
 inside that one unit, so a docs Task can never change code — and
@@ -5421,20 +5425,20 @@ def _unit_failure(status: str, path: str) -> None:
 
 
 def _write_docs(conn, checkout, facts: _Facts) -> list | None:
-    """The Task's fragment, its stale flags and the units' text.
+    """The Task's fragment and its stale flags.
 
     Runs on the success path, after the report Stage and before the Task's one
     pull request: the fragment is rendered from the Scheduler's own
     facts, and every unit whose covered paths this Task changed against its base
     commit has its stamp recomputed on the committed tree and is marked stale
-    when the stamp moved. Both are committed as the Scheduler, and the
-    ``doc_units`` rows of **every unit this pass read** are written with the text
-    that unit says — the flagged ones with the Task that made them stale,
-    the rest with the status and the stamp their own front matter declares — so
-    the panel can read a project's whole documentation rather than only the units
-    some Task happened to touch. The paths it flagged come back for the pull
-    request body. No model is involved, nothing here can write a body, and a
-    project that has not opted in returns None and writes nothing.
+    when the stamp moved — a unit the docs Worker brought up to date carries
+    the stamp of this very tree, so it is not. Both are committed as the
+    Scheduler, on the Task's branch. No ``doc_units`` row is written: the queue's
+    record of the units follows the default branch and is read from its new
+    head once a merge has moved it (``outline_refresh.record_docs``), so a pull
+    request closed unmerged changes no row. The paths it flagged come back for
+    the pull request body. No model is involved, nothing here can write a body,
+    and a project that has not opted in returns None and writes nothing.
     """
     docs = facts.docs
     if not docs.get("enabled"):
@@ -5449,13 +5453,8 @@ def _write_docs(conn, checkout, facts: _Facts) -> list | None:
 
     read = checkout.head()
     stale: list = []
-    records: dict = {}
     with _tree(checkout, read) as tree:
         for path, unit in sorted(pdocs.units(tree, directory).items()):
-            # Recorded before the flagging below, so what a row holds is
-            # the text of the tree this pass read — a unit this Task did not
-            # touch is recorded too, and its row keeps its own status.
-            records[path] = pdocs.recorded(unit, path, read)
             if not _covers_any(unit.covers, changed):
                 continue
             fresh = pdocs.stamp(tree, unit.covers)
@@ -5474,7 +5473,6 @@ def _write_docs(conn, checkout, facts: _Facts) -> list | None:
     _write_text(checkout, fragment, pdocs.changelog_fragment(
         _fragment_facts(facts, changed)))
     checkout.commit("docs: changelog fragment and stale units")
-    _upsert_units(conn, facts.project.id, task_id, stale, records)
 
     debuglog.emit(COMPONENT, "docs.fragment", **facts.correlation, path=fragment)
     debuglog.emit(COMPONENT, "docs.flagged", **facts.correlation,
@@ -5510,48 +5508,6 @@ def _stale_section(units) -> str:
     lines = ["", "Stale documentation units:"]
     lines += [f"- {path}" for path in units] or ["none"]
     return "\n".join(lines) + "\n"
-
-
-def _upsert_units(conn, project_id, task_id, stale, records) -> None:
-    """Record every unit this pass read, and the flags it wrote.
-
-    ``records`` holds one :func:`pdocs.recorded` row per unit the pass parsed —
-    **every** unit, not only the ones it flagged — and each row is written with
-    the text that unit says, which is what the panel reads the documentation
-    from. A flagged unit's row carries the Task that made it stale and
-    the stamp it started with, because a stale unit still says which revision of
-    its covered files it describes; every other row carries the status, the
-    stale-since Task and the stamp the unit's own front matter declares, because
-    the pass recomputed nothing for it and claims no verdict. The builder role
-    holds SELECT, INSERT and UPDATE on ``doc_units``; a pass that read no unit
-    writes nothing.
-    """
-    flagged = dict(stale)
-    for path in sorted(records):
-        record = records[path]
-        if path in flagged:
-            status, stale_since, stamp_value = "stale", task_id, flagged[path]
-        else:
-            status = record["status"]
-            stale_since = record["stale_since"]
-            stamp_value = record["stamp"]
-        conn.execute(
-            "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
-            " stamp, title, body, links, truncated, read_commit, read_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())"
-            " ON CONFLICT (project_id, path) DO UPDATE SET"
-            " status = EXCLUDED.status,"
-            " stale_since_task = EXCLUDED.stale_since_task,"
-            " stamp = EXCLUDED.stamp, title = EXCLUDED.title,"
-            " body = EXCLUDED.body, links = EXCLUDED.links,"
-            " truncated = EXCLUDED.truncated,"
-            " read_commit = EXCLUDED.read_commit, read_at = now(),"
-            " updated_at = now()",
-            (project_id, path, status, stale_since, stamp_value,
-             record["title"], record["body"], Jsonb(record["links"]),
-             record["truncated"], record["read_commit"]))
-    if records:
-        conn.commit()
 
 
 def _checkout_text(checkout, path: str) -> str | None:
@@ -5723,8 +5679,9 @@ def _judge_docs(conn, checkout, facts: _Facts, run: _Run) -> None:
     There is no Acceptance Command and no red or green verdict. After
     the gate the Scheduler writes the unit's front matter itself — the globs the
     Task declared or the unit already had, a stamp recomputed on the committed
-    tree, ``status: fresh`` — discarding any front matter the Worker wrote, and
-    records the row the panel lists.
+    tree, ``status: fresh`` — discarding any front matter the Worker wrote. The
+    row the panel lists is written once the merge has moved the default
+    branch, as every unit's is.
     """
     task_id = facts.task["id"]
     unit = run.unit
@@ -5746,43 +5703,12 @@ def _judge_docs(conn, checkout, facts: _Facts, run: _Run) -> None:
         fresh = pdocs.stamp(tree, run.covers)
     _write_text(checkout, unit, pdocs.mark_fresh(text, run.covers, fresh))
     run.head_sha = checkout.commit(f"Task {task_id}: docs {unit} front matter")
-    # What is recorded is the committed unit — the body the Worker left
-    # and the front matter the Scheduler just wrote — read back from the tree it
-    # was committed in, never from the Worker's own output.
-    final = _checkout_text(checkout, unit) or ""
-    loaded = pdocs.load_unit(final) or pdocs.Unit(
-        covers=run.covers, stamp=fresh, status=pdocs.FRESH, body=final)
-    _upsert_fresh(conn, facts.project.id, unit, fresh,
-                  pdocs.recorded(loaded, unit, run.head_sha))
+    # No `doc_units` row is written here: the record follows the default
+    # branch, and this unit reaches it only through the owner's merge.
 
     debuglog.emit(COMPONENT, "docs.stamped", **{**facts.correlation,
                                                 "attempt": run.attempt_id},
                   path=unit, covers=list(run.covers), stamp=fresh)
-
-
-def _upsert_fresh(conn, project_id, path: str, stamp_value: str,
-                  record: dict) -> None:
-    """Record the fresh unit the Scheduler just stamped.
-
-    A unit a docs Task rewrote is fresh by construction: its stamp was computed
-    from the tree it was written against, so it carries no ``stale_since``. The
-    row also carries the unit's own text, which is what the panel reads
-    the documentation from.
-    """
-    conn.execute(
-        "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
-        " stamp, title, body, links, truncated, read_commit, read_at)"
-        " VALUES (%s, %s, 'fresh', NULL, %s, %s, %s, %s, %s, %s, now())"
-        " ON CONFLICT (project_id, path) DO UPDATE SET"
-        " status = EXCLUDED.status, stale_since_task = NULL,"
-        " stamp = EXCLUDED.stamp, title = EXCLUDED.title,"
-        " body = EXCLUDED.body, links = EXCLUDED.links,"
-        " truncated = EXCLUDED.truncated,"
-        " read_commit = EXCLUDED.read_commit, read_at = now(),"
-        " updated_at = now()",
-        (project_id, path, stamp_value, record["title"], record["body"],
-         Jsonb(record["links"]), record["truncated"], record["read_commit"]))
-    conn.commit()
 
 
 # --- the frozen record ---------------------------------------------------------

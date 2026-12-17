@@ -496,3 +496,55 @@ def test_the_docs_worker_cannot_create_a_unit_the_task_does_not_name(
     assert {row[0] for row in _docwriter_attempts(conn, task_id)} == {"fail"}
     assert f"`{UNIT_C}` — the docs Worker failed (paths:" in _top(
         forge.created[0]["body"])
+
+
+# --- the record follows the default branch ------------------------------------------
+
+
+def test_doc_units_is_unchanged_after_a_tasks_pull_request_is_closed_unmerged(
+        conn, remote, tmp_path, image, model_server):
+    project_id = _project(conn)
+    # The record as the default branch has it.
+    conn.execute(
+        "INSERT INTO doc_units (project_id, path, status, stamp, title, body,"
+        " read_commit) VALUES (%s, %s, 'fresh', %s, 'a module', %s, 'seed')",
+        (project_id, UNIT_A, pdocs.load_unit(remote["units"][UNIT_A]).stamp, BODY_A))
+    conn.commit()
+    before = _doc_rows(conn, project_id)
+    task_id = _task(conn)
+    url, _seen = model_server(_green(docs=[(UNIT_A, REWRITTEN_A)]))
+    forge = FakeForgejo()
+
+    assert carry.carry(conn, _claim(conn, project_id), _project_row(conn, project_id),
+                       _deps(remote, tmp_path, url, forge)) == "reviewing"
+    # The Task's branch holds the refreshed unit; the record is the default
+    # branch's still, between the Task's end and any merge.
+    assert pdocs.load_unit(_remote_file(remote, _branch(task_id), UNIT_A)).status \
+        == "fresh"
+    assert _doc_rows(conn, project_id) == before
+
+    # The owner closes the pull request unmerged.
+    forge.pulls[0]["state"] = "closed"
+    reconciler = lifecycle.Reconciler(_Unclosable(conn), forge)
+    assert reconciler.run_once() == 1
+    assert queue.task(conn, task_id)["state"] == "cancelled"
+    assert _doc_rows(conn, project_id) == before
+
+
+class _Unclosable:
+    """A connection factory that hands out the test's own connection and keeps
+    it open when the reconciler closes it."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __call__(self):
+        conn = self.conn
+
+        class Handle:
+            def __getattr__(self, name):
+                return getattr(conn, name)
+
+            def close(self):
+                pass
+        return Handle()

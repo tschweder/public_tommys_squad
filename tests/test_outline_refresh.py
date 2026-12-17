@@ -349,3 +349,123 @@ def test_the_default_refresh_is_the_modules_own():
         root=Path("/tmp/tomsquad/checkouts"),
         paused=lambda project_id: True, clock=time.monotonic))
     assert loop.refresh is outline_refresh.refresh
+
+
+# ==============================================================================
+# the record of the Documentation Units follows the default branch
+# ==============================================================================
+#
+# ``doc_units`` — what the panel's Docs view reads — is read from the export of
+# each new default-branch head, and from nothing else: never from a Task's
+# branch. A Task's refreshed unit is recorded once the owner's merge has moved
+# the head; a pull request closed unmerged moves nothing.
+
+
+def _unit(covers, stamp, body, *, status="fresh") -> str:
+    return ("---\ncovers:\n" + "".join(f"  - {cover}\n" for cover in covers)
+            + f"stamp: '{stamp}'\nstatus: {status}\nstale_since: null\n---\n" + body)
+
+
+def _docs_files(source: str, body: str, *, stamp_of: str | None = None) -> dict:
+    """A tree with one module and its unit, stamped against ``stamp_of``."""
+    from agentctl import pdocs
+    import tempfile
+    with tempfile.TemporaryDirectory() as scratch:
+        (Path(scratch) / "src").mkdir()
+        (Path(scratch) / "src" / "thing.py").write_text(
+            stamp_of if stamp_of is not None else source, encoding="utf-8")
+        stamp = pdocs.stamp(scratch, ["src/thing.py"])
+    return {"src/thing.py": source,
+            "docs/thing.md": _unit(["src/thing.py"], stamp, body)}
+
+
+def _doc_rows(conn, project_id):
+    conn.rollback()
+    return conn.execute(
+        "SELECT path, status, body, read_commit FROM doc_units WHERE project_id = %s"
+        " ORDER BY path", (project_id,)).fetchall()
+
+
+def _docs_project(conn, *, enabled=True) -> int:
+    project_id = make_project(conn)
+    conn.execute("UPDATE projects SET docs_enabled = %s WHERE id = %s",
+                 (enabled, project_id))
+    conn.commit()
+    return project_id
+
+
+def test_a_new_head_records_the_units_the_default_branch_holds(
+        conn, monkeypatch, tmp_path):
+    project_id = _docs_project(conn)
+    monkeypatch.setattr(outline_refresh, "head_of", lambda project: HEAD_ONE)
+    monkeypatch.setattr(outline_refresh, "export",
+                        fake_export(_docs_files("v1\n", "# thing\n\nversion one\n")))
+
+    outline_refresh.refresh(conn, _project(project_id), tmp_path)
+
+    assert _doc_rows(conn, project_id) == [
+        ("docs/thing.md", "fresh", "# thing\n\nversion one\n", HEAD_ONE)]
+
+
+def test_a_merge_that_moves_the_head_records_the_unit_as_merged(
+        conn, monkeypatch, tmp_path):
+    project_id = _docs_project(conn)
+    monkeypatch.setattr(outline_refresh, "head_of", lambda project: HEAD_ONE)
+    monkeypatch.setattr(outline_refresh, "export",
+                        fake_export(_docs_files("v1\n", "# thing\n\nversion one\n")))
+    outline_refresh.refresh(conn, _project(project_id), tmp_path)
+
+    # The same head again reads nothing and writes nothing.
+    monkeypatch.setattr(outline_refresh, "export", fake_export(raises=AssertionError()))
+    assert outline_refresh.refresh(conn, _project(project_id), tmp_path) is None
+    assert _doc_rows(conn, project_id)[0][3] == HEAD_ONE
+
+    # The owner merged a Task whose docs Worker refreshed the unit.
+    monkeypatch.setattr(outline_refresh, "head_of", lambda project: HEAD_TWO)
+    monkeypatch.setattr(outline_refresh, "export",
+                        fake_export(_docs_files("v2\n", "# thing\n\nversion two\n")))
+    outline_refresh.refresh(conn, _project(project_id), tmp_path)
+
+    assert _doc_rows(conn, project_id) == [
+        ("docs/thing.md", "fresh", "# thing\n\nversion two\n", HEAD_TWO)]
+
+
+def test_a_head_whose_covered_file_moved_without_the_unit_records_it_stale(
+        conn, monkeypatch, tmp_path):
+    """The front matter still says fresh; the stamp on the head says otherwise."""
+    project_id = _docs_project(conn)
+    monkeypatch.setattr(outline_refresh, "head_of", lambda project: HEAD_ONE)
+    monkeypatch.setattr(outline_refresh, "export", fake_export(
+        _docs_files("v2\n", "# thing\n\nversion one\n", stamp_of="v1\n")))
+
+    outline_refresh.refresh(conn, _project(project_id), tmp_path)
+
+    assert [row[:2] for row in _doc_rows(conn, project_id)] == [("docs/thing.md", "stale")]
+
+
+def test_a_project_without_documentation_records_no_unit(conn, monkeypatch, tmp_path):
+    project_id = _docs_project(conn, enabled=False)
+    monkeypatch.setattr(outline_refresh, "head_of", lambda project: HEAD_ONE)
+    monkeypatch.setattr(outline_refresh, "export",
+                        fake_export(_docs_files("v1\n", "# thing\n")))
+
+    outline_refresh.refresh(conn, _project(project_id), tmp_path)
+
+    assert _doc_rows(conn, project_id) == []
+
+
+def test_documentation_switched_on_later_is_read_at_the_head_the_outline_has(
+        conn, monkeypatch, tmp_path):
+    project_id = _docs_project(conn, enabled=False)
+    monkeypatch.setattr(outline_refresh, "head_of", lambda project: HEAD_ONE)
+    monkeypatch.setattr(outline_refresh, "export",
+                        fake_export(_docs_files("v1\n", "# thing\n")))
+    outline_refresh.refresh(conn, _project(project_id), tmp_path)
+    assert _doc_rows(conn, project_id) == []
+
+    conn.execute("UPDATE projects SET docs_enabled = true WHERE id = %s", (project_id,))
+    conn.commit()
+    outline_refresh.refresh(conn, _project(project_id), tmp_path)
+
+    assert [row[0] for row in _doc_rows(conn, project_id)] == ["docs/thing.md"]
+    assert len(rows(conn, project_id)) == 1
