@@ -96,7 +96,9 @@ def test_a_clean_plan_of_n_tasks_costs_three_plus_n_decisions_and_no_overhead():
     lines = _lines("order", "yes", "go", "merge", "merge", "merge")
     plan = actions.plan_sums(lines, "zins", 1, tasks_merged=3, failed_executions=0)
     assert (plan["decisions"], plan["overhead"]) == (6, 0)
-    assert plan["target_decisions"] == 6 and plan["over_target"] == 0
+    assert plan["target_decisions"] == 6 and plan["decisions_against_target"] == 6
+    assert (plan["against_target"], plan["difference"]) == ("exactly", 0)
+    assert plan["owners_commits"] == 0
 
 
 def test_a_failed_execution_allows_two_more_and_answers_have_no_target():
@@ -107,9 +109,22 @@ def test_a_failed_execution_allows_two_more_and_answers_have_no_target():
     assert plan["overhead"] == 2
     assert [row["kind"] for row in plan["overhead_lines"]] == ["continue",
                                                                "carry-failure"]
-    # order, yes, go + one merge + two for the failure + the owner's own commit.
-    assert plan["target_decisions"] == 3 + 1 + 2 + 1
-    assert plan["decisions_without_answers"] == 7 and plan["over_target"] == 0
+    # The target is 3 + N and two for the failure. The owner's own commit and
+    # the answers are decisions that stand beside it, not in it.
+    assert plan["target_decisions"] == 3 + 1 + 2
+    assert plan["owners_commits"] == 1 and plan["answers"] == 2
+    assert plan["decisions_against_target"] == 9 - 2 - 1
+    assert plan["against_target"] == "exactly"
+
+
+def test_a_plan_is_said_to_be_over_or_under_its_target():
+    over = actions.plan_sums(_lines("order", "yes", "go", "merge", "requeue",
+                                    "requeue"), "zins", 1, tasks_merged=1,
+                             failed_executions=0)
+    assert (over["against_target"], over["difference"]) == ("over", 2)
+    under = actions.plan_sums(_lines("order", "go", "merge"), "zins", 1,
+                              tasks_merged=1, failed_executions=0)
+    assert (under["against_target"], under["difference"]) == ("under", -1)
 
 
 def test_the_sums_are_per_plan_and_setup_is_in_neither():

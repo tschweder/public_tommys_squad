@@ -45,8 +45,9 @@ WASTE_TARGET = 0.25
 LIMIT_TARGET = 0.05
 ZERO = Decimal(0)
 
-#: A Task that left a pull request for the owner, or was merged.
-DELIVERED = ("reviewing", "needs_rebase", "done")
+#: A Task whose execution ended in a pull request for the owner. A *delivered*
+#: Task is one whose pull request was merged (`done`), and nothing else.
+WITH_PULL_REQUEST = ("reviewing", "needs_rebase", "done")
 FINISHED = ("pass", "fail", "infra_error")
 
 UNEQUAL_CONDITIONS = (
@@ -270,21 +271,20 @@ def later() -> dict:
     in the report now; the package that records it replaces the value."""
     return {
         "proof_run_refusals": {
-            "decision": "D2", "what": "proof-run refusals", "value": NOT_RECORDED},
+            "what": "proof-run refusals", "value": NOT_RECORDED},
         "mutation_worker": {
-            "decision": "D22", "value": NOT_RECORDED,
+            "value": NOT_RECORDED,
             "what": "the mutation score before and after the mutation Worker,"
                     " and its tokens"},
         "model_worker": {
-            "decision": "D12", "value": NOT_RECORDED,
-            "what": "what the model Worker cost"},
+            "value": NOT_RECORDED, "what": "what the model Worker cost"},
         "docs_worker_in_code_tasks": {
-            "decision": "D11", "value": NOT_RECORDED,
+            "value": NOT_RECORDED,
             "what": "what the docs Worker cost inside code Tasks"},
         "planned_against_built": {
-            "decision": "D12", "what": "planned against built", "value": NOT_RECORDED},
+            "what": "planned against built", "value": NOT_RECORDED},
         "specification_problem_hints": {
-            "decision": "D24", "value": NOT_RECORDED,
+            "value": NOT_RECORDED,
             "what": 'every "possible Specification problem" hint, marked right'
                     " or wrong by the person who writes the report"},
     }
@@ -319,6 +319,28 @@ def cause(attempt: dict) -> str | None:
     if gate == "budget":
         return f"budget: {detail.strip().split()[0]}" if detail.strip() else "budget"
     return gate.strip()
+
+
+#: How the Scheduler words a Holdout Suite Worker that a limit ended: its
+#: reason names the Worker's stop, not the budget gate.
+_HOLDOUT_STOPPED = "holdout: the Worker stopped: "
+
+
+def limit_of(attempt: dict) -> str | None:
+    """The limit that ended an attempt: ``max_turns``, ``deadline`` or None.
+
+    A Stage's Worker ended by a limit is refused at the gate `budget`. The
+    Holdout Suite's Worker is no Stage's: its reason begins with `holdout:`
+    and then says how the Worker stopped.
+    """
+    if attempt["outcome"] == "pass":
+        return None
+    reason = (attempt.get("reason") or "").strip()
+    for prefix in ("budget: ", _HOLDOUT_STOPPED):
+        if reason.startswith(prefix):
+            word = reason[len(prefix):].split()[0] if reason[len(prefix):] else ""
+            return word if word in ("max_turns", "deadline") else None
+    return None
 
 
 def _stage_attempts(attempts) -> list[dict]:
@@ -396,9 +418,8 @@ def limits(attempts) -> tuple[list[dict], dict]:
             "profile": profile, "model": model, "attempts": len(mine),
             "passing": len(passing), "turns": turns, "seconds": seconds,
             "ended_max_turns": sum(1 for row in mine
-                                   if cause(row) == "budget: max_turns"),
-            "ended_deadline": sum(1 for row in mine
-                                  if cause(row) == "budget: deadline"),
+                                   if limit_of(row) == "max_turns"),
+            "ended_deadline": sum(1 for row in mine if limit_of(row) == "deadline"),
             # About twice the 90th percentile of what passing attempts needed.
             "rule": {"max_turns": (None if turns["p90"] is None
                                    else math.ceil(2 * turns["p90"])),
@@ -413,12 +434,33 @@ def limits(attempts) -> tuple[list[dict], dict]:
                    "meets_target": None if share is None else share < LIMIT_TARGET}
 
 
+#: What the Red/Green Matrix says of a test that failed without reaching an
+#: assertion. `tests/test_bench_report.py` feeds this the matrix's own
+#: sentences, so a rewording there fails a test instead of emptying the count.
+CRASH_WORDS = "but not at an assertion"
+_PROBLEM_SEPARATOR = "; "
+
+
+def refused_for_a_crash(reason) -> bool:
+    """Whether the *first* problem of a matrix refusal is a crash.
+
+    An attempt's reason holds the gate and the first three problems, joined
+    by "; ". The baseline counted an attempt under its first problem, so a
+    crash that is only the second or third does not count here either. The
+    crash's own quote may hold a "; "; the words that name the crash stand
+    before it.
+    """
+    gate, _, said = (reason or "").partition(": ")
+    if gate != "matrix":
+        return False
+    return CRASH_WORDS in said.split(_PROBLEM_SEPARATOR, 1)[0]
+
+
 def crashes(attempts) -> dict:
-    """Attempts the Red/Green Matrix refused because a test failed, but not at
-    an assertion — a crash."""
+    """Attempts the Red/Green Matrix refused first of all because a test
+    failed, but not at an assertion — a crash."""
     found = [row for row in _stage_attempts(attempts)
-             if row["outcome"] != "pass" and cause(row) == "matrix"
-             and "not at an assertion" in (row.get("reason") or "")]
+             if row["outcome"] != "pass" and refused_for_a_crash(row.get("reason"))]
     return {"attempts": len(found),
             "tokens_in": sum(row["tokens_in"] for row in found)}
 
@@ -443,7 +485,7 @@ def executions(tasks, attempts) -> dict:
             running.add(key)
     stopped = sum(1 for was in seen.values() if was)
     delivered = sum(1 for task in tasks
-                    if task["state"] in DELIVERED
+                    if task["state"] in WITH_PULL_REQUEST
                     and any(key[0] == task["id"] for key in seen))
     return {"executions": len(seen), "stopped": stopped, "running": len(running),
             "failed": max(0, len(seen) - stopped - delivered - len(running))}
@@ -526,7 +568,7 @@ def _refusals(wave, grade, tasks, where_named) -> dict:
         holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
         places = where_named(test)
         if wave.kind == "task":
-            green = any(task["state"] in DELIVERED for task in tasks)
+            green = any(task["state"] in WITH_PULL_REQUEST for task in tasks)
             met = bool(tasks) and not green and bool(places)
         else:
             met = bool(holds) and bool(places)
@@ -539,18 +581,23 @@ def _empty_plan(project, wave, arm_kind: str) -> dict:
     return {"project": project.key, "wave": wave.number, "title": wave.title,
             "ordered": False, "sessions": [], "hidden": None,
             "baseline": list(wave.baseline.get(arm_kind) or []) or None,
+            # A Wave the suite gained after the baseline run is measured and
+            # shown, and is in no total that stands beside the baseline.
+            "in_baseline": bool(wave.baseline),
             "max_points": wave.hidden.points}
 
 
 def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
-    """One plan of a squad arm, and its attempts for the arm's totals."""
+    """One plan of a squad arm; its attempts, its Tasks and the intervals in
+    which it ran, for the arm's totals: ``(plan, attempts, tasks, ran)``, where
+    ``ran`` is ``(the plan's whole span, the intervals something ran in)``."""
     plan = _empty_plan(project, wave, "squad")
     mine = actions.of_plan(lines, project.key, wave.number)
     grade = _grade(run, project.key, wave.number)
     if grade is not None:
         plan["hidden"] = {"points": grade["points"], "max_points": grade["max_points"]}
     if not mine:
-        return plan, [], []
+        return plan, [], [], (None, [])
     sessions = actions.sessions(lines, project.key, wave.number)
     tasks = tasks_of(conn, sessions)
     task_ids = [task["id"] for task in tasks]
@@ -586,7 +633,7 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
         time={"worker_seconds": waste(rows)["worker_seconds"],
               "wall_seconds": round((max(ends) - start).total_seconds(), 1),
               "wall_seconds_without_owner": union_seconds(spans + turns)})
-    return plan, rows, tasks
+    return plan, rows, tasks, ((start, max(ends)), spans + turns)
 
 
 def _claude_code_plan(run, project, wave, lines) -> dict:
@@ -613,6 +660,9 @@ def _claude_code_plan(run, project, wave, lines) -> dict:
                                 failed_executions=0),
         session={"turns": result.get("turns"), "ended": result.get("subtype")},
         cost={"usd": _money(result.get("reported_usd") or 0),
+              # A session that was ended before it reported is counted with
+              # the most it was allowed to spend: an estimate, and said so.
+              "estimated": bool(result.get("estimated")),
               "by_model": result.get("model_usage") or {}},
         time={"wall_seconds": float(result.get("wall_s") or 0),
               "wall_seconds_without_owner": float(result.get("wall_s") or 0)})
@@ -620,8 +670,11 @@ def _claude_code_plan(run, project, wave, lines) -> dict:
 
 
 def _hidden_totals(suite, plans) -> dict:
+    """Points per Wave number over the plans the baseline run had too."""
     totals: dict = {}
     for plan in plans:
+        if not plan["in_baseline"]:
+            continue
         entry = totals.setdefault(str(plan["wave"]), {"points": 0, "max_points": 0,
                                                       "graded": 0, "plans": 0})
         entry["plans"] += 1
@@ -664,13 +717,15 @@ def arm_document(conn, run, suite, prices) -> dict:
             "time": {"wall_seconds": round(sum(plan["time"]["wall_seconds"]
                                                for plan in ordered), 1)}}
         return doc
-    every_attempt, every_task = [], []
+    every_attempt, every_task, whole, busy = [], [], [], []
     for project, wave in pairs:
-        plan, rows, tasks = _squad_plan(conn, run, project, wave, lines, prices,
-                                        usage_lines)
+        plan, rows, tasks, (span, ran) = _squad_plan(conn, run, project, wave, lines,
+                                                     prices, usage_lines)
         doc["plans"].append(plan)
         every_attempt += rows
         every_task += tasks
+        whole += [span] if span else []
+        busy += ran
     ordered = [plan for plan in doc["plans"] if plan["ordered"]]
     table, limit_totals = limits(every_attempt)
     merged = sum(plan["tasks"]["merged"] for plan in ordered)
@@ -699,12 +754,11 @@ def arm_document(conn, run, suite, prices) -> dict:
                          for plan in ordered)),
                      "unpriced": sorted({model for plan in ordered
                                          for model in plan["cost"]["unpriced"]})},
+            # Plans that ran side by side are not counted twice: the arm's
+            # times are the union of its plans' intervals, not their sum.
             "time": {"worker_seconds": total_waste["worker_seconds"],
-                     "wall_seconds": round(sum(plan["time"]["wall_seconds"]
-                                               for plan in ordered), 1),
-                     "wall_seconds_without_owner": round(sum(
-                         plan["time"]["wall_seconds_without_owner"]
-                         for plan in ordered), 1)},
+                     "wall_seconds": union_seconds(whole),
+                     "wall_seconds_without_owner": union_seconds(busy)},
             "cost_per_delivered_task": _money(usd / merged) if merged else None,
             "worker_seconds_per_delivered_task": (
                 round(total_waste["worker_seconds"] / merged, 1) if merged else None)},

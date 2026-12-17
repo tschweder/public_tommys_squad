@@ -323,8 +323,10 @@ def _hidden_cell(plan) -> str:
 def _hidden_section(doc) -> list[str]:
     arms, labels = doc["arms"], doc["labels"]
     lines = ["## Hidden checks", "",
-             "Points of the hidden checks per project and wave. The two last"
-             " columns are the run of 2026-12-14.", "",
+             "Points of the hidden checks per project and Wave. The two last"
+             " columns are the run of 2026-12-14. A Wave the suite gained after"
+             " that run has no baseline: it stands on a row of its own and is in"
+             " no total that is compared with the baseline.", "",
              "| Project | Wave | " + " | ".join(labels)
              + " | Baseline squad | Baseline Claude Code |",
              "|---|---|" + "---|" * (len(labels) + 2)]
@@ -335,28 +337,30 @@ def _hidden_section(doc) -> list[str]:
         lines.append(f"| {wave['project']} | {wave['wave']} | " + " | ".join(cells)
                      + f" | {_of(wave['baseline'].get('squad'))}"
                        f" | {_of(wave['baseline'].get('claude-code'))} |")
-    for number in sorted({str(wave["wave"]) for wave in doc["waves"]}):
+    for number in sorted({str(wave["wave"]) for wave in doc["waves"]
+                          if wave["baseline"]}):
         cells = []
         for arm in arms:
             total = arm["totals"]["hidden"].get(number)
             cells.append("—" if total is None else
                          f"{total['points']} of {total['max_points']}"
                          f" ({total['graded']} of {total['plans']} graded)")
-        mine = [wave for wave in doc["waves"] if str(wave["wave"]) == number]
+        mine = [wave for wave in doc["waves"]
+                if str(wave["wave"]) == number and wave["baseline"]]
         base = []
         for kind in ("squad", "claude-code"):
             pairs = [wave["baseline"][kind] for wave in mine
                      if wave["baseline"].get(kind)]
             base.append(_of([sum(pair[0] for pair in pairs),
                              sum(pair[1] for pair in pairs)]) if pairs else "—")
-        lines.append(f"| **all projects** | {number} | " + " | ".join(cells)
+        lines.append(f"| **all projects of the baseline** | {number} | "
+                     + " | ".join(cells)
                      + f" | {base[0]} | {base[1]} |")
     baseline = doc["baseline"]
     lines += ["", f"Baseline of every later run (all models cheap, `main`"
-                  f" {baseline.get('commit', '?')}): wave 1"
-                  f" {_of(baseline.get('wave1'))}, wave 2"
-                  f" {_of(baseline.get('wave2'))}. A wave the suite gained after"
-                  f" that run has no baseline."]
+                  f" {baseline.get('commit', '?')}): Wave 1"
+                  f" {_of(baseline.get('wave1'))}, Wave 2"
+                  f" {_of(baseline.get('wave2'))}."]
     return lines
 
 
@@ -381,8 +385,15 @@ def _refusal_section(doc) -> list[str]:
                     f" {'; '.join(refusal['named']) or 'nobody'} |"
                     f" {'yes' if refusal['met'] else 'no'} |")
     if not rows:
-        lines.append("| — | — | — | — | — | — | — | no wave with one was run |")
+        lines.append("| — | — | — | — | — | — | — | no Wave with one was run |")
     return lines
+
+
+def _against_target(owner: dict) -> str:
+    """Whether a plan met its target exactly, was over it or under it."""
+    if owner["against_target"] == "exactly":
+        return "exactly"
+    return f"{owner['against_target']} by {abs(owner['difference'])}"
 
 
 def _owner_section(doc) -> list[str]:
@@ -390,11 +401,13 @@ def _owner_section(doc) -> list[str]:
     lines = ["", "## Owner actions", "",
              "Every action of the owner is one line of the run's Action Log. A"
              " decision is something only the owner can decide; everything else"
-             " is overhead. The targets: overhead 0, and at most 3 + N decisions"
-             " for a plan of N merged Tasks, two more per failed Task Execution"
-             " and one more where the wave begins with the owner's own commit."
-             " Answers to the Planner's questions are counted and have no"
-             " target.", "",
+             " is overhead. The targets: overhead 0; and a clean plan of N merged"
+             " Tasks costs exactly 3 + N decisions (the Order, yes, go, N"
+             " merges), with two more for each failed Task Execution. Answers to"
+             " the Planner's questions and the owner's own commit are decisions"
+             " as well: they are counted on columns of their own, beside the"
+             " target and not in it, so a plan reads \"3 + N, and 1 owner's"
+             " commit\".", "",
              f"Baseline: {baseline.get('owner_actions', '?')} owner actions, about"
              f" {baseline.get('owner_overhead', '?')} of them overhead."]
     for label, arm in zip(doc["labels"], doc["arms"]):
@@ -403,9 +416,10 @@ def _owner_section(doc) -> list[str]:
                   f"{total['decisions']} decisions ({total['answers']} of them"
                   f" answers), {total['overhead']} overhead,"
                   f" {total['refused']} of all actions refused by the product.", "",
-                  "| Project | Wave | Decisions | Of them answers | Target, answers"
-                  " apart | Over target | Overhead | By kind |",
-                  "|---|---|---|---|---|---|---|---|"]
+                  "| Project | Wave | Decisions held against the target | Target:"
+                  " 3 + N + 2 per failed Task Execution | Met | Owner's commits |"
+                  " Answers | Overhead | By kind |",
+                  "|---|---|---|---|---|---|---|---|---|"]
         for plan in arm["plans"]:
             if not plan["ordered"]:
                 continue
@@ -413,14 +427,17 @@ def _owner_section(doc) -> list[str]:
             kinds = ", ".join(f"{kind} {count}"
                               for kind, count in owner["by_kind"].items())
             lines.append(
-                f"| {plan['project']} | {plan['wave']} | {owner['decisions']} |"
-                f" {owner['answers']} | {owner['target_decisions']} |"
-                f" {owner['over_target']} | {owner['overhead']} | {kinds} |")
+                f"| {plan['project']} | {plan['wave']} |"
+                f" {owner['decisions_against_target']} |"
+                f" {owner['target_decisions']} (3 + {owner['tasks_merged']}"
+                f" + 2 × {owner['failed_executions']}) |"
+                f" {_against_target(owner)} | {owner['owners_commits']} |"
+                f" {owner['answers']} | {owner['overhead']} | {kinds} |")
         overhead = [(plan, line) for plan in arm["plans"] if plan["ordered"]
                     for line in plan["owner"]["overhead_lines"]]
         if overhead:
             lines += ["", "Overhead actions. Each one is filed as a defect:", ""]
-            lines += [f"- {line['at']}, {plan['project']}, wave {plan['wave']}:"
+            lines += [f"- {line['at']}, {plan['project']}, Wave {plan['wave']}:"
                       f" `{line['kind']}`"
                       + (f" for Task {line['task']}" if line.get("task") else "")
                       + (f" — {line['via']}" if line.get("via") else "")
@@ -429,8 +446,14 @@ def _owner_section(doc) -> list[str]:
                    for cause in plan["owner"]["gave_up"]]
         if gave_up:
             lines += ["", "Waves the owner gave up:", ""]
-            lines += [f"- {plan['project']}, wave {plan['wave']}: {cause}"
+            lines += [f"- {plan['project']}, Wave {plan['wave']}: {cause}"
                       for plan, cause in gave_up]
+        if arm["kind"] != "claude-code":
+            lines += ["", "A failed Task Execution is one that did not end in a pull"
+                          " request. One the owner stopped is not counted as"
+                          " failed. An attempt of an execution the builder"
+                          " abandoned — a lost lease — stays `running` in the queue"
+                          " and is counted as running, not as failed."]
     return lines
 
 
@@ -453,21 +476,28 @@ def _cost_section(doc) -> list[str]:
     lines = ["", "## Cost and tokens", "",
              "Every model request priced with `config/prices.yaml`, per model,"
              " the Planner apart. The provider's own figure is what its usage"
-             " rose by between a plan's first and last reading of the money"
-             " guard; it is that plan's cost only when nothing else ran in"
+             " rose by between a plan's first and last reading of the Money"
+             " Guard; it is that plan's cost only when nothing else ran in"
              " between."]
     for label, arm in zip(doc["labels"], doc["arms"]):
         lines += ["", f"### {label}", ""]
         if arm["kind"] == "claude-code":
-            lines += ["What each session reported for itself.", "",
+            lines += ["What each session reported for itself. A session that"
+                      " was ended before it reported is counted with the most"
+                      " it was allowed to spend, and marked as an estimate.", "",
                       "| Project | Wave | Cost (USD) | Turns | Ended |",
                       "|---|---|---|---|---|"]
             lines += [f"| {plan['project']} | {plan['wave']} |"
-                      f" {plan['cost']['usd']:.4f} |"
+                      f" {plan['cost']['usd']:.4f}"
+                      f"{' (estimated)' if plan['cost'].get('estimated') else ''} |"
                       f" {_number(plan['session']['turns'])} |"
                       f" {plan['session']['ended'] or '—'} |"
                       for plan in arm["plans"] if plan["ordered"]]
-            lines += ["", f"Sum: {arm['totals']['cost']['usd']:.4f} USD."]
+            estimated = sum(1 for plan in arm["plans"] if plan["ordered"]
+                            and plan["cost"].get("estimated"))
+            lines += ["", f"Sum: {arm['totals']['cost']['usd']:.4f} USD"
+                          + (f", {estimated} sessions of it estimated."
+                             if estimated else ".")]
             continue
         cost = arm["totals"]["cost"]
         if cost["unpriced"]:
@@ -504,8 +534,12 @@ def _time_section(doc) -> list[str]:
     lines = ["", "## Time", "",
              "Worker time is the sum of attempt durations. Wall time runs from"
              " the plan's first owner action to its last event. Wall time"
-             " without the owner's waiting is the time in which a Task"
-             " Execution or a Planner turn ran.", "",
+             " without the owner's waiting is the time a Task Execution or a"
+             " Planner turn ran: the time a pull request waited for its merge,"
+             " a question for its answer or a draft for its go is not in it."
+             " An Arm's total counts a moment once, however many of its plans"
+             " ran in it; for Claude Code alone it is the sum of the sessions.",
+             "",
              "| Arm | Project | Wave | Worker time (s) | Wall time (s) | Wall time"
              " without the owner's waiting (s) |", "|---|---|---|---|---|---|"]
     for label, arm in zip(doc["labels"], doc["arms"]):
@@ -518,6 +552,11 @@ def _time_section(doc) -> list[str]:
                 f" {_number(time.get('worker_seconds'))} |"
                 f" {_number(time['wall_seconds'])} |"
                 f" {_number(time['wall_seconds_without_owner'])} |")
+        total = arm["totals"]["time"]
+        lines.append(
+            f"| {label} | **all** | | {_number(total.get('worker_seconds'))} |"
+            f" {_number(total['wall_seconds'])} |"
+            f" {_number(total.get('wall_seconds_without_owner'))} |")
     return lines
 
 
@@ -552,7 +591,9 @@ def _waste_section(doc) -> list[str]:
 def _delivered_section(doc) -> list[str]:
     lines = ["", "## Cost and time per delivered Task", "",
              "A delivered Task is one whose pull request was merged. Neither"
-             " number, nor the ratio to Claude Code, has a target.", ""]
+             " number, nor the ratio to Claude Code, has a target. A model"
+             " without a price is counted as nothing, so a cost that holds one"
+             " is too low, and the line says so.", ""]
     for label, arm in zip(doc["labels"], doc["arms"]):
         if arm["kind"] == "claude-code":
             continue
@@ -561,9 +602,11 @@ def _delivered_section(doc) -> list[str]:
             f"- {label}: {totals['tasks']['merged']} delivered Tasks;"
             f" {_number(totals['cost_per_delivered_task'], 4)} USD and"
             f" {_number(totals['worker_seconds_per_delivered_task'])} s of Worker"
-            f" time per delivered Task.")
+            f" time per delivered Task."
+            + (" The cost is too low: " + ", ".join(totals["cost"]["unpriced"])
+               + " has no price." if totals["cost"]["unpriced"] else ""))
     if not any(arm["kind"] == "claude-code" for arm in doc["arms"]):
-        lines.append("- Ratio to Claude Code: no Claude Code arm in this report.")
+        lines.append("- Ratio to Claude Code: no Claude Code Arm in this report.")
     for label, ratio in doc["comparison"].items():
         lines.append(
             f"- {label} against Claude Code, over the {ratio['plans_both_ran']}"
@@ -621,7 +664,7 @@ def _limits_section(doc) -> list[str]:
 
 def _later_line(arm, key: str) -> str:
     entry = arm["later"][key]
-    return f"- {entry['what']} ({entry['decision']}): {entry['value']}."
+    return f"- {entry['what']}: {entry['value']}."
 
 
 def _proof_sections(doc) -> list[str]:
@@ -705,7 +748,7 @@ def _review_section(doc) -> list[str]:
 def _money_section(doc) -> list[str]:
     lines = ["", "## Money", "",
              "Every paid step runs under a recorded go and a cap per provider."
-             " The money guard reads the provider's own usage figure before the"
+             " The Money Guard reads the provider's own usage figure before the"
              " step, before every action that can spend, after every Task and"
              " after the step, and stops the step at the cap."]
     for label, arm in zip(doc["labels"], doc["arms"]):
@@ -726,6 +769,15 @@ def _money_section(doc) -> list[str]:
                    f" ({stopped['spent']} USD, {stopped['when']},"
                    f" {stopped['at']}); " if stopped else "not stopped; ")
                 + f"{len(step.get('refused') or [])} actions refused.")
+            halts = list(step.get("halts") or []) + (
+                [step["halted"]] if step.get("halted") else [])
+            lines += [f"  - Halted at {halt['at']} because a figure could not be"
+                      f" read ({halt['reason']}); "
+                      + (f"resumed at {halt['resumed_at']}."
+                         if halt.get("resumed_at") else "not resumed.")
+                      for halt in halts]
+            if step.get("unread"):
+                lines.append(f"  - Closed without a last reading: {step['unread']}.")
     return lines
 
 
@@ -746,8 +798,8 @@ def run_markdown(doc: dict) -> str:
     lines += ["", "## Known unequal conditions", ""]
     lines += [f"- {condition}" for condition in doc["unequal_conditions"]]
     lines += ["", "## Samples", "",
-              "One run per arm is one sample: a difference of a few points"
-              " between two runs is not yet a finding. Where an arm was run"
+              "One run per Arm is one sample: a difference of a few points"
+              " between two runs is not yet a finding. Where an Arm was run"
               " twice, both runs stand in every table.", ""]
     for section in (_hidden_section, _refusal_section, _owner_section,
                     _cost_section, _time_section, _waste_section,

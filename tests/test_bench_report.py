@@ -178,6 +178,69 @@ def test_attempts_refused_for_a_crash_are_read_from_the_matrix_refusals_own_word
     assert facts.crashes(rows) == {"attempts": 2, "tokens_in": 1000}
 
 
+def _matrix_row(test, kind="new", red="error", stubbed="error", base="missing"):
+    return {"test": test, "kind": kind, "base": base, "red": red,
+            "stubbed": stubbed, "green": None}
+
+
+def _matrix_reason(problems) -> str:
+    """An attempt's reason as the Scheduler writes a refusal of the matrix:
+    the gate, the first three problems, and how many more there are."""
+    return "matrix: " + "; ".join(problems[:3]) + (
+        f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+
+
+def test_the_crash_count_reads_the_sentences_the_matrix_itself_writes():
+    """The count hangs on the matrix's wording. The sentences are produced by
+    `agentctl.matrix` here, not copied: a rewording there fails this test
+    instead of quietly turning the count into 0."""
+    from agentctl import matrix
+
+    crashed = matrix.Rows([_matrix_row("tests.t::a"),
+                           _matrix_row("tests.t::b", stubbed=None)])
+    crashed.stub_said = {"tests.t::a": "TypeError: both arguments; really"}
+    crashed.said = {"tests.t::b": "FileNotFoundError: out.csv"}
+    in_stub, plain = matrix.red_problems(crashed)
+    passed, = matrix.red_problems(matrix.Rows([_matrix_row("tests.t::c",
+                                                           red="passed")]))
+    changed, = matrix.red_problems(matrix.Rows([
+        _matrix_row("tests.t::old", kind="changed", red="missing", stubbed=None,
+                    base="passed")]))
+    assert facts.CRASH_WORDS in in_stub and facts.CRASH_WORDS in plain
+    assert facts.CRASH_WORDS not in passed and facts.CRASH_WORDS not in changed
+    assert facts.refused_for_a_crash(_matrix_reason([in_stub]))
+    assert facts.refused_for_a_crash(_matrix_reason([plain, passed]))
+    # A quote that holds the separator does not hide the crash before it.
+    assert facts.refused_for_a_crash(_matrix_reason([in_stub, changed, passed, plain]))
+    # The baseline counted an attempt under its first problem: a crash that is
+    # only the second or third is not this cause.
+    assert not facts.refused_for_a_crash(_matrix_reason([changed, in_stub]))
+    assert not facts.refused_for_a_crash(_matrix_reason([passed, changed, plain]))
+    assert not facts.refused_for_a_crash("green: 2 failures, 0 errors")
+    assert not facts.refused_for_a_crash(None)
+    rows = [attempt("fail", _matrix_reason([in_stub, changed]), tokens_in=700),
+            attempt("fail", _matrix_reason([changed, in_stub]), tokens_in=300)]
+    assert facts.crashes(rows) == {"attempts": 1, "tokens_in": 700}
+
+
+def test_a_holdout_worker_ended_by_a_limit_is_counted_in_the_limits_table():
+    rows = [attempt(profile="holdout", stage="holdout", holdout=True, turns=12),
+            attempt("fail", "holdout: the Worker stopped: max_turns",
+                    profile="holdout", stage="holdout", holdout=True, turns=30),
+            attempt("fail", "holdout: the Worker stopped: deadline",
+                    profile="holdout", stage="holdout", holdout=True, turns=9),
+            attempt("fail", "holdout: the Worker left no file in .tomsquad/holdout",
+                    profile="holdout", stage="holdout", holdout=True)]
+    table, totals = facts.limits(rows)
+    assert (table[0]["profile"], table[0]["ended_max_turns"],
+            table[0]["ended_deadline"]) == ("holdout", 1, 1)
+    assert totals["ended_max_turns"] == 1 and totals["ended_deadline"] == 1
+    assert facts.limit_of(attempt("fail", "budget: max_turns")) == "max_turns"
+    assert facts.limit_of(attempt("fail", "budget: deadline")) == "deadline"
+    assert facts.limit_of(attempt("fail", "matrix: x")) is None
+    assert facts.limit_of(attempt()) is None
+
+
 # --- executions ---------------------------------------------------------------------------
 
 
@@ -460,7 +523,8 @@ def test_what_a_later_version_records_has_its_place_and_says_so_today():
                           "specification_problem_hints"}
     assert all(entry["value"] == "not recorded by this version"
                for entry in later.values())
-    assert all(entry["decision"].startswith("D") for entry in later.values())
+    assert all(set(entry) == {"what", "value"} and entry["what"]
+               for entry in later.values()), "each names its measure in words"
 
 
 # --- the whole report -----------------------------------------------------------------------
@@ -516,6 +580,8 @@ def test_one_arms_document_holds_every_measure_of_the_plan(conn, tmp_path):
     assert (owner["decisions"], owner["overhead"], owner["answers"]) == (7, 1, 1)
     # order, yes, go + one merge + two for each of the two failed executions.
     assert owner["target_decisions"] == 3 + 1 + 2 * 2
+    assert owner["decisions_against_target"] == 6 and owner["owners_commits"] == 0
+    assert (owner["against_target"], owner["difference"]) == ("under", -2)
     assert owner["gave_up"] == ["budget: max_turns"]
     assert plan["waste"]["share_tokens"] == 0.8
     assert [row["cause"] for row in plan["failures"]] == ["budget: max_turns", "matrix"]
@@ -533,6 +599,15 @@ def test_one_arms_document_holds_every_measure_of_the_plan(conn, tmp_path):
     totals = arm["totals"]
     assert totals["hidden"]["1"] == {"points": 40, "max_points": 268, "graded": 1,
                                      "plans": 5}
+    # The Wave the suite gained after the baseline run is in no total that
+    # stands beside the baseline: 221, not 223.
+    assert totals["hidden"]["2"] == {"points": 0, "max_points": 221, "graded": 0,
+                                     "plans": 4}
+    added = next(plan for plan in arm["plans"]
+                 if (plan["project"], plan["wave"]) == ("ledger-refactor", 2))
+    assert added["in_baseline"] is False and added["max_points"] == 2
+    assert totals["time"] == {"worker_seconds": 1000.0, "wall_seconds": 5500.0,
+                              "wall_seconds_without_owner": 820.0}
     assert totals["owner"]["decisions"] == 7 and totals["owner"]["overhead"] == 1
     assert totals["tasks"]["merged"] == 1
     assert totals["crashes"] == {"attempts": 1, "tokens_in": 40_000}
@@ -574,14 +649,22 @@ def test_the_report_names_every_measure_beside_the_baseline(conn, tmp_path):
     # The run's own numbers.
     assert "| zins | 1 | 40 of 66 | 66 of 66 |" in text
     assert "80 %" in text and "target: at most 25 %" in text
+    # The target as it is written, the plan against it, and no id of a decision.
+    assert "| zins | 1 | 6 | 8 (3 + 1 + 2 × 2) | under by 2 | 0 | 1 | 1 |" in text
+    assert "3 + N, and 1 owner's commit" in text
+    assert "| **all projects of the baseline** | 2 | 0 of 221 (0 of 4 graded) |" in text
+    assert "| ledger-refactor | 2 | not run | — | — |" in text
+    import re
+    assert not re.search(r"\(D\d+\)|\bD\d{1,2}\b", text), "no id of a decision"
+    assert "Money Guard" in text and "money guard" not in text
     assert "| `budget: max_turns` | 2 | 120000 |" in text
     assert "| `testwriter` | `cheap` | 4 | 1 |" in text
     assert "carry-failure" in text and "filed as a defect" in text
     assert "Thomas" in text and "cap 8 USD" in text
     assert text.count("not recorded by this version") >= 5
     assert "nobody answers questions" in text and "no turn limit" in text
-    assert "One run per arm is one sample" in text
-    assert "no Claude Code arm in this report" in text
+    assert "One run per Arm is one sample" in text
+    assert "no Claude Code Arm in this report" in text
 
 
 def test_two_arms_stand_side_by_side_with_the_ratio_to_claude_code(conn, tmp_path):
@@ -604,9 +687,18 @@ def test_two_arms_stand_side_by_side_with_the_ratio_to_claude_code(conn, tmp_pat
     (other.grades / "zins-w1.json").write_text(json.dumps(
         {"project": "zins", "wave": 1, "points": 66, "max_points": 66,
          "passed": True, "refusals": {}, "seed_tests": None, "note": ""}))
+    (other.claude_code / "termine-w1.json").write_text(json.dumps(
+        {"project": "termine", "wave": 1, "wall_s": 1800.0, "reported_usd": 3.0,
+         "estimated": True, "turns": None, "subtype": None, "final": ""}))
+    actions.append(other.actions, kind="order", project="termine", wave=1,
+                   at=BASE.timestamp())
     claude = facts.arm_document(None, other, STANDING, PRICES)
+    cut = next(plan for plan in claude["plans"]
+               if (plan["project"], plan["wave"]) == ("termine", 1))
+    assert cut["cost"] == {"usd": 3.0, "estimated": True, "by_model": {}}
     plan = next(plan for plan in claude["plans"]
                 if (plan["project"], plan["wave"]) == ("zins", 1))
+    assert plan["cost"]["estimated"] is False
     assert plan["cost"]["usd"] == 1.0657 and plan["time"]["wall_seconds"] == 304.6
     assert plan["owner"]["decisions"] == 1 and plan["baseline"] == [66, 66]
     doc = report.run_document(STANDING, [squad, claude],
@@ -618,6 +710,8 @@ def test_two_arms_stand_side_by_side_with_the_ratio_to_claude_code(conn, tmp_pat
     text = report.run_markdown(doc)
     assert "| zins | 1 | 40 of 66 | 66 of 66 | 66 of 66 |" in text
     assert "0.71 times" in text and "2.69 times" in text
+    assert "| termine | 1 | 3.0000 (estimated) |" in text
+    assert "1 sessions of it estimated" in text
 
 
 def test_an_arm_that_was_run_twice_stands_twice_and_the_conditions_are_in_the_json(

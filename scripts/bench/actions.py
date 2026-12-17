@@ -20,7 +20,8 @@ The targets the report holds a run to: overhead is 0, and a clean plan of N
 Tasks costs exactly 3 + N decisions (order, yes, go, N merges); each failed
 Task Execution may cost two more (a requeue, or "re-plan" and the go on the
 replacement). Answers to the Planner's questions are counted and have no
-target.
+target, and the owner's own commit is counted as the decision it is, beside
+the target and not in it.
 
 Two more groups exist so that the log is the whole record of what the harness
 did, and neither is an owner action: **setup** (the seed, the arm's Endpoint
@@ -162,13 +163,15 @@ def sums(lines) -> dict:
     }
 
 
-def target(*, tasks_merged: int, failed_executions: int, commits: int = 0) -> int:
-    """The most decisions, answers apart, a plan may cost.
+def target(*, tasks_merged: int, failed_executions: int) -> int:
+    """The decisions a plan costs when nothing else is needed.
 
-    Order, yes and go; one merge per Task; two per failed Task Execution; and
-    the owner's own commit where the wave begins with one.
+    A clean plan of N Tasks costs exactly 3 + N: the order, yes, go, and one
+    merge per Task. Each failed Task Execution may cost two more. Answers to
+    the Planner's questions and the owner's own commit are decisions too; they
+    are counted beside the target, not in it.
     """
-    return 3 + tasks_merged + 2 * failed_executions + commits
+    return 3 + tasks_merged + 2 * failed_executions
 
 
 def plan_sums(lines, project: str, wave: int, *, tasks_merged: int,
@@ -177,14 +180,18 @@ def plan_sums(lines, project: str, wave: int, *, tasks_merged: int,
     mine = of_plan(lines, project, wave)
     counted = sums(mine)
     commits = counted["by_kind"].get("commit", 0)
-    allowed = target(tasks_merged=tasks_merged,
-                     failed_executions=failed_executions, commits=commits)
-    without_answers = counted["decisions"] - counted["answers"]
+    allowed = target(tasks_merged=tasks_merged, failed_executions=failed_executions)
+    # What is held against the target: every decision but the answers and the
+    # owner's own commits, which are shown on lines of their own.
+    held = counted["decisions"] - counted["answers"] - commits
     gave_up = [line["detail"].get("cause") or "" for line in mine
                if line["kind"] == "cancel-plan" and line["detail"].get("gave_up")]
     return {**counted, "tasks_merged": tasks_merged,
             "failed_executions": failed_executions,
-            "decisions_without_answers": without_answers,
+            "owners_commits": commits,
+            "decisions_against_target": held,
             "target_decisions": allowed,
-            "over_target": max(0, without_answers - allowed),
+            "difference": held - allowed,
+            "against_target": ("exactly" if held == allowed
+                               else "over" if held > allowed else "under"),
             "gave_up": gave_up}
