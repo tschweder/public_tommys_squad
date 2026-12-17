@@ -31,8 +31,9 @@ The tools:
 - ``link_blocking`` — one Blocking Relation, through
   ``tomsquad_link_blocking``.
 - ``unlink_blocking`` — one Blocking Relation removed, through
-  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked or
-  queued; the function writes the audit row.
+  ``tomsquad_unlink_blocking``, and only while the blocked Task is parked: a
+  queued Task with no blocker left would start at once, and a release is the
+  human's; the function writes the audit row.
 - ``board_status``  — what is on one project's board, read from the queue.
 - ``skill_suggestions`` — the skill evidence the Planner may draft from:
   the project's open suggestions and pending proposals, and every
@@ -183,6 +184,7 @@ from . import matrix
 from . import endpoints as endpoints_module
 from . import profiles as profiles_module
 from . import projects as projects_module
+from . import settings as settings_module
 
 COMPONENT = "planner.tools"
 
@@ -1143,9 +1145,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "`blocker`. A Task waiting on a cancelled or failed Task is "
                 "never workable — `board_status` lists it under `stalled` — and "
                 "a cancelled blocker does not release it by itself. Only while "
-                "`blocked` is parked or queued: a Task that is being built or "
-                "has ended is refused and nothing changes. Every unlink is "
-                "recorded with you as its actor."),
+                "`blocked` is parked: a queued Task would start once its last "
+                "blocker is gone, so it is refused, and so is a Task that is "
+                "being built or has ended; nothing changes. For a queued Task, "
+                "file a replacement or leave the relation to the owner. Every "
+                "unlink is recorded with you as its actor."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1163,7 +1167,8 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "the parked Tasks, the blocked Tasks with their blockers and the "
                 "blockers' states, `stalled` — the parked or queued Tasks that "
                 "wait on a cancelled or failed Task, which never become workable "
-                "until the relation is unlinked (`unlink_blocking`) — the failed Tasks with their failure reason, "
+                "until the relation is unlinked (`unlink_blocking`, yours only "
+                "for a parked Task) — the failed Tasks with their failure reason, "
                 "and the reviewing Tasks with their pull request URL. `open` "
                 "is every Task not done or cancelled, with its `impl_paths`: "
                 "work not merged yet, which the outline and `read_file` cannot "
@@ -1173,8 +1178,10 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
                 "use with its `status`, where it came from — \"hand-written\", or "
                 "the bundle a human approved — and, for a bundle-born one, when "
                 "that bundle was approved. A profile that may not be named is "
-                "listed apart with the state that keeps it off a new plan. The "
-                "answer informs; it grants nothing."),
+                "listed apart with the state that keeps it off a new plan. "
+                "`settings` holds every setting's value in force; the keys in "
+                "`not_proposable` (every `gates.` and `proof.` key) are the "
+                "owner's to change. The answer informs; it grants nothing."),
             "inputSchema": {
                 "type": "object",
                 "properties": {"project": {"type": "string", "description": "the project slug"}},
@@ -1331,8 +1338,11 @@ def _definition_list(profiles_by_stage: dict[str, list[str]],
             "description": (
                 "Propose a change to one setting of one project — a retry budget, "
                 "a timeout, a Sandbox limit, the default Worker of a Stage, a "
-                "Worker's turn limit, model or project guidance, a gate's "
-                "threshold, or one of the project's own gates. It is a "
+                "Worker's turn limit, model or project guidance, or a check "
+                "added to the project's own gates. A key that begins with "
+                "`gates.` or `proof.` is the owner's and is refused, except "
+                "`gates.checks` when the list keeps every check in force and "
+                "adds to them. It is a "
                 "**proposal**: the human decides in the panel, it is never "
                 "approved here, and until then the setting keeps its value. "
                 "`key` is a key of the settings catalog — `board_status` lists "
@@ -2864,9 +2874,9 @@ def _waiting_sentence(task: int, waiting: list[dict]) -> str:
     if not waiting:
         return ""
     named = ", ".join(f"Task {entry['id']} ({entry['state']})" for entry in waiting)
-    return (f". Now waiting on it, and never workable until you unlink the"
-            f" relation (`unlink_blocking`) or link them elsewhere and unlink"
-            f" it: {named}")
+    return (f". Now waiting on it, and never workable until the relation is"
+            f" unlinked — you may unlink it (`unlink_blocking`) while the waiting"
+            f" Task is parked; a queued one is the owner's: {named}")
 
 
 def tool_link_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
@@ -2884,8 +2894,9 @@ def tool_unlink_blocking(args: dict, conn, *, ctx: ToolContext) -> dict:
     """Remove one Blocking Relation, through ``tomsquad_unlink_blocking``.
 
     The function is the authority: it reads the Planner's role, refuses a
-    blocked Task that is not parked or queued, and writes the audit row in the
-    same transaction. The answer says what the blocked Task still waits on.
+    blocked Task that is not parked — a queued one in words that say what to do
+    instead — and writes the audit row in the same transaction. The answer says
+    what the blocked Task still waits on.
     """
     blocked = _integer(args, "blocked")
     blocker = _integer(args, "blocker")
@@ -3046,17 +3057,27 @@ def _settings_fact(conn, project: str) -> dict:
     role's settings appear only there, because a role is named by the project —
     and ``pending_proposals`` how many the human has not decided. Read from the
     project file, like the Scheduler; a project with no readable file reports
-    the catalog's defaults.
+    the catalog's defaults. ``not_proposable`` names the keys that are the
+    owner's to change — every gate's and proof's — still listed in ``values``
+    so the Planner can reason about them.
     """
     resolved, facts = projects_module.settings_for(project)
-    values = {row["key"]: row["value"] for row in resolved.describe()}
+    rows = resolved.describe()
+    values = {row["key"]: row["value"] for row in rows}
+    not_proposable = [row["key"] for row in rows if not row["proposable"]]
     pending = conn.execute(
         "SELECT count(*) FROM setting_proposals sp JOIN projects p"
         " ON p.id = sp.project_id WHERE p.slug = %s AND sp.state = 'pending'",
         (project,)).fetchone()[0]
     conn.commit()
     return {"values": values, "set_by_project": resolved.overrides(),
-            "file_found": facts["found"], "pending_proposals": pending}
+            "file_found": facts["found"], "pending_proposals": pending,
+            "not_proposable": not_proposable,
+            "not_proposable_note": (
+                "A gate's or a proof's setting is the owner's to change, and"
+                " `propose_setting` refuses it. The one exception is"
+                " `gates.checks`: you may propose it when the list keeps every"
+                " check in force and adds to them.")}
 
 
 # ---------------------------------------------------------------------------
@@ -4478,7 +4499,27 @@ def tool_propose_setting(args: dict, conn, *, ctx: ToolContext) -> dict:
     through ``tomsquad_propose_setting`` — the one write the Planner has to that
     table. Nothing is approved and no file is written: the project file changes
     only when a human approves in the panel.
+
+    A gate's or a proof's setting is the owner's: it is refused before
+    anything is filed, in :func:`agentctl.settings.proposal_refusal`'s words —
+    except ``gates.checks`` when the list only adds to the checks in force. The
+    guard reads the proposal as :func:`agentctl.setting_proposals.validate`
+    returns it, so the checks in force are those of the very project the row is
+    filed for, whatever spaces the call put around its slug.
     """
+    try:
+        proposal = setting_proposals.validate(args)
+    except setting_proposals.ProposalError as refused:
+        raise ToolError(str(refused)) from None
+    key = proposal["key"]
+    in_force = ()
+    if key == settings_module.ADDITIVE_KEY:
+        resolved = _plan_defaults(proposal["project"])
+        in_force = [] if resolved is None else resolved.get(key)
+    refusal = settings_module.proposal_refusal(key, proposal["value"],
+                                               in_force=in_force)
+    if refusal is not None:
+        raise ToolError(refusal)  # the dispatcher records it as planner.tool_refused
     try:
         filed = setting_proposals.propose(conn, args, actor=ctx.actor,
                                           session=ctx.session)

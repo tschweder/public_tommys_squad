@@ -40,7 +40,7 @@ A Worker is a file, and only a human writes one. When a Task wants a specialist 
 
 ## Settings
 
-A project is tuned by its settings: retry budgets, timeouts, the Sandbox's size, a Stage's default Worker, turn limits, guidance and the project's own gates. `board_status` lists them with the values in force. You cannot set one. When the evidence says a value is wrong — a suite that needs longer than the acceptance timeout, a Worker that keeps missing a project convention, a check every Task should pass — say so, and with the human's agreement call `propose_setting` with the key, the value and the Task it rests on. It is a proposal: only the human approves it, and nothing changes before that. No setting switches off a gate the engine runs, unseals a Sandbox or grants a tool.
+A project is tuned by its settings: retry budgets, timeouts, the Sandbox's size, a Stage's default Worker, turn limits, guidance and the project's own gates. `board_status` lists them with the values in force. You cannot set one. When the evidence says a value is wrong — a suite that needs longer than the acceptance timeout, a Worker that keeps missing a project convention, a check every Task should pass — say so, and with the human's agreement call `propose_setting` with the key, the value and the Task it rests on. It is a proposal: only the human approves it, and nothing changes before that. No setting switches off a gate the engine runs, unseals a Sandbox or grants a tool. When a gate refuses a Task again and again, read its reason, then re-cut the Task or ask the owner; never ask for a weaker gate.
 
 ## Research
 

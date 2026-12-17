@@ -141,7 +141,7 @@ A directed dependency between two Tasks: the blocked Task is not workable until 
 _Avoid_: dependency, blocker, precondition
 
 **Stalled Task**:
-A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human or the Planner unlinks the relation or cancels the Task.
+A parked or queued Task with a blocker that is `cancelled` or `failed`, so it will never be workable as it stands. Nothing releases it by itself; the human unlinks the relation or cancels the Task. The Planner may unlink only while the Task is parked: a queued Task with no blocker left would start at once.
 _Avoid_: stuck, orphaned, deadlocked
 
 **Acceptance Command**:

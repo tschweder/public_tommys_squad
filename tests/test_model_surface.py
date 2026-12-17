@@ -202,7 +202,12 @@ def test_every_measured_surface_is_inside_its_ceiling():
 #: → 44,054: the filing tools take the fourth `type`, `change` — a feature that
 #: replaces a rule and may change or remove existing tests — and say that a
 #: feature leaves existing tests as they are.
-BOARD_TOOLS_RECORDED = 44054
+#: → 44,080: `unlink_blocking` says a queued Task is refused and what to do
+#: instead, `propose_setting` that a `gates.` or `proof.` key is the owner's
+#: (but `gates.checks` may add), and `board_status` names its
+#: `not_proposable` list — a Planner not told proposes what the tool refuses.
+#: → 44,504: the two changes above together, the fourth type beside the guard rails.
+BOARD_TOOLS_RECORDED = 44504
 
 BOARD_TOOLS = {"ceiling": BOARD_TOOLS_RECORDED + surface.HEADROOM,
                "recorded": BOARD_TOOLS_RECORDED}

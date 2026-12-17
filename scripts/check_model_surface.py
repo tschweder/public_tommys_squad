@@ -134,13 +134,15 @@ SURFACES: dict[str, dict] = {
         # tests a Task may remove, which nothing reads, and says only what no
         # tool tells the Planner when it files — which test file goes in
         # `test_paths`, and that only a Task of `type: "change"` may change or
-        # remove an existing test.
+        # remove an existing test. What to do when a gate refuses a Task again
+        # and again raised it once more (→ 13,214): on 2026-12-16 the Planner
+        # answered such a gate by proposing it advisory.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13085 + HEADROOM,
-        "recorded": 13085,
+        "ceiling": 13214 + HEADROOM,
+        "recorded": 13214,
     },
 }
 

@@ -809,9 +809,11 @@ def unlink_blocking(conn, blocked, blocker, actor) -> bool:
 
     The write is ``tomsquad_unlink_blocking``'s, which reads the role it runs
     for: the panel's role may unlink any relation, the Planner's only one whose
-    blocked Task is parked or queued. The function writes the audit row in the
-    same transaction. A refusal is :class:`UnlinkRefused` with the function's
-    sentence, and nothing changed. Returns whether ``blocked`` is workable now.
+    blocked Task is parked (``0066_planner_unlinks_parked.sql``: a queued Task
+    with no blocker left would start at once). The function writes the audit
+    row in the same transaction. A refusal is :class:`UnlinkRefused` with the
+    function's sentence, and nothing changed. Returns whether ``blocked`` is
+    workable now.
     """
     project_id = _task_project(conn, blocked)
     try:
