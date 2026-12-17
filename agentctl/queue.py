@@ -893,9 +893,8 @@ def go(conn, read: dict, release, actor) -> dict:
     release = list(release)
     named = dict(conn.execute("SELECT id, replaces FROM tasks WHERE id = ANY(%s)",
                               (release,)).fetchall())
-    ended_by_another = {named[task_id] for task_id in release
-                        if named.get(task_id) in named}
-    release = [task_id for task_id in release if task_id not in ended_by_another]
+    ended = replaced_among(conn, release)
+    release = [task_id for task_id in release if task_id not in ended]
     projects = {task_id: _task_project(conn, task_id)
                 for task_id in [entry[0] for entry in staged] + release}
     # Every read above may have committed; the go's writes are one transaction
@@ -950,6 +949,20 @@ def go(conn, read: dict, release, actor) -> dict:
                       task=task_id, actor=actor, result=True,
                       **_release_basis(conn, task_id), **_replacement(conn, task_id))
     return {"approved": approved, "released": released, "replaced": replaced}
+
+
+def replaced_among(conn, task_ids) -> set:
+    """The Tasks of ``task_ids`` that another Task of ``task_ids`` replaces.
+
+    A release of all of them — the go, the plan's release — does not release
+    these: the release of their Replacement ends them, so releasing them first
+    would queue a Task, workable for a moment, only to cancel it.
+    """
+    task_ids = list(task_ids)
+    rows = conn.execute("SELECT replaces FROM tasks WHERE id = ANY(%s)"
+                        " AND replaces = ANY(%s)", (task_ids, task_ids)).fetchall()
+    conn.commit()
+    return {row[0] for row in rows}
 
 
 def _carried_out(conn, task_id, marker) -> dict:

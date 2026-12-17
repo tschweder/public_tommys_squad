@@ -937,7 +937,9 @@ def _plan_release_handler(deps):
     """``POST /api/planning/sessions/<id>/release`` — one release for a plan.
 
     Every parked Task of the plan is released, in Task order, and only when all
-    of them are approved: a plan with a draft in it is refused whole, so a
+    of them are approved — except one that another parked Task of the plan
+    replaces, which that Replacement's release ends, and which the answer names
+    under ``replaced``: a plan with a draft in it is refused whole, so a
     release never queues half of what was planned together. Which Task runs
     when is the queue's own rule — a Task that waits on another is queued and
     not workable until its blocker is done.
@@ -952,6 +954,12 @@ def _plan_release_handler(deps):
                 return refusal
             parked = [row[0] for row in
                       connection.execute(_PLAN_PARKED, (session,)).fetchall()]
+            # A parked Task another parked Task of the plan replaces is not
+            # released: its Replacement's release ends it, and releasing it
+            # first would queue it, workable for a moment, only to cancel it.
+            # The answer names it under `replaced`, as the go's does.
+            ended = queue.replaced_among(connection, parked)
+            parked = [task_id for task_id in parked if task_id not in ended]
             drafts = [task_id for task_id in parked
                       if not spec.state(connection, task_id)["approved"]]
             if not parked:
@@ -982,7 +990,15 @@ def _plan_release_handler(deps):
                         break
                     released.append(task_id)
                 if response is None:
-                    response = Response.json({"ok": True, "released": released})
+                    answer = {"ok": True, "released": released}
+                    replaced = [{"task": task_id, "replaced": found["id"],
+                                 "state": found["state"]}
+                                for task_id in released
+                                for found in [_replaced(connection, task_id)]
+                                if found is not None]
+                    if replaced:
+                        answer["replaced"] = replaced
+                    response = Response.json(answer)
         debuglog.emit(COMPONENT, "panel.action", action="plan_release",
                       session=session, tasks=released, ok=response.status == 200)
         return response

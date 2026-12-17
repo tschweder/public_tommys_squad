@@ -131,6 +131,34 @@ def test_the_go_answers_the_replacements_it_carried_out(panel, conn):
         recut, failed, "cancelled")
 
 
+def test_the_plans_release_does_not_queue_a_task_another_task_of_the_plan_replaces(
+        panel, conn):
+    """Released one by one, the old cut would be queued — and workable — before
+    its re-cut's release cancels it. It is not released at all: the re-cut's
+    release cancels it, and the answer names it under `replaced`."""
+    project = make_project(conn)
+    make_session(conn, project)
+    old = _task(conn, project, title="the old cut")
+    recut = _task(conn, project, title="the re-cut")
+    _replaces(conn, recut, old)
+    queue.approve(conn, old, "panel")
+    queue.approve(conn, recut, "panel")
+    cookie = _login(_port(panel))
+
+    status, body = _post(_port(panel), f"/api/planning/sessions/{SESSION}/release",
+                         cookie, {})
+
+    assert (status, body["ok"]) == (200, True)
+    assert body["released"] == [recut]
+    assert body["replaced"] == [{"task": recut, "replaced": old,
+                                 "state": "cancelled"}]
+    assert _state(conn, old) == "cancelled"
+    releases = conn.execute("SELECT count(*) FROM task_releases WHERE task_id = %s",
+                            (old,)).fetchone()[0]
+    conn.commit()
+    assert releases == 0
+
+
 # --- a running Task is stopped, not cancelled ---------------------------------------------
 
 
