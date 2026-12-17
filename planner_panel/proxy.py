@@ -82,7 +82,7 @@ def register(router, deps=None) -> None:
     """`/tph/<path:rest>`, for the two methods TPH's contract serves.
 
     `deps` is unused: the proxy is a relay, not a database client. The route
-    keeps the router's default `csrf=True`: TPH's only caller is the panel's
+    keeps the router's default `csrf=True`: this route's only caller is the panel's
     own frontend (`api.js`), which already sends `X-Requested-With: tomsquad`
     on every POST, exactly as every other panel route requires.
     """

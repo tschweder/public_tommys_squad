@@ -187,9 +187,10 @@ def tph_panel_token() -> str:
     """The one credential TPH and the panel share.
 
     TPH has no login of its own: every route but ``/health`` requires this
-    value in the ``X-TPH-Token`` header, and the panel's proxy is the only
-    caller that ever sends it, added to a request only once the browser's own
-    panel session has already been checked.
+    value in the ``X-TPH-Token`` header. The panel's proxy sends it, added to a
+    request only once the browser's own panel session has already been checked,
+    and so does the owner's re-plan of a failed Task (``agentctl/replan.py``),
+    from the panel's own route and from the human's ``cli`` service.
     """
     return require("TPH_PANEL_TOKEN")
 
