@@ -312,6 +312,44 @@ def test_a_test_the_cross_check_appended_is_never_said_to_fail_alike():
     assert carry._failing_alike(facts, run) == ["tests.test_x::k1"]
 
 
+def test_a_hint_that_fails_says_nothing_and_raises_nothing(monkeypatch):
+    """Whatever the hint meets, it is a hint: it answers no test."""
+    from types import SimpleNamespace
+
+    from agentctl import gates, junit
+
+    green = _report(k1="NameError: name 'x' is not defined")
+    run = gates.AcceptanceRun(1, junit.parse(green), "", green)
+    # Facts the hint cannot read: no record of what the Task did to its tests.
+    torn = SimpleNamespace(matrix={"red": junit.details(green)})
+    assert carry._failing_alike(torn, run) == []
+
+    def broken(rows, green):
+        raise RuntimeError("the hint broke")
+    monkeypatch.setattr(carry.matrix, "failing_alike", broken)
+    facts = SimpleNamespace(matrix={
+        "red": junit.details(green), "stubbed": None, "base": {},
+        "told": {"changed": [], "renamed": {}, "removable": []}})
+    assert carry._failing_alike(facts, run) == []
+
+
+def test_a_hint_that_fails_leaves_the_verdict_and_the_failure_report_as_they_are(
+        conn, forge_root, tmp_path, image, model_server, monkeypatch):
+    def broken(rows, green):
+        raise RuntimeError("the hint broke")
+    monkeypatch.setattr(carry.matrix, "failing_alike", broken)
+
+    outcome, _, forge, attempts = _run(conn, forge_root, tmp_path, model_server,
+                                       _files(BROKEN))
+
+    assert outcome == "failed"
+    refused = [row for row in attempts if row["stage"] == "implementation"]
+    assert refused and all(row["reason"].startswith("green: ") for row in refused)
+    assert refused[0]["failure_report"].startswith("gate: green\ndetail: ")
+    assert SAME_WAY not in refused[0]["failure_report"]
+    assert SAME_WAY not in forge.created[0]["body"]
+
+
 def test_a_green_gate_that_fails_otherwise_says_nothing_of_the_kind(
         conn, forge_root, tmp_path, image, model_server):
     """The implementation is wrong, not the test: it fails another way."""

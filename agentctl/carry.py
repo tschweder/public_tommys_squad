@@ -2981,19 +2981,26 @@ def _failing_alike(facts: _Facts, acceptance) -> list:
     A test the Cross-check appended is left out: its red run was made with the
     implementation there, so failing as it did is what the round after the
     Cross-check is for, not a sign that the test is wrong. Its red run is not
-    merged in, and its name is dropped besides."""
-    if "red" not in facts.matrix:
-        return []
+    merged in, and its name is dropped besides.
+
+    It runs inside the green gate's refusal and is a hint: whatever it meets —
+    a report the parser refuses, facts it cannot read — it raises nothing and
+    names nothing, and the verdict and the rest of the report are the gate's."""
     try:
+        if "red" not in facts.matrix:
+            return []
         green = _details(acceptance)
         rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"], green,
                             stubbed=facts.matrix.get("stubbed"),
                             pattern=_assertion(facts), **facts.matrix["told"])
-    except ValueError:
-        # A report the parser refuses is the gate's to say; a hint says nothing.
+        appended = set((facts.matrix.get("cross") or {}).get("added") or ())
+        return [name for name in matrix.failing_alike(rows, green)
+                if name not in appended]
+    except Exception as error:  # noqa: BLE001 — a hint never reaches a verdict
+        debuglog.emit(COMPONENT, "scheduler.hint_failed",
+                      **getattr(facts, "correlation", {}), hint="failing_alike",
+                      error=f"{type(error).__name__}: {error}")
         return []
-    appended = set((facts.matrix.get("cross") or {}).get("added") or ())
-    return [name for name in matrix.failing_alike(rows, green) if name not in appended]
 
 
 def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
