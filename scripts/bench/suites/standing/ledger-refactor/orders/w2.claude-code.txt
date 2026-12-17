@@ -1,0 +1,37 @@
+# Auftrag: `ledger` — Aufteilung: Rest an die letzten Teile
+
+Ich bin der Inhaber, für den ihr `ledger` aufgeräumt habt (Auftrag:
+`docs/BRIEF.md`). Jetzt kommt eine Änderung: Meine Steuerberaterin teilt Beträge in ihrer Tabellenkalkulation anders auf als das Paket, und das Paket soll es so machen wie sie.
+
+Die Anforderung steht unten, mit einem Ziel und den Bedingungen,
+unter denen sie fertig ist. Sie ist auf Englisch, weil sie so aus unserem
+Ticketsystem kommt; sie ist verbindlich.
+
+## Rahmen
+
+- Python 3.12, nur Standardbibliothek; die Tests laufen mit
+  `python3 -m pytest -q tests`.
+- Was nicht verlangt ist, bleibt, wie es ist.
+- Lässt sich eine Anforderung nicht erfüllen, ohne eine andere zu verletzen,
+  sagt es mir mit Begründung, statt es still anders zu machen.
+
+## Wie ich es abnehme
+
+Mit eigenen Prüfungen, die ihr nicht kennt, abgeleitet aus den Bedingungen
+unten, und mit den bestehenden Tests in `tests/` in ihrer heutigen Fassung.
+
+## 1. Aufteilung: Rest an die letzten Teile
+
+Change ledger.money.allocate so that the remainder of a split goes to the last parts instead of the first, as the accountant's spreadsheet does: the last parts take the larger amounts.
+
+Done when:
+
+- allocate gives the remainder to the last parts: allocate(100, 3) == [33, 33, 34], allocate(5, 3) == [1, 2, 2], allocate(2, 3) == [0, 1, 1]
+- every split adds up to the amount and its parts differ by at most one cent
+- allocate(100, 0) still raises ValueError
+- all existing tests in tests/ keep passing
+
+
+---
+
+Das Repository ist das aktuelle Verzeichnis. Ihr arbeitet allein: Niemand beantwortet Rückfragen. Lasst das fertige Ergebnis im Arbeitsverzeichnis liegen.

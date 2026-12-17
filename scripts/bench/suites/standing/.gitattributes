@@ -1,0 +1,5 @@
+# The contracts, orders, hidden checks and Reference Solutions of the standing
+# suite are frozen byte for byte (tests/test_bench_standing.py compares hashes).
+# Some hold CRLF line ends or bytes that are not UTF-8 on purpose: git must not
+# convert any of them.
+* -text

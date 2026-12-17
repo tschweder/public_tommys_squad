@@ -1,0 +1,1170 @@
+"""tests/test_bench_owner.py — the owner of an order-driven run, and what is written down.
+
+An order-driven benchmark has an owner: an agent outside the product that
+gives the order, answers the Planner, gives go and merges. How much that owner
+had to do is a measure of the product, so it is proved here, with no model, no
+forge and no panel, that
+
+- **every action is one line of the Action Log** with its kind, counted as a
+  decision or as overhead, and that the two sums and a plan's target are
+  computed from those lines alone;
+- **an action uses what the deployed product offers and says so**: go, re-plan
+  and cancelling a plan use the product's own route where it has one, and a
+  step of the harness otherwise — and carrying a failure to the Planner by
+  hand is overhead, because that is what it is;
+- **the merge is one pull request per call**, through the human's own merge
+  tool behind its guard, with the owner's token, and nothing merges a plan;
+- **the Owner Policy is stored with the run before it starts**, and what it
+  forbids the harness does not offer: a second requeue is refused, and there
+  is no command that changes a setting, a limit or a test;
+- **an action that can spend asks the money guard first.**
+"""
+from __future__ import annotations
+
+import hashlib
+import http.server
+import json
+import re
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from agentctl import merge as product_merge  # noqa: E402
+from scripts.bench import (actions, merge_step, orders, owner as owners,  # noqa: E402
+                           panel as panels, record)
+
+STANDING = orders.load("standing")
+PROJECTS = {project.key: {"slug": f"bd-{project.key}", "owner": "bench",
+                          "repo": f"bd-{project.key}"}
+            for project in STANDING.projects}
+
+
+# --- the Action Log --------------------------------------------------------------------
+
+
+def test_every_kind_is_a_decision_or_overhead_as_the_decision_lists_them():
+    assert actions.DECISIONS == (
+        "order", "yes", "answer", "go", "merge", "requeue", "replan",
+        "go-replacement", "cancel-plan", "commit")
+    assert all(actions.group_of(kind) == "decision" for kind in actions.DECISIONS)
+    assert all(actions.group_of(kind) == "overhead" for kind in actions.OVERHEADS)
+    assert {"continue", "carry-failure", "cancel", "stop", "reorder",
+            "approve-protected"} <= set(actions.OVERHEADS)
+    # What the harness does that is no owner action is in neither sum.
+    assert actions.group_of("seed") == "setup" and actions.group_of("halt") == "guard"
+
+
+def test_a_line_carries_its_kind_its_group_and_what_it_used(tmp_path):
+    log = tmp_path / "actions.jsonl"
+    line = actions.append(log, kind="go", project="zins", wave=1, session="s1",
+                          via="harness: approve and release", at=0.0)
+    assert line["group"] == "decision" and line["at"] == "1970-01-01T00:00:00Z"
+    actions.append(log, kind="continue", project="zins", wave=1, session="s1")
+    assert [(row["kind"], row["group"]) for row in actions.read(log)] == [
+        ("go", "decision"), ("continue", "overhead")]
+    assert len(log.read_text().splitlines()) == 2
+
+
+def test_a_kind_the_log_does_not_know_is_refused(tmp_path):
+    with pytest.raises(actions.LogError, match="not a kind"):
+        actions.append(tmp_path / "a.jsonl", kind="raise-limit")
+    (tmp_path / "b.jsonl").write_text('{"kind": "tidy"}\n')
+    with pytest.raises(actions.LogError, match="line 1"):
+        actions.read(tmp_path / "b.jsonl")
+
+
+def test_the_group_is_derived_and_cannot_be_edited_into_a_decision(tmp_path):
+    log = tmp_path / "actions.jsonl"
+    log.write_text(json.dumps({"kind": "continue", "group": "decision",
+                               "project": "zins", "wave": 1}) + "\n")
+    assert actions.read(log)[0]["group"] == "overhead"
+
+
+def _lines(*kinds, project="zins", wave=1, **fields):
+    return [{"at": f"2026-12-16T10:00:{index:02d}Z", "kind": kind,
+             "group": actions.group_of(kind), "project": project, "wave": wave,
+             "session": "s1", "ok": True, "detail": {}, **fields}
+            for index, kind in enumerate(kinds)]
+
+
+def test_a_clean_plan_of_n_tasks_costs_three_plus_n_decisions_and_no_overhead():
+    lines = _lines("order", "yes", "go", "merge", "merge", "merge")
+    plan = actions.plan_sums(lines, "zins", 1, tasks_merged=3, failed_executions=0)
+    assert (plan["decisions"], plan["overhead"]) == (6, 0)
+    assert plan["target_decisions"] == 6 and plan["decisions_against_target"] == 6
+    assert (plan["against_target"], plan["difference"]) == ("exactly", 0)
+    assert plan["owners_commits"] == 0
+
+
+def test_a_failed_execution_allows_two_more_and_answers_have_no_target():
+    lines = _lines("commit", "order", "answer", "answer", "yes", "go", "replan",
+                   "go-replacement", "merge", "continue", "carry-failure")
+    plan = actions.plan_sums(lines, "zins", 1, tasks_merged=1, failed_executions=1)
+    assert plan["decisions"] == 9 and plan["answers"] == 2
+    assert plan["overhead"] == 2
+    assert [row["kind"] for row in plan["overhead_lines"]] == ["continue",
+                                                               "carry-failure"]
+    # The target is 3 + N and two for the failure. The owner's own commit and
+    # the answers are decisions that stand beside it, not in it.
+    assert plan["target_decisions"] == 3 + 1 + 2
+    assert plan["owners_commits"] == 1 and plan["answers"] == 2
+    assert plan["decisions_against_target"] == 9 - 2 - 1
+    assert plan["against_target"] == "exactly"
+
+
+def test_a_plan_is_said_to_be_over_or_under_its_target():
+    over = actions.plan_sums(_lines("order", "yes", "go", "merge", "requeue",
+                                    "requeue"), "zins", 1, tasks_merged=1,
+                             failed_executions=0)
+    assert (over["against_target"], over["difference"]) == ("over", 2)
+    under = actions.plan_sums(_lines("order", "go", "merge"), "zins", 1,
+                              tasks_merged=1, failed_executions=0)
+    assert (under["against_target"], under["difference"]) == ("under", -1)
+
+
+def test_the_sums_are_per_plan_and_setup_is_in_neither():
+    lines = (_lines("order", "go") + _lines("order", "message", wave=2)
+             + _lines("seed", "halt"))
+    assert actions.sums(actions.of_plan(lines, "zins", 2)) | {"overhead_lines": []} == {
+        "decisions": 1, "overhead": 1, "answers": 0, "refused": 0,
+        "by_kind": {"message": 1, "order": 1}, "overhead_lines": []}
+    assert actions.sums(lines)["decisions"] == 3
+    assert actions.sums(lines)["overhead"] == 1
+
+
+def test_an_action_the_product_refused_still_counts_and_is_named():
+    lines = _lines("go", "go")
+    lines[0]["ok"] = False
+    assert actions.sums(lines)["decisions"] == 2 and actions.sums(lines)["refused"] == 1
+
+
+# --- the run's directory and the Owner Policy ----------------------------------------------
+
+
+def a_run(tmp_path, **changes) -> record.Run:
+    options = {"run_id": "r1", "suite": "standing",
+               "arm": {"name": "all-cheap", "kind": "squad"},
+               "projects": PROJECTS, "clock": lambda: 0.0}
+    options.update(changes)
+    return record.create(tmp_path, **options)
+
+
+def test_the_policy_is_stored_with_the_run_before_it_starts(tmp_path):
+    run = a_run(tmp_path)
+    stored = run.directory / "OWNER-POLICY.md"
+    assert stored.read_bytes() == record.POLICY.read_bytes()
+    assert run.doc["policy"] == {
+        "file": "OWNER-POLICY.md",
+        "sha256": hashlib.sha256(record.POLICY.read_bytes()).hexdigest()}
+    assert record.load(tmp_path, "r1").doc == run.doc
+    assert not run.actions.exists(), "nothing was done yet"
+
+
+def test_the_shipped_policy_says_what_the_decision_asks_of_the_owner():
+    text = " ".join(record.POLICY.read_text(encoding="utf-8").split())
+    for sentence in ("only from the Order, the contract and the examples",
+                     "gives go to a plan as proposed",
+                     "merges each pull request by itself",
+                     "requeues a failed Task once",
+                     "gives up a Wave after the third failed attempt at the same cause",
+                     "does not weaken a gate", "does not write a test",
+                     "does not raise a limit"):
+        assert sentence in text, sentence
+    assert "nobody answers questions" in text and "no turn limit" in text
+
+
+def test_a_policy_changed_after_the_start_refuses_the_run(tmp_path):
+    run = a_run(tmp_path)
+    run.check_policy()
+    (run.directory / "OWNER-POLICY.md").write_text("The owner may do anything.\n")
+    with pytest.raises(record.Refused, match="Owner Policy"):
+        run.check_policy()
+
+
+def test_a_run_is_not_created_twice_and_names_only_projects_of_its_suite(tmp_path):
+    a_run(tmp_path)
+    with pytest.raises(record.Refused, match="exists"):
+        a_run(tmp_path)
+    with pytest.raises(record.Refused, match="r/1"):
+        a_run(tmp_path, run_id="r/1")
+    with pytest.raises(record.Refused, match="no project"):
+        record.load(tmp_path, "r1").project("shop")
+
+
+# --- the product, as the owner's commands see it ---------------------------------------------
+
+
+class FakePanel:
+    """The panel's routes the owner uses, over an in-memory board.
+
+    ``routes`` names the routes a later version of the product adds — go,
+    cancelling a plan, re-plan; without one the router answers as the real one
+    does for a path it does not know.
+    """
+
+    def __init__(self, routes=()):
+        self.routes = set(routes)
+        self.calls: list[tuple] = []
+        self.sessions: dict = {}
+        self.tasks: dict = {}
+        self.refuse_approve = ""
+        self.control: dict = {}
+
+    def task(self, task_id, session, state="parked", **fields):
+        self.tasks[task_id] = {
+            "id": task_id, "title": f"Task {task_id}", "state": state,
+            "session": session, "approved": False, "sha256": f"hash-{task_id}",
+            "failure_reason": "", "pr_number": None, "epoch": 1, **fields}
+
+    def _plan(self, session):
+        return [task for task in self.tasks.values() if task["session"] == session]
+
+    def call(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        found = re.fullmatch(r"/tph/sessions", path)
+        if found and method == "POST":
+            session = f"00000000-0000-4000-8000-{len(self.sessions) + 1:012d}"
+            self.sessions[session] = {"project": body["project"],
+                                      "title": body["title"], "events": []}
+            return 200, {"id": session}
+        found = re.fullmatch(r"/tph/sessions/([^/]+)/(messages|answers|stop)", path)
+        if found and method == "POST":
+            session, what = found.groups()
+            events = self.sessions[session]["events"]
+            if what == "stop":
+                return 409, {"error": "no turn is running"}
+            kind = "user" if what == "messages" else "answer"
+            events.append({"seq": len(events) + 1, "kind": kind, "payload": body})
+            return 200, {"ok": True}
+        found = re.fullmatch(r"/tph/sessions/([^/]+)/events\?after=(\d+)", path)
+        if found and method == "GET":
+            session, after = found.groups()
+            return 200, {"events": [event for event in self.sessions[session]["events"]
+                                    if event["seq"] > int(after)]}
+        found = re.fullmatch(r"/api/planning/sessions/([^/]+)/(tasks|approve|release"
+                             r"|go|cancel)", path)
+        if found:
+            session, what = found.groups()
+            plan = self._plan(session)
+            if what == "tasks" and method == "GET":
+                return 200, {"session": session, "project": "bd-zins",
+                             "archived_at": (self.sessions.get(session) or {}).get(
+                                 "archived_at"),
+                             "tasks": [
+                    {"id": task["id"], "title": task["title"], "state": task["state"],
+                     "type": task.get("type", "feature"),
+                     "spec": {"sha256": task["sha256"], "approved": task["approved"]},
+                     "blockers": []} for task in plan]}
+            if what in ("go", "cancel") and what not in self.routes:
+                return 404, {"error": "not found"}
+            approved = []
+            if what in ("approve", "go"):
+                problem = self.refuse_approve
+                drafts = {str(task["id"]): task["sha256"] for task in plan
+                          if task["state"] == "parked" and not task["approved"]}
+                if not problem and any(task.get("type") == "protected"
+                                       and str(task["id"]) in drafts for task in plan):
+                    problem = "a protected Task is approved by itself"
+                if not problem and (body or {}).get("specs") != drafts:
+                    problem = "a draft is not named"
+                if problem:
+                    # Nothing is changed by a refused approval, or a refused go.
+                    return 409, {"ok": False, "error": problem, "problems": [problem]}
+                for task in plan:
+                    task["approved"] = True
+                approved = [{"task": int(task_id), "version": 1, "sha256": sha}
+                            for task_id, sha in sorted(drafts.items())]
+                if what == "approve":
+                    return 200, {"ok": True, "approved": approved}
+            if what in ("release", "go"):
+                released = [task["id"] for task in plan
+                            if task["state"] == "parked" and task["approved"]]
+                for task in plan:
+                    if task["id"] in released:
+                        task["state"] = "queued"
+                answer = {"ok": True, "released": released}
+                return 200, {**answer, "approved": approved} if what == "go" else answer
+            if what == "cancel":
+                for task in plan:
+                    if task["state"] in ("parked", "queued", "failed"):
+                        task["state"] = "cancelled"
+                return 200, {"ok": True}
+        found = re.fullmatch(r"/api/tasks/(\d+)(?:/(requeue|cancel|stop|replan|approve))?",
+                             path)
+        if found:
+            task = self.tasks.get(int(found.group(1)))
+            what = found.group(2)
+            if what == "replan" and "replan" not in self.routes:
+                return 404, {"error": "not found"}
+            if task is None:
+                return 404, {"ok": False, "error": f"Task {found.group(1)} is unknown"}
+            if what is None:
+                # The Task view's own shape: the Task under `task`, the epoch
+                # a Stop Request is bound to under `stop`.
+                running = task["state"] in ("claimed", "building")
+                return 200, {"task": {"id": task["id"], "title": task["title"],
+                                      "state": task["state"],
+                                      "type": task.get("type", "feature"),
+                                      "failure_reason": task["failure_reason"],
+                                      "pr_number": task["pr_number"]},
+                             "plan": [], "executions": [],
+                             "spec": {"sha256": task["sha256"],
+                                      "approved": task["approved"],
+                                      "protected_named": task.get("protected", [])},
+                             "stop": {"epoch": task["epoch"] if running else None,
+                                      "requests": []}}
+            if what == "requeue":
+                if task["state"] != "failed":
+                    return 409, {"ok": False,
+                                 "error": f"Task {task['id']} is {task['state']}"}
+                task["state"] = "queued"
+            elif what == "cancel":
+                if task["state"] in ("claimed", "building"):
+                    return 409, {"ok": False,
+                                 "error": f"Task {task['id']} is {task['state']}"}
+                task["state"] = "cancelled"
+            elif what == "stop":
+                task["stop_requested"] = body["epoch"]
+            elif what == "approve":
+                if body.get("sha256") != task["sha256"]:
+                    return 409, {"ok": False, "error": "the specification changed"}
+                if sorted(body.get("protected_paths") or []) != sorted(
+                        task.get("protected", [])):
+                    return 409, {"ok": False, "error": f"Task {task['id']} changes"
+                                 f" protected paths — the approval must name them"}
+                task["approved"] = True
+                return 200, {"ok": True, "version": 1, "sha256": task["sha256"]}
+            elif what == "replan":
+                return 200, {"ok": True, "session": task["session"]}
+            return 200, {"ok": True}
+        found = re.fullmatch(r"/api/builder/([^/]+)/control", path)
+        if found and method == "POST":
+            self.control[found.group(1)] = body["desired"]
+            return 200, {"ok": True, "desired": body["desired"]}
+        return 404, {"error": "not found"}
+
+    def posts(self):
+        return [(path, body) for method, path, body in self.calls if method == "POST"]
+
+
+class FakeCheckout:
+    def __init__(self, world, files):
+        self.world, self.files = world, dict(files)
+
+    def export_tree(self, dest, ref="HEAD"):
+        for path, content in self.files.items():
+            target = Path(dest) / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        return Path(dest)
+
+    def import_tree(self, src):
+        self.staged = {path.relative_to(src).as_posix(): path.read_bytes()
+                       for path in sorted(Path(src).rglob("*")) if path.is_file()}
+
+    def commit(self, message):
+        raise AssertionError("the Scheduler's identity is not the owner's")
+
+    def _git(self, *args, auth=False):
+        return "c0ffee" * 6 + "c0ff\n" if args[0] == "rev-parse" else ""
+
+    def _run(self, *args, auth=False, check=True):
+        if "commit" in args:
+            self.world.commits.append(args[args.index("-m") + 1])
+            self.world.authors.append(tuple(
+                arg.split("=", 1)[1] for arg in args if arg.startswith("user.")))
+        elif args[0] == "diff":
+            return SimpleNamespace(returncode=0 if self.staged == self.files else 1)
+        elif args[0] == "push":
+            self.world.pushes.append((args, auth))
+            self.world.remote = dict(self.staged)
+        return SimpleNamespace(returncode=0)
+
+
+class World:
+    """Everything an owner's command touches, with nothing real behind it."""
+
+    def __init__(self, tmp_path, routes=()):
+        self.panel = FakePanel(routes)
+        self.run = a_run(tmp_path)
+        self.merged: list[tuple] = []
+        self.merge_refusal: Exception | None = None
+        self.commits: list[str] = []
+        self.authors: list[tuple] = []
+        self.pushes: list[tuple] = []
+        self.remote: dict = {}
+        self.filed: list[tuple] = []
+        self.allowed: list[str] = []
+        self.block = ""
+        self.tokens = 0
+        world = self
+
+        class Guard:
+            def allow(self, kind, **where):
+                if kind not in actions.SPENDING:
+                    return
+                if world.block:
+                    raise owners.money.CapReached(world.block)
+                world.allowed.append(kind)
+
+            def check(self, when, **where):
+                return {"stopped": bool(world.block)}
+
+        self.guard = Guard()
+
+    def token(self):
+        self.tokens += 1
+        return "owner-token"
+
+    def merge(self, conn, forge, project, number, *, token):
+        if self.merge_refusal is not None:
+            raise self.merge_refusal
+        self.merged.append((project["slug"], number, token, forge))
+        return {"number": number, "head": {"sha": "abc"}}
+
+    def clone(self, root, project, *, branch, token):
+        self.cloned_with = token
+        return FakeCheckout(self, self.remote)
+
+    def file_task(self, intent, session):
+        self.filed.append((intent, session))
+        task_id = 900 + len(self.filed)
+        self.panel.task(task_id, session)
+        return task_id
+
+    def owner(self) -> owners.Owner:
+        deps = owners.Deps(
+            panel=self.panel, human=lambda: SimpleNamespace(close=lambda: None),
+            forge=lambda token: f"forge-as-{token}", token=self.token,
+            clone=self.clone, file_task=self.file_task,
+            identity=lambda: ("Ada Owner", "ada@owner.example"),
+            pull_task=lambda slug, number: next(
+                (task["id"] for task in self.panel.tasks.values()
+                 if task["pr_number"] == number), None),
+            merge=self.merge, clock=lambda: 1000.0, sleep=lambda seconds: None,
+            say=lambda text: None)
+        return owners.Owner(deps, self.run, STANDING, self.guard)
+
+    def log(self):
+        return actions.read(self.run.actions)
+
+
+@pytest.fixture
+def world(tmp_path) -> World:
+    return World(tmp_path)
+
+
+def ordered(world, project="zins", wave=1):
+    """A plan the Planner filed two drafts for; ``(owner, session)``."""
+    owner = world.owner()
+    session = owner.order(project, wave)["session"]
+    world.panel.task(11, session)
+    world.panel.task(12, session)
+    return owner, session
+
+
+# --- the order, the messages ------------------------------------------------------------------
+
+
+def test_the_order_starts_one_session_and_gives_the_suites_text_for_this_project(world):
+    line = world.owner().order("zins", 1)
+    (start, started), (message, sent) = world.panel.posts()
+    assert start == "/tph/sessions" and started["project"] == "bd-zins"
+    assert message == f"/tph/sessions/{line['session']}/messages"
+    project = STANDING.project("zins")
+    assert sent == {"content": orders.order_text(
+        project, project.wave(1), "squad", repository="bench/bd-zins")}
+    assert "bench/bd-zins" in sent["content"] and "{repository}" not in sent["content"]
+    # Starting the session and the first message are one decision.
+    assert [(row["kind"], row["group"]) for row in world.log()] == [
+        ("order", "decision")]
+    assert line["via"].startswith("product:")
+
+
+def test_a_wave_that_begins_with_the_owners_commit_is_not_ordered_before_it(world):
+    owner = world.owner()
+    with pytest.raises(owners.Refused, match="commit"):
+        owner.order("zins", 2)
+    assert world.panel.calls == [] and world.log() == []
+    project = STANDING.project("zins")
+    world.remote = {**orders.seed_files(project), "zins/__init__.py": b"# built\n"}
+    line = owner.commit("zins", 2)
+    assert (line["kind"], line["group"]) == ("commit", "decision")
+    wave = project.wave(2)
+    assert world.commits == [wave.commit_message]
+    assert world.authors == [("Ada Owner", "ada@owner.example")], (
+        "the owner's commit is the owner's, not the Scheduler's")
+    for path, content in orders.commit_files(wave).items():
+        assert world.remote[path] == content
+    assert world.remote["zins/__init__.py"] == b"# built\n", "the owner changes his files only"
+    (args, auth), = world.pushes
+    assert args[0] == "push" and auth and not any("force" in arg for arg in args)
+    assert world.cloned_with == "owner-token"
+    assert owner.order("zins", 2)["kind"] == "order"
+
+
+def test_a_commit_replaces_the_directories_the_suite_says_it_replaces(world):
+    project = STANDING.project("abgleich")
+    wave = project.wave(2)
+    assert "beispiele" in wave.commit_replaces
+    world.remote = dict(orders.seed_files(project))
+    old = [path for path in world.remote if path.startswith("beispiele/")]
+    world.owner().commit("abgleich", 2)
+    new = orders.commit_files(wave)
+    assert old and not any(path in world.remote for path in old if path not in new)
+
+
+def test_a_pre_written_task_is_filed_through_the_planners_door_and_no_model_is_asked(
+        world):
+    project = STANDING.project("ledger-refactor")
+    wave = next(wave for wave in project.waves if wave.kind == "task")
+    line = world.owner().order("ledger-refactor", wave.number)
+    assert [path for path, _body in world.panel.posts()] == ["/tph/sessions"], (
+        "a session to hold the plan, and no message")
+    (intent, session), = world.filed
+    assert session == line["session"] and line["task"] == 901
+    assert intent["test_paths"] == list(wave.task["test_paths"])
+    assert line["kind"] == "order" and "pre-written Task" in line["via"]
+
+
+def test_a_pre_written_task_the_planners_door_refuses_is_logged_as_refused(world):
+    def refuse(intent, session):
+        raise owners.Refused("the pre-written Task was refused: no such project")
+
+    world.file_task = refuse
+    project = STANDING.project("ledger-refactor")
+    wave = next(wave for wave in project.waves if wave.kind == "task")
+    line = world.owner().order("ledger-refactor", wave.number)
+    assert not line["ok"] and "no such project" in line["detail"]["error"]
+    assert line["session"], "the session that was started is not lost"
+
+
+@pytest.mark.parametrize("kind, group", [
+    ("yes", "decision"), ("continue", "overhead"), ("message", "overhead"),
+    ("carry-failure", "overhead")])
+def test_a_message_is_logged_with_the_kind_the_owner_names(world, kind, group):
+    owner, session = ordered(world)
+    line = owner.say("zins", 1, "Ja, lege die Tasks so an.", kind=kind)
+    assert world.panel.posts()[-1] == (
+        f"/tph/sessions/{session}/messages", {"content": "Ja, lege die Tasks so an."})
+    assert (line["kind"], line["group"], line["session"]) == (kind, group, session)
+
+
+def test_say_takes_no_kind_that_is_not_a_message(world):
+    owner, _session = ordered(world)
+    for kind in ("go", "merge", "order", "seed"):
+        with pytest.raises(owners.Refused, match="kind"):
+            owner.say("zins", 1, "x", kind=kind)
+
+
+def _asked(world, session, question):
+    events = world.panel.sessions[session]["events"]
+    events.append({"seq": len(events) + 1, "kind": "question",
+                   "payload": {"id": question, "name": "ask_user_question",
+                               "arguments": {}}})
+
+
+def test_an_answer_goes_to_the_open_question_by_its_id(world):
+    owner, session = ordered(world)
+    _asked(world, session, "call_7_0")
+    line = owner.answer("zins", 1, "Zwei Tasks wie empfohlen.")
+    assert world.panel.posts()[-1] == (
+        f"/tph/sessions/{session}/answers",
+        {"id": "call_7_0", "content": "Zwei Tasks wie empfohlen."})
+    assert (line["kind"], line["group"]) == ("answer", "decision")
+    assert line["detail"] == {"question": "call_7_0"}
+
+
+def test_a_question_is_open_until_an_answer_with_its_id_follows_it(world):
+    """The Planner's harness numbers a question by the step of its turn, and
+    every turn starts at step 0: the same id comes back in a later turn. An
+    answer given to the first must not make the second look answered."""
+    owner, session = ordered(world)
+    _asked(world, session, "call_3_0")
+    owner.answer("zins", 1, "Erstens.")
+    _asked(world, session, "call_3_0")
+    line = owner.answer("zins", 1, "Zweitens.")
+    assert world.panel.posts()[-1] == (
+        f"/tph/sessions/{session}/answers",
+        {"id": "call_3_0", "content": "Zweitens."})
+    assert line["ok"] and line["via"] == owners.VIA_ANSWER
+    kinds = [event["kind"] for event in world.panel.sessions[session]["events"]]
+    assert kinds[-4:] == ["question", "answer", "question", "answer"]
+
+
+def test_an_answer_with_no_open_question_is_refused_and_nothing_is_logged(world):
+    owner, session = ordered(world)
+    posts, lines = len(world.panel.posts()), len(world.log())
+    with pytest.raises(owners.Refused, match="no open question.*`say`"):
+        owner.answer("zins", 1, "Nachtrag.")
+    _asked(world, session, "call_1_0")
+    owner.answer("zins", 1, "Ja.")
+    with pytest.raises(owners.Refused, match="no open question"):
+        owner.answer("zins", 1, "Noch etwas.")
+    assert len(world.panel.posts()) == posts + 1
+    assert [row["kind"] for row in world.log()][lines:] == ["answer"], (
+        "nothing is logged as a decision that was not one")
+
+
+# --- go ------------------------------------------------------------------------------------
+
+
+def test_go_without_the_products_route_approves_and_releases_in_one_step(world):
+    owner, session = ordered(world)
+    line = owner.go("zins", 1)
+    posts = world.panel.posts()[-3:]
+    assert [path.rsplit("/", 1)[1] for path, _body in posts] == [
+        "go", "approve", "release"]
+    assert posts[1][1] == {"specs": {"11": "hash-11", "12": "hash-12"}}
+    assert {task["state"] for task in world.panel.tasks.values()} == {"queued"}
+    assert (line["kind"], line["group"], line["ok"]) == ("go", "decision", True)
+    assert "harness" in line["via"] and "no single go" in line["via"]
+    assert line["detail"]["released"] == [11, 12]
+    assert [row["kind"] for row in world.log()] == ["order", "go"], "one line, one decision"
+
+
+def test_go_uses_the_products_one_route_when_it_has_it(tmp_path):
+    world = World(tmp_path, routes={"go"})
+    owner, session = ordered(world)
+    line = owner.go("zins", 1)
+    assert world.panel.posts()[-1] == (
+        f"/api/planning/sessions/{session}/go",
+        {"specs": {"11": "hash-11", "12": "hash-12"}})
+    assert line["via"] == "product: go" and line["ok"]
+    assert {task["state"] for task in world.panel.tasks.values()} == {"queued"}
+    assert line["detail"] == {"approved": [11, 12], "released": [11, 12]}
+
+
+def test_the_products_go_releases_drafts_that_are_approved_already_and_refuses_whole(
+        tmp_path):
+    world = World(tmp_path, routes={"go"})
+    owner, session = ordered(world)
+    world.panel.tasks[11]["approved"] = world.panel.tasks[12]["approved"] = True
+    line = owner.go("zins", 1)
+    assert world.panel.posts()[-1] == (f"/api/planning/sessions/{session}/go",
+                                       {"specs": {}})
+    assert line["ok"] and line["detail"] == {"approved": [], "released": [11, 12]}
+    world.panel.task(13, session)
+    world.panel.refuse_approve = "the Planner has an open question"
+    refused = owner.go("zins", 1)
+    assert not refused["ok"] and refused["kind"] == "go-replacement"
+    assert refused["detail"] == {"error": "the Planner has an open question",
+                                 "problems": ["the Planner has an open question"]}
+    assert world.panel.tasks[13]["state"] == "parked", "nothing was changed"
+
+
+def test_a_refused_go_releases_nothing_and_is_logged_as_refused(world):
+    owner, _session = ordered(world)
+    world.panel.refuse_approve = "the Planner has an open question"
+    line = owner.go("zins", 1)
+    assert not line["ok"] and "open question" in line["detail"]["error"]
+    assert {task["state"] for task in world.panel.tasks.values()} == {"parked"}
+    assert not any(path.endswith("/release") for path, _body in world.panel.posts())
+
+
+def test_the_go_after_a_granted_go_is_the_go_on_a_replacement(world):
+    owner, session = ordered(world)
+    owner.go("zins", 1)
+    world.panel.task(13, session)
+    assert owner.go("zins", 1)["kind"] == "go-replacement"
+    assert actions.group_of("go-replacement") == "decision"
+
+
+def test_go_with_nothing_to_approve_is_refused_before_anything_is_sent(world):
+    owner = world.owner()
+    owner.order("zins", 1)
+    before = len(world.panel.posts())
+    with pytest.raises(owners.Refused, match="no draft"):
+        owner.go("zins", 1)
+    assert len(world.panel.posts()) == before
+
+
+# --- a protected Task, and a dead Planner session ----------------------------------------------
+
+
+def test_a_protected_task_is_approved_by_itself_naming_its_protected_paths(world):
+    owner, session = ordered(world)
+    world.panel.tasks[12].update(type="protected",
+                                 protected=["pyproject.toml", "conftest.py"])
+    refused = owner.go("zins", 1)
+    assert not refused["ok"] and "approved by itself" in refused["detail"]["error"]
+    line = owner.approve_protected("zins", 1, 12, ["conftest.py", "pyproject.toml"])
+    assert world.panel.posts()[-1] == (
+        "/api/tasks/12/approve",
+        {"sha256": "hash-12", "protected_paths": ["conftest.py", "pyproject.toml"]})
+    assert (line["kind"], line["group"], line["task"], line["ok"]) == (
+        "approve-protected", "overhead", 12, True)
+    assert line["detail"] == {"protected_paths": ["conftest.py", "pyproject.toml"]}
+    assert line["via"].startswith("product:")
+    # The plan's go then takes the rest and releases all of it.
+    assert owner.go("zins", 1)["ok"]
+    assert {task["state"] for task in world.panel.tasks.values()} == {"queued"}
+
+
+def test_the_single_approval_is_for_a_protected_task_and_says_its_paths_back(world):
+    owner, session = ordered(world)
+    with pytest.raises(owners.Refused, match="not of type `protected`"):
+        owner.approve_protected("zins", 1, 11, ["pyproject.toml"])
+    world.panel.tasks[12].update(type="protected", protected=["pyproject.toml"])
+    with pytest.raises(owners.Refused, match="names the Protected Paths"):
+        owner.approve_protected("zins", 1, 12, [])
+    wrong = owner.approve_protected("zins", 1, 12, ["setup.cfg"])
+    assert not wrong["ok"] and "protected paths" in wrong["detail"]["error"]
+    assert world.panel.tasks[12]["approved"] is False
+
+
+def test_a_dead_planner_session_gets_a_second_order_and_that_is_overhead(world):
+    owner, session = ordered(world)
+    with pytest.raises(owners.Refused, match="is alive"):
+        owner.reorder("zins", 1)
+    world.panel.sessions[session]["events"].append(
+        {"seq": 2, "kind": "error", "payload": {"content": "malformed reply"}})
+    line = owner.reorder("zins", 1)
+    assert (line["kind"], line["group"]) == ("reorder", "overhead")
+    assert line["session"] != session and line["detail"] == {"after": session}
+    (start, started), (message, sent) = world.panel.posts()[-2:]
+    assert start == "/tph/sessions" and started["project"] == "bd-zins"
+    project = STANDING.project("zins")
+    assert sent == {"content": orders.order_text(
+        project, project.wave(1), "squad", repository="bench/bd-zins")}
+    # The plan goes on in the new session, and the report keeps both.
+    assert owner.say("zins", 1, "Ja.", kind="yes")["session"] == line["session"]
+    assert actions.sessions(world.log(), "zins", 1) == [session, line["session"]]
+    assert world.allowed[-2:] == ["reorder", "yes"], "a second order can spend"
+
+
+def test_an_archived_session_is_dead_too_and_a_wave_never_ordered_has_none(world):
+    owner, session = ordered(world)
+    world.panel.sessions[session]["archived_at"] = "2026-12-17T10:00:00Z"
+    assert owner.reorder("zins", 1)["ok"]
+    with pytest.raises(owners.Refused, match="give the order first"):
+        owner.reorder("abgleich", 1)
+
+
+# --- the merge ---------------------------------------------------------------------------------
+
+
+def test_a_merge_is_one_pull_request_with_the_owners_token_and_one_line(world):
+    owner, session = ordered(world)
+    world.panel.tasks[11].update(state="reviewing", pr_number=5)
+    line = owner.merge("zins", 1, 5)
+    assert world.merged == [("bd-zins", 5, "owner-token", "forge-as-owner-token")]
+    assert (line["kind"], line["group"], line["pull"], line["task"]) == (
+        "merge", "decision", 5, 11)
+    assert "merge.merge" in line["via"]
+    assert world.tokens == 1, "the token is read when it is needed, once"
+
+
+def test_a_refused_merge_is_logged_with_the_guards_reason(world):
+    owner, _session = ordered(world)
+    world.panel.tasks[11].update(state="failed", pr_number=5)
+    world.merge_refusal = product_merge.MergeRefused("pull #5 is a draft")
+    line = owner.merge("zins", 1, 5)
+    assert not line["ok"] and line["detail"]["error"] == "pull #5 is a draft"
+    assert world.merged == []
+
+
+def test_a_pull_request_of_no_task_of_the_plan_is_not_merged(world):
+    owner, session = ordered(world)
+    world.panel.task(77, "another-session", state="reviewing", pr_number=9)
+    for pull in (9, 404):
+        with pytest.raises(owners.Refused, match="belongs to no Task"):
+            owner.merge("zins", 1, pull)
+    assert world.merged == [] and world.tokens == 0
+    assert [row["kind"] for row in world.log()] == ["order"]
+
+
+def test_a_message_sent_into_a_running_turn_was_not_sent_and_is_not_logged(world):
+    owner, session = ordered(world)
+    real = world.panel.call
+
+    def busy(method, path, body=None):
+        if method == "POST" and path.endswith(("/messages", "/answers")):
+            return 409, {"error": "a turn is already running for this session"}
+        return real(method, path, body)
+
+    _asked(world, session, "call_1_0")
+    world.panel.call = busy
+    for act in (lambda: owner.say("zins", 1, "Ja.", kind="yes"),
+                lambda: owner.answer("zins", 1, "Zwei.")):
+        with pytest.raises(owners.Refused, match="still running"):
+            act()
+    assert [row["kind"] for row in world.log()] == ["order"]
+
+
+def test_the_merge_step_sends_one_request_for_one_pull_request():
+    calls = []
+
+    def fake(conn, forge, project, number, *, token):
+        calls.append((conn, forge, project["slug"], number, token))
+        return {"number": number}
+
+    done = merge_step.merge_one("conn", "forge", {"slug": "bd-zins"}, 7,
+                                token="t0", merge=fake)
+    assert done == {"number": 7}
+    assert calls == [("conn", "forge", "bd-zins", 7, "t0")]
+
+
+@pytest.mark.parametrize("number", [0, -1, True, "7", None, [7, 8]])
+def test_the_merge_step_takes_one_number_and_nothing_else(number):
+    with pytest.raises(merge_step.Refused, match="one pull request"):
+        merge_step.merge_one(None, None, {"slug": "x"}, number, token="t0",
+                             merge=lambda *a, **k: pytest.fail("merged"))
+
+
+def test_the_merge_step_needs_the_owners_token():
+    with pytest.raises(merge_step.Refused, match="token"):
+        merge_step.merge_one(None, None, {"slug": "x"}, 7, token="",
+                             merge=lambda *a, **k: pytest.fail("merged"))
+
+
+def test_a_busy_forge_is_asked_again_a_bounded_number_of_times_for_the_same_pull():
+    asked, slept = [], []
+
+    def busy_twice(conn, forge, project, number, *, token):
+        asked.append(number)
+        if len(asked) < 3:
+            raise product_merge.ForgeBusy("HTTP 405")
+        return {"number": number}
+
+    merge_step.merge_one(None, None, {"slug": "x"}, 7, token="t", merge=busy_twice,
+                         sleep=slept.append)
+    assert asked == [7, 7, 7] and len(slept) == 2
+
+    def always_busy(conn, forge, project, number, *, token):
+        asked.append(number)
+        raise product_merge.ForgeBusy("HTTP 405")
+
+    asked.clear()
+    with pytest.raises(product_merge.ForgeBusy):
+        merge_step.merge_one(None, None, {"slug": "x"}, 7, token="t",
+                             merge=always_busy, sleep=slept.append)
+    assert len(asked) == merge_step.TRIES
+
+
+def test_a_merge_whose_answer_was_lost_is_not_sent_a_second_time():
+    sent = []
+
+    class Forge:
+        def get_pull(self, owner, repo, number):
+            return {"number": number, "merged": True, "seen": (owner, repo)}
+
+    def lost(conn, forge, project, number, *, token):
+        sent.append(number)
+        raise product_merge.ForgeBusy("the forge gave no answer")
+
+    done = merge_step.merge_one(None, Forge(), {"slug": "x", "owner": "bench",
+                                                "repo": "bd-x"}, 7, token="t",
+                                merge=lost, sleep=lambda seconds: pytest.fail("waited"))
+    assert sent == [7] and done["merged"] and done["seen"] == ("bench", "bd-x")
+
+
+def test_a_refusal_of_the_guard_is_not_asked_again():
+    asked = []
+
+    def refuse(conn, forge, project, number, *, token):
+        asked.append(number)
+        raise product_merge.MergeRefused("frozen file changed")
+
+    with pytest.raises(product_merge.MergeRefused):
+        merge_step.merge_one(None, None, {"slug": "x"}, 7, token="t", merge=refuse)
+    assert asked == [7]
+
+
+def test_the_merge_step_goes_through_the_humans_own_merge_tool():
+    assert merge_step.default_merge() is product_merge.merge
+
+
+BENCH = ROOT / "scripts" / "bench"
+
+
+def test_nothing_in_the_harness_merges_a_plan_or_sends_its_own_merge_request():
+    for path in sorted(BENCH.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for needle in ("merge.follow", "plan_order", "--follow", "/pulls/"):
+            assert needle not in text, f"{path.name} names {needle}"
+    step = (BENCH / "merge_step.py").read_text(encoding="utf-8")
+    assert re.findall(r"^\s*def (\w+)\(", step, flags=re.M) == [
+        "default_merge", "merge_one"], (
+        "the step and the tool it calls, and no third function")
+
+
+def test_nothing_in_the_product_can_reach_the_harness():
+    for area in ("agentctl", "planner_panel"):
+        for path in sorted((ROOT / area).rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            assert "scripts.bench" not in text and "merge_step" not in text, path
+
+
+# --- a failed Task ---------------------------------------------------------------------------
+
+
+def test_a_requeue_is_one_decision_and_the_policy_allows_it_once_per_task(world):
+    owner, _session = ordered(world)
+    world.panel.tasks[11].update(state="failed", failure_reason="matrix: x")
+    line = owner.requeue("zins", 1, 11)
+    assert (line["kind"], line["group"], line["task"], line["ok"]) == (
+        "requeue", "decision", 11, True)
+    assert world.panel.tasks[11]["state"] == "queued"
+    world.panel.tasks[11]["state"] = "failed"
+    before = len(world.panel.calls)
+    with pytest.raises(owners.Refused, match="once"):
+        owner.requeue("zins", 1, 11)
+    assert len(world.panel.calls) == before and world.panel.tasks[11]["state"] == "failed"
+    assert [row["kind"] for row in world.log()].count("requeue") == 1
+
+
+def test_replan_uses_the_products_action_when_it_exists(tmp_path):
+    world = World(tmp_path, routes={"replan"})
+    owner, session = ordered(world)
+    world.panel.tasks[11].update(state="failed", failure_reason="matrix: x")
+    line = owner.replan("zins", 1, 11)
+    assert world.panel.posts()[-1][0] == "/api/tasks/11/replan"
+    assert (line["kind"], line["group"], line["via"]) == (
+        "replan", "decision", "product: re-plan")
+    assert line["session"] == session
+
+
+def test_without_it_the_failure_is_carried_by_hand_and_that_is_overhead(world):
+    owner, session = ordered(world)
+    world.panel.tasks[11].update(
+        state="failed", failure_reason="budget: max_turns", title="Zinstage")
+    line = owner.replan("zins", 1, 11)
+    path, body = world.panel.posts()[-1]
+    assert path == f"/tph/sessions/{session}/messages"
+    assert "Task 11" in body["content"] and "budget: max_turns" in body["content"]
+    assert (line["kind"], line["group"]) == ("carry-failure", "overhead")
+    assert "no re-plan" in line["via"] and line["detail"]["wanted"] == "replan"
+
+
+def test_replan_is_for_a_failed_task(world):
+    owner, _session = ordered(world)
+    with pytest.raises(owners.Refused, match="parked"):
+        owner.replan("zins", 1, 11)
+
+
+def test_cancelling_a_plan_is_one_decision_whatever_the_product_offers(world):
+    owner, session = ordered(world)
+    world.panel.task(13, session, state="building", epoch=3)
+    world.panel.task(14, session, state="reviewing")
+    world.panel.task(15, session, state="done")
+    world.panel.tasks[12]["state"] = "failed"
+    line = owner.cancel_plan("zins", 1)
+    states = {task_id: task["state"] for task_id, task in world.panel.tasks.items()}
+    assert states == {11: "cancelled", 12: "cancelled", 13: "building",
+                      14: "reviewing", 15: "done"}
+    assert world.panel.tasks[13]["stop_requested"] == 3
+    assert (line["kind"], line["group"]) == ("cancel-plan", "decision")
+    assert line["detail"] == {"cancelled": [11, 12], "stopped": [13], "left": [14]}
+    assert "harness" in line["via"]
+    assert [row["kind"] for row in world.log()].count("cancel-plan") == 1
+
+
+def test_cancelling_a_plan_uses_the_products_one_action_when_it_has_it(tmp_path):
+    world = World(tmp_path, routes={"cancel"})
+    owner, session = ordered(world)
+    line = owner.cancel_plan("zins", 1)
+    assert world.panel.posts()[-1][0] == f"/api/planning/sessions/{session}/cancel"
+    assert line["via"] == "product: cancel-plan"
+
+
+def test_giving_up_a_wave_cancels_its_plan_and_records_the_cause(world):
+    owner, _session = ordered(world)
+    line = owner.give_up("zins", 1, "matrix, three times at the same existing test")
+    assert line["kind"] == "cancel-plan" and line["detail"]["gave_up"] is True
+    assert line["detail"]["cause"].startswith("matrix")
+    assert actions.plan_sums(world.log(), "zins", 1, tasks_merged=0,
+                             failed_executions=3)["gave_up"] == [line["detail"]["cause"]]
+    with pytest.raises(owners.Refused, match="cause"):
+        owner.give_up("zins", 1, " ")
+
+
+def test_a_cancel_or_a_stop_request_of_one_task_only_tidies_and_is_overhead(world):
+    owner, session = ordered(world)
+    world.panel.task(13, session, state="building", epoch=2)
+    cancelled = owner.cancel("zins", 1, 11)
+    stopped = owner.stop("zins", 1, 13)
+    assert (cancelled["kind"], cancelled["group"]) == ("cancel", "overhead")
+    assert (stopped["kind"], stopped["group"]) == ("stop", "overhead")
+    assert world.panel.tasks[11]["state"] == "cancelled"
+    assert world.panel.posts()[-1] == ("/api/tasks/13/stop", {"epoch": 2})
+
+
+# --- what the policy forbids is not offered -----------------------------------------------------
+
+
+def test_the_owner_has_no_command_that_changes_a_setting_a_limit_or_a_proposal():
+    source = (BENCH / "owner.py").read_text(encoding="utf-8")
+    for route in ("/api/projects", "/api/settings", "/api/endpoints", "/api/profiles",
+                  "/api/skills", "/api/worker-proposals", "/edit", "/unlink",
+                  "/revise", "/prove", "/note"):
+        assert route not in source, f"owner.py names {route}"
+    commands = {name for name in vars(owners.Owner) if not name.startswith("_")}
+    assert commands == {"order", "reorder", "commit", "say", "answer", "go",
+                        "approve_protected", "merge", "requeue", "replan",
+                        "cancel_plan", "give_up", "cancel", "stop", "seed", "halt",
+                        "events", "plan"}
+
+
+def test_every_action_checks_the_stored_policy_first(world):
+    owner, _session = ordered(world)
+    (world.run.directory / "OWNER-POLICY.md").write_text("anything goes\n")
+    before = len(world.panel.calls)
+    for act in (lambda: owner.go("zins", 1), lambda: owner.merge("zins", 1, 5),
+                lambda: owner.say("zins", 1, "x", kind="yes"),
+                lambda: owner.cancel_plan("zins", 1)):
+        with pytest.raises(record.Refused, match="Owner Policy"):
+            act()
+    assert len(world.panel.calls) == before and world.merged == []
+
+
+# --- the money guard is asked first ---------------------------------------------------------------
+
+
+def test_an_action_that_can_spend_asks_the_guard_and_is_not_taken_at_the_cap(world):
+    owner, session = ordered(world)
+    world.panel.tasks[11].update(state="failed", failure_reason="x")
+    assert world.allowed == ["order"]
+    world.block = "the cap of 8.00 USD for openrouter is reached"
+    calls, lines = len(world.panel.calls), len(world.log())
+    for act in (lambda: owner.order("abgleich", 1), lambda: owner.go("zins", 1),
+                lambda: owner.say("zins", 1, "x", kind="continue"),
+                lambda: owner.answer("zins", 1, "x"),
+                lambda: owner.requeue("zins", 1, 11),
+                lambda: owner.replan("zins", 1, 11),
+                lambda: owner.merge("zins", 1, 5)):
+        with pytest.raises(owners.money.CapReached, match="cap"):
+            act()
+    assert len(world.panel.calls) == calls and len(world.log()) == lines
+    assert world.merged == []
+    # Ending work costs nothing and stays possible.
+    assert owner.cancel_plan("zins", 1)["ok"]
+
+
+def test_the_guards_halt_pauses_the_runs_projects_and_is_no_owner_action(world):
+    owner, session = ordered(world)
+    line = owner.halt("the cap of 8.00 USD for openrouter is reached")
+    assert set(world.panel.control) == {entry["slug"] for entry in PROJECTS.values()}
+    assert set(world.panel.control.values()) == {"paused"}
+    assert (f"/tph/sessions/{session}/stop", None) in world.panel.posts()
+    assert (line["kind"], line["group"]) == ("halt", "guard")
+    assert actions.sums(world.log())["overhead"] == 0
+
+
+# --- the seed --------------------------------------------------------------------------------------
+
+
+def test_the_seed_is_pushed_as_the_owner_onto_an_empty_repository_and_is_setup(world):
+    line = world.owner().seed("zins")
+    assert world.remote == orders.seed_files(STANDING.project("zins"))
+    assert (line["kind"], line["group"]) == ("seed", "setup")
+    (args, auth), = world.pushes
+    assert auth and not any("force" in arg for arg in args)
+    # Asked again, it finds the seed and pushes nothing.
+    assert "already" in world.owner().seed("zins")["via"]
+    assert len(world.pushes) == 1
+
+
+def test_the_seed_is_not_put_over_a_repository_that_holds_something_else(world):
+    world.remote = {"README.md": b"another project\n", "src/app.py": b"x = 1\n"}
+    with pytest.raises(owners.Refused, match="neither empty nor the seed"):
+        world.owner().seed("zins")
+    assert world.pushes == []
+
+
+# --- the panel, over HTTP ----------------------------------------------------------------------------
+
+
+class _PanelHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _answer(self, status, body, cookie=""):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        if cookie:
+            self.send_header("Set-Cookie", f"tomsquad_session={cookie}; HttpOnly; Path=/")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle(self):
+        state = self.server.state
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"null") if length else None
+        state["seen"].append((self.command, self.path, body,
+                              self.headers.get("X-Requested-With"),
+                              self.headers.get("Cookie")))
+        if self.path == "/api/login":
+            if body == {"password": "pw"}:
+                state["logins"] += 1
+                return self._answer(200, {"ok": True}, cookie=f"sid{state['logins']}")
+            return self._answer(401, {"error": "authentication required"})
+        if self.headers.get("Cookie") != f"tomsquad_session=sid{state['logins']}":
+            return self._answer(401, {"error": "authentication required"})
+        if self.path == "/api/tasks/1/release":
+            return self._answer(409, {"ok": False, "error": "Task 1 is done"})
+        return self._answer(200, {"path": self.path, "body": body})
+
+    do_GET = do_POST = _handle
+
+
+@pytest.fixture
+def http_panel():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PanelHandler)
+    server.state = {"seen": [], "logins": 0}
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_panel_client_logs_in_once_and_carries_the_session(http_panel):
+    client = panels.Panel(f"http://127.0.0.1:{http_panel.server_address[1]}",
+                          password=lambda: "pw")
+    assert client.call("GET", "/api/home") == (200, {"path": "/api/home", "body": None})
+    status, body = client.call("POST", "/tph/sessions", {"project": "p", "title": "t"})
+    assert status == 200 and body["body"] == {"project": "p", "title": "t"}
+    seen = http_panel.state["seen"]
+    assert [entry[1] for entry in seen] == ["/api/login", "/api/home", "/tph/sessions"]
+    assert seen[0][3] == "tomsquad" and seen[2][3] == "tomsquad", (
+        "every write carries the header the panel asks for")
+    assert seen[1][4] == seen[2][4] == "tomsquad_session=sid1"
+    assert http_panel.state["logins"] == 1
+
+
+def test_a_refusal_of_the_panel_is_an_answer_and_a_lost_session_is_renewed(http_panel):
+    client = panels.Panel(f"http://127.0.0.1:{http_panel.server_address[1]}",
+                          password=lambda: "pw")
+    assert client.call("POST", "/api/tasks/1/release") == (
+        409, {"ok": False, "error": "Task 1 is done"})
+    http_panel.state["logins"] += 1      # the panel restarted: every session is gone
+    assert client.call("GET", "/api/home")[0] == 200
+    assert http_panel.state["logins"] == 3
+
+
+def test_the_panels_address_is_a_deployment_value_with_no_default_here(monkeypatch):
+    monkeypatch.delenv(panels.URL_ENV, raising=False)
+    with pytest.raises(panels.PanelError, match="BENCH_PANEL_URL is not set"):
+        panels.Panel(password=lambda: "pw")
+    monkeypatch.setenv(panels.URL_ENV, "http://a-panel.example:1234/")
+    assert panels.Panel(password=lambda: "pw").base == "http://a-panel.example:1234"
+    source = (BENCH / "panel.py").read_text(encoding="utf-8")
+    assert "http://" not in source and "https://" not in source
+
+
+def test_a_wrong_password_is_said_without_the_password(http_panel):
+    client = panels.Panel(f"http://127.0.0.1:{http_panel.server_address[1]}",
+                          password=lambda: "not-the-password")
+    with pytest.raises(panels.PanelError) as refused:
+        client.call("GET", "/api/home")
+    assert "not-the-password" not in str(refused.value)
+    assert "PANEL_PASSWORD" in str(refused.value)

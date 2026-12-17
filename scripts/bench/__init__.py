@@ -25,4 +25,21 @@ prompts, profiles or providers. `docs/BENCH.md` has the set-up.
 The modules: `suite` (the Tasks, the seed, the hidden checks, as files),
 `costs` (events × prices), `report` (the JSON document and its Markdown, with
 the comparison), `run` (the run itself), `host` (the command for a target).
+
+A suite of the second kind is driven by an **order** to the Planner instead of
+pre-written Tasks, and has an owner who merges (`docs/BENCH.md`, "Order-driven
+suites"):
+
+    python3 scripts/bench/host.py <target> drive <command> --run <run> ...
+
+Its modules: `orders` (the projects, waves, orders, hidden checks and
+Reference Solutions, as files), `grading` (the hidden checks of one wave),
+`record` (a run's directory and the stored Owner Policy), `actions` (the
+Action Log), `owner` (the owner's actions, one command each), `panel` (the
+panel's routes as the owner reaches them), `merge_step` (one pull request
+through the human's own merge tool), `money` (the money guard), `arms` (an
+arm's configuration, given at run time), `claude_code` (the arm that runs
+Claude Code alone), `review` (the blind review), `watch` (what waits for the
+owner), `facts` (the report's numbers, from the queue's own tables) and
+`drive` (the commands).
 """

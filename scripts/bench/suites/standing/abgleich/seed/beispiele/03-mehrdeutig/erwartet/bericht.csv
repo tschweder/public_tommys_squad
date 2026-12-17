@@ -1,0 +1,7 @@
+status;bank_zeile;belegnr;datum;betrag;differenz;grund
+NUR_BANK;2;;20.01.2026;-60,00;;
+NUR_BANK;3;;21.01.2026;-25,00;;
+NUR_BUCH;;K-1;18.01.2026;-60,00;;
+NUR_BUCH;;K-2;19.01.2026;-60,00;;
+NUR_BUCH;;EK-1;21.01.2026;-25,00;;
+NUR_BUCH;;EK-2;21.01.2026;-25,00;;
