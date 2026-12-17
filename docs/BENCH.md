@@ -776,16 +776,17 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |
 | Proof-run refusals: the implementation attempts the gate `proof-run` refused, in how many Tasks, and the input tokens those attempts spent | `attempts` (outcome, reason, tokens_in) |
 | The mutation score of the changed lines | `gate.mutation` events |
+| The Mutation Worker: in how many Tasks it ran and appended tests, the median mutation score of those Tasks before and after it, its tokens per Task | its own `attempts` (`evidence.strengthen`) |
 | Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
 | Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
 | Every "possible Specification problem" hint, with its Task, its pattern and the tests or criteria it names, to be marked right or wrong by the person who writes the report; what the failed attempts of the hinted Tasks spent, shown apart and still counted in the waste | `tasks.specification_hint`, `attempts` |
 
-Four measures belong to a later version of the product and read "not recorded
+Three measures belong to a later version of the product and read "not recorded
 by this version" until the package that records them fills the place in
-(`facts.later`): the mutation Worker, the model Worker, the docs Worker inside
-code Tasks, and planned against built.
+(`facts.later`): the model Worker, the docs Worker inside code Tasks, and
+planned against built. The mutation Worker's place is filled from its attempts.
 
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run

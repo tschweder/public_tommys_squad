@@ -278,6 +278,13 @@ DOCS_KIND = "docs"
 #: its push are its own and not the report Stage's.
 CROSSCHECK = "crosscheck"
 
+#: The Mutation Worker's position, as the Scheduler runs it. It is no Worker
+#: of the plan: after the mutation measurement left survivors, the Scheduler
+#: runs one attempt on the profile of the Task's first test writer, with the
+#: test Stage's paths and this Stage type, so its briefing, its gate and its
+#: push are its own. Its attempt row names no Stage and no Worker.
+STRENGTHEN = "strengthen"
+
 
 class LostLease:
     """The lost-lease signals of a builder's Task Executions.
@@ -464,6 +471,10 @@ class _Run:
     # The model id this attempt's row records (``attempts.model_id``): the
     # one its endpoint resolved to when it started, the same value written.
     model_id: str | None = None
+    # What the Mutation Worker's attempt showed: the score before it, and —
+    # once its gate passed — the tests it appended, the mutants they kill and
+    # the ones left. None for every other attempt.
+    strengthen: dict | None = None
 
     @property
     def position(self) -> str:
@@ -695,6 +706,9 @@ def _carry(conn, claim, project, deps, proof) -> str:
                 # The hidden suite, between the implementation and the report:
                 # once, outside the plan, and never a reason to refuse.
                 _holdout(conn, claim, project, deps, checkout, facts)
+                # The Workers that follow a green implementation, each in its
+                # turn (``AFTER_IMPLEMENTATION``), before the report Stage's own.
+                _after_implementation(conn, claim, project, deps, checkout, facts)
             for worker in stage["workers"]:
                 if worker["profile"] == stages.CROSSCHECK_PROFILE:
                     continue        # it ran above, before the Stage's others
@@ -939,6 +953,12 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # implementation commit they were red against.
         manifest["commits"]["crosscheck"] = cross.get("commit")
         manifest["commits"]["crosschecked"] = cross.get("against")
+    strengthened = facts.matrix.get("strengthen") or {}
+    if strengthened.get("added"):
+        # The commit the Mutation Worker's tests were appended in. The
+        # implementation commit stays the one the green run was made on: the
+        # implementation Stage does not run again.
+        manifest["commits"]["strengthen"] = strengthened.get("commit")
     # A position is a Worker whose commit reached the branch; the report Stage
     # commits nothing and has none.
     manifest["positions"] = [
@@ -973,6 +993,10 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         # What the tests execute and notice of the changed lines.
         "coverage": facts.matrix.get("coverage"),
         "mutation": facts.matrix.get("mutation"),
+        # The Mutation Worker, when it ran: the score before and after, the
+        # tests it appended, the mutants they kill — each with the report of
+        # the run against it — and the mutants left. None when it did not run.
+        "strengthen": facts.matrix.get("strengthen"),
         # The hidden suite's result, when the project asked for one.
         "holdout": facts.matrix.get("holdout"),
         # The project's whole suite on the base commit and on the
@@ -1495,7 +1519,8 @@ def _codegraph_document(facts) -> dict | None:
 
 
 def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
-              first_attempt: int = 0, after_crosscheck: bool = False) -> None:
+              first_attempt: int = 0, after_crosscheck: bool = False,
+              once: bool = False) -> None:
     """Run one Worker position as a loop of attempts.
 
     ``start`` is read once, and every attempt begins with ``reset_to(start)``:
@@ -1518,6 +1543,9 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
     everything that is the Scheduler's and not an attempt's: the budgets, the
     retry, the Failure Report the next attempt reads, the push of a passing
     Stage, and the Task's fate.
+
+    ``once`` makes the position one attempt and no more, whatever its end: the
+    Mutation Worker's round, which no failure of its own repeats.
     """
     task = facts.task
     task_id = task["id"]
@@ -1630,7 +1658,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                     run.detail = attempt.stop_detail(
                         result.stop_reason, getattr(result, "stall_kind", ""))
             else:
-                if stage_type in ("test", "implementation", CROSSCHECK):
+                if stage_type in ("test", "implementation", CROSSCHECK, STRENGTHEN):
                     # The commit about to be pushed, on the queue's record as it
                     # stands now.
                     _frozen_now(checkout, facts, run)
@@ -1687,7 +1715,8 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
                 # It pushes nothing (the report Stage commits nothing anyway),
                 # and the Reporter that follows is the Stage's other Worker.
                 _review_event(run, correlation)
-            elif stage_type in ("test", "implementation", DOCS_KIND, CROSSCHECK):
+            elif stage_type in ("test", "implementation", DOCS_KIND, CROSSCHECK,
+                                STRENGTHEN):
                 # A Stage whose commit is part of the Task's product reaches the
                 # branch as soon as its gate passes; the report Stage commits
                 # nothing, and a docs Stage's unit is the whole product.
@@ -1729,8 +1758,9 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             _review_event(run, correlation)
             return
         spent[failure] += 1
-        # A refusal no further attempt can change ends the position at once.
-        exhausted = spent[failure] >= budgets[failure] or run.final
+        # A refusal no further attempt can change ends the position at once,
+        # and so does the one attempt of a position that is run once.
+        exhausted = spent[failure] >= budgets[failure] or run.final or once
         if exhausted:
             run.budget = failure
             run.counts = dict(spent)
@@ -2162,6 +2192,12 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
     exchange directory is never in it.
     """
     stage_type = stage["type"]
+    if stage_type == STRENGTHEN:
+        # What this attempt starts from, kept on the run whatever its end: the
+        # measurement's own numbers, and the commit they were measured on.
+        run.strengthen = {"attempt": run.attempt_id, "problem": "", "added": [],
+                          "files": [], "against": run.start,
+                          "before": proofs.score_of(facts.matrix["mutation"])}
     with _tree(checkout, run.start) as tree:
         # The code neighbourhood of this Worker's own paths follows the
         # map, from this execution's own valid snapshot and from nothing else;
@@ -2204,7 +2240,8 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             # What was said to this Worker — the human's notes on the
             # Task and the notes the message gate passed on from the Workers
             # before it — and whether it may leave a note of its own.
-            "messages": _briefing_messages(facts, stage_type),
+            "messages": (_strengthen_messages(facts) if stage_type == STRENGTHEN
+                         else _briefing_messages(facts, stage_type)),
             # How red is proven beyond the plain run, so a test Worker is told
             # what the gate accepts (briefing.ASSERTION_NOTE_STUBBED).
             "red_proof": _red_proof(facts),
@@ -2218,19 +2255,26 @@ def _attempt_request(run: _Run, facts: _Facts, checkout, project, deps,
             # The round after a cross-check is told what it finds: tests in the
             # frozen files that fail on the implementation as it stands.
             "after_crosscheck": run.after_crosscheck,
+            # The Mutation Worker's targets: the survivors of the measurement,
+            # as it recorded them. Every other Worker gets none.
+            "survivors": (facts.matrix["mutation"]["survivors"]
+                          if stage_type == STRENGTHEN else None),
             # The project's own gates for this Stage, stated as the
             # Acceptance Command is, so a Worker can meet one before it refuses.
-            "checks": _settings_of(facts).checks(stage_type),
+            # The Mutation Worker is held to the test Stage's checks.
+            "checks": _settings_of(facts).checks(
+                "test" if stage_type == STRENGTHEN else stage_type),
             # The hint "possible Specification problem" an earlier execution
             # of this Task ended with, or None: what a requeued Task's Workers
             # are told about the failure before.
             "earlier": _earlier_hint(facts)},
         skills=tuple(run.skills or ()),
-        # The cross-check appends to the test files it is handed: they are
-        # frozen for everybody else, and not listed as forbidden to it.
+        # The cross-check and the Mutation Worker append to the test files they
+        # are handed: they are frozen for everybody else, and not listed as
+        # forbidden to these two.
         frozen=tuple(sorted(
             path for path in _frozen(facts)
-            if not (stage_type == CROSSCHECK and any(
+            if not (stage_type in (CROSSCHECK, STRENGTHEN) and any(
                 gates.matches(path, pattern) for pattern in worker.get("paths") or ())))),
         # What the owner allowed this Task is not listed as forbidden to it.
         protected=tuple(pattern for pattern in facts.protected
@@ -2399,6 +2443,9 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
 
     if stage_type == CROSSCHECK:
         return _judge_crosscheck(conn, view, facts, run)
+
+    if stage_type == STRENGTHEN:
+        return _judge_strengthen(conn, view, facts, run)
 
     if stage_type == "test":
         _check(facts, run, "paths",
@@ -3552,6 +3599,9 @@ def _proofs_section(facts: _Facts) -> str:
                              f" {survivor['mutation']}")
             if len(mutation["survivors"]) > 15:
                 lines.append(f"  - … {len(mutation['survivors']) - 15} more")
+        # What the Mutation Worker made of the survivors, below the score it
+        # started from.
+        lines += _strengthen_lines(facts.matrix.get("strengthen"))
     if not lines:
         return ""
     return "\n\nProofs on the changed lines — advisory unless the project sets a" \
@@ -3708,8 +3758,10 @@ def _judge_crosscheck(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGa
     return attempt.AttemptGate(exit_code=run.exit_code, junit=acceptance.junit)
 
 
-def _appended_only(checkout, start: str, head: str, changes, frozen) -> None:
-    """Every change of a cross-check is an append to a frozen test file.
+def _appended_only(checkout, start: str, head: str, changes, frozen, *,
+                   who: str = "a cross-check") -> None:
+    """Every change of a cross-check — or of ``who`` — is an append to a
+    frozen test file.
 
     The file as it was frozen is a prefix of the file as it now stands, so no
     test that was proven red and green has moved by a byte. For a Python file
@@ -3719,13 +3771,13 @@ def _appended_only(checkout, start: str, head: str, changes, frozen) -> None:
     problems = []
     for status, path in changes:
         if status != "M" or path not in frozen:
-            problems.append(f"{path} is not one of the Task's frozen test files — a"
-                            f" cross-check appends to those and adds no file")
+            problems.append(f"{path} is not one of the Task's frozen test files — "
+                            f"{who} appends to those and adds no file")
             continue
         before = _text_at(checkout, start, path) or ""
         after = _text_at(checkout, head, path) or ""
         if not after.startswith(before):
-            problems.append(f"{path} was changed above its end — a cross-check"
+            problems.append(f"{path} was changed above its end — {who}"
                             f" appends, and what the file held stays as it was")
             continue
         if not after[len(before):].strip():
@@ -3803,6 +3855,476 @@ def _crosscheck_section(facts: _Facts) -> str:
     if len(added) > 40:
         lines.append(f"  - … {len(added) - 40} more")
     return head + "\n".join(lines) + "\n"
+
+
+# --- the Mutation Worker -------------------------------------------------------------
+#
+# The mutation measurement says which small changes to the changed lines the
+# Task's tests did not notice. Reported only, a fifth of the mutants survived
+# in the median of the measured runs, in suites every gate had accepted. The
+# survivors are therefore a Worker's targets: after the measurement — and so
+# after a cross-check and its round — one attempt on the profile of the Task's
+# first test writer is handed them, each with its file, its line and the
+# statement as it reads and as the mutant has it, and appends tests to the
+# Task's own test files.
+#
+# It is never the Worker that wrote the implementation: it is an attempt of its
+# own, with its own Sandbox and a briefing of its own, and its conversation
+# begins with that briefing. It reads what a cross-check reads — the tree of
+# the green commit, the implementation included — and may change what a
+# cross-check may: the test Stage's paths, by appending to the frozen files.
+#
+# Its gate uses no model. Everything that was green is still there and green,
+# and nothing but the Task's test files changed; every appended test passes on
+# the implementation as it is; and every appended test fails against at least
+# one surviving mutant — the Acceptance Command run against each survivor with
+# the new tests, read test by test as a red run is read. The files then freeze
+# as they stand. The implementation Stage does not run again.
+#
+# It never fails the Task. A Worker that does not finish, an endpoint that
+# refuses, a test the gate refuses: the checkout goes back to the green commit,
+# nothing is appended, and the Task goes on as it was. One attempt, no retry.
+
+
+def _strengthen_position(plan) -> tuple | None:
+    """The Mutation Worker's Stage and Worker, as the Scheduler runs them, or
+    ``None`` for a Task with no test writer.
+
+    Neither is a row of the plan: the Stage stands where the report Stage does
+    — the Worker runs when that Stage begins, before its own Workers — with
+    this Stage type, and the Worker is the profile of the Task's first test
+    writer with every test writer's paths.
+    """
+    tested = next((entry for entry in plan["stages"] if entry["type"] == "test"), None)
+    reported = next((entry for entry in plan["stages"] if entry["type"] == "report"),
+                    None)
+    if tested is None or reported is None or not tested.get("workers"):
+        return None
+    paths = list(dict.fromkeys(path for entry in tested["workers"]
+                               for path in entry.get("paths") or ()))
+    worker = {"id": None, "ordinal": 1, "profile": tested["workers"][0]["profile"],
+              "paths": paths}
+    return {**reported, "id": None, "type": STRENGTHEN, "workers": [worker]}, worker
+
+
+def _strengthen_skip(facts: _Facts) -> str:
+    """Why this Task gets no Mutation Worker, or ``""`` when it gets one.
+
+    It acts only where the built-in mutator measured the lines a Task with
+    tests of its own changed, and left survivors it recorded with their texts.
+    """
+    resolved = _settings_of(facts)
+    measured = facts.matrix.get("mutation")
+    if facts.matrix.get(STRENGTHEN) is not None:
+        return "it ran once already"
+    if not resolved.get("proof.mutation.strengthen"):
+        return "proof.mutation.strengthen is off"
+    if measured is None:
+        return "no mutation measurement was made"
+    if resolved.get("proof.mutation.command"):
+        return ("the project's own mutation command measured, and its mutants"
+                " cannot be run again here")
+    if measured.get("scope") == "files":
+        return "a refactor's measurement is compared with the one before it"
+    if _task_type(facts) == specs.PROTECTED:
+        # Even one with a test Stage: its approval names what it may change,
+        # and no Worker after the implementation is part of what was approved.
+        return ("a protected Task changes what its approval allows, and that names"
+                " no Worker after the implementation")
+    if _strengthen_position(facts.plan) is None:
+        return "the Task has no test Stage, so there is no test writer's profile"
+    if _last_passed(facts, "test") is None or _last_passed(facts, "implementation") is None:
+        return "the Task has no test commit and no implementation commit"
+    survivors = measured.get("survivors") or []
+    if not survivors:
+        return "no mutant survived"
+    if not all(isinstance(found, dict) and found.get("changed") for found in survivors):
+        return "the survivors carry no text to run them again by"
+    return ""
+
+
+def _strengthen(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Hand the surviving mutants to the Mutation Worker, once."""
+    skip = _strengthen_skip(facts)
+    if skip:
+        if facts.matrix.get("mutation") is not None:
+            debuglog.emit(COMPONENT, "strengthen.skipped", **facts.correlation,
+                          reason=skip)
+        return
+    stage, position = _strengthen_position(facts.plan)
+    against = checkout.head()
+    before = proofs.score_of(facts.matrix["mutation"])
+    try:
+        _position(conn, claim, project, deps, checkout, facts, stage, position,
+                  once=True)
+    except _Refused as refused:
+        # Its own failure: nothing is appended, the checkout is the green
+        # commit again, and the Task goes on as it was.
+        checkout.reset_to(against)
+        run = refused.run
+        problem = f"{run.gate}: {run.detail}".strip(": ") or "did not finish"
+        facts.matrix[STRENGTHEN] = {"attempt": run.attempt_id, "problem": problem,
+                                    "added": [], "files": [], "against": against,
+                                    "before": before}
+        debuglog.emit(COMPONENT, "strengthen.unfinished", **facts.correlation,
+                      attempt=run.attempt_id, reason=problem)
+        return
+    run = facts.runs[-1]
+    found = dict(run.strengthen or {})
+    read = found.pop("_matrix", None)
+    facts.matrix[STRENGTHEN] = found
+    if read is not None:
+        # The matrix with the appended tests in it: their red run is the run
+        # against a mutant, their green run the run on this commit.
+        facts.matrix.update(rows=list(read["rows"]), rows_read=read["rows"],
+                            altered=read["altered"])
+    debuglog.emit(COMPONENT, "strengthen.finished", **facts.correlation,
+                  attempt=run.attempt_id, added=len(found.get("added") or ()),
+                  killed=len(found.get("killed") or ()),
+                  left=len(found.get("left") or ()),
+                  before=before.get("score"),
+                  after=(found.get("after") or before).get("score"))
+
+
+def _judge_strengthen(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """The Mutation Worker's gate; whatever goes wrong in it refuses the
+    attempt and never the Task."""
+    try:
+        return _strengthen_gate(conn, view, facts, run)
+    except (gates.StageFailure, SandboxError, CheckoutError, _Abandoned,
+            attempt.AttemptCancelled):
+        raise
+    except Exception as error:  # noqa: BLE001 — this Worker never fails the Task
+        said = f"the gate could not judge the attempt: {type(error).__name__}: {error}"
+        debuglog.emit(COMPONENT, "scheduler.gate", **facts.correlation,
+                      attempt=run.attempt_id, position=run.position,
+                      gate=STRENGTHEN, passed=False, detail=said)
+        raise gates.StageFailure(said, {"gate": STRENGTHEN, "detail": said}) from None
+
+
+def _strengthen_gate(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
+    """Appended tests, green on the implementation, each red against a mutant."""
+    checkout = view.checkout
+    task_id = facts.task["id"]
+    epoch = facts.correlation["epoch"]
+    changes = run.changes
+    labels, image = _labels(facts, "gate"), view.image
+    limits = {} if _limits(facts) is None else {"limits": _limits(facts)}
+    resolved = _settings_of(facts)
+    measured = facts.matrix["mutation"]
+    found = run.strengthen
+
+    if not changes:
+        # Every survivor left is an answer: no commit, and nothing to freeze.
+        _check(facts, run, STRENGTHEN, lambda: None, detail="no test added")
+        return attempt.AttemptGate()
+
+    # Nothing outside the Task's test files changed, and in them nothing that
+    # was frozen: every change is an append to a frozen file.
+    _check(facts, run, "paths",
+           lambda: gates.check_paths(changes, run.worker["paths"],
+                                     protected=facts.docs_protected))
+    _check_units(facts, checkout, run)
+    frozen = _frozen(facts)
+    run.head_sha = checkout.commit(f"Task {task_id}: tests against surviving mutants")
+    changed = [path for _status, path in changes]
+    _check(facts, run, "append",
+           lambda: _appended_only(checkout, run.start, run.head_sha, changes, frozen,
+                                  who="the Mutation Worker"),
+           detail=", ".join(changed))
+    pattern = _assertion(facts)
+    survivors = [dict(survivor) for survivor in measured["survivors"]]
+    implemented = _last_passed(facts, "implementation")
+    with _tree(checkout, run.head_sha) as tree:
+        others = {path: digest for path, digest in frozen.items()
+                  if path not in changed}
+        _check(facts, run, "frozen", lambda: gates.check_frozen(tree, others),
+               detail=_frozen_detail(others))
+        parsed = [path for path in changed if path.endswith(_PARSED_SUFFIXES)]
+        if resolved.get("gates.parse"):
+            _check(facts, run, "parse",
+                   lambda: gates.check_parse(tree, parsed, image=image,
+                                             labels=labels, **limits),
+                   detail=", ".join(parsed))
+        # The implementation as it is, with the appended tests: everything
+        # that was green is still there and green, and every new test passes.
+        acceptance = gates.run_acceptance(
+            tree, facts.plan["acceptance"], image=image, labels=labels,
+            timeout=resolved.get("limits.acceptance_timeout"), **limits)
+        run.exit_code, run.tests, run.output = _summarise(acceptance)
+        _record_report(facts, run, acceptance)
+        _offline(facts, run, acceptance)
+        now = _details(acceptance)
+        before = facts.matrix.get("green") or {}
+        added = matrix.appended(before, now)
+        _advise(facts, run, STRENGTHEN, matrix.appended_problems(before, now, added),
+                "required", detail=f"{len(added)} tests appended, each passing on"
+                                   f" the implementation as it is")
+        _check(facts, run, "green",
+               lambda: gates.verdict_green(
+                   acceptance, queue.red_tests(conn, task_id, epoch),
+                   red_skipped=queue.red_skipped(conn, task_id, epoch),
+                   max_new_skips=resolved.get("gates.green.max_new_skips")),
+               detail=_tests_detail(run.tests))
+        # The green run, made again as often as the implementation's is: an
+        # appended test that does not end the same every time is refused.
+        repeats = _strengthen_repeat(facts, run, tree, acceptance, {
+            "image": image, "labels": labels,
+            "timeout": resolved.get("limits.acceptance_timeout"), **limits})
+        # The project's own checks of its test files, on this commit.
+        _strengthen_checks(facts, run, tree, image, labels, limits)
+        # The same suite against each surviving mutant, after one control run
+        # per file: a test that fails against none of them — or fails on how
+        # the file is written — notices none of them.
+        candidates = proofs.candidates(
+            tree, _changed_lines(facts, implemented, checkout))
+        chosen = [proofs.find_mutant(candidates, survivor) for survivor in survivors]
+        made = proofs.against(
+            tree, facts.plan["acceptance"], chosen, image=image, labels=labels,
+            **limits, timeout=resolved.get("proof.mutation.timeout"),
+            budget=resolved.get("proof.mutation.budget"))
+    runs = [junit.details(entry["report"]) if entry and entry["report"] else None
+            for entry in made["runs"]]
+    controls = {entry["file"]: (junit.details(entry["run"]["report"])
+                                if entry["run"] and entry["run"]["report"] else None)
+                for entry in made["controls"]}
+    allowed = matrix.counted(added, [mutant["file"] if mutant else None
+                                     for mutant in chosen], controls)
+    red = matrix.mutant_red(added, runs, pattern=pattern, counted=allowed)
+    said = made["stopped"]
+    _advise(facts, run, "mutants",
+            [problem + (f" ({said})" if said else "") for problem in
+             matrix.unnoticed_problems(added, red, mutants=len(survivors),
+                                       controls=controls)],
+            "required", detail=f"{len(added)} appended tests, each failing against"
+                               f" a surviving mutant")
+    read = None
+    mode = _matrix_mode(facts)
+    if mode != "off" and "red" in facts.matrix:
+        # The matrix with the appended tests: new, red against a mutant, green
+        # on this commit — and no earlier test changed by what was appended.
+        cross = (facts.matrix.get("cross") or {}).get("details")
+        earlier = (matrix.with_cross(facts.matrix["red"], facts.matrix.get("stubbed"),
+                                     cross, facts.matrix.get("base"))
+                   if cross else facts.matrix["red"])
+        altered = _test_changes(checkout, facts.matrix["red_commit"],
+                                run.head_sha)["changed"]
+        rows = matrix.build(facts.matrix.get("base"), matrix.with_appended(earlier, red),
+                            now, stubbed=facts.matrix.get("stubbed"), pattern=pattern,
+                            altered=altered, **facts.matrix["told"])
+        _advise(facts, run, "matrix", matrix.green_problems(rows), mode,
+                detail=f"{len(rows)} tests read")
+        read = {"rows": rows, "altered": altered}
+    # The mutants the appended tests now kill, each with the tests that fail
+    # against it and the report of that run, and the mutants left. Each keeps
+    # its number among the measurement's survivors, by which its report is
+    # named.
+    proof = getattr(facts, "proof", None)
+    killed, left = [], []
+    for number, (survivor, details, entry, tests) in enumerate(
+            zip(survivors, runs, made["runs"], allowed), start=1):
+        noticed = matrix.noticing(details, added, pattern=pattern, counted=tests)
+        if not noticed:
+            left.append({**survivor, "number": number})
+            continue
+        fact = {**survivor, "number": number, "tests": noticed, "report": None}
+        if proof is not None:
+            name = f"junit/attempt-{run.attempt_id}-mutant-{number}.xml"
+            proof.recorder.file(name, entry["report"], attempt=run.attempt_id)
+            fact["report"] = _report_fact(
+                name, gates.AcceptanceRun(entry["exit_code"], junit.parse(entry["report"]),
+                                          "", entry["report"]), run.head_sha)
+        killed.append(fact)
+    found.update(
+        added=sorted(added), files=changed, commit=run.head_sha, assertion=pattern,
+        # The record each extended file had: what the implementation commit
+        # holds, where the newer record is the file as it now stands.
+        frozen_before={path: frozen[path] for path in changed},
+        report=(proof.reports.get(run.attempt_id) if proof is not None else None),
+        after=proofs.score_after(measured, len(killed)),
+        killed=killed, left=left, stopped=said, repeats=repeats,
+        # The control runs, one per file the survivors change: the file only
+        # rewritten from its syntax tree, as each mutant of it is written.
+        controls=_strengthen_controls(facts, run, made["controls"]))
+    if read is not None:
+        found["_matrix"] = read
+    # The files as they now stand are the frozen ones. Last, after everything
+    # that can refuse: a record of files that never reach the branch would
+    # fail every gate after it.
+    queue.freeze(conn, task_id, epoch, run.attempt_id,
+                 {path: checkout.file_hash(path) for path in changed})
+    return attempt.AttemptGate(exit_code=run.exit_code, junit=acceptance.junit)
+
+
+def _strengthen_repeat(facts: _Facts, run: _Run, tree, first, gate: dict):
+    """The Mutation Worker's green run, made again ``gates.green.repeat``
+    times in all, each in a fresh Sandbox; a test that does not end the same
+    every time is the gate ``flaky``. The reports are kept and returned."""
+    wanted = _settings_of(facts).get("gates.green.repeat")
+    if wanted <= 1:
+        _gate_skipped(facts, run, "flaky", "gates.green.repeat")
+        return None
+    proof = getattr(facts, "proof", None)
+    runs, kept = [junit.cases(first.report) if first.report else {}], []
+    for number in range(2, wanted + 1):
+        again = gates.run_acceptance(tree, facts.plan["acceptance"], **gate)
+        runs.append(junit.cases(again.report) if again.report else {})
+        if proof is not None and again.report is not None:
+            name = f"junit/attempt-{run.attempt_id}-green-{number}.xml"
+            proof.recorder.file(name, again.report, attempt=run.attempt_id)
+            kept.append(_report_fact(name, again, run.head_sha))
+    problems = matrix.flaky(runs)
+
+    def judge():
+        if problems:
+            run.output = "\n".join(problems)
+            said = "; ".join(problems[:3])
+            raise gates.StageFailure(said, {"gate": "flaky", "detail": said})
+    _check(facts, run, "flaky", judge, detail=f"{wanted} runs end the same")
+    return {"runs": wanted, "reports": kept}
+
+
+def _strengthen_checks(facts: _Facts, run: _Run, tree, image, labels, limits) -> None:
+    """The project's own checks of the test Stage (``gates.checks`` with
+    ``stage: test``), on the Mutation Worker's commit, in the file's order:
+    its commit holds test files, and those checks are the project's word on
+    them. The first that refuses refuses the attempt, as on a test attempt."""
+    for check in _settings_of(facts).checks("test"):
+        def judge(check=check):
+            try:
+                gates.run_check(tree, check, image=image, labels=labels, **limits)
+            except gates.StageFailure as failure:
+                run.output = failure.facts.get("output", "")
+                raise
+        _check(facts, run, f"check:{check['name']}", judge, detail=check["command"])
+
+
+def _strengthen_controls(facts: _Facts, run: _Run, made) -> list:
+    """The control runs as the package keeps them: ``{file, report}`` each,
+    the report stored beside the runs against the mutants."""
+    proof = getattr(facts, "proof", None)
+    kept = []
+    for number, entry in enumerate(made, start=1):
+        fact = None
+        made_run = entry["run"]
+        if proof is not None and made_run and made_run["report"]:
+            name = f"junit/attempt-{run.attempt_id}-control-{number}.xml"
+            proof.recorder.file(name, made_run["report"], attempt=run.attempt_id)
+            fact = _report_fact(
+                name, gates.AcceptanceRun(made_run["exit_code"],
+                                          junit.parse(made_run["report"]), "",
+                                          made_run["report"]), run.head_sha)
+        kept.append({"file": entry["file"], "report": fact})
+    return kept
+
+
+def _strengthen_fact(found: dict) -> dict:
+    """The Mutation Worker's attempt as its ``evidence`` keeps it: the numbers,
+    and the names, without the reports."""
+    kept = {"before": found.get("before"), "added": list(found.get("added") or ())}
+    if found.get("added"):
+        kept.update(after=found.get("after"), files=list(found.get("files") or ()),
+                    killed=len(found.get("killed") or ()),
+                    left=len(found.get("left") or ()))
+    return kept
+
+
+def _strengthen_messages(facts: _Facts):
+    """What the Mutation Worker's briefing says about messages: every note
+    another Worker gets, except the implementation Workers'. It judges the
+    tests against the implementation, and hears nothing from who wrote it."""
+    told = _briefing_messages(facts, STRENGTHEN)
+    if told is None:
+        return None
+    incoming = [entry for entry in told["incoming"]
+                if not str(entry.get("sender", "")).startswith("implementation ")]
+    if not incoming and not told["outbox"]:
+        return None
+    return {**told, "incoming": incoming}
+
+
+def _strengthen_runs(facts: _Facts):
+    """The runs the matrix read the appended tests from, as the manifest names
+    them; ``None`` where no test was appended."""
+    found = facts.matrix.get(STRENGTHEN) or {}
+    if not found.get("added"):
+        return None
+    return {"report": found.get("report"),
+            "mutants": [entry.get("report") for entry in found.get("killed") or ()],
+            # Which file each of those mutants changes, and the control run of
+            # each file: a test is red against a mutant only where it passed
+            # the control run of its file.
+            "files": [entry.get("file") for entry in found.get("killed") or ()],
+            "controls": found.get("controls") or []}
+
+
+#: How much of the reason a Mutation Worker did not finish the pull request shows.
+STRENGTHEN_PROBLEM_LIMIT = 300
+#: How many mutants the pull request names on each side.
+STRENGTHEN_SHOWN = 15
+
+
+def _strengthen_lines(found) -> list:
+    """What the Mutation Worker made of the survivors, as lines below the
+    mutation score in the pull request; none for a Task it did not run in."""
+    if not found:
+        return []
+    head = "- tests against the surviving mutants, by a Worker that did not write" \
+           " the implementation: "
+    if found.get("problem"):
+        problem = " ".join(textscan.scan(found["problem"])[0].split())
+        if len(problem) > STRENGTHEN_PROBLEM_LIMIT:
+            problem = problem[:STRENGTHEN_PROBLEM_LIMIT - 1] + "…"
+        return [f"{head}none appended — {problem}. The Task's tests are the ones its"
+                f" test Stage froze."]
+    added = found.get("added") or []
+    if not added:
+        return [f"{head}none appended — the Worker left every survivor."]
+    before, after = found["before"], found["after"]
+
+    def score(numbers) -> str:
+        return "no score" if numbers.get("score") is None else f"{numbers['score']:g} %"
+    lines = [f"{head}{len(added)} appended to {', '.join(found.get('files') or [])}."
+             f" The mutation score was {score(before)} before"
+             f" ({before['killed']} of {before['run']} mutants killed) and is"
+             f" {score(after)} after ({after['killed']} of {after['run']})."]
+    for entry in (found.get("killed") or [])[:STRENGTHEN_SHOWN]:
+        tests = entry.get("tests") or []
+        by = f"`{tests[0]}`" + (f" and {len(tests) - 1} more" if len(tests) > 1 else "")
+        lines.append(f"  - now killed: `{entry['file']}:{entry['line']}`"
+                     f" {entry['mutation']} — by {by}")
+    if len(found.get("killed") or []) > STRENGTHEN_SHOWN:
+        lines.append(f"  - … {len(found['killed']) - STRENGTHEN_SHOWN} more now killed")
+    for entry in (found.get("left") or [])[:STRENGTHEN_SHOWN]:
+        lines.append(f"  - left: `{entry['file']}:{entry['line']}` {entry['mutation']}")
+    if len(found.get("left") or []) > STRENGTHEN_SHOWN:
+        lines.append(f"  - … {len(found['left']) - STRENGTHEN_SHOWN} more left")
+    if found.get("stopped"):
+        lines.append(f"  - not every survivor was run against: {found['stopped']}")
+    return lines
+
+
+# --- the Workers that follow the implementation ---------------------------------------
+#
+# Once the implementation is green — after the cross-check and its extra round,
+# where the Task has one, and after the measurements every implementation gate
+# makes — these run, each once and in this order, before the report Stage's own
+# Workers (the reviewer, then the Reporter). The order is written down here and
+# nowhere else: a Worker that follows the implementation is added to this tuple.
+# The Holdout Suite runs just before them: it is no Worker of this order — it
+# commits nothing and changes no implementation, so it reads the same commit
+# whether it runs before or after them.
+
+#: Each is called with ``(conn, claim, project, deps, checkout, facts)``, decides
+#: by itself whether it has anything to do, and leaves the checkout on a commit
+#: every gate accepted.
+AFTER_IMPLEMENTATION = (_strengthen,)
+
+
+def _after_implementation(conn, claim, project, deps, checkout, facts: _Facts) -> None:
+    """Run the Workers that follow a green implementation, in their order."""
+    for follow in AFTER_IMPLEMENTATION:
+        follow(conn, claim, project, deps, checkout, facts)
 
 
 # --- the holdout suite -----------------------------------------------------------
@@ -4089,6 +4611,12 @@ def _matrix_fact(facts: _Facts):
             # run of the tests the cross-check added.
             "cross": reports.get((facts.matrix.get("cross") or {}).get("attempt"))
                      if (facts.matrix.get("cross") or {}).get("added") else None,
+            # The runs the rows of the tests appended against surviving mutants
+            # were read from: the run on the commit they were appended in —
+            # their green run, and every other test's from then on — and the
+            # runs against the mutants they kill, in the survivors' order, the
+            # first of which a test fails in being its red run.
+            "strengthen": _strengthen_runs(facts),
             # The rule the rows were read by: case by case, with no list of
             # the Specification, and a test retired only by a Task of type
             # `change` — which `retires` says this one is. A package without
@@ -5273,6 +5801,11 @@ def _evidence_facts(run: _Run) -> dict:
         # alone. The panel's list of pull requests to merge reads it.
         return {"evidence": {"review": {"note": _left_a_note(run),
                                         "flags": list(run.review_flags)}}}
+    if run.strengthen is not None:
+        # The Mutation Worker's attempt: the score it started from and, where
+        # it appended tests, the score they leave, the tests and how many
+        # mutants they kill and leave. What the cost of this Worker is read by.
+        return {"evidence": {STRENGTHEN: _strengthen_fact(run.strengthen)}}
     if not run.scanned:
         # A test attempt that retired existing tests keeps which, with the
         # text each had on the base commit: the queue's record of what this
@@ -5343,6 +5876,10 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
     if run.proof_run is not None:
         kept["proof_run"] = _proof_fact(run)
     kept.update(_hint_evidence(run))
+    if run.strengthen is not None:
+        # A Mutation Worker's attempt that appended nothing is still told
+        # apart from every other attempt, with the score it started from.
+        kept[STRENGTHEN] = {"before": run.strengthen.get("before")}
     if facts is not None:
         # The refused change never reaches the branch, so the package is the
         # only place it survives whole — the row above keeps its first bytes.
@@ -5507,7 +6044,10 @@ def _success_facts(facts: _Facts) -> dict:
             "acceptance": facts.plan["acceptance"],
             # Which model wrote the tests and which the implementation
             "authors": _authors(facts.runs),
-            "workers": [_worker_row(run, _attempt_counts(
+            # A Worker outside the plan — the Mutation Worker — has no
+            # position to count attempts of: it is run once.
+            "workers": [_worker_row(run, 1 if run.worker.get("id") is None
+                                    else _attempt_counts(
                 facts.connection, facts.task["id"], epoch,
                 run.worker["id"])["total"]) for run in facts.runs],
             # the frozen files with their hashes, from the queue

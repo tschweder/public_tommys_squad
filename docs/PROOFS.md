@@ -675,6 +675,7 @@ mutants (an even sample when there are more — the report says so), each under
 | `proof.mutation.timeout` | 60 | seconds per mutant; a timeout counts as killed |
 | `proof.mutation.budget` | 600 | seconds for the whole measurement |
 | `proof.mutation.command` | empty (the Python mutator) | another language: a command that reads `$TOMSQUAD_MUTATION_LINES` (`file:1,2;file:…`) and writes `{"killed": n, "survivors": [{"file", "line", "mutation"}]}` to `$TOMSQUAD_MUTATION` |
+| `proof.mutation.strengthen` | `true` | `false`: the survivors go to no Mutation Worker (below), and no tokens are spent on one |
 
 Why an own mutator and not mutmut: it needs nothing in the Worker image and no
 network, it mutates exactly the changed lines without a cache of its own, and
@@ -754,6 +755,131 @@ implementation position's next attempt (`attempt_no` 2), so a count that calls
 a Task green on the first try only when no Worker needed a second attempt —
 the benchmark's — does not count one whose cross-check found something.
 
+## The Mutation Worker — `proof.mutation.strengthen`
+
+The mutation score is measured for every green implementation, and only
+reported: over the measured runs a fifth of the mutants survived in the
+median, in suites every gate had accepted. A minimum score as a gate comes too
+late — the tests are frozen by then, so a weak suite would fail the Task after
+the implementation was paid for. The survivors are therefore handed to a
+Worker as targets.
+
+When the implementation is green — after a cross-check and its round, and
+after the mutation measurement — the Scheduler runs one more attempt, outside
+the plan, when the setting is on, the measurement was made by the built-in
+mutator and it left survivors. A project's own `proof.mutation.command`,
+`proof.mutation.mode` `off`, no survivor (also a measurement whose budget ran
+out before it listed one), a refactor (its measurement is over whole files and
+compared with the one before), a protected Task and a Task with no test Stage
+all mean no attempt.
+
+- It runs on the profile of the **Task's first test writer**, with that
+  profile's endpoint and limits, and with every test writer's paths. It is
+  never the Worker that wrote the implementation: where a project's test and
+  implementation profiles are one profile it is still another attempt, with a
+  Sandbox of its own and a conversation that begins with its own briefing and
+  holds no message of the implementation attempt's. The notes Workers pass on
+  reach it as they reach the Cross-check, except the implementation Workers'
+  notes: it judges the tests against the implementation, and hears nothing from
+  who wrote it.
+- It starts from the green commit and reads what a cross-check reads: the
+  whole tree, the implementation included. Its briefing lists at most 15
+  survivors, each with its file, its line, the change, and the statement as
+  it is and as the mutant has it — the project's own source, shown as data in
+  code blocks, each text cut to 300 characters. It is told to append tests that
+  would notice them, and that a mutant it judges to change no behaviour may be
+  left.
+- Its gate uses no model, and it is the cross-check's where the two agree:
+  the path gate, the gate `append` (every changed file is a frozen test file,
+  what was frozen is a prefix of it, and no name is defined again), the frozen
+  hashes of every other file and the parse gate; the project's own checks of
+  the test Stage (`gates.checks` with `stage: test`) run on its commit, and its
+  briefing names them. Then three parts:
+  1. **what was green is still green** (`strengthen`, `green`): the Acceptance
+     Command runs on the new commit; every test that passed in the
+     implementation's green run is still there and passes, and the green
+     verdict is drawn as on every implementation. The run is made
+     `gates.green.repeat` times in all, as the implementation's is, and a test
+     that does not end the same every time is refused (`flaky`);
+  2. **every appended test passes on the implementation as it is**
+     (`strengthen`): an appended test is one the new run holds and the
+     implementation's green run did not. (A cross-check reads its own tests
+     apart that way only where the matrix is not read; where it is, they are
+     the tests no earlier run of the Task held — the base, red and stubbed
+     runs.) One that fails, crashes or is skipped is refused;
+  3. **every appended test fails against at least one surviving mutant**
+     (`mutants`): the Acceptance Command runs again against each survivor —
+     the same mutant generated again from the commit, its file put in place,
+     in a fresh Sandbox of its own as the green run had — with the new tests,
+     and the report is read test by test by the red rule:
+     a collected test that ended in a failure or an error, at an assertion or
+     by a crash, noticed the mutant; one that passed, was skipped, or sits in a
+     file the run could not collect did not, and a run that timed out or wrote
+     no report noticed nothing. A mutant's file is written from its syntax
+     tree, so comments go and lines move: first, once per file the survivors
+     change, a **control run** is made with the file only rewritten that way,
+     unmutated, and a test counts as noticing a mutant only where it passed the
+     control run of the mutant's file — one that fails there notices how the
+     file is written, not what it does, and is refused as noticing nothing. At
+     most one run per such file and one per survivor, each under
+     `proof.mutation.timeout`, all inside `proof.mutation.budget`; a survivor
+     the budget left unrun is one no test failed against. A test that reads the
+     file's own bytes is beyond what a gate with no model can tell apart.
+- The matrix reads each appended test as new: its red run is the run against
+  the first mutant it fails on, its green run the run on the new commit,
+  which is from then on every test's green run.
+- The files then **freeze as they stand** — a record beside the test gate's,
+  and the newer one is what every later gate and the merge guard read. The
+  implementation Stage does not run again.
+
+It is **one round** and it **never fails the Task**. A Worker that does not
+finish, runs out of turns or time, or whose tests a gate refuses appends
+nothing: the checkout goes back to the green commit and the Task goes on as it
+was. A Worker that changes nothing has left every survivor.
+
+The pull request shows, below the mutation score, the score before and after,
+the mutants now killed with the test that kills each, and the mutants left —
+or, when nothing was appended, why. The attempt's `evidence` (`strengthen`)
+holds the score before, and where tests were appended the score after, the
+tests, the files and how many mutants were killed and left; it counts in the
+Task's cost like any attempt. The Evidence Package holds the same
+(`tests.strengthen`), each run against a killed mutant
+(`junit/attempt-<id>-mutant-<n>.xml`), each control run
+(`junit/attempt-<id>-control-<n>.xml`), the repeated green runs and the commit
+(`commits.strengthen`). The mutants now killed and the score after count only
+tests that passed the control run. The score after counts the measurement's
+own mutants: no mutant is added.
+
+`verify` reads all three parts again from the stored reports — the green run
+against the run on the new commit, each killed mutant's run and the control run
+of its file — and holds
+the numbers to them: the score before and the survivors are the measurement's
+in the same package (a package that holds none is refuted, unless the merge
+queue renewed it, and then they must be the ones of the package it renews,
+which must lie beside it under the root it names), the mutants killed are the ones whose runs show it, and
+the score after follows from them. It checks the append and the frozen hashes
+against git (at the implementation commit the earlier record, at the head the
+newer one), and it makes the run on the new commit, the run against every
+killed mutant and the control run of each of their files again in a Sandbox,
+the mutant and the rewritten file generated again from the commit. It does not
+make the repeated green runs again, for this Worker as for the implementation.
+The mutants left are not run again: no appended test needs them. The mutation
+measurement itself is not made again, as for every package.
+
+The merge queue makes the three parts again on the replayed commits: the path
+gate and the frozen hashes (the replayed commits are the same changes, so the
+hashes hold what the gate `append` held), the run on the replayed commit and
+its repetitions, the control runs, and the run against every survivor the
+proven package records, each generated again from the replayed implementation.
+The project's own checks are not made again there, for any Stage. The survivors and the score before are the proven
+package's — the measurement is not made again — and which of them the tests
+kill on today's default branch is what the new package says. The proof run is
+made on the implementation commit, which holds no appended test, so what is
+appended after it cannot unsettle it.
+
+`proof.mutation.min_score` stays as it was: an optional gate a project may set,
+judged on the measurement before this Worker.
+
 ## The holdout suite — `proof.holdout.*`
 
 Tests and implementation come from the same briefing, and often from the same
@@ -813,8 +939,9 @@ branch. For one request it
 3. runs every gate again on the replayed commits, **with no model**: paths and
    protected paths on each position's new diff, the frozen hashes, the base
    run, red on the test commit with the matrix and the criteria trace, green on
-   the implementation commit with its repetitions, and the proof run of the
-   tests the Task retired;
+   the implementation commit with its repetitions, the proof run of the
+   tests the Task retired, and the gate of the tests a Mutation Worker
+   appended (above);
 4. seals a new Evidence Package beside the old one (`t<task>-e<epoch>-p<n>`)
    whose `previous` names the root it renews.
 
