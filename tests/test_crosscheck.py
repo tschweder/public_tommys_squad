@@ -181,7 +181,8 @@ def test_the_cross_check_profile_is_shipped_and_may_write():
 def test_the_cross_check_prompt_says_append_fail_now_and_quote():
     prompt = (REPO / "prompts" / "crosscheck.md").read_text(encoding="utf-8")
 
-    for said in ("Append", "fail now, at an assertion", "quotes, word for word",
+    for said in ("Append", "**fail now** on the implementation as it is, at an"
+                 " assertion or by an error", "quotes, word for word",
                  "Do not test what they do not say", "Do not change the implementation",
                  "If you find nothing, change nothing"):
         assert said in prompt, said
