@@ -113,7 +113,7 @@ def red_kind(detail, *, pattern: str = ASSERTION) -> str:
 def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
           changed=(), altered=(), removable=(), renamed=None,
           crash_is_red: bool = True, per_case: bool = True, cases=None,
-          why=None, retires: bool = False) -> list:
+          why=None, retires: bool = False, task_type=None) -> list:
     """One row per test, sorted by name.
 
     ``base``, ``red``, ``green`` and ``stubbed`` are ``junit.details`` of the
@@ -127,7 +127,9 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     case of a changed function is changed.
 
     The rest is read beside the rows and never stored in them: ``retires``
-    says the Task is of type ``change`` and may retire a test; ``why`` is what
+    says the Task is of type ``change`` and may retire a test, and
+    ``task_type`` is the Task's type, for the words a Task that may not is
+    refused in; ``why`` is what
     caused each change (:func:`test_changes`), for the sentence a refusal is
     written in; ``altered`` names the tests whose definition moved after the
     red run (between the test commit and the green one); and ``renamed`` maps
@@ -158,6 +160,7 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     rows.crash_is_red = crash_is_red
     rows.per_case = per_case
     rows.retires = bool(retires) and per_case
+    rows.task_type = task_type
     rows.altered = set(altered)
     rows.removable = [] if per_case else list(removable)
     rows.renamed = dict(renamed or {})
@@ -356,6 +359,7 @@ class Rows(list):
         self.crash_is_red: bool = True
         self.per_case: bool = True
         self.retires: bool = False
+        self.task_type = None
         self.altered: set = set()
         self.removable: list = []
         self.renamed: dict = {}
@@ -394,10 +398,22 @@ def red_problems(rows) -> list:
     return [sentence for _tests, sentence in _red_findings(rows)]
 
 
-#: What a Task that may not retire a test is told, whatever it did to one.
+#: What a Task that may not retire a test is told, whatever it did to one: that
+#: the test stays, and what to file instead. A Task of type `protected` is not
+#: sent to the type `change`, which may name no Protected Path.
 _STAYS_HERE = "an existing test stays as it is in this Task"
 _FILED = "a Task that replaces a rule is filed with `type: \"change\"`"
-_STAYS = f"{_STAYS_HERE}; {_FILED}"
+_PROTECTED_STAYS = "a `protected` Task leaves existing tests as they are"
+_PROTECTED_FILED = ("a rule change that also needs a Protected Path is filed as two"
+                    " Tasks")
+
+
+def _stays(rows) -> tuple:
+    """The two halves of what a Task that may not retire a test is told, in
+    the words of its type."""
+    if getattr(rows, "task_type", None) == "protected":
+        return _PROTECTED_STAYS, _PROTECTED_FILED
+    return _STAYS_HERE, _FILED
 
 
 def _red_findings(rows) -> list:
@@ -413,6 +429,7 @@ def _red_findings(rows) -> list:
     per_case = getattr(rows, "per_case", True)
     retires = getattr(rows, "retires", False)
     removable = getattr(rows, "removable", ())
+    stays = "; ".join(_stays(rows))
     apart = renamed | copies | set(moved)
     # The tests one sentence about a parametrized test stands for: the cases
     # of a test that cannot be read case by case, and the entries that run
@@ -446,7 +463,8 @@ def _red_findings(rows) -> list:
                 told.add(helper)
                 found.append((behind[helper], _helper_sentence(
                     helper, behind[helper], retires,
-                    added=helper in new_helpers.get(behind[helper][0], ()))))
+                    added=helper in new_helpers.get(behind[helper][0], ()),
+                    stays=_stays(rows))))
         return bool(helpers)
 
     for row in rows:
@@ -480,12 +498,12 @@ def _red_findings(rows) -> list:
                 if not retires:
                     found.append(([name],
                         f"{name} was in the suite before the Task and is not in the"
-                        f" red run — {_STAYS}"))
+                        f" red run — {stays}"))
                 continue
             if not retires:
                 if not by_list(name) and not by_helper(name):
                     found.append(([name], f"{name} is an existing test and was"
-                                          f" changed — {_STAYS}"))
+                                          f" changed — {stays}"))
                 continue
         if _red_of(row, rows):
             continue
@@ -574,7 +592,7 @@ def _unread_sentence(target, names, rows) -> str:
                     f" ({shown}) — {_OWNER_HAS_TO}")
         return (f"{head}, so a new or changed entry changes all of them ({shown}) —"
                 f" leave the test and its list as they were and put a new case into"
-                f" a test of its own; {_STAYS_HERE}, and {_FILED}")
+                f" a test of its own; {', and '.join(_stays(rows))}")
     head = (f"{target} can no longer be read case by case as you left it"
             f" ({unread['reason']}), so every case of it counts as changed")
     if retires:
@@ -582,7 +600,7 @@ def _unread_sentence(target, names, rows) -> str:
                 f" ({shown}) — keep its parameter list written out as it was: change"
                 f" an entry in its place and add a new one at the end")
     return (f"{head} ({shown}) — keep its parameter list written out as it was and"
-            f" add a new entry at the end; {_STAYS_HERE}, and {_FILED}")
+            f" add a new entry at the end; {', and '.join(_stays(rows))}")
 
 
 def _shifted_sentence(target, names, rows) -> str:
@@ -600,7 +618,7 @@ def _shifted_sentence(target, names, rows) -> str:
             f" taken out without another in its place")
     if getattr(rows, "retires", False):
         return said
-    return f"{said}; {_STAYS_HERE}, and {_FILED}"
+    return f"{said}; {', and '.join(_stays(rows))}"
 
 
 def _behind_helpers(rows, skipped) -> dict:
@@ -629,7 +647,8 @@ def _behind_helpers(rows, skipped) -> dict:
     return behind
 
 
-def _helper_sentence(helper, names, retires, *, added: bool = False) -> str:
+def _helper_sentence(helper, names, retires, *, added: bool = False,
+                     stays=(_STAYS_HERE, _FILED)) -> str:
     """One sentence for every test behind one changed helper — or behind one
     the Task added, which the base commit's file did not have."""
     shown = _shown(names)
@@ -643,15 +662,15 @@ def _helper_sentence(helper, names, retires, *, added: bool = False) -> str:
                     f" not red ({shown}) — a changed test must fail before the"
                     f" implementation; {out}")
         return (f"{what} was added, and it changes {count} ({shown}) — {out};"
-                f" {_STAYS_HERE}, and {_FILED}")
+                f" {', and '.join(stays)}")
     if retires:
         return (f"{what} was changed, and {count} that use{'s' if one else ''} it"
                 f" {'was' if one else 'were'} not red ({shown}) — a changed test must"
                 f" fail before the implementation; leave it as it was and add a new"
                 f" helper beside it")
     return (f"{what} was changed, and {count} use{'s' if one else ''} it ({shown}) —"
-            f" leave it as it was and add a new helper beside it; {_STAYS_HERE},"
-            f" and {_FILED}")
+            f" leave it as it was and add a new helper beside it;"
+            f" {', and '.join(stays)}")
 
 
 def gone(row) -> bool:

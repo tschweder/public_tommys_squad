@@ -2949,7 +2949,10 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
     compared = _test_changes(checkout, facts.base, run.head_sha)
     told = {"changed": compared["changed"], "renamed": compared["renamed"],
             "cases": compared["cases"], "why": compared["why"],
-            "retires": _task_type(facts) == specs.CHANGE}
+            "retires": _task_type(facts) == specs.CHANGE,
+            # The Task's type, for the words of a refusal: a `protected` Task
+            # is not sent to a type that may name no Protected Path.
+            "task_type": _task_type(facts)}
     rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
     unreached = any(row["kind"] == matrix.NEW and row["red"] == matrix.CRASHED

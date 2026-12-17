@@ -1040,6 +1040,38 @@ def test_a_feature_that_removes_an_existing_test_is_refused_whatever_its_body_li
         "tests.test_geld::test_k2_alt is missing in the green run"]
 
 
+PROTECTED_STAYS = ("a `protected` Task leaves existing tests as they are; a rule"
+                   " change that also needs a Protected Path is filed as two Tasks")
+
+
+def test_a_protected_task_is_refused_in_words_it_can_act_on():
+    """A `protected` Task with tests of its own may not retire a test either.
+    It is not told to become a `change` Task — that type may name no Protected
+    Path — but that the rule change and the Protected Path are two Tasks."""
+    base = {"tests.test_geld::test_k1_betrag": PASS, "tests.test_geld::test_k2_alt": PASS,
+            "tests.test_geld::test_k4_rest": PASS}
+    red = {"tests.test_geld::test_k1_betrag": PASS, "tests.test_geld::test_k4_rest": ASSERT}
+    changed = ["tests.test_geld::test_k4_rest"]
+
+    assert matrix.red_problems(_rows(base, red, changed=changed, task_type="protected")) \
+        == ["tests.test_geld::test_k2_alt was in the suite before the Task and is not"
+            f" in the red run — {PROTECTED_STAYS}",
+            "tests.test_geld::test_k4_rest is an existing test and was changed —"
+            f" {PROTECTED_STAYS}"]
+    # Every other type that may not retire a test is told of `change`.
+    for other in ("feature", None):
+        assert all(problem.endswith('filed with `type: "change"`') for problem in
+                   matrix.red_problems(_rows(base, red, changed=changed, task_type=other)))
+    # One sentence per helper ends the same way.
+    names, why, behind = _ten_behind_one_helper()
+    (problem,) = matrix.red_problems(_rows(behind, dict(behind), changed=names, why=why,
+                                           task_type="protected"))
+    assert problem.endswith(
+        "— leave it as it was and add a new helper beside it; a `protected` Task"
+        " leaves existing tests as they are, and a rule change that also needs a"
+        " Protected Path is filed as two Tasks")
+
+
 def test_a_change_task_retires_a_test_by_removing_it():
     base = {"tests.test_geld::test_k1_betrag": PASS, "tests.test_geld::test_k2_alt": PASS}
     red = {"tests.test_geld::test_k1_betrag": PASS, "tests.test_geld::test_k5_neu": ASSERT}

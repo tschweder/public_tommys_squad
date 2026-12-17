@@ -348,6 +348,55 @@ def test_a_protected_task_with_tests_of_its_own_is_red_then_green_too(
     assert "Protected paths changed" in forge.created[0]["body"]
 
 
+def test_a_protected_task_that_changes_an_existing_test_is_refused_in_its_own_words(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """Only a Task of type `change` retires a test, and a `change` Task may
+    name no Protected Path. So a `protected` Task whose test Worker changes an
+    existing test is refused at the test gate, and told what it can act on:
+    it leaves existing tests as they are, and a rule change that also needs a
+    Protected Path is two Tasks."""
+    _seed(forge_root, tmp_path)
+    project_id = _project(conn)
+    stages = [
+        {"type": "test", "workers": [{"profile": "testwriter",
+                                      "paths": ["tests/test_pricing.py"]}]},
+        {"type": "implementation", "workers": [{"profile": "implementer-small",
+                                                "paths": ["pyproject.toml"]}]},
+        {"type": "report", "workers": [{"profile": "reporter", "paths": []}]},
+    ]
+    task_id = conn.execute(
+        "SELECT tomsquad_create_parked_task('demo', 'bump the version', 'a goal', %s,"
+        " %s::jsonb, 0, 'planner')", (SUITE, json.dumps(stages))).fetchone()[0]
+    conn.execute("SELECT tomsquad_set_task_type(%s, 'protected', 'planner')", (task_id,))
+    queue.approve(conn, task_id, "panel", protected=["pyproject.toml"])
+    assert queue.release(conn, task_id, "panel")
+    resolved = settings.resolve({"retries.model": 1})
+    monkeypatch.setattr(projects, "settings_for",
+                        lambda slug, directory=None, *, deployment=None:
+                        (resolved, {"found": True, "refused": ""}))
+    changed = TESTS.replace("assert pricing.net(5) == 5", "assert pricing.net(5) == 6")
+    fake = FakeModel(_worker({"test": [("tests/test_pricing.py", changed)],
+                              "implementation": [("pyproject.toml", BUMPED)],
+                              "report": [(".tomsquad/note.md", NOTE)]}))
+    url = fake.start()
+    forge = FakeForgejo()
+    try:
+        claim = _claim(conn, project_id)
+        outcome = carry.carry(conn, claim, _project_row(conn, project_id),
+                              _deps(forge_root, tmp_path / "work", url, forge))
+    finally:
+        fake.stop()
+
+    attempts = _attempts(conn, task_id, claim.epoch)
+    assert outcome == "failed"
+    assert {attempt["stage"] for attempt in attempts} == {"test"}
+    assert attempts[0]["reason"] == (
+        "matrix: tests.test_pricing::test_net is an existing test and was changed — a"
+        " `protected` Task leaves existing tests as they are; a rule change that also"
+        " needs a Protected Path is filed as two Tasks")
+    assert 'type: "change"' not in attempts[0]["failure_report"]
+
+
 def test_a_protected_task_may_not_change_a_protected_path_nobody_named(
         conn, forge_root, tmp_path, image, monkeypatch):
     ran = _run(conn, forge_root, tmp_path, monkeypatch, task_type="protected",

@@ -280,6 +280,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     told = {"changed": [], "renamed": {}, "per_case": per_case}
     if per_case:
         told["retires"] = previous.get("spec_type") == "change"
+        told["task_type"] = previous.get("spec_type")
     else:
         told["removable"] = matrix.removable(previous.get("spec_body") or "")
     retired = None
