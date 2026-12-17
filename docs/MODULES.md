@@ -29,7 +29,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.agent.model` | `agentctl/agent/model.py` | the model client |
 | `agentctl.agent.tools` | `agentctl/agent/tools.py` | the five Worker tools |
 | `agentctl.agent_messages` | `agentctl/agent_messages.py` | a Task's traffic as typed records: append deduped on its source, read forward |
-| `agentctl.architecture` | `agentctl/architecture.py` | the Architecture Model's client, pre-screen and graph |
+| `agentctl.architecture` | `agentctl/architecture.py` | the Architecture Model's client, pre-screen and graph, and the comparison of two models the Model Worker's gate reads |
 | `agentctl.attempt` | `agentctl/attempt.py` | the one Attempt seam |
 | `agentctl.board_http` | `agentctl/board_http.py` | the board server over HTTP |
 | `agentctl.board_mcp` | `agentctl/board_mcp.py` | the board MCP server: one door over the tool functions |

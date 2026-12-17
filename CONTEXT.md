@@ -117,7 +117,7 @@ One try of one Worker position. A position gets a bounded number of attempts, an
 _Avoid_: retry (as a noun), run
 
 **Stage**:
-A segment of a Task with a fixed role — test, implementation and report in a code Task, docs and report in a Docs Task — carried out by one or more Workers in list order. Every Stage of a Task works on the same branch. The Workers the Scheduler runs outside the plan once a code Task's implementation is green — the Mutation Worker, then the Docs Worker — run where the report Stage begins, before its own Workers.
+A segment of a Task with a fixed role — test, implementation and report in a code Task, docs and report in a Docs Task — carried out by one or more Workers in list order. Every Stage of a Task works on the same branch. The Workers the Scheduler runs outside the plan once a code Task's implementation is green — the Mutation Worker, the Model Worker, then the Docs Worker — run where the report Stage begins, before its own Workers.
 _Avoid_: step, phase, pass
 
 **Reporter**:
@@ -213,12 +213,16 @@ The Worker a code Task of a project with documentation runs once its implementat
 _Avoid_: doc writer (that is the profile), docs Stage (that is a Docs Task's), refresh run
 
 **Architecture Model**:
-The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. Written only by the human; a Protected Path for every Worker.
+The one Structurizr DSL workspace an opted-in Target Project keeps in its own repository, mapping C4 elements to source paths through `tomsquad.paths`. It holds only what was merged, and it is written in two ways: by the owner's own commit, and by the owner's merge of a Task's pull request in which the Model Worker added to it. A Protected Path for every Worker but the Model Worker, which may only add; changing or removing what exists is the owner's own commit.
 _Avoid_: architecture doc, diagram, C4 file
 
 **Architecture Snapshot**:
-The Scheduler's parse of the Architecture Model at a Task's starting commit, or the builder's at a new default-branch head (a row of no Task, so the Planner sees the model before the first claim), recorded in the Queue with a status. Evidence only: it decides nothing.
+The Scheduler's parse of the Architecture Model at a Task's starting commit, or the builder's at a new default-branch head (a row of no Task, so the Planner sees the model before the first claim), recorded in the Queue with a status. Evidence: it decides no gate, retry or state; a valid snapshot decides only whether a code Task runs the Model Worker.
 _Avoid_: model cache, parsed model
+
+**Model Worker**:
+The Worker a code Task of a project with an Architecture Model runs once its implementation is green, outside the plan, on the `modelwriter` profile, after the Mutation Worker and before the Docs Worker, when the Task added a file no element covers or an import the model has no relationship for. It is never the Worker that wrote the implementation, and it hears none of the implementation Workers' notes. Its path gate admits the model's file and nothing else. Its gate uses no model: the text passes the pre-screen and parses, the change only adds — every element, relationship and path glob of the model it started from is in the new one unchanged — and every file the Task added is covered. The pull request shows the model's diff. Its failure never fails the Task: the model stays as it was, and the pull request says at its top that it was not updated and why.
+_Avoid_: model writer (that is the profile), architecture Worker, model update Stage
 
 **Architecture Excerpt**:
 The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.

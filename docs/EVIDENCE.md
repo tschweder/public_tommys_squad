@@ -60,6 +60,13 @@ The manifest names:
   that commit, the mutants now killed — each with the tests that fail against
   it and the stored run — the mutants left, and why nothing was appended when
   nothing was;
+  and where a Model Worker was considered (`model`): the model's path, the
+  files the Task added that no element covered and the imports without a
+  relationship, whether the model was updated and why not, the elements and
+  relationships it added, and the normalised graph of the model before and
+  after with the sha256 of the text each was parsed from, beside the commit
+  its change reached the branch in (`commits.model`), after the implementation
+  commit;
   and where a docs Worker was considered (`docs`): the stale units and the new
   ones it was given with the globs each covers, the ones it brought up to date
   or wrote, the ones it left and why, the files the Task added that no unit
@@ -136,6 +143,9 @@ module runs directly.
 | `diff <stage> <position>` | the change each Worker position recorded is the diff git computes | git |
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head; a file a Mutation Worker extended has its earlier record at the implementation commit | git |
+| `paths architecture …` | the Model Worker's diff holds the model's file and nothing else, rewritten and never removed, and that file is the one the gates protect | git |
+| `model` | the two graphs the package holds are bound by their sha256 to the model's text before and after the Model Worker's commit; the second holds every element, relationship and path glob of the first unchanged, and covers every file the Task added before it; a model not updated has no commit that changed it | git and the package |
+| `model commit` | the commit the Model Worker's change reached the branch in descends from the implementation commit, and the head from it | git |
 | `paths docs-refresh …` | the docs Worker's diff holds only the unit files it was given, each rewritten or written and none removed | git |
 | `docs commit` | the commit the docs Worker's units reached the branch in descends from the implementation commit, and the head from it | git |
 | `append crosscheck …`, `append strengthen …` | a cross-check's or a Mutation Worker's commit only appended to files that existed before it: each holds everything it held, first | git |

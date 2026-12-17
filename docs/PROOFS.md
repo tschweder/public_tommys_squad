@@ -880,6 +880,62 @@ appended after it cannot unsettle it.
 `proof.mutation.min_score` stays as it was: an optional gate a project may set,
 judged on the measurement before this Worker.
 
+## The Model Worker — the Architecture Model inside a Task
+
+In a project with an Architecture Model (`architecture.enabled`), the model on
+the default branch holds only what was merged, and a Task's own pull request
+is where it grows. When the implementation is green — after the Mutation
+Worker, before the docs Worker — the Scheduler reads the change against the
+base commit and the Task's valid Architecture Snapshot: a file the Task added
+that no element covers, or an import it added that the model has no
+relationship for (the facts behind the Findings `architecture-unmapped` and
+`architecture-dependency`), runs one Worker outside the plan on the
+`modelwriter` profile. A Task whose change the model already describes, a
+project without a model or with a snapshot that is not valid, and a protected
+Task run none.
+
+- It is never the Worker that wrote the implementation: another attempt, with
+  a Sandbox of its own and a conversation that begins with its own briefing,
+  which names the model's file, the files no element covers and the imports
+  without a relationship. The notes Workers pass on reach it except the
+  implementation Workers'.
+- Its path gate admits the model's file and nothing else, rewritten and never
+  removed; every other Protected Path stays refused. For every other Worker
+  the file stays a Protected Path.
+- Its gate uses no model, in three parts: the text passes the pre-screen
+  (`model-prescreen`) and parses through the sealed service (`model-parse`);
+  the change only adds (`model-additive`) — every element, relationship and
+  path glob of the model it started from is in the new one unchanged, an
+  element known by its kind and name and those of what contains it, never by
+  the number the parser gave it, so an element written above another is an
+  addition and a glob added to an element is one too; and every file the Task
+  added is covered (`model-covers`). Changing or removing anything that exists
+  stays the owner's own commit. A service that cannot be reached judges
+  nothing: that is an infrastructure failure, not the Worker's.
+
+It **never fails the Task**. A Worker that does not finish, runs out of its
+budget, or whose change the gate refuses leaves the model as it was: the
+checkout goes back to the green commit, the Findings are reported as they
+always were, and the pull request says at its top that the model was not
+updated and why. When it passes, its commit reaches the branch after the
+implementation commit, and the pull request shows what it added — the
+elements, the relationships, the files it now covers — and the model's diff,
+in a fenced block, at most 200 lines.
+
+The Evidence Package holds what it was given and did (`model`): the files and
+imports, whether the model was updated and why not, what was added, and the
+normalised graph of the model before and after with the sha256 of each text,
+beside the commit (`commits.model`). `verify` makes again, from git, the path
+gate on its commit, the order of the commits and the files the Task added; it
+reads the two graphs — the parse needs the sealed service, which `verify` does
+not run — each bound by its sha256 to the text git holds, and makes the
+comparison and the coverage again on them. The merge queue carries the commit
+as it was written and makes its whole gate again on the replayed commits: the
+path gate, the pre-screen and the parse of both versions through the sealed
+service, the comparison against the model today's default branch holds, and
+the coverage of every file the Task added on top of it. A service it cannot
+reach ends the proof in an error and leaves the Task as it was.
+
 ## The holdout suite — `proof.holdout.*`
 
 Tests and implementation come from the same briefing, and often from the same
@@ -935,7 +991,8 @@ branch. For one request it
    run, red on the test commit with the matrix and the criteria trace, green on
    the implementation commit with its repetitions, the proof run of the
    tests the Task retired, the gate of the tests a Mutation Worker
-   appended (above), and the docs Worker's path gate — its commits are carried
+   appended (above), the Model Worker's whole gate (above), and the docs
+   Worker's path gate — its commits are carried
    as they were written, never written again, and each unit it brought up to
    date whose covered files the default branch has moved meanwhile is named in
    the new package (`docs.moved`) and in an advisory event: it refuses nothing,
