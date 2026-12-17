@@ -176,6 +176,90 @@ def test_a_task_that_cannot_start_names_what_blocks_it(conn):
     assert blocked[dead]["never"] is True
 
 
+def an_execution(conn, task, *, epoch=1, findings=0, review=None,
+                 regressions=()) -> None:
+    """What one execution's passed attempts recorded: the implementation's
+    Findings and its run of the whole suite, and the reviewer's note."""
+    conn.execute("UPDATE tasks SET claim_epoch = %s WHERE id = %s", (epoch, task))
+    evidence = {"findings": [{"rule": "broad-except", "path": "a.py", "line": n,
+                              "text": "except Exception:"} for n in range(findings)],
+                "regression": {"mode": "advisory", "count": len(regressions),
+                               "tests": list(regressions)}}
+    conn.execute(
+        "INSERT INTO attempts (task_id, epoch, attempt_no, outcome, evidence)"
+        " VALUES (%s, %s, 1, 'pass', %s::jsonb)", (task, epoch, json.dumps(evidence)))
+    if review is not None:
+        conn.execute(
+            "INSERT INTO attempts (task_id, epoch, attempt_no, outcome, evidence)"
+            " VALUES (%s, %s, 2, 'pass', %s::jsonb)",
+            (task, epoch, json.dumps({"review": {"note": review, "flags": []}})))
+    conn.commit()
+
+
+def test_a_pull_request_to_merge_says_what_its_reader_reads_first(conn):
+    """A pull request that carries an advisory Finding, an Independent Review
+    with a note or a reported regression is marked with the words its body
+    opens with; one that carries none of them has no mark."""
+    from agentctl import reports
+
+    shop = a_project(conn)
+    everything = a_task(conn, shop, state="reviewing", title="all three", pr=1)
+    an_execution(conn, everything, findings=2, review=True,
+                 regressions=["tests/test_a.py::test_one", "tests/test_a.py::test_two"])
+    reviewed = a_task(conn, shop, state="reviewing", title="a note", pr=2)
+    an_execution(conn, reviewed, review=True)
+    silent = a_task(conn, shop, state="reviewing", title="an empty note", pr=3)
+    an_execution(conn, silent, review=False)
+    renewed = a_task(conn, shop, state="reviewing", title="built again", pr=4)
+    # The Findings of an execution the pull request no longer proposes.
+    an_execution(conn, renewed, epoch=1, findings=3)
+    an_execution(conn, renewed, epoch=2)
+    plain = a_task(conn, shop, state="reviewing", title="nothing", pr=5)
+
+    items = {item["task"]: item
+             for item in body(conn)["needs_you"]["to_merge"]["items"]}
+
+    assert items[everything]["read_first"] == {
+        "findings": 2, "review": True, "regressions": 2,
+        "text": reports.read_first(findings=2, review=True, regressions=2)}
+    assert items[reviewed]["read_first"] == {
+        "findings": 0, "review": True, "regressions": 0,
+        "text": "an Independent Review with a note"}
+    for task in (silent, renewed, plain):
+        assert items[task]["read_first"] is None, task
+
+
+def test_pull_requests_to_merge_come_in_the_order_of_their_blocking_relations(conn):
+    """A blocker's pull request comes before the ones that wait on it, also
+    through a Task that is not waiting for a merge; where the relations leave
+    a choice, the list is as it was: the latest first."""
+    shop = a_project(conn)
+    base = a_task(conn, shop, state="reviewing", title="the base", pr=1)
+    unrelated = a_task(conn, shop, state="reviewing", title="elsewhere", pr=2)
+    on_base = a_task(conn, shop, state="reviewing", title="on the base", pr=3)
+    between = a_task(conn, shop, state="queued", title="in between")
+    far = a_task(conn, shop, state="reviewing", title="two links away", pr=4)
+    blocked_by(conn, on_base, base)
+    blocked_by(conn, between, on_base)
+    blocked_by(conn, far, between)
+
+    items = body(conn)["needs_you"]["to_merge"]["items"]
+
+    assert [item["task"] for item in items] == [unrelated, base, on_base, far]
+    waits = {item["task"]: item["waits_on"] for item in items}
+    assert waits == {unrelated: [], base: [], on_base: [base], far: [on_base]}
+
+
+def test_with_no_relation_the_order_to_merge_is_the_latest_first(conn):
+    shop = a_project(conn)
+    first = a_task(conn, shop, state="reviewing", title="first", pr=1)
+    second = a_task(conn, shop, state="reviewing", title="second", pr=2)
+
+    items = body(conn)["needs_you"]["to_merge"]["items"]
+
+    assert [item["task"] for item in items] == [second, first]
+
+
 def test_two_open_tasks_on_one_file_are_one_conflict_and_an_ordered_pair_is_none(conn):
     shop = a_project(conn)
     rounding = a_task(conn, shop, state="reviewing", title="VAT rounding",

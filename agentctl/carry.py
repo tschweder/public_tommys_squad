@@ -99,8 +99,10 @@ Reporter after it runs exactly as it would have, and the only thing the
 reviewer contributes is its note. That note is kept apart from the Reporter's
 (``_Run.review_note``, never ``_Run.note``), emitted as ``gates.review`` with
 its byte count, and rendered under *Independent review — untrusted model text*
-below the Findings and above the Reporter's note. Nothing here inserts a
-reviewer: its presence is the plan's.
+below the Findings and above the Reporter's note. A reviewer that failed
+leaves no note, and that section says so — ``Independent review: failed
+(<reason>)``, the Scheduler's line, never the reviewer's words. Nothing here
+inserts a reviewer: its presence is the plan's.
 
 That note is scanned: ``_read_note`` runs ``textscan.scan``
 over it, so the note's invisible characters never reach the pull request, and a
@@ -513,6 +515,10 @@ class _Facts:
     # `protected` Task's implementation Workers may change although they are
     # protected. Empty for every other Task.
     permitted: tuple = ()
+    # Why the independent reviewer failed, in one line — the attempt's own
+    # reason — or empty when it passed or the plan holds none. The pull
+    # request says the review failed, and why, where it would say `(none)`.
+    review_failure: str = ""
 
 
 @dataclass
@@ -1690,9 +1696,10 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
             # position ends there, so the Reporter after it runs exactly as it
             # would have and the Task's verdict, state, retry budget and draft
             # status are untouched. A reviewer that failed leaves the empty note
-            # it had — its words are a review of work that never passed, and the
-            # section reads `(none)`.
+            # it had — its words are a review of work that never passed — and
+            # the section says the review failed, and why.
             run.review_note = ""
+            facts.review_failure = _failed_review(run, correlation)
             _record_failure(conn, checkout, run, correlation,
                             outcome="fail" if failure == "model" else "infra_error",
                             facts=facts)
@@ -4383,9 +4390,11 @@ def _review_note(facts: _Facts) -> str:
 
     It is read from the reviewer's own position, never from the Reporter's,
     whose note is the Success Report's own section. ``facts.runs`` holds the
-    positions that passed, so a reviewer that failed contributes nothing and the
-    report renders `(none)`; a reviewer that passed but whose Task failed later
-    still contributes its note, because what it said is still true.
+    positions that passed, so a reviewer that failed contributes no note: the
+    section then reads ``Independent review: failed (<reason>)``, the
+    Scheduler's own line, so a failed review never reads like a plan that held
+    none. A reviewer that passed but whose Task failed later still contributes
+    its note, because what it said is still true.
 
     A note the scan flagged carries one ``Reviewer note flags:`` line
     after it — the flags' names, in the scan's own order — so the human reading
@@ -4399,7 +4408,64 @@ def _review_note(facts: _Facts) -> str:
                 return run.review_note
             return (f"{run.review_note}\n\nReviewer note flags:"
                     f" {', '.join(run.review_flags)}")
+    # A caller that built its own facts may hold no such field.
+    failure = getattr(facts, "review_failure", "")
+    if failure:
+        return f"Independent review: failed ({failure})"
     return ""
+
+
+def _left_a_note(run: _Run) -> bool:
+    """Whether a reviewer that passed left a note: white space is none."""
+    return bool(run.review_note.strip())
+
+
+def _top_of_body(facts: _Facts, *, findings, regressions: int = 0) -> str:
+    """The lines a Task's pull request body opens with, above the report.
+
+    What the owner reads before anything else, assembled from the Scheduler's
+    own facts and never from a model's words. Today that is one line, when the
+    pull request carries something written for the person who merges it — an
+    advisory Finding, an Independent Review with a note, a regression of the
+    whole suite — which decides nothing by itself and is easy to merge past.
+    ``findings`` are the Findings the body lists, ``regressions`` how many
+    regressions it names. A later first line of the body joins the list here,
+    so the body has one top. ``""`` when there is nothing to say, and the body
+    opens as it always did.
+    """
+    lines = []
+    reviewed = any(_is_reviewer(run) and _left_a_note(run) for run in facts.runs)
+    carried = reports.read_first(findings=len(findings), review=reviewed,
+                                 regressions=regressions)
+    if carried:
+        lines.append(f"**Read this first:** before you merge, read what this pull"
+                     f" request carries in its sections below: {carried}."
+                     f" No gate's verdict depends on any of it.")
+    return "".join(f"{line}\n\n" for line in lines)
+
+
+#: How much of a failed reviewer's reason the pull request carries.
+REVIEW_FAILURE_LIMIT = 300
+
+
+def _failed_review(run: _Run, correlation) -> str:
+    """Why the reviewer failed, as one line: the gate and its detail, as the
+    attempt's own ``reason`` holds them, with every run of white space one
+    space, and cut at :data:`REVIEW_FAILURE_LIMIT` characters.
+
+    The words are the Scheduler's — the gate's verdict on the attempt — but the
+    detail can name what the reviewer did, such as a path it chose, so the line
+    is scanned like every other text a model can shape before it is kept: its
+    invisible characters are removed, and what the scan flags is one
+    ``skills.text_flagged`` event with the attempt it belongs to. A flag changes
+    nothing else.
+    """
+    reason, flags = textscan.scan(" ".join(f"{run.gate}: {run.detail}".split()))
+    if flags:
+        debuglog.emit("skills", "skills.text_flagged", **correlation, flags=flags)
+    if len(reason) > REVIEW_FAILURE_LIMIT:
+        reason = reason[:REVIEW_FAILURE_LIMIT - 1] + "…"
+    return reason
 
 
 def _check(facts, run: _Run, name: str, check, *, detail: str = "") -> None:
@@ -4927,7 +4993,11 @@ def _succeed(conn, claim, project, deps, checkout, facts, branch) -> str:
     # before its one pull request. None for a project without docs,
     # in which case the body is the report it always was.
     stale = _write_docs(conn, checkout, facts)
-    body = reports.success_report(_success_facts(facts))
+    report = _success_facts(facts)
+    held = facts.matrix.get("regression") or {}
+    body = _top_of_body(facts, findings=report["findings"],
+                        regressions=len(held.get("regressions") or ()))
+    body += reports.success_report(report)
     if stale is not None:
         body += _stale_section(stale)
     body += _decisions_pull_section(facts)
@@ -4972,7 +5042,9 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     claimant = task["claimed_by"]
     run = refusal.run
     reason = f"{run.gate}: {run.detail}"
-    body = reports.failure_report(_failure_facts(facts, run))
+    failure = _failure_facts(facts, run)
+    body = _top_of_body(facts, findings=failure["findings"])
+    body += reports.failure_report(failure)
     if run.gate == matrix.PROOF_GATE:
         # The tests the Task retired, each with how it ended in the proof run
         # that refused it: every test retired without need, by name.
@@ -5054,8 +5126,15 @@ def _evidence_facts(run: _Run) -> dict:
     queue holds what the Scheduler found and the panel can show it. An attempt
     no rule was run against — a test Worker, a Reporter, a docs Worker — keeps
     the ``NULL`` it always had rather than an empty object that would read like
-    a clean scan.
+    a clean scan. The independent reviewer's attempt records whether it left a
+    note.
     """
+    if _is_reviewer(run):
+        # Whether the reviewer left a note, and the flags the scan raised on
+        # it — never the note itself, which is model text for the pull request
+        # alone. The panel's list of pull requests to merge reads it.
+        return {"evidence": {"review": {"note": _left_a_note(run),
+                                        "flags": list(run.review_flags)}}}
     if not run.scanned:
         # A test attempt that retired existing tests keeps which, with the
         # text each had on the base commit: the queue's record of what this
@@ -5066,7 +5145,7 @@ def _evidence_facts(run: _Run) -> dict:
         return {"evidence": kept} if kept else {}
     kept = {"findings": _findings_fact(run)}
     if run.regression is not None:
-        # What the follow-merge reads (``regression.reported``).
+        # What ``regression.reported`` reads.
         kept["regression"] = run.regression
     if run.proof_run is not None:
         kept["proof_run"] = _proof_fact(run)
@@ -5266,7 +5345,8 @@ def _success_facts(facts: _Facts) -> dict:
             "frozen": _frozen(facts), "note": _reporter_note(facts),
             # Every Finding of this execution, advisory only
             "findings": _findings_of(facts.runs),
-            # The reviewer's own note, or "" for its `(none)`
+            # The reviewer's own note, the line that says it failed, or ""
+            # for its `(none)`
             "review": _review_note(facts)}
 
 
@@ -5299,7 +5379,8 @@ def _failure_facts(facts: _Facts, run: _Run) -> dict:
             # The Findings of the attempts that reached the branch, and of
             # this refused one — which is none — advisory only
             "findings": _findings_of([*facts.runs, run]),
-            # The reviewer's own note, or "" for its `(none)`
+            # The reviewer's own note, the line that says it failed, or ""
+            # for its `(none)`
             "review": _review_note(facts)}
 
 

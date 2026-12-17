@@ -136,48 +136,19 @@ def _forge_url() -> str:
     return config.forgejo_address()
 
 
-def _read_marks(text: str | None) -> set[int] | None:
-    """`--read 5,7` as ``{5, 7}``; None for anything else."""
-    if text is None:
-        return set()
-    marks = set()
-    for part in text.split(","):
-        part = part.strip()
-        if not part.isdigit() or int(part) <= 0:
-            return None
-        marks.add(int(part))
-    return marks
-
-
 def _say(line: str) -> None:
     """One line, out at once: without a terminal stdout is block-buffered, and a
-    follow-merge's lines would arrive only when it ends."""
+    line written into a log file would arrive only when the command ends."""
     print(line, flush=True)
 
 
 def _merge(args: argparse.Namespace, connect) -> int:
     """`agentctl merge <project> <number>` — the human's own merge route.
 
-    `agentctl merge <project> --plan <session> [--follow] [--read <task>,…]` is
-    the same route over a plan: the pull requests of the Tasks one Planner
-    session filed, as they become ready, each behind the guard; `--follow`
-    waits for the builder, and `--read` names the Tasks whose Findings or
-    Review the human has read, so the follow-merge merges them too.
+    One pull request, named by its number, behind the guard: every merge is the
+    human's own action for that pull request, after reading it. There is no
+    form that merges more than the one the human names.
     """
-    if (args.number is None) == (args.plan is None):
-        print("usage: give a pull request number or --plan <session>, not both",
-              file=sys.stderr)
-        return 2
-    if args.follow and args.plan is None:
-        print("usage: --follow follows a plan — give --plan <session>",
-              file=sys.stderr)
-        return 2
-    read = _read_marks(args.read)
-    if read is None or (read and args.plan is None):
-        print("usage: --read <task>[,<task>] names Tasks of a plan — give --plan"
-              " <session> and Task ids", file=sys.stderr)
-        return 2
-    web_url = config.optional("FORGEJO_ROOT_URL")
     token = _human_token()
     if not token:
         _say("refused: no Forgejo token was given")
@@ -190,17 +161,6 @@ def _merge(args: argparse.Namespace, connect) -> int:
             _say(f"refused: no project {args.project!r} in the queue")
             return 1
         forge = forgejo.ForgejoClient(_forge_url(), token)
-        if args.plan is not None:
-            try:
-                merged = merge.follow(connection, forge, project, args.plan,
-                                      token=token, wait=args.follow, read=read,
-                                      web_url=web_url, say=_say)
-            except merge.MergeRefused as stopped:
-                _say(f"stopped: {stopped}")
-                return 1
-            _say(f"the plan is merged: {len(merged)} pull request"
-                 f"{'' if len(merged) == 1 else 's'} now")
-            return 0
         try:
             merge.merge(connection, forge, project, args.number, token=token)
         except merge.MergeRefused as refused:
@@ -609,16 +569,7 @@ def main(argv: list | None = None, *, connect=None) -> int:
         help="Merge a Task's pull request, as the human, with the human's token.",
     )
     merge_p.add_argument("project", help="Project slug (config/projects/<slug>.yaml).")
-    merge_p.add_argument("number", type=int, nargs="?", default=None,
-                         help="Pull request number.")
-    merge_p.add_argument("--plan", default=None, metavar="SESSION",
-                         help="Merge the pull requests of the Tasks one Planner"
-                              " session filed, in dependency order.")
-    merge_p.add_argument("--follow", action="store_true",
-                         help="With --plan: wait for the builder between merges.")
-    merge_p.add_argument("--read", default=None, metavar="TASK[,TASK]",
-                         help="With --plan: these Tasks' advisory Findings and"
-                              " Independent Review are read; merge them too.")
+    merge_p.add_argument("number", type=int, help="Pull request number.")
     for action in HUMAN_ACTIONS:
         if action == "release":
             # One command name, two meanings, and two parsers for it, so

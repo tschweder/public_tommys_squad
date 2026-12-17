@@ -89,7 +89,6 @@ def test_one_go_leaves_every_task_of_the_plan_approved_and_queued_and_merges_not
         panel, conn, monkeypatch):
     merges = []
     monkeypatch.setattr(merge, "merge", lambda *a, **k: merges.append(a))
-    monkeypatch.setattr(merge, "follow", lambda *a, **k: merges.append(a))
     monkeypatch.setattr(merge, "_merge_request", lambda *a, **k: merges.append(a))
     _, tasks = _plan(conn)
     port = _port(panel)
