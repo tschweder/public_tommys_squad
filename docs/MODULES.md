@@ -106,6 +106,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.worker_proposals` | `agentctl/worker_proposals.py` | a worker bundle's own fields, validated by `profiles.validate_fields` and `skills.validate` — a row, inert until approved |
 | `agentctl.worker_registry` | `agentctl/worker_registry.py` | the Agent Profile registry, projected from the files and the approved bundles: status, provenance and the retirement seam |
 | `agentctl.spec` | `agentctl/spec.py` | a Task's specification, its hash and its approved versions |
+| `agentctl.spec_hint` | `agentctl/spec_hint.py` | the hint "possible Specification problem": what one refused attempt shows, what a position's failed attempts add up to, its words, and the read of the one a Task carries |
 | `agentctl.skills` | `agentctl/skills.py` | the skill validator, and `text`, the scanned document whose hash is the one an approval records |
 | `agentctl.stages` | `agentctl/stages.py` | the Task plan: the shape the Planner's board tools validate; `validate_plan(..., skills=...)` refuses a malformed pinned name with every other problem |
 | `agentctl.status` | `agentctl/status.py` | the pull channel, and `stalled`: the Tasks waiting on a cancelled or failed blocker |
