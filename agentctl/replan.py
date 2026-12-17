@@ -155,6 +155,10 @@ def refusal(conn, task_id) -> tuple[int, str] | None:
     if not session:
         return 409, (f"no Planner session filed Task {task_id}, so there is no session"
                      f" to hand its failure to: requeue it, revise it or cancel it")
+    if row[10] is None:
+        return 409, (f"the Planner session that filed Task {task_id} is not in the"
+                     f" Queue any more, so there is no session to hand its failure to:"
+                     f" requeue it, revise it or cancel it")
     waiting = [found[0] for found in
                conn.execute(_WAITING_REPLACEMENT, (task_id,)).fetchall()]
     conn.commit()
