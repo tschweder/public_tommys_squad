@@ -515,6 +515,12 @@ Give it another model than the testwriter's: its Endpoint Settings are its
 own (Settings → `holdout`), and a second opinion from the same model is worth
 less.
 
+Whether the holdout suite runs or not, every pull request of a Task with a test
+Stage names, in one line read from the attempt rows that passed, the model that
+wrote the tests and the model that wrote the implementation, and says "the same
+model wrote both" when one model did; the Evidence Package holds the same fact
+(`authors`).
+
 | Setting | Default | |
 |---|---|---|
 | `proof.holdout.mode` | `off` | `advisory` switches it on. It is off by default because it spends tokens on every Task and needs an endpoint of its own: the panel refuses to switch it on while the profile `holdout` has no Endpoint Settings |

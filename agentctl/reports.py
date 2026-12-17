@@ -14,7 +14,8 @@ reviewer's note, marked as untrusted model text.
   with the hashes they must still have, the advisory Findings and the
   independent review.
 - ``success_report(facts)`` — the body of the pull request a Task that reached
-  ``reviewing`` opens, from ``templates/report-success.md``: one table row per
+  ``reviewing`` opens, from ``templates/report-success.md``: the line that says
+  which model wrote the tests and which the implementation, one table row per
   Worker, the frozen files, the advisory Findings, the independent review and
   the Reporter's note.
 
@@ -138,6 +139,46 @@ def failure_report(facts: dict) -> str:
     )
 
 
+def _named(models) -> str:
+    """Models as a sentence lists them, each in code quotes: one, two joined
+    by "and", more by commas and a last "and"."""
+    names = [f"`{model}`" if model else "an unrecorded model" for model in models]
+    if len(names) < 2:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def authors_line(tests, implementation) -> str:
+    """Who wrote what: the line a code Task's pull request carries.
+
+    ``tests`` and ``implementation`` are the model ids of the attempts that
+    wrote each, in the order they ran, as the attempt rows record them; each
+    model is named once. The words "the same model wrote both" are kept for
+    the one case they describe — one model on each side, and it is the same
+    one. A model among several on both sides is named as having written part
+    of both. Either side empty — a Task with no test Stage — is no line: ``""``.
+    """
+    tests = list(dict.fromkeys(tests or ()))
+    implementation = list(dict.fromkeys(implementation or ()))
+    if not tests or not implementation:
+        return ""
+    line = (f"Who wrote what: the tests were written by {_named(tests)},"
+            f" the implementation by {_named(implementation)}")
+    if len(tests) == 1 and tests == implementation:
+        return line + "; the same model wrote both."
+    shared = [model for model in tests if model in implementation]
+    if shared:
+        verb = "wrote" if len(shared) == 1 else "each wrote"
+        return line + f"; {_named(shared)} {verb} part of both."
+    return line + "."
+
+
+def _authors_block(authors) -> str:
+    """The line as the form places it, or nothing at all when there is none."""
+    line = (authors or {}).get("line") if isinstance(authors, dict) else None
+    return f"\n{line}\n" if line else ""
+
+
 def _worker_rows(workers) -> str:
     rows = []
     for worker in workers or []:
@@ -157,7 +198,9 @@ def _worker_rows(workers) -> str:
 def success_report(facts: dict) -> str:
     """The body of the pull request a Task that reached `reviewing` opens.
 
-    One table row per Worker, from the attempt facts the Scheduler recorded;
+    The line naming the models that wrote the tests and the implementation,
+    when the facts carry one; one table row per Worker, from the attempt facts
+    the Scheduler recorded;
     the frozen files with their hashes; and the Reporter's note — the single
     line of free text the model was ever allowed to contribute. The reviewer's
     note is one model's text about the diff and sits above it.
@@ -166,6 +209,7 @@ def success_report(facts: dict) -> str:
         task_id=_text(facts, "task_id"),
         task_title=_text(facts, "task_title"),
         acceptance=_text(facts, "acceptance"),
+        authors=_authors_block(facts.get("authors")),
         rows=_worker_rows(facts.get("workers")) or DASH,
         frozen=_frozen_lines(facts.get("frozen")) or DASH,
         findings=_finding_lines(facts.get("findings")) or NONE,

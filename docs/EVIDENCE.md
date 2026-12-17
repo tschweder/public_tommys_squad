@@ -53,7 +53,10 @@ The manifest names:
 - **the models** — per profile the provider, the wire protocol, the model id and
   every parameter the request carried (a parameter that is not listed was not
   sent: the provider's default applied), and per attempt the hashes of the
-  system prompt, the profile, the tool definitions and the briefing;
+  system prompt, the profile, the tool definitions and the briefing; and
+  **who wrote what** (`authors`): the passing attempts that wrote the tests and
+  the implementation, each with the model id its attempt row records, and the
+  line the pull request carries — `null` for a Task with no test Stage;
 - **every attempt**, passed or refused, with its gate and its reason.
 
 A proof the merge queue made of the same execution on a later default branch

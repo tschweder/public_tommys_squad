@@ -419,6 +419,9 @@ class _Run:
     # The whole suite against the base commit, as this attempt's evidence
     # keeps it (``regression.attempt_fact``); None where it was not run.
     regression: dict | None = None
+    # The model id this attempt's row records (``attempts.model_id``): the
+    # one its endpoint resolved to when it started, the same value written.
+    model_id: str | None = None
 
     @property
     def position(self) -> str:
@@ -958,6 +961,9 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "<image>", "<name>", {}, Limits(**resolved.sandbox()))
     manifest["models"] = derived.get("models", [])
     manifest["instructions"] = derived.get("instructions", [])
+    # Which model wrote the tests and which the implementation: the fact the
+    # Success Report's line states, from the same attempts.
+    manifest["authors"] = _authors(facts.runs)
     return manifest
 
 
@@ -1511,10 +1517,11 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         # never the deployment's. The loop resolves again before every request,
         # so the attempt itself may still be served by more than one model.
         endpoint = _endpoint_now(deps, profile, _settings_of(facts))
+        model_id = endpoint.model if endpoint is not None else deps.model_id
         attempt_id = queue.start_attempt(
             conn, task_id=task_id, epoch=epoch, stage_id=stage["id"],
             worker_id=worker["id"], attempt_no=attempt_no, base_sha=start,
-            model_id=endpoint.model if endpoint is not None else deps.model_id,
+            model_id=model_id,
             # The instructions this attempt runs under, pinned on the
             # row it writes and named in the briefing it renders.
             profile=profile)
@@ -1527,7 +1534,7 @@ def _position(conn, claim, project, deps, checkout, facts, stage, worker, *,
         run = _Run(stage=stage, worker=worker, profile=profile,
                    attempt_id=attempt_id, start=start, attempt_no=attempt_no,
                    previous=previous, counts=dict(spent), skills=skill_set,
-                   after_crosscheck=after_crosscheck)
+                   after_crosscheck=after_crosscheck, model_id=model_id)
         correlation = {**facts.correlation, "attempt": attempt_id}
         failure = ""
         _record_attempt_start(facts, run, endpoint)
@@ -4936,10 +4943,40 @@ def _reporter_note(facts: _Facts) -> str:
     return ""
 
 
+def _authors(runs) -> dict | None:
+    """Which model wrote the tests and which the implementation, or None.
+
+    Read from the attempts that passed, each by the model id its row records:
+    the test Stage's Workers and the cross-check when it appended tests on one
+    side, the implementation Stage's Workers — the round after the cross-check
+    included — on the other. A refused attempt left nothing on the branch, so
+    an endpoint switched between attempts names the model of the one that
+    passed. A Task with no test Stage, or none that reached its
+    implementation, has no such fact. The Success Report carries ``line``; the
+    Evidence Package's manifest holds the whole.
+    """
+    def entry(run):
+        return {"attempt": run.attempt_id, "position": run.position,
+                "model": run.model_id}
+
+    tests = [entry(run) for run in runs if run.stage["type"] == "test"
+             or (run.stage["type"] == CROSSCHECK and run.changes)]
+    built = [entry(run) for run in runs if run.stage["type"] == "implementation"]
+    if not tests or not built:
+        return None
+    test_models = [item["model"] for item in tests]
+    built_models = [item["model"] for item in built]
+    return {"tests": tests, "implementation": built,
+            "same": len(set(test_models)) == 1 and set(test_models) == set(built_models),
+            "line": reports.authors_line(test_models, built_models)}
+
+
 def _success_facts(facts: _Facts) -> dict:
     epoch = facts.correlation["epoch"]
     return {"task_id": facts.task["id"], "task_title": facts.task["title"],
             "acceptance": facts.plan["acceptance"],
+            # Which model wrote the tests and which the implementation
+            "authors": _authors(facts.runs),
             "workers": [_worker_row(run, _attempt_counts(
                 facts.connection, facts.task["id"], epoch,
                 run.worker["id"])["total"]) for run in facts.runs],
