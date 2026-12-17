@@ -397,6 +397,30 @@ class Guard:
                 f" and nothing that can spend is done: `resume` reads the figures"
                 f" again and, when they read under their caps, goes on")
 
+    def room_for_session(self) -> Decimal:
+        """What a Claude Code session may still spend under the open step.
+
+        A session is read only when it has ended, so before one starts the
+        caller compares the most it may spend with this: what is left of the
+        cap whose sources count Claude Code sessions. A step that counts none
+        has no room for one.
+        """
+        step = self.step()
+        if step is None:
+            raise Refused("no paid step is open: every paid step needs a"
+                          " recorded go and a cap before anything is spent")
+        counting = [provider for provider, specs in step["sources"].items()
+                    if "claude-code" in specs]
+        if not counting:
+            raise Refused(
+                f"no cap of the open step {step['name']} counts Claude Code"
+                f" sessions: give the provider the session spends at a"
+                f" `claude-code` source, so that its cost is in a figure and"
+                f" under a cap")
+        spent = self.check("before-session")["spent"]
+        return min(Decimal(step["caps"][provider]) - spent[provider]
+                   for provider in counting)
+
     def halt(self, reason: str) -> dict:
         """Mark the open step halted: a figure could not be read."""
         with self._locked():

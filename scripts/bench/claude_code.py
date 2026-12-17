@@ -40,6 +40,7 @@ import stat
 import subprocess
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
@@ -196,6 +197,7 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
                       f" has not run in this arm")
     run.check_policy()
     guard.allow("order", project=project, wave=wave)
+    _room(guard, arm)
     tree = out / "trees" / project
     home = out / "homes" / f"{project}-w{wave}"
     if wave == 1:
@@ -234,6 +236,21 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
                       encoding="utf-8")
     guard.check("after-task", project=project, wave=wave)
     return record
+
+
+def _room(guard, arm: dict) -> None:
+    """Refuse a session that may spend more than its cap has left.
+
+    A session is counted only when it has ended, so the most it may spend
+    (`max_usd`) must fit under the cap that counts sessions before it starts.
+    """
+    from scripts.bench import money
+
+    most, room = Decimal(str(arm["max_usd"])), guard.room_for_session()
+    if most > room:
+        raise money.Refused(
+            f"the session may spend up to {most} USD and the cap that counts"
+            f" Claude Code sessions has {room} USD left: it is not started")
 
 
 def _one_session(deps: Deps, arm: dict, *, name: str, tree: Path, home: Path,
@@ -292,6 +309,7 @@ def review_session(deps: Deps, run, guard, arm: dict) -> dict:
                       f" ({stored})")
     run.check_policy()
     guard.allow("order")
+    _room(guard, arm)
     home = run.claude_code / "homes" / "review"
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)

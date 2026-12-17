@@ -387,3 +387,26 @@ def test_a_halted_step_can_be_closed_even_when_its_figure_cannot_be_read(tmp_pat
 def test_halting_needs_an_open_step(tmp_path):
     with pytest.raises(money.Refused, match="no paid step is open"):
         a_guard(tmp_path, Usage(key="0")).halt("x")
+
+
+# --- room for a session that is read only when it has ended ----------------------------------
+
+
+def test_the_room_for_a_session_is_what_the_cap_that_counts_sessions_has_left(tmp_path):
+    usage = Usage(queue="1", **{"claude-code": "0.50"})
+    guard = a_guard(tmp_path, usage)
+    guard.open_step("full-run", by="Thomas", at="2026-12-20T08:00:00Z",
+                    caps={"anthropic-native": Decimal("5")},
+                    sources={"anthropic-native": ["queue", "claude-code"]})
+    usage.figures["claude-code"] = Decimal("2.50")
+    assert guard.room_for_session() == Decimal("3.00")
+    lines = (tmp_path / "usage.jsonl").read_text().splitlines()
+    assert json.loads(lines[-1])["when"] == "before-session"
+
+
+def test_a_step_that_counts_no_sessions_has_no_room_for_one(tmp_path):
+    guard = opened(tmp_path, Usage(key="0"))
+    with pytest.raises(money.Refused, match="no cap of the open step checkpoint-1 counts"):
+        guard.room_for_session()
+    with pytest.raises(money.Refused, match="no paid step is open"):
+        a_guard(tmp_path / "other", Usage(key="0")).room_for_session()

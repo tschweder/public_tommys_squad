@@ -395,6 +395,56 @@ def uncapped(arm: dict, caps: dict, sources: dict) -> list[str]:
             if provider not in caps]
 
 
+def _priced_models() -> set:
+    """The models `config/prices.yaml` names a price for."""
+    from agentctl import cost
+
+    return set(cost.load_prices())
+
+
+def counted_sources(arm: dict, sources: dict) -> dict:
+    """The step's sources, with every `queue` source naming the arm's models.
+
+    A `queue` source counts the tokens of the models it names. A model left
+    out, or misspelt, would be counted as nothing, so the list is not taken
+    from the command line on trust: it is the models the arm uses at that
+    provider — filled in when the source names none, compared when it names
+    some — and each of them must have a price.
+    """
+    used: dict = {}
+    if arm.get("kind") == "squad":
+        for settings in arms.endpoints(arm, arms.profile_names()).values():
+            used.setdefault(settings["provider"], set()).add(settings["model"])
+    priced = None
+    checked = {}
+    for provider, specs in sources.items():
+        checked[provider] = []
+        for spec in specs:
+            source = money.parse_source(spec)
+            if source["kind"] != "queue":
+                checked[provider].append(spec)
+                continue
+            models = sorted(used.get(provider) or ())
+            if not models:
+                raise Refused(f"the arm has no model at {provider}: a `queue`"
+                              f" source counts the tokens of the arm's own models"
+                              f" at the provider it stands under")
+            if source["models"] and sorted(source["models"]) != models:
+                raise Refused(
+                    f"the `queue` source of {provider} names"
+                    f" {', '.join(sorted(source['models']))} and the arm uses"
+                    f" {', '.join(models)} there: a model that is left out or"
+                    f" misspelt would be counted as nothing")
+            priced = _priced_models() if priced is None else priced
+            missing = [model for model in models if model not in priced]
+            if missing:
+                raise Refused("config/prices.yaml names no price for "
+                              + ", ".join(missing) + f": the `queue` source of"
+                              f" {provider} could not count what it spends")
+            checked[provider].append("queue:" + ",".join(models))
+    return checked
+
+
 def _open_tasks(run) -> int:
     """How many Tasks of the run's projects could still spend."""
     slugs = [place["slug"] for place in run.doc["projects"].values()]
@@ -424,6 +474,7 @@ def _step_open(args, run, guard) -> int:
         raise Refused("the arm spends at " + ", ".join(missing) + " and the step"
                       " names no cap for it: a cap is given per provider, by the"
                       " provider's name in the arm")
+    sources = counted_sources(run.arm, sources)
     before = guard.summary()
     step = guard.open_step(args.step, by=args.go_by, at=args.go_at, caps=caps,
                            sources=sources, note=args.go_note)

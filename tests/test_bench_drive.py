@@ -249,8 +249,17 @@ class Shell:
 
 
 class OpenGuard:
-    def __init__(self):
-        self.asked = []
+    def __init__(self, room="100"):
+        self.asked, self.room = [], room
+
+    def room_for_session(self):
+        from decimal import Decimal
+        from scripts.bench import money
+
+        if self.room is None:
+            raise money.Refused("no cap of the open step counts Claude Code"
+                                " sessions")
+        return Decimal(self.room)
 
     def allow(self, kind, **where):
         self.asked.append(kind)
@@ -376,6 +385,35 @@ def test_the_blind_reviews_own_session_is_guarded_counted_and_reads_only(tmp_pat
     assert guard.asked == ["order", "after-task"]
     with pytest.raises(claude_code.Refused, match="already"):
         claude_code.review_session(deps, run, guard, arm)
+
+
+def test_a_session_that_may_spend_more_than_the_cap_has_left_is_not_started(tmp_path):
+    from scripts.bench import money
+
+    run, shell = cc_run(tmp_path), Shell()
+    deps = claude_code.Deps(shell=shell, clock=lambda: 0.0, host_path=str)
+    with pytest.raises(money.Refused, match=r"3\.00 USD.*2\.99 USD"):
+        claude_code.session(deps, run, STANDING, OpenGuard(room="2.99"), "zins", 1)
+    with pytest.raises(money.Refused, match="counts Claude Code sessions"):
+        claude_code.session(deps, run, STANDING, OpenGuard(room=None), "zins", 1)
+    assert shell.ran == [] and actions.read(run.actions) == []
+    assert claude_code.session(deps, run, STANDING, OpenGuard(room="3.00"),
+                               "zins", 1)["turns"] == 18
+
+
+def test_the_reviewers_session_needs_a_cap_that_counts_it_with_room_for_it(tmp_path):
+    from scripts.bench import money
+
+    run = a_run(tmp_path)
+    (run.review / "trees").mkdir(parents=True)
+    (run.review / "prompt.txt").write_text("You review pairs.\n")
+    arm = arms.validate(dict(CC_ARM, name="reviewer"))
+    deps = claude_code.Deps(shell=lambda *a, **k: pytest.fail("started"),
+                            clock=lambda: 0.0, host_path=str)
+    for room, said in ((None, "counts Claude Code sessions"), ("1.00", "1.00 USD")):
+        with pytest.raises(money.Refused, match=said):
+            claude_code.review_session(deps, run, OpenGuard(room=room), arm)
+    assert not (run.claude_code / "review.json").exists()
 
 
 def test_a_later_wave_is_not_run_before_the_one_it_builds_on(tmp_path):
@@ -1073,3 +1111,55 @@ def test_a_halted_step_can_be_closed_though_its_tasks_never_end(tmp_path, monkey
     (run.claude_code / "broken.json").write_text(json.dumps({"reported_usd": 0.5}))
     assert drive.main(["step-open", *common, "--step", "s2", *STEP]) == 0
     assert set(panel.control.values()) == {"running"}
+
+
+# --- a queue source counts the arm's own models ------------------------------------------------------
+
+
+def _mixed_run(tmp_path, monkeypatch, prices=("a-strong-model", "a-cheap-model")):
+    path = tmp_path / "mixed.yaml"
+    path.write_text("name: mixed\nkind: squad\nshape: mixed\n"
+                    "strong: {provider: anthropic-native, model: a-strong-model}\n"
+                    "cheap: {provider: openrouter, model: a-cheap-model}\n")
+    common = ["--run", "mx", "--results", str(tmp_path)]
+    assert drive.main(["create", *common, "--arm", str(path), "--prefix", "bd-",
+                       "--owner", "bench"]) == 0
+    monkeypatch.setattr(drive, "_priced_models", lambda: set(prices))
+    monkeypatch.setattr(drive, "_queue_spent", lambda run: lambda models: {
+        "usd": 0, "unpriced": []})
+    return common, ["step-open", *common, "--step", "s1", "--go-by", "Thomas",
+                    "--go-at", "2026-12-20T08:00:00Z", "--cap", "openrouter=5",
+                    "--source", "openrouter=claude-code", "--cap",
+                    "anthropic-native=5"]
+
+
+def test_a_queue_source_without_a_list_counts_the_arms_models_at_that_provider(
+        tmp_path, monkeypatch):
+    common, step = _mixed_run(tmp_path, monkeypatch)
+    assert drive.main([*step, "--source", "anthropic-native=queue"]) == 0
+    stored = json.loads((tmp_path / "mx" / "money.json").read_text())["steps"][0]
+    assert stored["sources"]["anthropic-native"] == ["queue:a-strong-model"]
+
+
+@pytest.mark.parametrize("source, prices, said", [
+    ("queue:a-strong-modle", ("a-strong-model",), "a-strong-modle.*a-strong-model"),
+    ("queue:a-strong-model,another", ("a-strong-model", "another"), "another"),
+    ("queue", (), "config/prices.yaml names no price for a-strong-model"),
+    ("queue:a-strong-model", ("a-cheap-model",), "names no price for a-strong-model"),
+])
+def test_a_queue_source_that_would_leave_the_guard_blind_is_refused(
+        tmp_path, monkeypatch, capsys, source, prices, said):
+    import re
+
+    common, step = _mixed_run(tmp_path, monkeypatch, prices)
+    assert drive.main([*step, "--source", f"anthropic-native={source}"]) == 2
+    assert re.search(said, capsys.readouterr().err)
+    assert not (tmp_path / "mx" / "money.json").exists()
+
+
+def test_a_queue_source_under_a_provider_the_arm_has_no_model_at_is_refused(
+        tmp_path, monkeypatch, capsys):
+    common, step = _mixed_run(tmp_path, monkeypatch)
+    assert drive.main([*step, "--source", "anthropic-native=queue", "--cap",
+                       "elsewhere=3", "--source", "elsewhere=queue"]) == 2
+    assert "the arm has no model at elsewhere" in capsys.readouterr().err
