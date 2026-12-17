@@ -225,32 +225,43 @@ _WAITING = ("SELECT t.id, t.title, t.state FROM task_dependencies d"
             " JOIN tasks t ON t.id = d.blocked_id WHERE d.blocker_id = %s"
             " ORDER BY t.id")
 
-_BUDGET_LINE = re.compile(r"^attempt: (.*)$", re.MULTILINE)
-_NOTE_START = "\nnote: "
+#: The fixed lines the Scheduler writes just before the Worker's note: the
+#: note is found after them, never after the first "note: " in the report.
+_NOTE_ANCHOR = re.compile(r"^stage: [^\n]*\nworker: [^\n]*\nattempt: ([^\n]*)\nnote: ",
+                          re.MULTILINE)
 _OUTPUT_START = "\noutput:\n"
+#: The endpoint's lines. None of them is ever part of what this module reads.
+_ENDPOINT_LINES = ("endpoint status: ", "endpoint body: ", "request: model ")
 
 
 def _report_parts(report: str | None) -> dict:
     """The budget line, the Worker's note and the output of one stored report.
 
     The Scheduler stores an attempt's Failure Report as fixed lines — gate,
-    detail, the endpoint's lines, stage, worker, ``attempt:`` (with the budget
-    that ran out), ``note:`` and ``output:`` last (``agentctl/carry.py``). Only
-    these three are read; the endpoint's lines never are.
+    detail, the endpoint's lines, then ``stage:``, ``worker:``, ``attempt:``
+    (with the budget that ran out), ``note:`` and ``output:`` last
+    (``agentctl/carry.py``). The note is found after the three fixed lines that
+    precede it, so a detail or an endpoint body that holds "note: " cannot move
+    its start, and any line that reads as one of the endpoint's lines is dropped
+    from what is read: the endpoint's lines, a model's id among them, are never
+    part of the message.
     """
     text = report or ""
-    note_at = text.find(_NOTE_START)
-    head = text if note_at < 0 else text[:note_at]
-    budget = _BUDGET_LINE.search(head)
-    note = output = None
-    if note_at >= 0:
-        output_at = text.find(_OUTPUT_START, note_at)
-        end = output_at if output_at >= 0 else len(text)
-        note = text[note_at + len(_NOTE_START):end]
-        if output_at >= 0:
-            output = text[output_at + len(_OUTPUT_START):]
-    return {"budget": budget.group(1) if budget else None, "note": note,
-            "output": output}
+    anchor = _NOTE_ANCHOR.search(text)
+    if anchor is None:
+        return {"budget": None, "note": None, "output": None}
+    rest = text[anchor.end():]
+    output_at = rest.find(_OUTPUT_START)
+    note = rest if output_at < 0 else rest[:output_at]
+    output = None if output_at < 0 else rest[output_at + len(_OUTPUT_START):]
+
+    def kept(part):
+        if part is None:
+            return None
+        return "\n".join(line for line in part.split("\n")
+                         if not line.startswith(_ENDPOINT_LINES))
+
+    return {"budget": anchor.group(1), "note": kept(note), "output": kept(output)}
 
 
 def facts(conn, task_id) -> dict:
