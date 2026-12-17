@@ -618,9 +618,10 @@ def test_a_family_whose_cases_do_not_pair_keeps_its_sentences():
 CRASH = "TypeError: balance() got an unexpected keyword argument 'currency'"
 
 
-def _one(red, stubbed=None, *, base=None, changed=()):
+def _one(red, stubbed=None, *, base=None, changed=(), retires=False):
     """The one row of a new test ``t`` (or a changed one), and the red problems."""
-    rows = matrix.build(base or {}, red, None, stubbed=stubbed, changed=changed)
+    rows = matrix.build(base or {}, red, None, stubbed=stubbed, changed=changed,
+                        retires=retires)
     return {row["test"]: row for row in rows}, matrix.red_problems(rows)
 
 
@@ -724,10 +725,11 @@ def test_cell_skipped_in_the_plain_run_and_a_crash_under_the_stub_is_refused_as_
 
 
 def test_a_changed_test_that_crashed_is_red():
+    """In a Task of type `change`, which may change a test that was there."""
     base = details(("t", "passed"))
     rows, problems = _one(details(("t", "failure", CRASH)), base=base,
-                          changed=["tests.test_x::t"])
-    assert rows["tests.test_x::t"]["kind"] == "changed" and problems == []
+                          changed=["tests.test_x::t"], retires=True)
+    assert rows["tests.test_x::t"]["kind"] == "retired" and problems == []
 
 
 def test_the_summary_and_the_table_name_both_kinds_of_red():

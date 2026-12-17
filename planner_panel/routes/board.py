@@ -190,7 +190,7 @@ def _card(row, *, blockers, latest, workable, colliding=None,
         # The Task's own kind, from the queue: a docs Task
         # says so, and the card carries the column rather than an assumption.
         "kind": kind,
-        # What the Task must prove (feature, refactor, protected), and whether
+        # What the Task must prove (feature, change, refactor, protected), and whether
         # its specification is approved as it stands.
         "type": task_type,
         "spec_approved": bool(spec_approved),

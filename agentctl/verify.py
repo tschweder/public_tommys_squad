@@ -362,6 +362,8 @@ def static_points(manifest, repository) -> list:
     held = (manifest.get("tests") or {}).get("matrix") or {}
     if "changed" in held:
         points.append(_test_changes(repository, held, manifest))
+    if held.get("per_case") or (manifest.get("tests") or {}).get("retired"):
+        points.append(_retired(repository, held, manifest))
 
     frozen = config.get("frozen") or {}
     commits = manifest.get("commits") or {}
@@ -453,13 +455,10 @@ def _test_changes(repository, held, manifest) -> Point:
     if not all(sha and repository.has(sha) for sha in (base, test, implementation)):
         return Point("test changes", NOT_CHECKED, "the commits it compared are not here")
 
-    def compared(start, head):
-        files = sorted(path for _status, path in repository.changes(start, head)
-                       if path.endswith(".py"))
-        return matrix.test_changes(
-            {path: _text_at(repository, start, path) for path in files},
-            {path: _text_at(repository, head, path) for path in files})["changed"]
-    changed, altered = compared(base, test), compared(test, implementation)
+    first = matrix.test_changes(*_python_texts(repository, base, test))
+    changed = first["changed"]
+    altered = matrix.test_changes(
+        *_python_texts(repository, test, implementation))["changed"]
     if changed != list(held.get("changed") or []) \
             or altered != list(held.get("altered") or []):
         return Point("test changes", REFUTED,
@@ -467,9 +466,68 @@ def _test_changes(repository, held, manifest) -> Point:
                      f" {len(altered)} after their red run; the package says"
                      f" {len(held.get('changed') or [])} and"
                      f" {len(held.get('altered') or [])}")
+    # A package read case by case also says which cases of a changed
+    # parametrized test were left as they were: read again, like the rest.
+    if held.get("per_case") and first["cases"] != (held.get("cases") or {}):
+        return Point("test changes", REFUTED,
+                     "read again from git, the cases of changed parametrized tests"
+                     " are not the ones the package names")
     return Point("test changes", CONFIRMED,
                  f"{len(changed)} existing tests changed in the test Stage,"
                  f" {len(altered)} after it — as the package says")
+
+
+def _python_texts(repository, start, head) -> tuple:
+    """The Python files changed between two commits, as text on each."""
+    files = sorted(path for _status, path in repository.changes(start, head)
+                   if path.endswith(".py"))
+    return ({path: _text_at(repository, start, path) for path in files},
+            {path: _text_at(repository, head, path) for path in files})
+
+
+def _retired(repository, held, manifest) -> Point:
+    """The tests the Task retired, with the text each had on the base commit:
+    the cases the matrix's rows name, and the texts read again from git."""
+    name = "retired tests"
+    stated = (manifest.get("tests") or {}).get("retired")
+    rows = held.get("rows") if held.get("per_case") else None
+    if rows is not None:
+        # The rows are the stored reports' (the point "matrix"); what they
+        # call retired is what the package must list, no more and no less.
+        listed = [{"test": entry.get("test"), "how": entry.get("how")}
+                  for entry in (stated or {}).get("tests") or ()]
+        if matrix.retired(rows) != listed:
+            return Point(name, REFUTED,
+                         "the retired tests the package lists are not the ones its"
+                         " matrix names")
+    if not stated:
+        return Point(name, CONFIRMED, "the Task retired no existing test")
+    commits = manifest.get("commits") or {}
+    base, test = commits.get("base"), commits.get("test")
+    if (stated.get("base"), stated.get("commit")) != (base, test):
+        return Point(name, REFUTED,
+                     "the retired tests were not read between the Task's base commit"
+                     " and its test commit")
+    if not all(sha and repository.has(sha) for sha in (base, test)):
+        return Point(name, NOT_CHECKED, "the commits it compared are not here")
+    tests = stated.get("tests") or []
+    if any(entry.get("definition") != matrix.definition(entry.get("test") or "")
+           for entry in tests):
+        return Point(name, REFUTED, "a retired test is listed under a definition"
+                                    " that is not its own")
+    before, after = _python_texts(repository, base, test)
+    why = matrix.test_changes(before, after)["why"]
+    texts = matrix.definition_texts(before, after,
+                                    {entry["definition"] for entry in tests})
+    found = {key: {**text, **({"why": why[key]} if key in why else {})}
+             for key, text in sorted(texts.items())}
+    if found != (stated.get("definitions") or {}):
+        return Point(name, REFUTED,
+                     "read again from git, the text of the retired tests is not the"
+                     " one the package holds")
+    return Point(name, CONFIRMED,
+                 f"{len(tests)} existing test{'' if len(tests) == 1 else 's'} retired,"
+                 f" each with the text it had on the base commit — as git has it")
 
 
 def _interface(repository, held, manifest) -> Point:
@@ -794,13 +852,13 @@ def _criteria_reports(package, manifest, traced):
             {"file": "junit/base.xml"} if (stored / "junit/base.xml").is_file() else None)
 
 
-def _spec_body(package, manifest) -> str:
-    """The body of the Specification the package stores, or ``""``."""
+def _spec(package, manifest) -> dict:
+    """The Specification the package stores, or ``{}``."""
     spec = manifest.get("spec") or {}
     if not spec.get("file"):
-        return ""
+        return {}
     return json.loads((Path(package) / evidence.FILES / spec["file"])
-                      .read_text(encoding="utf-8")).get("body") or ""
+                      .read_text(encoding="utf-8"))
 
 
 def _stored(package, run):
@@ -823,8 +881,37 @@ def _matrix(package, manifest, held) -> Point:
                                     base)
         # The tests that were there, as the Scheduler read them: the
         # definitions changed (checked against git by the point "test
-        # changes"), and the removals the stored Specification permits.
-        removable = matrix.removable(_spec_body(package, manifest))
+        # changes") and, by the rule the package names, either the cases
+        # left as they were and whether the Task may retire a test, or the
+        # removals the stored Specification permits.
+        #
+        # A package that says `per_case` is read case by case, with no list:
+        # an existing test changed or gone is refused unless the stored
+        # Specification is of type `change`. One that does not say was sealed
+        # while the matrix was read per function, when a Specification's
+        # list let a test go and any Task could change one that was red
+        # first; it is read by that rule, which no Specification of type
+        # `change` was ever judged by. Its rows differ wherever the rule
+        # does — a test changed or gone is `retired` in the one and
+        # `changed` or `existing` in the other — so a marker dropped or
+        # added is refuted by the row comparison below wherever it would
+        # change the verdict; the seal keeps it everywhere else.
+        spec = _spec(package, manifest)
+        per_case = bool(held.get("per_case"))
+        retires = spec.get("type") == "change"
+        if per_case and "removable" in held:
+            return Point("matrix", REFUTED,
+                         "a matrix read case by case holds no list of tests it may"
+                         " remove")
+        if per_case and bool(held.get("retires")) != retires:
+            return Point("matrix", REFUTED,
+                         "whether the Task may retire an existing test is not what"
+                         " the stored Specification's type says")
+        if not per_case and retires:
+            return Point("matrix", REFUTED,
+                         "the stored Specification is of type `change`, and the"
+                         " matrix is not read case by case")
+        removable = matrix.removable(spec.get("body") or "")
         if "removable" in held and removable != held["removable"]:
             return Point("matrix", REFUTED,
                          "the tests it may remove are not the ones the stored"
@@ -843,7 +930,8 @@ def _matrix(package, manifest, held) -> Point:
             pattern=held.get("assertion") or matrix.ASSERTION,
             changed=held.get("changed") or (), altered=held.get("altered") or (),
             removable=removable if "removable" in held else (),
-            crash_is_red=bool(held.get("crash_is_red")))
+            crash_is_red=bool(held.get("crash_is_red")),
+            per_case=per_case, cases=held.get("cases"), retires=retires)
     except (OSError, ValueError, KeyError) as error:
         return Point("matrix", REFUTED, f"a stored report cannot be read: {error}")
     if list(rows) != held.get("rows"):

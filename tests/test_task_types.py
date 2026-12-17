@@ -1,8 +1,10 @@
-"""tests/test_task_types.py — feature, refactor, protected: what a Task is filed as.
+"""tests/test_task_types.py — feature, change, refactor, protected: what a Task is filed as.
 
 A Task's type says what it must prove, and the plan follows from it:
 
 - a ``feature`` is what a Task has always been — tests first, then the change;
+- a ``change`` has the Stages of a feature and is the one type that may
+  change or remove a test that was there, because it replaces a rule;
 - a ``refactor`` has **no test Stage**: it names no ``test_paths`` and none of
   its ``impl_paths`` is a test file, because a refactor that may rewrite its
   own tests proves nothing;
@@ -59,9 +61,37 @@ def test_a_feature_is_the_three_stages_it_always_was():
 
 
 def test_an_unknown_type_is_named():
-    assert any("`type` must be one of feature, refactor, protected" in line
+    assert any("`type` must be one of feature, change, refactor, protected" in line
                for line in problems(type="chore", test_paths=["tests/test_a.py"],
                                     impl_paths=["a.py"]))
+
+
+def test_a_change_is_accepted_and_has_the_stages_of_a_feature():
+    assert "change" in stages.TASK_TYPES and spec.CHANGE in spec.TYPES
+    feature = plan(test_paths=["tests/test_a.py"], impl_paths=["a.py"])
+    built = plan(type="change", test_paths=["tests/test_a.py"], impl_paths=["a.py"])
+    assert built == feature
+    assert [stage["type"] for stage in built] == ["test", "implementation", "report"]
+    assert stages.validate_plan(built, ACCEPTANCE, profiles_dir=PROFILES,
+                                task_type="change")
+    assert "existing test" in stages.TYPE_PROVES["change"]
+
+
+def test_a_change_is_held_to_what_a_feature_is_when_it_is_filed():
+    """Tests first: it names test paths, three Stages, no Protected Path, and
+    no test file its implementation changes."""
+    assert any("pyproject.toml is a protected path" in line for line in problems(
+        type="change", test_paths=["tests/test_a.py"], impl_paths=["pyproject.toml"]))
+    assert any("tests/test_b.py is a test file the Acceptance Command runs" in line
+               for line in problems(type="change", test_paths=["tests/test_a.py"],
+                                    impl_paths=["tests/test_b.py"]))
+    two = [{"type": "implementation", "workers": [{"profile": "implementer-small",
+                                                   "paths": ["a.py"]}]},
+           {"type": "report", "workers": [{"profile": "reporter", "paths": []}]}]
+    with pytest.raises(stages.StagesError, match="exactly three Stages"):
+        stages.validate_plan(two, ACCEPTANCE, profiles_dir=PROFILES, task_type="change")
+    with pytest.raises(stages.StagesError):
+        plan(type="change", impl_paths=["a.py"])
 
 
 def test_a_refactor_has_no_test_stage():
@@ -136,6 +166,47 @@ def test_create_task_stores_the_type_and_the_plan_it_implies(conn):
     assert spec.of(row, queue.plan(conn, task))["type"] == "refactor"
 
 
+def test_the_queue_admits_a_change_task_and_no_type_it_does_not_know(conn):
+    """The migration that widens the constraint applies, and the value is
+    stored, read back and part of the Specification."""
+    import psycopg
+
+    make_project(conn, "types-change")
+    result = call(planner_factory(conn), "create_task", project="types-change",
+                  title="The yearly rate is 6 percent", type="change",
+                  goal="The yearly rate was 5 percent; it is 6 percent now.",
+                  acceptance_criteria=["a year at 1000 gives 60"],
+                  test_paths=["tests/test_zins.py"], impl_paths=["zins.py"],
+                  acceptance=ACCEPTANCE)
+    as_owner(conn)
+    assert not result.get("isError"), text_of(result)
+    task = _task_id(result)
+
+    row = queue.task(conn, task)
+    assert row["task_type"] == "change"
+    assert [entry[1] for entry in plan_rows(conn, task)] == [
+        "test", "implementation", "report"]
+    assert spec.of(row, queue.plan(conn, task))["type"] == "change"
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("UPDATE tasks SET task_type = 'chore' WHERE id = %s", (task,))
+    conn.rollback()
+
+
+def test_preview_says_what_a_change_must_prove(conn):
+    make_project(conn, "types-preview-change")
+    result = call(planner_factory(conn), "preview_task", project="types-preview-change",
+                  title="The yearly rate is 6 percent", type="change",
+                  goal="The yearly rate was 5 percent; it is 6 percent now.",
+                  acceptance_criteria=["a year at 1000 gives 60"],
+                  test_paths=["tests/test_zins.py"], impl_paths=["zins.py"],
+                  acceptance=ACCEPTANCE)
+    as_owner(conn)
+    answer = json.loads(text_of(result))
+    assert answer["valid"], answer["problems"]
+    assert answer["type"] == "change"
+    assert answer["proves"] == stages.TYPE_PROVES["change"]
+
+
 def test_preview_says_the_type_and_what_it_must_prove(conn):
     make_project(conn, "types-preview")
     result = call(planner_factory(conn), "preview_task", project="types-preview",
@@ -146,6 +217,49 @@ def test_preview_says_the_type_and_what_it_must_prove(conn):
     answer = json.loads(text_of(result))
     assert answer["type"] == "refactor"
     assert "no test file" in answer["proves"]
+
+
+OLD_SECTION = ("The rest goes to the largest line.\n\n## Tests it may remove\n\n"
+               "- `tests/test_geld.py::test_k3_alt`")
+NO_EFFECT = ("the section \"Tests it may remove\" has no effect: no Task changes or"
+             " removes an existing test on the word of a list. A Task that replaces"
+             " a rule is filed with `type: \"change\"`")
+
+
+def test_a_task_that_still_lists_tests_it_may_remove_is_filed_with_a_warning(conn):
+    """The heading is no longer read. A Task that carries it is not refused:
+    the preview and the filing both say that it does nothing, and how a Task
+    that replaces a rule is filed."""
+    make_project(conn, "types-section")
+    intent = dict(project="types-section", title="The rest goes to the largest line",
+                  goal=OLD_SECTION, acceptance_criteria=["the largest line gets it"],
+                  test_paths=["tests/test_geld.py"], impl_paths=["geld.py"],
+                  acceptance=ACCEPTANCE)
+    # A Task without the heading is told nothing of it, whatever its type.
+    plain = dict(intent, goal="The rest goes to the largest line.", type="change")
+    preview = json.loads(text_of(call(planner_factory(conn), "preview_task", **plain)))
+    as_owner(conn)
+    assert preview["valid"] and preview["warnings"] == []
+
+    preview = json.loads(text_of(call(planner_factory(conn), "preview_task", **intent)))
+    as_owner(conn)
+    assert preview["valid"], preview["problems"]
+    assert [warning["message"] for warning in preview["warnings"]] == [NO_EFFECT]
+
+    created = call(planner_factory(conn), "create_task", **intent)
+    as_owner(conn)
+    assert not created.get("isError"), text_of(created)
+    assert f"\nWarning: {NO_EFFECT}" in text_of(created)
+    assert "## Tests it may remove" in queue.task(conn, _task_id(created))["body"]
+
+    # A plan's Tasks are filed through the same door: the warning names the
+    # Task of the plan it is about.
+    entry = {key: value for key, value in intent.items() if key != "project"}
+    planned = call(planner_factory(conn), "create_plan", project="types-section",
+                   tasks=[dict(entry, ref="a", impl_paths=["geld_neu.py"])])
+    as_owner(conn)
+    assert not planned.get("isError"), text_of(planned)
+    assert {"ref": "a", "message": NO_EFFECT} in json.loads(text_of(planned))["warnings"]
 
 
 def test_a_feature_task_still_refuses_a_protected_path_and_points_at_the_type(conn):

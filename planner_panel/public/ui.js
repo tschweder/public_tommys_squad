@@ -400,6 +400,17 @@
         text && h('div', {}, text)));
   }
 
+  /**
+   * What the owner is told before approving a Task of type `change`, in
+   * words: it is the one type whose test Worker may change or remove a test
+   * that was there. Null for every other type, which leaves them as they are.
+   */
+  function changeNotice(type) {
+    if (type !== 'change') return null;
+    return notice('warning', 'This Task may change or remove existing tests',
+      'It is of type change: it replaces a rule, so its test Worker may change or remove the tests that ask for the old rule. A Task of any other type leaves every existing test as it is.');
+  }
+
   /** Render any failure of an API call: a missing route, a refusal, a network error. */
   function errorState(err, what, retry) {
     if (err && err.noRoute) return missing(what);
@@ -751,7 +762,7 @@
     h, append, clear, replace,
     fmt, STATES, STATE_LABEL, OUTCOME_LABEL,
     stateBadge, badge, chip, prio, noValue, taskLink, extLink, prLink, comp, compClass,
-    empty, missing, notice, errorState, skeletons,
+    empty, missing, notice, changeNotice, errorState, skeletons,
     untrusted, codeBlock, diffView, kv,
     segmented, button, busy, table,
     toast, dialog, confirm: confirmDialog, copyText, debounce,

@@ -148,15 +148,44 @@ CRITERIA_NOTE = ("The acceptance criteria carry ids (K1, K2, …). Put the id of
                  "test may not name an id the Task does not have.")
 
 # What a test Worker is told about the tests that were there: the matrix
-# reads each by its definition (agentctl/matrix.py). In Task 111 of 2026-12-13
-# the test Worker renamed 95 existing tests to drop ids of an earlier Task's
-# criteria — read as new, they "passed before the implementation exists" — and
-# its next attempt left out the 108 it had, which the implementation's gate
-# found and no implementation could mend.
-EXISTING_TESTS_NOTE = ("A test already in a file you change keeps its name — "
-                       "ids in it are an earlier Task's — and stays unless the "
-                       "goal names it under \"Tests it may remove\"; a test you "
-                       "change must fail now, like one you add.")
+# reads each by its definition, and a parametrized one case by case
+# (agentctl/matrix.py). In Task 111 of 2026-12-13 the test Worker renamed 95
+# existing tests to drop ids of an earlier Task's criteria — read as new, they
+# "passed before the implementation exists" — and its next attempt left out
+# the 108 it had, which the implementation's gate found and no implementation
+# could mend. A test that reads differently only because a helper it uses was
+# edited is a changed test too: Task 128 of 2026-12-14 lost an attempt to ten
+# of them, and a run of the same suite on a cheaper model had thirteen to
+# sixteen behind one helper and did not recover. So the Worker is told before
+# it starts what the gate will say afterwards — also where a new case of a
+# parametrized test may go: the gate reads a list case by case only where it
+# is written out, and takes an edit to any other list for a change of every
+# case.
+EXISTING_TESTS_NOTE = ("A test already in a file you change stays as it is: it "
+                       "keeps its name — ids in it are an earlier Task's — and "
+                       "its text, and you remove none; add yours beside it. A "
+                       "new case of a parametrized test goes at the end of its "
+                       "list only where that list is written out — in the test's "
+                       "decorator, or bound once in the file — and otherwise into "
+                       "a test of its own. A "
+                       "helper, fixture or constant that existing tests use is "
+                       "left as it is too: a new test that needs it differently "
+                       "gets its own.")
+
+# The same for a Task of type `change`, the one type that may retire a test:
+# its test Worker may change or remove the tests that ask for the rule the Task
+# replaces, and nothing else about the tests that were there.
+EXISTING_TESTS_NOTE_CHANGE = (
+    "This Task replaces a rule, so you may retire an existing test that asks "
+    "for the old rule — change it or remove it — and only such a test: every "
+    "other test in a file you change stays as it is and keeps its name (ids in "
+    "it are an earlier Task's). A test you change must fail now, like one you "
+    "add. In a parametrized test whose list is written out — in the test's "
+    "decorator, or bound once in the file — change only the entries the new "
+    "rule changes, each in its place, and put a new entry at the end; where "
+    "the list is built otherwise you cannot change one case of it. "
+    "A helper, fixture or constant that existing tests use is left as it is: a "
+    "test that needs it differently gets its own.")
 
 # What a test Worker is told about how to change a file that is there, beside
 # the note above and apart from it: a Worker that writes a whole test file back
@@ -806,7 +835,8 @@ def worker_briefing(task: dict, plan: dict, stage: dict, worker: dict, *,
         stage_line = f"{stage_line} {note}"
         if criteria.of_body(task.get("body")):
             stage_line = f"{stage_line} {CRITERIA_NOTE}"
-        stage_line = f"{stage_line} {EXISTING_TESTS_NOTE}"
+        stage_line = (f"{stage_line} "
+                      f"{EXISTING_TESTS_NOTE_CHANGE if task.get('task_type') == 'change' else EXISTING_TESTS_NOTE}")
         if _offers(profile, "edit_file"):
             stage_line = f"{stage_line} {EDIT_NOTE}"
     if stage_type == "crosscheck" and criteria.of_body(task.get("body")):

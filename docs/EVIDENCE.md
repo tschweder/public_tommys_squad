@@ -36,8 +36,10 @@ The manifest names:
   nobody approved;
 - **the test results** — the red and the green report with their counts and the
   commits they were read on, and the red/green **matrix**: every test, whether
-  the Task added it, and how it ended on the base commit, in the red run, in the
-  stubbed red run and in the green run ([`docs/PROOFS.md`](PROOFS.md)); for a
+  the Task added it or retired it, and how it ended on the base commit, in the
+  red run, in the stubbed red run and in the green run
+  ([`docs/PROOFS.md`](PROOFS.md)); the **retired** tests, case by case, each
+  with the text it had on the base commit and the text it has now; for a
   refactor or a protected Task the **suite** before and after, the public
   **interface** of the changed files, a refactor's mutation score before, and
   the **protected** files changed against the ones the approval names; and
@@ -114,8 +116,9 @@ module runs directly.
 | `paths <stage> <position>` | the path and protected gates, judged on that diff | git |
 | `frozen at …` | every frozen test file still has its recorded hash at the implementation commit and at the head | git |
 | `approval` | the approval the package names is of exactly the specification it stores | the package |
-| `matrix` | the matrix, built again from the stored reports and the tests the stored specification may remove, by the red rule the package names (`crash_is_red`; a package that names none was sealed when only an assertion was red, and is read by that rule), is the one the manifest holds — and holds no problem in a Task recorded green under `required` | the package |
-| `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit, and after the red run between the test and the implementation commit | git |
+| `matrix` | the matrix, built again from the stored reports by the rules the package names, is the one the manifest holds — and holds no problem in a Task recorded green under `required`. The red rule is `crash_is_red`; a package that names none was sealed when only an assertion was red. `per_case` says the matrix was read case by case, with a test retired only by a Task whose stored Specification is of type `change`; a package that does not say was sealed while the matrix was read per function and a Specification could list tests its Task might remove, and is read by that rule, with the list its stored Specification holds. A package cannot mix the two: one read case by case that holds such a list, and one of type `change` that is not read case by case, are refuted | the package |
+| `test changes` | which existing tests the Task changed, read again from git: between the base and the test commit — for a package read case by case, with the cases of a parametrized test it left as they were — and after the red run between the test and the implementation commit | git |
+| `retired tests` | the retired tests the package lists are the ones its matrix names, and the text it holds for each is the one git has on the base commit and on the test commit | git |
 | `criteria` | the criteria trace, made again from the stored specification and the reports the trace names (the red run, its stubbed run, the base run), is the one the manifest holds — in a refused package too | the package |
 | `suite` | the suite before and after, read again from the two stored reports: every test that was there is still there and green | the package |
 | `regression` | the whole suite against the base commit, read again from its two stored reports: the regressions are the ones the manifest names — and there are none in a Task recorded green under `required` | the package |

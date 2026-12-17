@@ -50,7 +50,8 @@ A Task's `type` is part of its specification and decides its plan.
 
 | Type | Plan | Must prove |
 |---|---|---|
-| `feature` (default) | test, implementation, report | everything below this section: new tests red — at an assertion or by a crash — then green |
+| `feature` (default) | test, implementation, report | everything below this section: new tests red — at an assertion or by a crash — then green. It may add tests to a file that exists; every existing test stays as it is |
+| `change` | test, implementation, report | what a `feature` proves. It replaces a rule, so it is the one type that may retire an existing test — change it or remove it; a changed test must be red, then green, like a new one |
 | `refactor` | implementation, report | no test file changes; the whole suite is green before and after; the public interface of the changed files stays the same; the mutation score does not fall |
 | `protected` | implementation, report — with a test Stage first when it names `test_paths` | the owner allowed exactly the Protected Paths it names; the whole suite is green before and after; the pull request shows their diff on its own |
 
@@ -60,7 +61,20 @@ whole existing suite. It is run on the base commit **before any model is
 asked**: a suite that is red there ends the Task at once, with no request made.
 Afterwards every test of that run must still be there and end as well as it
 did (the gate `suite`). A Task of these types that changes no file is refused
-too (`change`): no new test forces it to do anything.
+too (the gate `change`, which has nothing to do with the type of that name): no
+new test forces it to do anything.
+
+**A Task that replaces a rule is of type `change`.** A rule the owner replaces
+makes existing tests wrong, and the test Stage is where they are put right. But
+a request can also contradict an existing test by accident, and then the right
+end is a Task that is not green and names the test. The two look alike in the
+tests; what tells them apart is the owner's word, and the type is where it is
+given: it is part of the Specification the owner approves, and the panel says in
+words, at the Approval, that a `change` Task may change or remove existing
+tests. In a Task of any other type the test gate refuses an existing test that
+was changed or removed, by name, before any implementation runs, and the
+refusal says which type a Task that replaces a rule is filed with. The type is
+not guessed from the request, and it is not changed after the release.
 
 **A refactor changes no test file** (`tests`): no changed path matches
 `gates.refactor.tests`, and none of its `impl_paths` may either.
@@ -163,7 +177,7 @@ names. It is one row per test:
 
 | | |
 |---|---|
-| `kind` | `new` when the base commit's run did not have the test; `changed` when it did and the Task changed its definition; else `existing` |
+| `kind` | `new` when the base commit's run did not have the test; `retired` when it did and the Task changed it or removed it; else `existing` |
 | `base` | how it ended on the base commit |
 | `red` | how it ended in the red run: `assertion`, `crashed` (any other failure or error), `passed`, `skipped`, `missing` |
 | `stubbed` | the same for the stubbed red run, when one was made |
@@ -171,7 +185,7 @@ names. It is one row per test:
 
 and it is read by four rules:
 
-1. **A new or changed test must be red.** It is red when the plain red run
+1. **A new test, and a retired test in its new form, must be red.** It is red when the plain red run
    or the stubbed one collected it and it ended there in a failure or an
    error. The matrix keeps the kind: `assertion` when the failure's message
    matches the assertion pattern (`gates.matrix.assertion`), else `crashed`;
@@ -181,15 +195,19 @@ and it is read by four rules:
    whatever the plain run said — it asserts nothing the implementation has to
    provide; one that was skipped; and a file no run collected, one that still
    does not import under the stub.
-2. **A new or changed test must be green** after the implementation — and it
-   is changed in the test Stage only: a test whose definition moved after its
-   red run was never red as it now stands, and is refused.
+2. **A new test, and a retired test in its new form, must be green** after the
+   implementation — and a test is changed in the test Stage only: one whose
+   definition moved after its red run was never red as it now stands, and is
+   refused.
 3. **An existing test must be green before and after.** A suite that was
    already failing proves nothing about this Task's change. It needs no red:
    it is not this Task's.
-4. **An existing test stays.** One the red run no longer holds — in the plain
-   run or the stubbed one — is refused at the test gate by name, unless the
-   Specification names it under `## Tests it may remove`.
+4. **Only a Task of type `change` retires a test.** In every other Task an
+   existing test that was changed, or that the red run no longer holds — in
+   the plain run or the stubbed one — is refused at the test gate by name,
+   in a sentence that ends: *an existing test stays as it is in this Task; a
+   Task that replaces a rule is filed with `type: "change"`*. No list in a
+   Specification permits it.
 
 **Why a crash is red.** In the benchmark runs read on 2026-12-16, 12 of the
 46 test attempts the matrix refused were tests that crashed instead of failing an
@@ -226,37 +244,125 @@ sentence, *the same tests under other names*, and asks for fixed ids. A test
 that only checks that something exists passes on the stub and is refused as
 passing on an implementation that does nothing; the test briefing says so.
 
-**The tests that were there.** A Task may extend a test file that exists and
-change the tests in it that ask for a rule it replaces. Whether a test of the
-base run is still the same test is read from its definition, not its name:
-both commits' Python test files are read with `ast` — nothing is imported —
-and a test is *changed* when its own text, its class's, or a module-level name
-it uses (followed through the names that one uses, fixtures it takes by name,
-an autouse fixture, `pytestmark`) reads differently. One more name in an
-existing `from … import` line changes no test that does not use it. A test
-under a new name whose text is an existing test's is refused in one sentence,
-`<new> is <old> renamed — an existing test keeps its name`. In another
-language a test that kept its name is the test it was.
+**The tests that were there.** A Task may extend a test file that exists, and
+a Task of type `change` may retire the tests in it that ask for the rule it
+replaces. Whether a test of the base run is still the same test is read from
+its definition, not its name: both commits' Python test files are read with
+`ast` — nothing is imported — and a test is *changed* when its own text, its
+class's, or a module-level name it uses (followed through the names that one
+uses, fixtures it takes by name, an autouse fixture, `pytestmark`) reads
+differently. One more name in an existing `from … import` line changes no test
+that does not use it. A test under a new name whose text is an existing test's
+is refused in one sentence, `<new> is <old> renamed — an existing test keeps
+its name`. In another language a test that kept its name is the test it was.
 
-How a Specification permits removing a test: a section in the goal the Planner
-writes, like *How it is accepted*:
+**A parametrized test is read case by case.** One function with a list of
+parameters is as many tests as the list has entries, and a rule the owner
+replaces usually changes one of them. A case is the existing test it was when
+the function around the list reads as it did and its own entry does; the case
+whose entry was edited is retired, and where its id changes with the entry —
+`test_zinsen[1000-360-50]` becomes `test_zinsen[1000-360-60]` — the old id is a
+retired test that is gone and the new id a new test that must be red. In the
+benchmark run of 2026-12-14 one edited expected value made every case of the
+function a changed test, the edited case was gone under its old name, and the
+only way through the gate lost the cases nobody had touched. Which entry a
+report's case is, is pytest's naming; the matrix computes the ids from the
+text and believes them only where the base run and a red run show exactly
+those ids.
 
-```text
-## Tests it may remove
+Read case by case:
 
-- `tests/test_geld.py::test_k1_float_wird_abgelehnt[verteilen_gesamt]` — verteilen takes three arguments now
-- `tests/test_alt.py` — replaced by tests/test_neu.py
-```
+- one `parametrize` decorator on the function, its entries written out in the
+  decorator;
+- the same with the entries in a list the file binds once at module level
+  (`CASES = [...]`, `parametrize("a, b", CASES)`), written out there and read
+  by nothing but `parametrize`. Two tests that share the list are each read by
+  their own cases.
 
-An entry is a test as the runner names it, a test function with all its cases,
-a class, or a whole file; the first code span of the line is the entry. The
-owner approves it with the rest of the Specification, and the pull request
-lists the tests removed and the tests changed apart from the table, each by
-name. `verify` reads the list from the stored Specification and the changed
-definitions again from git (the point `test changes`); the merge queue reads
-both again on the replayed commits.
+An entry may be a tuple, a `pytest.param(…)`, a constant, a name the file
+binds, a call; an id comes from the entry's constants, from `ids=[…]` or
+`id=…` given as constants, or — for a value that has none, like
+`Decimal("1")` — from the argument's name and the entry's place in the list.
 
-**A pure repair of tests is refused when it is filed.** A feature whose
+Not read case by case — the function stays one definition, and an edit to its
+list changes every case:
+
+- more than one `parametrize` on the function, a class's or `pytestmark`'s
+  parameters, a parametrized fixture;
+- a list that is built (a call, a comprehension, `+`), bound more than once,
+  extended or changed after it was written, imported, or mentioned anywhere in
+  the file besides `parametrize` — a function that reads it could change it;
+- ids that are made rather than written (`ids=str`, a name), an entry behind a
+  name where the list has several arguments, two entries with one id;
+- cases the runs name otherwise than the text does: an enum member, a hook.
+
+What a Task can do with such a test. A `feature` leaves the test and its list
+as they were and puts a new case into a test of its own; the refusal says so.
+A `change` Task cannot retire one case of it: edited, every case counts as
+changed and the untouched ones are not red; left as it was, the case the new
+rule contradicts stays an existing test and fails after the implementation;
+replaced by a new test, the untouched cases are retired tests that still pass.
+The refusal says that the gate cannot tell the cases apart, why, and that the
+owner has to give the test a shape that is read case by case, in a commit of
+his own. Where it was the test Worker that made the list unreadable, the
+refusal asks for the list as it was written.
+
+A case named by its place moves when an entry before it is taken out or put
+in: the entry that reads as it did then runs under another id. Read by name
+that is a changed or a new test that is not red, and it is refused — with a
+sentence that says which case now runs what, and how the list has to be left:
+every entry at its place, a new or changed entry in the place of the one it
+replaces, further ones at the end. An entry that is not the last cannot be
+taken out of such a list without another in its place; the matrix does not
+follow an entry to its new id, because one name would then stand for a
+retired test and an existing one at once.
+
+**A test changed through a helper stays a changed test.** A test whose own
+text is untouched reads differently when a helper, a fixture, an autouse
+fixture, a constant, `pytestmark` or a bare statement at the top of its file
+does, and one edit there — a wider tolerance — would otherwise weaken every
+test behind it unseen. So the rule stays, and the refusal says what caused it,
+in one sentence per helper instead of one per test: `` `_buchung` was changed,
+and 10 existing tests use it (`test_a`, `test_b`, `test_c` and 7 more) — leave
+it as it was and add a new helper beside it``. The helper named is the one
+whose text differs, not one that merely uses it; where the Task added it — an
+autouse fixture, a statement at the top of the file — the sentence says so
+and asks for it to be taken out. The test briefing says the
+same before the Worker starts: a helper, fixture or constant that existing
+tests use is left as it is, and a new test that needs it differently gets its
+own. In a `change` Task such a test is a retired test in a new form: it must
+be red, and the sentence names the ones that were not.
+
+**What is kept of a retired test.** With the passed test attempt, in the queue
+(`attempts.evidence`, key `retired`) and in the Evidence Package
+(`tests.retired` of the manifest): each retired case by name, whether it was
+changed or removed, and for its definition the file, the text it had on the
+base commit, the text it has on the test commit and what changed it. The pull
+request lists the tests removed and the tests changed apart from the table,
+each by name. `verify` reads the changed definitions and the cases again from
+git (the point `test changes`), and the retired tests with their texts (the
+point `retired tests`); the merge queue reads all of it again on the replayed
+commits. Where the matrix is off at a replay no rows are read: the renewed
+package then lists the retired tests of the package it renews, with their
+texts read again, so that it never says less about what was retired.
+
+**No list permits removing a test.** Until a Task had to be of type `change`
+to retire a test, any Task could change an existing test that was red first,
+and remove one its Specification named in a section `## Tests it may remove`.
+In every measured run that section was unused, unreadable, read too narrowly
+or read too widely, and it is gone: the Scheduler does not read it, a Task
+filed with it is told that it has no effect, and a test that still passes on
+the new code is removed by the owner's own commit, not by a Task. What was
+recorded then keeps verifying: a package sealed under that rule does not say
+`per_case`, and `verify` and the merge queue read it per function and with the
+list its stored Specification holds, as it was judged. A package sealed since
+says `per_case` and whether its Task may retire a test, which must be what its
+stored Specification's type says; its rows call a test the Task changed or
+removed `retired` where the rule before said `changed` or `existing`, so
+neither kind of package can be read as the other where the rule made a
+difference.
+
+**A pure repair of tests is refused when it is filed.** A feature or a change whose
 `impl_paths` name a test module its Acceptance Command runs is refused: a test
 the implementation changes is never red first, and the implementation would be
 judged by a test it wrote. A broken test helper is repaired like code: a new

@@ -128,14 +128,19 @@ SURFACES: dict[str, dict] = {
         # the brief of that comparison said how the result would be checked,
         # none of the ten Specifications carried it, and the Workers built for
         # the examples they were shown. When to ask for a cross-check raised
-        # it last (→ 13,244): the Planner is the one who knows which Task reads
-        # input the project does not produce itself.
+        # it again (→ 13,244): the Planner is the one who knows which Task reads
+        # input the project does not produce itself. The line on the tests
+        # that were there lowered it (→ 13,085): it no longer teaches a list of
+        # tests a Task may remove, which nothing reads, and says only what no
+        # tool tells the Planner when it files — which test file goes in
+        # `test_paths`, and that only a Task of `type: "change"` may change or
+        # remove an existing test.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13244 + HEADROOM,
-        "recorded": 13244,
+        "ceiling": 13085 + HEADROOM,
+        "recorded": 13085,
     },
 }
 
