@@ -32,12 +32,12 @@ from agentctl.tph import tools as tph_tools  # noqa: E402
 from scripts import check_prompts  # noqa: E402
 
 PLANNER_PROMPT = ROOT / "prompts" / "planner.md"
-#: Raised from 12 KiB with the bmd comparison of 2026-12-09: reading a long file
-#: in pieces, filing a larger plan in parts and carrying how the requester
-#: accepts the work are each a thing the Planner got wrong for want of being
-#: told. The model surface ratchet (scripts/check_model_surface.py) still holds
-#: the exact size.
-MAX_BYTES = 13 * 1024
+#: Raised from 12 KiB with the bmd comparison of 2026-12-09 to 13 KiB, and
+#: lowered to 8 KiB when the prompt was rewritten by case: what a tool can
+#: check, the tool checks and says in its answer, and the rules of the tool
+#: groups the owner switches on stand in those tools' descriptions. The model
+#: surface ratchet (scripts/check_model_surface.py) still holds the exact size.
+MAX_BYTES = 8 * 1024
 
 REQUIRED_SECTIONS = ("Role", "How you work",
                      "What kind of work — which type — which fields",
