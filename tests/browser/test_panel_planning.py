@@ -629,6 +629,50 @@ def test_the_approval_of_a_replacement_shows_what_its_release_ends(
 
 
 @requires_browser
+def test_re_plan_hands_a_failed_task_to_the_planner_in_its_own_session(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
+    """Re-plan, beside Requeue in the Task view of a failed Task the seeded plan's
+    session filed: a dialog says what it does, and the owner lands in that
+    session, where the turn's first message is a card that says the system
+    wrote it — the owner typed nothing — and the Planner's answer follows. The
+    Task stays failed: only the owner's go on a Replacement ends it."""
+    from agentctl import queue
+
+    failed = seeded["failed"]
+    sign_in(page, panel, expect=expect)
+    open_view(page, "board", expect=expect, headings=titles)
+    card = page.get_by_role("article", name=f"Task {failed}: a failed task")
+    expect(card).to_be_visible()
+    # The card draws the table's controls; re-plan is the Task view's.
+    expect(card.get_by_role("button", name="Re-plan", exact=True)).to_have_count(0)
+    card.click()
+    drawer = page.get_by_role("dialog", name="Task")
+
+    with walked("replan", view="board", control="Re-plan"):
+        expect(drawer.get_by_role("button", name="Requeue", exact=True)).to_be_visible()
+        drawer.get_by_role("button", name="Re-plan", exact=True).click()
+        dialog = page.get_by_role(
+            "dialog", name=f"Hand Task #{failed}'s failure to the Planner?",
+            exact=True)
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_text("You do not type it", exact=False)).to_be_visible()
+        dialog.get_by_role("button", name="Re-plan", exact=True).click()
+        expect(page.get_by_role("status").filter(
+            has_text=f"Task #{failed} handed to the Planner")).to_be_visible()
+
+    with walked("planning-replan"):
+        expect(page.get_by_text(
+            f"Written by the system for your re-plan of Task #{failed}",
+            exact=False)).to_be_visible(timeout=15_000)
+        expect(page.get_by_text("not typed by the owner", exact=False)).to_be_visible()
+        expect(page.get_by_role("heading", name=HEADING, exact=True)
+               ).to_be_visible(timeout=15_000)
+        assert page.evaluate("location.hash").endswith(test_journey.PLAN_SESSION)
+        assert page.page_errors == [], "the planning view threw"
+    assert queue.task(conn, failed)["state"] == "failed"
+
+
+@requires_browser
 def test_a_plan_is_cancelled_with_one_action_and_its_pull_requests_are_left(
         page, panel, expect, sign_in, open_view, titles, walked, seeded, conn):
     """The owner gives a plan up with one click: every Task of it that waits is

@@ -24,7 +24,7 @@
    *  path a view calls and a route the panel serves cannot drift apart. */
   const ROUTE_PATTERNS = [
     /^\/api\/(login|logout|whoami)$/,
-    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop)$/,
+    /^\/api\/tasks\/\d+\/(release|requeue|cancel|prove|revise|approve|stop|replan)$/,
     /^\/api\/tasks\/\d+\/edit$/,
     /^\/api\/tasks\/\d+\/unlink$/,
     /^\/api\/planning\/sessions\/[^/]+\/(tasks|approve|release|go|cancel)$/,
