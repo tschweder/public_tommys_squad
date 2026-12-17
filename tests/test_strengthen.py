@@ -31,6 +31,53 @@ KEY = "proof.mutation.strengthen"
 
 
 # ---------------------------------------------------------------------------
+# The setting
+
+
+def test_the_setting_is_on_by_default():
+    entry = settings.entry_for(KEY)
+
+    assert (entry.kind, entry.default) == ("bool", True)
+    assert settings.resolve().get(KEY) is True
+    assert entry.group == "proof"
+
+
+def test_a_project_switches_it_off_in_its_file(tmp_path):
+    (tmp_path / "demo.yaml").write_text(
+        "slug: demo\nowner: acme\nrepo: demo\ndefault_branch: main\n"
+        "concurrency_limit: 1\nsettings:\n  proof:\n    mutation:\n"
+        "      strengthen: false\n", encoding="utf-8")
+
+    resolved, facts = projects.settings_for("demo", tmp_path)
+
+    assert facts == {"found": True, "refused": ""}
+    assert resolved.get(KEY) is False
+    assert resolved.source(KEY) == settings.SOURCE_PROJECT
+    # The measurement beside it is not what the switch moves.
+    assert resolved.get("proof.mutation.mode") == "advisory"
+
+
+def test_it_is_true_or_false_and_nothing_else():
+    assert settings.check(KEY, False) is False
+    with pytest.raises(settings.SettingsError):
+        settings.check(KEY, "off")
+
+
+def test_it_is_a_proof_setting_so_no_agent_may_propose_it():
+    """Switching it off spares tokens and tests; that is the owner's to decide."""
+    assert settings.entry_for(KEY).proposable is False
+    for value in (False, True, None):
+        refusal = settings.proposal_refusal(KEY, value)
+        assert refusal is not None and settings.OWNER_ONLY_REFUSAL in refusal
+
+
+def test_the_example_project_file_names_the_setting():
+    example = (REPO / "config" / "projects" / "_example.yaml").read_text(encoding="utf-8")
+
+    assert "strengthen: true" in example
+
+
+# ---------------------------------------------------------------------------
 # What a mutant changed, as text
 
 

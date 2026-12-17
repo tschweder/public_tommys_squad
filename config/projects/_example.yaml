@@ -124,5 +124,8 @@ allow_remote_source: false
 #         stage: implementation
 #         command: ruff check .
 #         timeout: 120
+#   proof:
+#     mutation:
+#       strengthen: true                 # surviving mutants go to a Worker that appends tests against them; false spends no tokens on it
 #   messages:
 #     enabled: true                      # Workers' notes to the Workers after them

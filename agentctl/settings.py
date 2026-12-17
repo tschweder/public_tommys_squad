@@ -244,6 +244,8 @@ CATALOG = (
     Setting("proof.mutation.command", "command", None,
             "A command that mutates instead of the built-in Python mutator and writes the result to $TOMSQUAD_MUTATION; empty means the mutator.",
             nullable=True),
+    Setting("proof.mutation.strengthen", "bool", True,
+            "Whether the mutants that survived the built-in mutator go to the Mutation Worker, which runs on the first test writer's profile and appends tests that notice them to the Task's own test files: it runs once and never fails the Task, and off spends no tokens on it."),
     Setting("proof.refactor.mutation", "choice", "required",
             "Whether a refactor's mutation score — of the lines it changed, before and after — may fall: required refuses a lower score, advisory only reports both, off does not measure.",
             choices=("required", "advisory", "off")),
