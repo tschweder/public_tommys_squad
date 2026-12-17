@@ -233,13 +233,13 @@ def _piece(path: str, text: str, first: int, total: int, budget: int | None) -> 
         shown.append(line)
         size += len(line)
     if not shown and lines:
-        line = lines[0]
-        length = len(line[:-1] if line.endswith("\n") else line)
-        note = (f"[line {first} has {length} characters and only its start is"
-                f" shown; the file has {total} lines.")
+        # The line may have arrived cut by a byte bound, so its own length is
+        # not known here: the answer names the budget it keeps to, which is.
+        note = (f"[line {first} is longer than {budget} characters and only its"
+                f" start is shown; the file has {total} lines.")
         note += (f" Read on with first_line {first + 1}.]" if first < total
                  else " It is the last line.]")
-        return f"{line[:budget]}\n{note}"
+        return f"{lines[0][:budget]}\n{note}"
     end = first + len(shown) - 1
     body = "".join(shown)
     if end < total:

@@ -409,8 +409,8 @@ def test_a_single_line_longer_than_the_cap_is_cut_and_says_so(box):
     assert len(answer) <= 12_000
     assert answer.startswith("a" * 1000)
     assert answer.endswith(
-        "[line 1 has 20000 characters and only its start is shown; the file"
-        " has 2 lines. Read on with first_line 2.]")
+        "[line 1 is longer than 11800 characters and only its start is shown;"
+        " the file has 2 lines. Read on with first_line 2.]")
 
 
 # --- edit_file ----------------------------------------------------------------
@@ -568,3 +568,20 @@ def test_a_first_line_past_the_sandboxs_output_bound_shows_its_start(
     assert f"the file has {total} line" in closing_line, closing_line
     assert closing_line.endswith(closing), closing_line
     assert "lines 1–0" not in answer
+
+
+@pytest.mark.parametrize("cap", [12_000, 3_000])
+def test_a_long_line_on_a_range_read_states_no_length_it_does_not_know(box, cap):
+    """The range arrives through a byte bound, so the code never sees the whole
+    of a line longer than it: the closing line names the bound the answer
+    keeps to, which is true, and not a length it measured on a cut line."""
+    (box.root / "data.json").write_text("{}\n" + "b" * 100_000 + "\n{}\n")
+    answer = execute(box, "read_file", {"path": "data.json", "first_line": 2},
+                     cap=cap)
+    budget = cap - tools.READ_NOTE_ROOM
+    assert len(answer) <= cap
+    assert answer == ("b" * budget + "\n"
+                      f"[line 2 is longer than {budget} characters and only its"
+                      " start is shown; the file has 3 lines. Read on with"
+                      " first_line 3.]")
+    assert str(4 * budget + 4) not in answer
