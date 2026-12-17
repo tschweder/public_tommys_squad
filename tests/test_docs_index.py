@@ -206,7 +206,7 @@ def test_the_schema_version_moves_with_the_migration():
     # Later migrations keep raising the constant, so what this asserts is the
     # property and not the number: the migration is present and the constant
     # still names the newest one.
-    assert db.EXPECTED_SCHEMA_VERSION == 71
+    assert db.EXPECTED_SCHEMA_VERSION == 72
     versions = sorted(p.name for p in db.MIGRATIONS_DIR.glob("*.sql"))
     assert MIGRATION.name in versions
     assert versions[-1].startswith(f"{db.EXPECTED_SCHEMA_VERSION:04d}_")
@@ -237,7 +237,7 @@ def test_the_queue_carries_the_columns_and_the_index(conn):
 
 
 def test_the_schema_the_tests_run_against_is_the_expected_version(conn):
-    assert db.schema_version(conn) == db.EXPECTED_SCHEMA_VERSION == 71
+    assert db.schema_version(conn) == db.EXPECTED_SCHEMA_VERSION == 72
 
 
 # --- the record read from the default branch's head ------------------------------
@@ -308,6 +308,33 @@ def test_the_record_holds_every_unit_of_the_head_with_its_own_declaration(conn, 
     moved = _row(conn, project_id, "docs/b.md")
     assert moved["status"] == "stale" and moved["stale_since_task"] == earlier
     assert moved["stamp"] == flagged.stamp and moved["body"] == flagged.body
+
+
+def test_the_record_holds_the_globs_each_unit_covers(conn, tmp_path):
+    """The Planner's filing tools read which new paths no unit covers from
+    this column; it is written from the unit's own front matter."""
+    project_id = _project(conn)
+    conn.commit()
+    both = _fresh(tmp_path, "# Both\n", covers=("src/a.py", "src/b.py"))
+    tree = _tree(tmp_path, {"docs/both.md": both})
+
+    outline_refresh.record_docs(conn, project_id, tree, "docs", "c0ffee")
+
+    covers = conn.execute(
+        "SELECT covers FROM doc_units WHERE project_id = %s AND path = %s",
+        (project_id, "docs/both.md")).fetchone()[0]
+    assert covers == ["src/a.py", "src/b.py"]
+
+
+def test_the_covers_column_is_text_and_empty_until_a_unit_is_read(conn):
+    sql = (db.MIGRATIONS_DIR / "0072_doc_unit_covers.sql").read_text(encoding="utf-8")
+    assert "ADD COLUMN covers text[]" in sql
+    assert "GRANT" not in sql
+    column = conn.execute(
+        "SELECT data_type, is_nullable FROM information_schema.columns"
+        " WHERE table_schema = 'public' AND table_name = 'doc_units'"
+        " AND column_name = 'covers'").fetchone()
+    assert column == ("ARRAY", "YES")
 
 
 def test_a_task_the_queue_does_not_hold_is_not_named_by_a_row(conn, tmp_path):

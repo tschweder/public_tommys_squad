@@ -291,6 +291,10 @@
     tphAnswer: (id, callId, content) => tphCall('POST', `/sessions/${enc(id)}/answers`, { id: callId, content }),
     tphArchive: (id) => tphCall('POST', `/sessions/${enc(id)}/archive`, {}),
     tphStop: (id) => tphCall('POST', `/sessions/${enc(id)}/stop`, {}),
+    // The session's Tool Groups: what the owner may switch and what is on; the
+    // POST takes the whole list the owner wants on ([] switches every one off).
+    tphGroups: (id) => tphCall('GET', `/sessions/${enc(id)}/groups`),
+    tphSetGroups: (id, groups) => tphCall('POST', `/sessions/${enc(id)}/groups`, { groups }),
     tphStream: (id, after, handlers) => openTphStream(id, after, handlers),
 
     // Session

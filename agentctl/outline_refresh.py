@@ -395,7 +395,7 @@ def record_docs(conn, project_id, tree, directory: str, commit: str) -> list:
 
     ``tree`` is a clean export of that commit. Each row carries the unit's own
     text (:func:`agentctl.pdocs.recorded`), the stale-since Task its front
-    matter names, the stamp it carries, and a status that is ``stale`` where
+    matter names, the stamp it carries, the globs it covers, and a status that is ``stale`` where
     the front matter says so or where the stamp recomputed on the tree differs
     — so the Docs view says of each unit what is true of the default branch.
     A row of a unit the branch no longer holds is left as it was.
@@ -413,8 +413,8 @@ def record_docs(conn, project_id, tree, directory: str, commit: str) -> list:
             since = None
         conn.execute(
             "INSERT INTO doc_units (project_id, path, status, stale_since_task,"
-            " stamp, title, body, links, truncated, read_commit, read_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())"
+            " stamp, title, body, links, truncated, read_commit, read_at, covers)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now(), %s)"
             " ON CONFLICT (project_id, path) DO UPDATE SET"
             " status = EXCLUDED.status,"
             " stale_since_task = EXCLUDED.stale_since_task,"
@@ -422,10 +422,10 @@ def record_docs(conn, project_id, tree, directory: str, commit: str) -> list:
             " body = EXCLUDED.body, links = EXCLUDED.links,"
             " truncated = EXCLUDED.truncated,"
             " read_commit = EXCLUDED.read_commit, read_at = now(),"
-            " updated_at = now()",
+            " covers = EXCLUDED.covers, updated_at = now()",
             (project_id, path, status, since, record["stamp"],
              record["title"], record["body"], Jsonb(record["links"]),
-             record["truncated"], commit))
+             record["truncated"], commit, list(unit.covers)))
         written.append(path)
     conn.commit()
     debuglog.emit(COMPONENT, "outline.docs_recorded", project=project_id,

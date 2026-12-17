@@ -701,6 +701,6 @@ def test_the_migration_grants_the_human_functions_to_the_panel_and_the_naming_to
     ]), grants
 
 
-def test_the_schema_version_is_seventy_one(conn):
-    assert db.EXPECTED_SCHEMA_VERSION == 71
-    assert db.schema_version(conn) == 71
+def test_the_schema_version_is_seventy_two(conn):
+    assert db.EXPECTED_SCHEMA_VERSION == 72
+    assert db.schema_version(conn) == 72

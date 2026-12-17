@@ -642,13 +642,24 @@ PLANNER_ROLE = "planner"
 # The four fields a Planner profile carries, in the order the file states them.
 PLANNER_REQUIRED = ("role", "tools", "max_steps", "deadline_s")
 
+# The one optional field: the groups the owner may switch on for one session
+# in the Planning view. A profile that names none offers no switch.
+PLANNER_OPTIONAL = ("switchable",)
+
 # The tool groups agentctl.tph.tools.definitions() knows how to build a
-# schema for: the whole board, the sealed Structurizr
-# service's own tools, the two research tools that call
-# the sealed `research` reader, and the one tool TPH
-# answers itself without ever dispatching it (a
-# question is an ordinary tool call to the loop).
-PLANNER_TOOL_GROUPS = ("planner", "structurizr", "research", "ask_user_question")
+# schema for: the planning tools of the board, the Architecture Model's tools
+# (the board's `architecture` and the sealed Structurizr service's own), the
+# two research tools that call the sealed `research` reader, the board's tools
+# that propose skills, Workers and settings, and the one tool TPH answers
+# itself without ever dispatching it (a question is an ordinary tool call to
+# the loop).
+PLANNER_TOOL_GROUPS = ("planner", "architecture", "research", "proposals",
+                       "ask_user_question")
+
+# The group TPH adds by itself in a session of a project with
+# `architecture.enabled`, and never otherwise: a profile names it neither in
+# its default set nor among the groups the owner switches on.
+PLANNER_PROJECT_GROUPS = ("architecture",)
 
 # The same bounds a Worker's max_turns and timeout keep: a step
 # count and a wall-clock deadline are the same kind of fact whether they
@@ -660,9 +671,12 @@ PLANNER_DEADLINE_SECONDS = TIMEOUT_SECONDS
 def validate_planner(data) -> dict:
     """The one validation a Planner profile passes.
 
-    Returns a fresh dict holding exactly :data:`PLANNER_REQUIRED`,
-    normalised: ``role`` is always ``"planner"``, ``tools`` a non-empty
-    subset of :data:`PLANNER_TOOL_GROUPS` with no duplicate, and
+    Returns a fresh dict holding exactly :data:`PLANNER_REQUIRED` and
+    ``switchable``, normalised: ``role`` is always ``"planner"``, ``tools`` —
+    the default set — a non-empty subset of :data:`PLANNER_TOOL_GROUPS` with
+    no duplicate, ``switchable`` the groups the owner may switch on for one
+    session (none by default, none of them in ``tools``), neither naming a
+    group of :data:`PLANNER_PROJECT_GROUPS`, and
     ``max_steps``/``deadline_s`` bounded whole numbers. Every other key —
     ``name``, ``stage``, ``system_prompt``, ``allowed_tools``, ``model`` and
     ``harness`` among them — is refused by name: the Planner's profile names
@@ -672,7 +686,8 @@ def validate_planner(data) -> dict:
     if not isinstance(data, dict):
         raise ProfileError("a Planner profile is a mapping of its four fields")
 
-    unknown = [key for key in data if key not in PLANNER_REQUIRED]
+    unknown = [key for key in data
+               if key not in PLANNER_REQUIRED and key not in PLANNER_OPTIONAL]
     for key in unknown:
         errors.append(
             f"unknown key {key!r}: a Planner profile names exactly"
@@ -700,8 +715,36 @@ def validate_planner(data) -> dict:
                     f" {', '.join(PLANNER_TOOL_GROUPS)}")
             elif group in tool_groups:
                 errors.append(f"tool group {group!r} is listed twice")
+            elif group in PLANNER_PROJECT_GROUPS:
+                errors.append(
+                    f"tool group {group!r} is added by the session's project,"
+                    f" never by the profile")
             else:
                 tool_groups.append(group)
+
+    switchable = data.get("switchable", [])
+    switch_groups: list[str] = []
+    if switchable is None:
+        switchable = []
+    if not isinstance(switchable, (list, tuple)):
+        errors.append("switchable must be a list of tool groups")
+    else:
+        for group in switchable:
+            if not isinstance(group, str) or group not in PLANNER_TOOL_GROUPS:
+                errors.append(
+                    f"unknown switchable group {group!r}: the groups are"
+                    f" {', '.join(PLANNER_TOOL_GROUPS)}")
+            elif group in PLANNER_PROJECT_GROUPS:
+                errors.append(
+                    f"tool group {group!r} is added by the session's project,"
+                    f" never switched on by the owner")
+            elif group in tool_groups:
+                errors.append(f"tool group {group!r} is in `tools` already:"
+                              f" it is offered in every session")
+            elif group in switch_groups:
+                errors.append(f"switchable group {group!r} is listed twice")
+            else:
+                switch_groups.append(group)
 
     max_steps, ok = _whole_number(data.get("max_steps"))
     if not ok or not (PLANNER_STEPS[0] <= max_steps <= PLANNER_STEPS[1]):
@@ -721,6 +764,7 @@ def validate_planner(data) -> dict:
     return {
         "role": role,
         "tools": tool_groups,
+        "switchable": switch_groups,
         "max_steps": max_steps,
         "deadline_s": deadline_s,
     }

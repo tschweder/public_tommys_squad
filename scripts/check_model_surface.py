@@ -159,12 +159,21 @@ SURFACES: dict[str, dict] = {
         # re-cut with no yes asked first, and still asks when it cannot tell
         # what the owner wants; seven sentences were said in fewer words, with
         # no rule dropped, to keep the prompt under its size limit.
+        # The prompt rewritten by case lowered it to 7,735: it states only what
+        # a tool cannot check — the role, the flow, one table of types and
+        # fields, one example per type, the limits — and the Research,
+        # Specialists and Settings sections moved into the descriptions of the
+        # tools of their groups, which a session holds once the owner switches
+        # the group on; what a refusal, an answer or a hint says is not said
+        # again. It says in one sentence that those groups exist and that the
+        # Planner asks for them when a Task needs them, and every example
+        # holds the fields its type requires.
         # Both
         # numbers move in the same change — the record is the measured size, the
         # ceiling is that size plus the headroom, which is the arithmetic
         # test_each_ceiling_is_its_recorded_size_plus_the_headroom asserts.
-        "ceiling": 13305 + HEADROOM,
-        "recorded": 13305,
+        "ceiling": 7735 + HEADROOM,
+        "recorded": 7735,
     },
 }
 

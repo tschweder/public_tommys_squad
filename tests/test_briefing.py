@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentctl import briefing, profiles  # noqa: E402
+from agentctl import briefing, profiles, stages  # noqa: E402
 from agentctl.agent import tools  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -343,7 +343,7 @@ def test_the_planner_is_told_to_carry_how_the_work_is_accepted():
     from pathlib import Path
     prompt = (Path(__file__).resolve().parent.parent / "prompts"
               / "planner.md").read_text(encoding="utf-8")
-    good_task = prompt.partition("## A good Task")[2].partition("## Specialists")[0]
+    good_task = prompt.partition("## A good Task")[2].partition("## When to ask")[0]
     assert "## How it is accepted" in good_task
     assert "in their words" in good_task
     asks = prompt.partition("## When to ask")[2].partition("## Helping review")[0]
@@ -395,6 +395,10 @@ def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
         assert said in note, said
     # What it is told of the proof run stands beside it, before how to edit.
     assert f"{note} {briefing.PROOF_RUN_NOTE} {briefing.EDIT_NOTE}" in text
+    # It points at the section of the goal that states the rule it replaces.
+    assert '"Rule it replaces"' in note
+    assert stages.RULE_HEADING == "## Rule it replaces"
+    assert "the rule as it is and as it shall be" in note
     for other in ("feature", "protected", None):
         plain = briefing.worker_briefing({**TASK, "task_type": other}, PLAN, stage,
                                          stage["workers"][0])

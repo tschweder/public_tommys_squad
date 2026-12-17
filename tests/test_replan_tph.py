@@ -138,7 +138,10 @@ def test_the_turn_may_end_with_parked_drafts_that_name_the_task_they_replace(
     session = make_session(conn, project)
     task_id = failed_task(conn, project, session)
     intent = {"project": "replanproj", "title": "Round the net to cents",
-              "goal": "Round the net to cents.", "acceptance_criteria": ["K1 cents"],
+              "goal": ("Round the net to cents.\n\n## Rule it replaces\n\n"
+                       "- As it is: the net is not rounded.\n- As it shall be:"
+                       " to cents.\n- Where the owner said so: the re-plan."),
+              "acceptance_criteria": ["K1 cents"],
               "test_paths": ["tests/test_net.py"], "impl_paths": ["src/net.py"],
               "acceptance": ACCEPTANCE, "replaces": task_id, "type": "change"}
     script, base_url = fake_model(

@@ -51,7 +51,11 @@ from test_journey import TrackedConnections  # noqa: E402
 
 TOKEN = "c190-tph-token"  # noqa: S105 - a throwaway test credential
 PASSWORD = "c190-panel-pass"
-PROFILE = {"role": "planner", "tools": ["planner"], "max_steps": 10, "deadline_s": 20}
+#: ``switchable`` as the shipped profile has it, so the Planning view has the
+#: Tool Groups to show that the owner switches on for one session.
+PROFILE = {"role": "planner", "tools": ["planner"],
+           "switchable": ["research", "proposals"],
+           "max_steps": 10, "deadline_s": 20}
 PROMPT_PATH = REPO / "prompts" / "planner.md"
 
 #: The text a Planner's Markdown answer carries, and the tag inside it that
@@ -373,6 +377,48 @@ def test_stop_reaches_tph_and_says_when_no_turn_is_running(
     expect(page.get_by_text("no turn is running for this session", exact=False)
            ).to_be_visible()
     assert page.page_errors == [], "the planning view threw"
+
+
+@requires_browser
+def test_the_owner_switches_web_research_on_for_one_session(
+        page, panel, expect, sign_in, open_view, titles, walked, seeded):
+    """The session's Tool Groups are switches in the conversation's head: both
+    off in a new session; checking "Web research" sends TPH the whole list
+    the owner wants on, through the panel's proxy, the conversation says which
+    tools the Planner now holds, and the switch is still on when the page reads
+    the session again."""
+    sign_in(page, panel, expect=expect)
+    open_view(page, "planning", expect=expect, headings=titles)
+    _open_new_session(page, expect, test_journey.SLUG)
+
+    with walked("planning-tool-groups"):
+        research = page.get_by_role("checkbox", name="Web research", exact=True)
+        proposals = page.get_by_role(
+            "checkbox", name="Proposals of skills, Workers and settings", exact=True)
+        expect(research).to_be_visible(timeout=15_000)
+        expect(research).not_to_be_checked()
+        expect(proposals).not_to_be_checked()
+
+        with page.expect_request(
+                lambda r: r.method == "POST" and "/tph/sessions/" in r.url
+                and r.url.endswith("/groups")) as posted:
+            research.click()
+        assert posted.value.post_data_json == {"groups": ["research"]}
+
+        expect(page.get_by_text("Tools for this session: Web research switched on.")
+               ).to_be_visible()
+        expect(page.get_by_text("For this session the owner switched on",
+                                exact=False)).to_be_visible(timeout=15_000)
+        expect(research).to_be_checked()
+        expect(research).to_be_enabled()
+        expect(proposals).not_to_be_checked()
+
+        # Read again from TPH, not from what the page remembers.
+        page.reload()
+        research = page.get_by_role("checkbox", name="Web research", exact=True)
+        expect(research).to_be_visible(timeout=15_000)
+        expect(research).to_be_checked()
+        assert page.page_errors == [], "the planning view threw"
 
 
 @requires_browser

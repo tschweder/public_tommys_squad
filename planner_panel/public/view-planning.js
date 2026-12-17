@@ -785,6 +785,16 @@
       foot);
   }
 
+  /* ----------------------------------------------------------- Tool Groups */
+
+  // The Tool Groups the owner switches on for one session, in plain words;
+  // a group with no entry here is shown by its own name.
+  const GROUP_LABELS = {
+    research: 'Web research',
+    proposals: 'Proposals of skills, Workers and settings',
+  };
+  const groupLabel = (group) => GROUP_LABELS[group] || group;
+
   /* -------------------------------------------------------------- the view */
 
   const planning = {
@@ -804,6 +814,11 @@
       this.stream = null;
       this.filed = null;
       this.filedError = null;
+      // The open session's Tool Groups, as TPH's `GET /sessions/<id>/groups`
+      // answers them, or `{ error }` when they could not be read.
+      this.groups = null;
+      this.groupsBusy = false;
+      this.groupsPending = null;
       // What the human has chosen on the current session's question cards and
       // not yet submitted (the transcript is rebuilt on every event, so this
       // is what keeps the choices across a rebuild). Keyed by question-call
@@ -940,6 +955,83 @@
       }
     },
 
+    /* ---------------------------------------------------- the Tool Groups */
+
+    async loadGroups(id) {
+      let answer;
+      try {
+        answer = await TS.api.tphGroups(id);
+      } catch (err) {
+        answer = { error: err };
+      }
+      if (this.sessionId !== id) return;
+      this.groups = answer;
+      this.renderGroups();
+    },
+
+    /** The owner switches one group on or off: TPH takes the whole list. */
+    async switchGroup(name, on) {
+      const id = this.sessionId;
+      const state = this.groups;
+      if (!id || !state || state.error || this.groupsBusy) return;
+      const current = new Set(state.on || []);
+      if (on) current.add(name); else current.delete(name);
+      const wanted = (state.switchable || []).filter((group) => current.has(group));
+      this.groupsBusy = true;
+      // Drawn as asked while TPH answers, so the box the owner clicked does
+      // not flip back before the state is read again.
+      this.groupsPending = wanted;
+      this.renderGroups();
+      try {
+        await TS.api.tphSetGroups(id, wanted);
+        TS.ui.toast('success', wanted.length
+          ? `Tools for this session: ${wanted.map(groupLabel).join(' and ')} switched on.`
+          : 'Tools for this session: only the default set.');
+      } catch (err) {
+        TS.ui.toast('error', err.message);
+      }
+      this.groupsBusy = false;
+      this.groupsPending = null;
+      if (this.sessionId === id) await this.loadGroups(id);
+    },
+
+    renderGroups() {
+      const host = this.groupsEl;
+      if (!host) return;
+      const state = this.groups;
+      if (!state) {
+        replace(host);
+        host.hidden = true;
+        return;
+      }
+      if (state.error) {
+        host.hidden = false;
+        replace(host, h('span', {
+          class: 'muted', text: `The tools of this session could not be read: ${state.error.message}`,
+        }));
+        return;
+      }
+      const switchable = state.switchable || [];
+      const on = new Set((this.groupsBusy && this.groupsPending) || state.on || []);
+      const boxes = switchable.map((group) => h('label', {
+        class: 'check planning-group', dataset: { group },
+      },
+        h('input', {
+          type: 'checkbox', checked: on.has(group), disabled: this.groupsBusy,
+          dataset: { group },
+          on: { change: (ev) => this.switchGroup(group, ev.target.checked) },
+        }),
+        groupLabel(group)));
+      const architecture = state.architecture ? h('span', {
+        class: 'muted planning-groups-architecture',
+        text: 'The project’s Architecture Model tools are on: the project has the model enabled.',
+      }) : null;
+      host.hidden = !boxes.length && !architecture;
+      replace(host,
+        boxes.length ? h('span', { class: 'planning-groups-label', text: 'Tools:' }) : null,
+        boxes, architecture);
+    },
+
     sessionListNodes() {
       const visible = (this.sessions || []).filter((s) => !s.archived_at);
       if (!visible.length) {
@@ -984,6 +1076,9 @@
       this.eventsError = null;
       this.filed = null;
       this.filedError = null;
+      this.groups = null;
+      this.groupsBusy = false;
+      this.groupsPending = null;
       this.renderConversation();
       this.renderSidebar();
       this.renderRail();
@@ -993,6 +1088,7 @@
       // two are read separately so a session the panel knows and TPH does not
       // still shows what it filed.
       this.loadFiled(id);
+      this.loadGroups(id);
 
       let answer;
       try {
@@ -1225,6 +1321,11 @@
           small: true, kind: 'ghost', icon: 'x',
           onClick: () => this.archiveSession(),
         }));
+      this.groupsEl = h('div', {
+        class: 'planning-groups', id: 'planning-groups',
+        role: 'group', 'aria-label': 'Tools for this session',
+      });
+      this.renderGroups();
       this.messagesEl = h('div', { class: 'planning-messages' },
         this.events === null ? TS.ui.skeletons('row', 3) : null);
       this.composeInput = h('input', {
@@ -1234,7 +1335,7 @@
       const compose = h('form', { class: 'planning-compose' },
         this.composeInput, TS.ui.button('Send', { kind: 'primary', icon: 'send', type: 'submit' }));
       compose.addEventListener('submit', (e) => { e.preventDefault(); this.sendMessage(); });
-      replace(this.conversation, head, this.messagesEl, compose);
+      replace(this.conversation, head, this.groupsEl, this.messagesEl, compose);
     },
 
     renderMessages() {

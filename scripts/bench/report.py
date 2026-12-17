@@ -599,6 +599,35 @@ def _planner_section(doc) -> list[str]:
                 f" {numbers['retried_replies']} | {numbers['filing_calls']} |"
                 f" {numbers['refused_filing_calls']} |"
                 f" {'—' if share is None else f'{share:.0%}'} |")
+    return lines + _first_filing_lines(doc)
+
+
+def _first_filing_lines(doc) -> list[str]:
+    """Per Wave that replaces a rule: the share of its code Tasks the Planner
+    filed as `change` at the first filing."""
+    rows = []
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        if arm["kind"] == "claude-code":
+            continue
+        rows += [(label, plan["project"], plan["wave"], plan["first_filing"])
+                 for plan in arm["plans"] if plan.get("first_filing")]
+        total = (arm.get("totals") or {}).get("first_filing")
+        if total:
+            rows.append((label, "**all**", "", total))
+    if not rows:
+        return []
+    lines = ["", "A Wave whose order replaces a rule that existing tests hold"
+             " needs Tasks of type `change`, the one type that may change or"
+             " remove an existing test. Filed as `change` counts the code Tasks"
+             " the call that created them gave that type, before any update;"
+             " a Task no filing call of the plan's sessions created is not"
+             " recorded and in no share.", "",
+             "| Arm | Project | Wave | Code Tasks filed | Filed as `change` |"
+             " Not recorded | Share |", "|---|---|---|---|---|---|---|"]
+    for label, project, wave, numbers in rows:
+        lines.append(f"| {label} | {project} | {wave} | {numbers['tasks']} |"
+                     f" {numbers['change']} | {numbers['not_recorded']} |"
+                     f" {_percent(numbers['share'])} |")
     return lines
 
 

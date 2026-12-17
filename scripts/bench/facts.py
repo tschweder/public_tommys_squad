@@ -25,6 +25,11 @@ The measures and the rule each follows:
   question for its answer or a draft for its go is in neither.
 - **Cost.** Every model request priced with `config/prices.yaml`, per model,
   the Planner apart. A model without a price is named and counted as nothing.
+- **The first filing of a rule that is replaced.** For a Wave the suite marks
+  `replaces_rule`, how many of the code Tasks the Planner filed it filed as
+  `change` when it first filed them — the type the call that created each
+  Task gave it, read from the session's own rows, not the type the Task has
+  now. A Task no filing call of the sessions created is counted apart.
 - **What a later version records** has its place in the report now and says
   "not recorded by this version" until the package that records it fills it.
 - **"Possible Specification problem" hints.** Every hint a Task of the run
@@ -40,6 +45,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import re
 from decimal import Decimal
 
 from scripts.bench import actions, costs, money
@@ -235,6 +241,107 @@ def planner_numbers(conn, sessions) -> dict:
                  refused_filing_calls=refused,
                  refused_share=round(refused / calls, 2) if calls else None)
     return found
+
+
+#: What a filing call answers when it created a Task, as `agentctl/planner_tools.py`
+#: words it: `create_task` one sentence, `create_plan` JSON whose `created`
+#: maps each entry's `ref` to its Task. A duplicate or a refusal creates none.
+_CREATED_TASK = re.compile(r"^Task (\d+) created in project ")
+_CREATED_PLAN = re.compile(r'"created":\s*(\{[^{}]*\})')
+
+
+def _arguments(payload) -> dict:
+    arguments = (payload or {}).get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return {}
+    return arguments if isinstance(arguments, dict) else {}
+
+
+def _filed_type(intent) -> str:
+    """The type a filing gave one Task: ``docs`` for a docs Task, else its
+    `type`, a feature when it names none (the column's default)."""
+    if not isinstance(intent, dict):
+        return "feature"
+    if intent.get("kind") == "docs":
+        return "docs"
+    task_type = intent.get("type")
+    return task_type if isinstance(task_type, str) and task_type else "feature"
+
+
+def first_types(conn, sessions) -> dict:
+    """``{task id: type}``: the type each Task had when the Planner first
+    filed it, from the sessions' own `tool_call` rows and the `tool_result`
+    that answered each.
+
+    The queue's `tasks.task_type` is the type now — an `update_parked_task`
+    may have changed it since — and the first Specification version is the
+    type at the first approval. The call that created the Task is the only
+    record of the first filing.
+    """
+    if not sessions:
+        return {}
+    rows = conn.execute(
+        "SELECT session::text, kind, payload FROM planner_events"
+        " WHERE session = ANY(%s::uuid[]) AND kind IN ('tool_call', 'tool_result')"
+        " ORDER BY session, seq", (list(sessions),)).fetchall()
+    conn.commit()
+    calls: dict = {}
+    found: dict = {}
+    for session, kind, payload in rows:
+        payload = payload or {}
+        key = (session, payload.get("id"))
+        if kind == "tool_call":
+            if payload.get("name") in ("create_task", "create_plan"):
+                calls[key] = payload
+            continue
+        call = calls.pop(key, None)
+        content = payload.get("content")
+        if call is None or not isinstance(content, str):
+            continue
+        arguments = _arguments(call)
+        if call["name"] == "create_task":
+            created = _CREATED_TASK.match(content)
+            if created:
+                found.setdefault(int(created.group(1)), _filed_type(arguments))
+            continue
+        created = _CREATED_PLAN.search(content)
+        try:
+            ids = json.loads(created.group(1)) if created else {}
+        except ValueError:
+            ids = {}
+        entries = arguments.get("tasks")
+        for entry in entries if isinstance(entries, list) else []:
+            ref = entry.get("ref") if isinstance(entry, dict) else None
+            task = ids.get(ref.strip()) if isinstance(ref, str) else None
+            if isinstance(task, int):
+                found.setdefault(task, _filed_type(entry))
+    return found
+
+
+def first_filing(tasks, types) -> dict:
+    """Of the code Tasks ``tasks``, how many the Planner filed as ``change``
+    at the first filing; ``not_recorded`` those no filing call of the sessions
+    created, and ``share`` the first over the code Tasks whose first type is
+    known, or ``None`` without one."""
+    known = [types[task["id"]] for task in tasks if task["id"] in types]
+    code = [task_type for task_type in known if task_type != "docs"]
+    change = sum(1 for task_type in code if task_type == "change")
+    not_recorded = sum(1 for task in tasks if task["id"] not in types)
+    return {"tasks": len(code), "change": change, "not_recorded": not_recorded,
+            "share": _share(change, len(code))}
+
+
+def _first_filing_totals(plans) -> dict | None:
+    counted = [plan["first_filing"] for plan in plans if plan.get("first_filing")]
+    if not counted:
+        return None
+    total = {key: sum(numbers[key] for numbers in counted)
+             for key in ("tasks", "change", "not_recorded")}
+    total["share"] = _share(total["change"], total["tasks"])
+    return total
 
 
 def _planner_totals(plans) -> dict:
@@ -897,6 +1004,8 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
                                 failed_executions=counted["failed"]),
         executions=counted,
         planner=planner_numbers(conn, sessions),
+        first_filing=(first_filing(tasks, first_types(conn, sessions))
+                      if wave.replaces_rule else None),
         refusals=_refusals(wave, grade, tasks,
                            lambda test: named(conn, sessions, task_ids, test)),
         waste=waste(rows), failures=failures(rows),
@@ -1030,6 +1139,7 @@ def arm_document(conn, run, suite, prices) -> dict:
             "hidden": _hidden_totals(suite, doc["plans"]),
             "owner": actions.sums(lines),
             "planner": _planner_totals(ordered),
+            "first_filing": _first_filing_totals(ordered),
             "tasks": {key: sum(plan["tasks"][key] for plan in ordered)
                       for key in ("filed", "merged", "failed", "cancelled", "open")},
             "waste": total_waste, "failures": failures(every_attempt),

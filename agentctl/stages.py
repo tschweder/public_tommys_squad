@@ -1012,6 +1012,38 @@ def render_body(goal, acceptance_criteria, *, previous=None) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: The section a Task of type ``change`` carries in its goal: the rule as it
+#: is, the rule as it shall be, and where the owner said so, in the owner's
+#: words where possible. Filing a ``change`` Task without it is refused
+#: (``agentctl.planner_tools``), and its test Worker's briefing points at it.
+RULE_HEADING = "## Rule it replaces"
+
+
+#: The three things the section says, each on a line of its own: the rule as
+#: it is, the rule as it shall be, and where the owner said so.
+RULE_LINES = 3
+
+
+def states_rule(text) -> bool:
+    """Whether ``text`` — a goal, or a body rendered from one — carries the
+    section :data:`RULE_HEADING` with at least :data:`RULE_LINES` lines written
+    under it before the next heading. The lines are not read for their words:
+    the Planner writes in the owner's language."""
+    inside = False
+    written = 0
+    for line in (text or "").splitlines():
+        if line.strip() == RULE_HEADING:
+            inside, written = True, 0
+            continue
+        if inside and line.startswith("## "):
+            if written >= RULE_LINES:
+                return True
+            inside = False
+        if inside and line.strip():
+            written += 1
+    return inside and written >= RULE_LINES
+
+
 def _intent_paths(intent: dict, name: str, problems: list[str]) -> list[str]:
     """One path list, stripped; a shape that cannot be read is a problem.
 
