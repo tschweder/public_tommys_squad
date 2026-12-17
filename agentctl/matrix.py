@@ -118,7 +118,7 @@ def red_kind(detail, *, pattern: str = ASSERTION) -> str:
 def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
           changed=(), altered=(), removable=(), renamed=None,
           crash_is_red: bool = True, per_case: bool = True, cases=None,
-          why=None, retires: bool = False) -> list:
+          why=None, retires: bool = False, task_type=None) -> list:
     """One row per test, sorted by name.
 
     ``base``, ``red``, ``green`` and ``stubbed`` are ``junit.details`` of the
@@ -132,7 +132,9 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     case of a changed function is changed.
 
     The rest is read beside the rows and never stored in them: ``retires``
-    says the Task is of type ``change`` and may retire a test; ``why`` is what
+    says the Task is of type ``change`` and may retire a test, and
+    ``task_type`` is the Task's type, for the words a Task that may not is
+    refused in; ``why`` is what
     caused each change (:func:`test_changes`), for the sentence a refusal is
     written in; ``altered`` names the tests whose definition moved after the
     red run (between the test commit and the green one); and ``renamed`` maps
@@ -163,11 +165,22 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     rows.crash_is_red = crash_is_red
     rows.per_case = per_case
     rows.retires = bool(retires) and per_case
+    rows.task_type = task_type
     rows.altered = set(altered)
     rows.removable = [] if per_case else list(removable)
     rows.renamed = dict(renamed or {})
     rows.why = dict(why or {}) if per_case else {}
-    kept = _kept_cases(cases, base, red, stubbed) if per_case else set()
+    kept, misnamed = (_kept_cases(cases, base, red, stubbed) if per_case
+                      else (set(), {}))
+    # What a refusal says of a parametrized test: that its cases cannot be
+    # told apart, and why — from its text, or because the runs name them
+    # otherwise — and which entries run under another id than before.
+    rows.unread = {**{target: found["unread"] for target, found in rows.why.items()
+                      if found.get("unread")}, **misnamed}
+    rows.by_case = set(cases or {}) - set(misnamed) if per_case else set()
+    rows.shifted = {f"{target}[{now}]": f"{target}[{was}]"
+                  for target, found in rows.why.items() if target not in misnamed
+                  for now, was in (found.get("moved") or {}).items()}
     # The files no red run could collect, read from the red runs alone: what
     # a row is must not depend on whether the green run has been made yet.
     before = set(red) | set(stubbed or {})
@@ -207,17 +220,24 @@ def _under(name: str, modules) -> bool:
     return any(module == found or module.startswith(found + ".") for found in modules)
 
 
-def _kept_cases(cases, base, red, stubbed) -> set:
-    """The cases of changed parametrized tests that are as they were, by name.
+#: Why a test whose text gives its cases' ids is still not read case by case.
+MISNAMED = "the runs name its cases otherwise than its text does"
+
+
+def _kept_cases(cases, base, red, stubbed) -> tuple:
+    """The cases of changed parametrized tests that are as they were, by
+    name — and the definitions whose computed ids the runs do not show.
 
     ``cases`` is :func:`test_changes`' reading of the two texts: per
     definition, the ids of its cases before and after and the ones whose entry
     did not change. The ids are computed, not run, so they are believed only
     where they are the ones the base run and a red run show for the
     definition; anything else — a hook that names cases, a parameter whose id
-    cannot be read from its text — leaves every case of it changed.
+    cannot be read from its text — leaves every case of it changed, and the
+    second answer says so: ``{definition: {reason, was}}``, ``was`` true where
+    the base run already named the cases otherwise.
     """
-    kept = set()
+    kept, misnamed = set(), {}
     for target, found in (cases or {}).items():
         def named(key, target=target, found=found):
             return {f"{target}[{case}]" for case in found.get(key) or ()}
@@ -227,7 +247,10 @@ def _kept_cases(cases, base, red, stubbed) -> set:
         after = held(red) or held(stubbed)
         if held(base) == named("before") and after == named("after"):
             kept |= named("kept")
-    return kept
+        else:
+            misnamed[target] = {"reason": MISNAMED,
+                                "was": held(base) != named("before")}
+    return kept, misnamed
 
 
 def _said(detail) -> str:
@@ -341,10 +364,14 @@ class Rows(list):
         self.crash_is_red: bool = True
         self.per_case: bool = True
         self.retires: bool = False
+        self.task_type = None
         self.altered: set = set()
         self.removable: list = []
         self.renamed: dict = {}
         self.why: dict = {}
+        self.unread: dict = {}
+        self.shifted: dict = {}
+        self.by_case: set = set()
 
 
 def _red_of(row, rows) -> str | None:
@@ -376,10 +403,22 @@ def red_problems(rows) -> list:
     return [sentence for _tests, sentence in _red_findings(rows)]
 
 
-#: What a Task that may not retire a test is told, whatever it did to one.
+#: What a Task that may not retire a test is told, whatever it did to one: that
+#: the test stays, and what to file instead. A Task of type `protected` is not
+#: sent to the type `change`, which may name no Protected Path.
 _STAYS_HERE = "an existing test stays as it is in this Task"
 _FILED = "a Task that replaces a rule is filed with `type: \"change\"`"
-_STAYS = f"{_STAYS_HERE}; {_FILED}"
+_PROTECTED_STAYS = "a `protected` Task leaves existing tests as they are"
+_PROTECTED_FILED = ("a rule change that also needs a Protected Path is filed as two"
+                    " Tasks")
+
+
+def _stays(rows) -> tuple:
+    """The two halves of what a Task that may not retire a test is told, in
+    the words of its type."""
+    if getattr(rows, "task_type", None) == "protected":
+        return _PROTECTED_STAYS, _PROTECTED_FILED
+    return _STAYS_HERE, _FILED
 
 
 def _red_findings(rows) -> list:
@@ -395,15 +434,32 @@ def _red_findings(rows) -> list:
     per_case = getattr(rows, "per_case", True)
     retires = getattr(rows, "retires", False)
     removable = getattr(rows, "removable", ())
+    stays = "; ".join(_stays(rows))
+    apart = renamed | copies | set(moved)
+    # The tests one sentence about a parametrized test stands for: the cases
+    # of a test that cannot be read case by case, and the entries that run
+    # under another id than before — where they are a problem.
+    unread, shifted = _behind_lists(rows, apart) if per_case else ({}, {})
+    listed = {name for names in [*unread.values(), *shifted.values()] for name in names}
     # The retired tests a sentence about a helper stands for: the ones changed
     # only through it — all of them where no test may be retired, the ones
     # that were not red where one may.
-    behind = _behind_helpers(rows, renamed | copies | set(moved)) if per_case else {}
+    behind = _behind_helpers(rows, apart | listed) if per_case else {}
     why = getattr(rows, "why", {}) or {}
     new_helpers = {row["test"]: (why.get(definition(row["test"])) or {}).get("added") or ()
                    for row in rows}
     told: set = set()
     found = []
+
+    def by_list(name) -> bool:
+        target = definition(name)
+        for group, sentence in ((unread, _unread_sentence), (shifted, _shifted_sentence)):
+            if name in group.get(target, ()):
+                if (sentence, target) not in told:
+                    told.add((sentence, target))
+                    found.append((group[target], sentence(target, group[target], rows)))
+                return True
+        return False
 
     def by_helper(name) -> bool:
         helpers = [helper for helper, names in behind.items() if name in names]
@@ -412,7 +468,8 @@ def _red_findings(rows) -> list:
                 told.add(helper)
                 found.append((behind[helper], _helper_sentence(
                     helper, behind[helper], retires,
-                    added=helper in new_helpers.get(behind[helper][0], ()))))
+                    added=helper in new_helpers.get(behind[helper][0], ()),
+                    stays=_stays(rows))))
         return bool(helpers)
 
     for row in rows:
@@ -446,16 +503,16 @@ def _red_findings(rows) -> list:
                 if not retires:
                     found.append(([name],
                         f"{name} was in the suite before the Task and is not in the"
-                        f" red run — {_STAYS}"))
+                        f" red run — {stays}"))
                 continue
             if not retires:
-                if not by_helper(name):
+                if not by_list(name) and not by_helper(name):
                     found.append(([name], f"{name} is an existing test and was"
-                                          f" changed — {_STAYS}"))
+                                          f" changed — {stays}"))
                 continue
         if _red_of(row, rows):
             continue
-        if row["kind"] == RETIRED and by_helper(name):
+        if by_list(name) or row["kind"] == RETIRED and by_helper(name):
             continue
         # A changed test is held like a new one, and named as one. What is
         # left is what proves nothing, in the order the rule names it.
@@ -483,6 +540,92 @@ def _red_findings(rows) -> list:
     return found
 
 
+def _behind_lists(rows, skipped) -> tuple:
+    """``({definition: [tests]}, {definition: [tests]})`` — the cases one
+    sentence about a parametrized test stands for, where they are a problem
+    (each changed one where the Task may retire no test, the ones that were
+    not red where it may): the cases of a test that cannot be read case by
+    case (``rows.unread``), and the entries of one that can which run under
+    another id than before (``rows.shifted``) — changed tests where the id was
+    there before, new ones where it was not."""
+    retires = getattr(rows, "retires", False)
+    unread_of, shifted_to = getattr(rows, "unread", {}), getattr(rows, "shifted", {})
+    unread: dict = {}
+    shifted: dict = {}
+    for row in rows:
+        name = row["test"]
+        if name in skipped or gone(row) or row["kind"] not in (NEW, RETIRED):
+            continue
+        if _red_of(row, rows) and (retires or row["kind"] == NEW):
+            continue
+        target = definition(name)
+        if row["kind"] == RETIRED and target in unread_of:
+            unread.setdefault(target, []).append(name)
+        elif name in shifted_to:
+            shifted.setdefault(target, []).append(name)
+    return unread, shifted
+
+
+def _shown(names) -> str:
+    """The first three of some tests by their short names, and how many more."""
+    short = [name.split("::", 1)[-1] for name in names]
+    return ", ".join(f"`{name}`" for name in short[:3]) + (
+        f" and {len(short) - 3} more" if len(short) > 3 else "")
+
+
+#: What a Task of type `change` is told of a parametrized test whose cases the
+#: gate cannot tell apart, on the base commit already. No edit of the test
+#: Worker's retires one case of it: changed, every case must be red and the
+#: untouched ones are not; left as it was, the case the new rule contradicts
+#: stays an existing test and fails after the implementation.
+_OWNER_HAS_TO = ("this Task cannot retire one case of this test: the owner has to"
+                 " give it a shape the gate reads case by case — one `parametrize`,"
+                 " its entries and ids written out — in a commit of his own, before"
+                 " a Task can change one case of it")
+
+
+def _unread_sentence(target, names, rows) -> str:
+    """One sentence for the cases of a parametrized test that differs in
+    nothing but its list and cannot be read case by case."""
+    retires = getattr(rows, "retires", False)
+    unread, shown, one = rows.unread[target], _shown(names), len(names) == 1
+    if unread["was"]:
+        head = f"the gate cannot tell the cases of {target} apart ({unread['reason']})"
+        if retires:
+            return (f"{head}, so changing one of them changes them all, and"
+                    f" {len(names)} of them {'was' if one else 'were'} not red"
+                    f" ({shown}) — {_OWNER_HAS_TO}")
+        return (f"{head}, so a new or changed entry changes all of them ({shown}) —"
+                f" leave the test and its list as they were and put a new case into"
+                f" a test of its own; {', and '.join(_stays(rows))}")
+    head = (f"{target} can no longer be read case by case as you left it"
+            f" ({unread['reason']}), so every case of it counts as changed")
+    if retires:
+        return (f"{head}, and {len(names)} {'was' if one else 'were'} not red"
+                f" ({shown}) — keep its parameter list written out as it was: change"
+                f" an entry in its place and add a new one at the end")
+    return (f"{head} ({shown}) — keep its parameter list written out as it was and"
+            f" add a new entry at the end; {', and '.join(_stays(rows))}")
+
+
+def _shifted_sentence(target, names, rows) -> str:
+    """One sentence for the entries of a parameter list that read as they did
+    and run under another id: an entry before them was taken out or put in."""
+    def short(name):
+        return name.split("::", 1)[-1]
+    pairs = ", ".join(f"`{short(name)}` now runs what `{short(rows.shifted[name])}` ran"
+                      for name in names[:3]) + (
+        f" and {len(names) - 3} more" if len(names) > 3 else "")
+    said = (f"the cases of {target} are named by their place in its list, and"
+            f" {len(names)} moved ({pairs}) — keep every entry at its place: put a"
+            f" new or changed entry in the place of the one it replaces and add"
+            f" further ones at the end; an entry that is not the last cannot be"
+            f" taken out without another in its place")
+    if getattr(rows, "retires", False):
+        return said
+    return f"{said}; {', and '.join(_stays(rows))}"
+
+
 def _behind_helpers(rows, skipped) -> dict:
     """``{helper: [tests]}`` for the retired tests that changed only through a
     module-level name they use (``rows.why``) and are a problem for it: each of
@@ -490,12 +633,17 @@ def _behind_helpers(rows, skipped) -> dict:
     it may. One sentence per helper then stands for all of them."""
     why = getattr(rows, "why", {}) or {}
     retires = getattr(rows, "retires", False)
+    by_case = getattr(rows, "by_case", ())
     behind: dict = {}
     for row in rows:
         name = row["test"]
         cause = why.get(definition(name)) or {}
         if row["kind"] != RETIRED or gone(row) or name in skipped \
                 or cause.get("own") or not cause.get("through"):
+            continue
+        if definition(name) in by_case:
+            # A case of a test that is read case by case changed in its own
+            # entry: the list it stands in is no helper to be left as it was.
             continue
         if retires and _red_of(row, rows):
             continue
@@ -504,12 +652,11 @@ def _behind_helpers(rows, skipped) -> dict:
     return behind
 
 
-def _helper_sentence(helper, names, retires, *, added: bool = False) -> str:
+def _helper_sentence(helper, names, retires, *, added: bool = False,
+                     stays=(_STAYS_HERE, _FILED)) -> str:
     """One sentence for every test behind one changed helper — or behind one
     the Task added, which the base commit's file did not have."""
-    short = [name.split("::", 1)[-1] for name in names]
-    shown = ", ".join(f"`{name}`" for name in short[:3]) + (
-        f" and {len(short) - 3} more" if len(short) > 3 else "")
+    shown = _shown(names)
     what = TOP_LEVEL.capitalize() if helper == TOP_LEVEL else f"`{helper}`"
     one = len(names) == 1
     count = f"{len(names)} existing test{'' if one else 's'}"
@@ -520,15 +667,15 @@ def _helper_sentence(helper, names, retires, *, added: bool = False) -> str:
                     f" not red ({shown}) — a changed test must fail before the"
                     f" implementation; {out}")
         return (f"{what} was added, and it changes {count} ({shown}) — {out};"
-                f" {_STAYS_HERE}, and {_FILED}")
+                f" {', and '.join(stays)}")
     if retires:
         return (f"{what} was changed, and {count} that use{'s' if one else ''} it"
                 f" {'was' if one else 'were'} not red ({shown}) — a changed test must"
                 f" fail before the implementation; leave it as it was and add a new"
                 f" helper beside it")
     return (f"{what} was changed, and {count} use{'s' if one else ''} it ({shown}) —"
-            f" leave it as it was and add a new helper beside it; {_STAYS_HERE},"
-            f" and {_FILED}")
+            f" leave it as it was and add a new helper beside it;"
+            f" {', and '.join(stays)}")
 
 
 def gone(row) -> bool:
@@ -810,7 +957,12 @@ def test_changes(before: dict, after: dict) -> dict:
       differs, and ``through``, the module-level names whose text differs: the
       helper, constant or fixture itself, not what uses it; a class for the
       rest of its body, and :data:`TOP_LEVEL` for a bare statement. ``added``
-      names those of ``through`` the file did not have before;
+      names those of ``through`` the file did not have before. Of a
+      parametrized test two more things, where they are so: ``unread`` — it
+      differs in nothing but its parameter list and cannot be read case by
+      case, with the ``reason`` and whether the base commit's text ``was``
+      like that already — and ``moved``, ``{case now: case before}`` for an
+      entry that reads as it did and runs under another id;
     - ``cases``: for each of them that is a parametrized test and differs in
       nothing but the entries of its parameter list, the ids of its cases
       ``before`` and ``after`` and the ones ``kept`` — on both sides with the
@@ -839,6 +991,16 @@ def test_changes(before: dict, after: dict) -> dict:
             found = _cases(old[key], new[key])
             if found:
                 cases[key] = found
+                moved = _moved_cases(old[key], new[key])
+                if moved:
+                    why[key]["moved"] = moved
+            elif old[key].frame is not None and old[key].frame == new[key].frame \
+                    and (old[key].unread or new[key].unread):
+                # Nothing but its parameter list differs, and the list cannot
+                # be read case by case: on the base commit already, or as the
+                # Task left it.
+                why[key]["unread"] = {"reason": old[key].unread or new[key].unread,
+                                      "was": bool(old[key].unread)}
         gone = {old[key].shape: key for key in set(old) - set(new)}
         twins = collections.Counter(old[key].shape for key in set(old) - set(new))
         for key in sorted(set(new) - set(old)):
@@ -876,6 +1038,7 @@ class _Module:
     every test of the file depends on without naming it."""
 
     def __init__(self, tree):
+        self.tree = tree
         self.bound: dict = {}
         self.implicit: list = []
         for number, statement in enumerate(tree.body):
@@ -899,6 +1062,50 @@ class _Module:
         return set().union(*[
             _used([statement]) for part, statement in self.bound.get(name, ())
             if not part.startswith(("from ", "import "))])
+
+    def written_list(self, name: str) -> tuple:
+        """``(the list, None)`` where ``name`` is a parameter list the file
+        writes out — bound exactly once, at module level, by a plain
+        assignment of a list or a tuple display, and read by nothing but
+        ``parametrize`` — else ``(None, why not)``.
+
+        Everything that could make the list another one than its text says
+        refuses it: a second binding (``+=`` is one), a call or a comprehension
+        that builds it, an import, and any other mention of the name in the
+        file — a function that reads it could change it, or one of its
+        entries, before a test runs.
+        """
+        bound = self.bound.get(name)
+        if not bound:
+            return None, f"its list `{name}` is not written in this file"
+        if len(bound) > 1:
+            return None, f"its list `{name}` is bound more than once"
+        statement = bound[0][1]
+        plain = (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                 and isinstance(statement.targets[0], ast.Name)
+                 or isinstance(statement, ast.AnnAssign)
+                 and isinstance(statement.target, ast.Name))
+        if not plain or not isinstance(statement.value, (ast.List, ast.Tuple)):
+            return None, (f"its list `{name}` is not written in this file"
+                          if isinstance(statement, (ast.Import, ast.ImportFrom))
+                          else f"its list `{name}` is built, not written out")
+        mentions = uses = 0
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Name) and node.id == name:
+                mentions += 1
+            elif isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+                mentions += 2
+            elif name in (getattr(node, "name", None), getattr(node, "rest", None),
+                          getattr(node, "asname", None)):
+                # Bound where no assignment shows it: an `except … as`, a
+                # capture of a `match`, an import under that name, a `def`.
+                mentions += 2
+            elif _is_parametrize(node) and len(node.args) >= 2 \
+                    and isinstance(node.args[1], ast.Name) and node.args[1].id == name:
+                uses += 1
+        if mentions != uses + 1:
+            return None, f"its list `{name}` is used outside a `parametrize`"
+        return statement.value, None
 
     def labelled(self) -> dict:
         """The dependencies every test has, by what a reader calls them: an
@@ -926,7 +1133,7 @@ class _Definition:
         self.reads = _used(roots + module.implicit)
         first = min([test.lineno] + [node.lineno for node in test.decorator_list])
         self.text = "\n".join(lines[first - 1:test.end_lineno])
-        self.frame, self.entries = _case_entries(test, roots, module)
+        self.frame, self.entries, self.unread = _case_entries(test, roots, module)
 
 
 def _definitions(path: str, text):
@@ -999,11 +1206,24 @@ def _cases(old, new):
     """The cases of a changed parametrized test, or ``None`` when it cannot be
     read case by case: it differs in more than the entries of its list, or a
     side's list is not one whose ids can be computed."""
-    if old.frame is None or old.frame != new.frame:
+    if old.entries is None or new.entries is None or old.frame != new.frame:
         return None
     return {"before": list(old.entries), "after": list(new.entries),
             "kept": [case for case, entry in old.entries.items()
                      if new.entries.get(case) == entry]}
+
+
+def _moved_cases(old, new) -> dict:
+    """``{case id now: case id before}`` for each entry of a parameter list
+    that reads as it did on the base commit and has another id now — an
+    entry named by its place in the list, after one before it was taken out
+    or put in."""
+    before: dict = {}
+    for case, entry in old.entries.items():
+        if new.entries.get(case) != entry:
+            before.setdefault(entry, case)
+    return {case: before[entry] for case, entry in new.entries.items()
+            if old.entries.get(case) != entry and entry in before}
 
 
 def _is_test(node) -> bool:
@@ -1108,61 +1328,81 @@ def _fingerprint(test, roots, module) -> tuple:
 # is the test it was when the function around the list reads as it did (its
 # *frame*: the function with the list's entries taken out) and its own entry
 # does. Which entry a report's `test_x[1000-30-4]` is, is pytest's naming; it
-# is computed here from the text for the plain shape — one `parametrize`
-# decorator on the function, its entries written out — and left alone for
-# every other, where the function stays one definition as before.
+# is computed here from the text for the plain shapes — one `parametrize`
+# decorator on the function, its entries written out in the decorator or in a
+# list the file binds once and only `parametrize` reads — and left alone for
+# every other, where the function stays one definition as before and the
+# reason is kept for the sentence a refusal is written in.
+
+
+def _is_parametrize(node) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "parametrize")
 
 
 def _case_entries(test, roots, module) -> tuple:
-    """``(frame, {case id: entry fingerprint})`` of a parametrized test whose
-    cases can be read from its text, else ``(None, None)``."""
+    """``(frame, {case id: entry fingerprint}, None)`` of a parametrized test
+    whose cases can be read from its text; ``(frame, None, why not)`` of one
+    whose cases cannot; ``(None, None, None)`` of a test with no parameters.
+
+    The frame is the function as it reads without the entries of its
+    parameter lists and their ids — also where the cases cannot be read, so a
+    change to nothing but the lists can be told from a change to the test.
+    """
     lists = [number for number, decorator in enumerate(test.decorator_list)
-             if isinstance(decorator, ast.Call)
-             and isinstance(decorator.func, ast.Attribute)
-             and decorator.func.attr == "parametrize"]
-    if len(lists) != 1:
-        return None, None
-    found = _read_cases(test.decorator_list[lists[0]], module)
-    if found is None:
-        return None, None
-    # The frame: the function as it reads without its entries and their ids.
-    call = test.decorator_list[lists[0]]
-    blank = ast.Call(func=call.func,
-                     args=[call.args[0], ast.Constant(value=None), *call.args[2:]],
-                     keywords=[keyword for keyword in call.keywords
-                               if keyword.arg != "ids"])
+             if _is_parametrize(decorator)]
+    if not lists:
+        return None, None, None
     decorators = list(test.decorator_list)
-    decorators[lists[0]] = blank
+    for number in lists:
+        call = decorators[number]
+        decorators[number] = ast.Call(
+            func=call.func,
+            args=[*call.args[:1], ast.Constant(value=None), *call.args[2:]],
+            keywords=[keyword for keyword in call.keywords if keyword.arg != "ids"])
     frame = type(test)(**{**{field: getattr(test, field) for field in test._fields},
                           "decorator_list": decorators})
     parts = [ast.dump(root) for root in [frame] + roots[1:]] + [
         ast.dump(node) for node in module.implicit]
     parts += _followed(_used([frame] + roots[1:] + module.implicit), module)
+    if len(lists) > 1:
+        return _digest(parts), None, "it has more than one `parametrize`"
+    found, unread = _read_cases(test.decorator_list[lists[0]], module)
+    if found is None:
+        return _digest(parts), None, unread
     entries = {case: _digest([ast.dump(node) for node in nodes]
                              + _followed(_used(nodes), module))
                for case, nodes in found}
-    return _digest(parts), entries
+    return _digest(parts), entries, None
 
 
-def _read_cases(call, module):
-    """``[(case id, [the entry's nodes])]`` of one ``parametrize`` call, in
-    the list's order, or ``None`` where the ids cannot be computed from the
-    text: the names or the list are not written out, ``ids`` is not a list of
-    constants, an entry does not fit the names, or two entries share an id."""
+def _read_cases(call, module) -> tuple:
+    """``([(case id, [the entry's nodes])], None)`` of one ``parametrize``
+    call, in the list's order, or ``(None, why not)`` where the ids cannot be
+    computed from the text: the names or the list are not written out, ``ids``
+    is not a list of constants, an entry does not fit the names, or two
+    entries share an id. The list may stand in the call or behind a name the
+    file binds once (:meth:`_Module.written_list`)."""
     if len(call.args) < 2 or any(isinstance(node, ast.Starred) for node in call.args):
-        return None
+        return None, "its entries are built, not written out"
     names, values = _argnames(call.args[0]), call.args[1]
-    if not names or not isinstance(values, (ast.List, ast.Tuple)):
-        return None
+    if not names:
+        return None, "its argument names are not written out"
+    if isinstance(values, ast.Name):
+        values, unread = module.written_list(values.id)
+        if values is None:
+            return None, unread
+    if not isinstance(values, (ast.List, ast.Tuple)):
+        return None, "its entries are built, not written out"
     ids = None
     for keyword in call.keywords:
         if keyword.arg == "ids":
             if not isinstance(keyword.value, (ast.List, ast.Tuple)) \
                     or len(keyword.value.elts) != len(values.elts):
-                return None
+                return None, "its ids are not a list of constants, one per entry"
             ids = keyword.value.elts
         elif keyword.arg in (None, "argnames", "argvalues"):
-            return None
+            return None, "its entries are built, not written out"
     found = []
     for index, entry in enumerate(values.elts):
         given = None
@@ -1174,16 +1414,16 @@ def _read_cases(call, module):
                 if keyword.arg == "id":
                     given = keyword.value
                 elif keyword.arg is None:
-                    return None
+                    return None, "an entry of its list is not written out"
         elif len(names) == 1:
             parts = [entry]
         elif isinstance(entry, (ast.Tuple, ast.List)):
             parts = entry.elts
         else:
-            return None
+            return None, "an entry of its list is not written out"
         if len(parts) != len(names) \
                 or any(isinstance(node, ast.Starred) for node in parts):
-            return None
+            return None, "an entry of its list is not written out"
         # An id given in the entry wins over its place in `ids=[…]`, but
         # that place is still code the file runs: it must be a constant too,
         # and it is part of the entry whether or not pytest reads it.
@@ -1192,22 +1432,22 @@ def _read_cases(call, module):
             if node is None:
                 continue
             if not isinstance(node, ast.Constant):
-                return None
+                return None, "its ids are not a list of constants, one per entry"
             nodes.append(node)
             if case is None and node.value is not None:
                 case = _given_id(node.value)
                 if case is None:
-                    return None
+                    return None, "an id of its cases cannot be computed"
         if case is None:
             pieces = [_value_id(part, name, index, module)
                       for part, name in zip(parts, names)]
             if None in pieces:
-                return None
+                return None, "an id of its cases cannot be computed"
             case = "-".join(pieces)
         found.append((case, nodes))
     if len({case for case, _nodes in found}) != len(found):
-        return None
-    return found
+        return None, "two of its entries have one id"
+    return found, None
 
 
 def _argnames(node):
@@ -1357,7 +1597,16 @@ def retired_record(rows, before: dict, after: dict, *, base, commit):
     no entry there. Everything in it is read from the rows and from git, so
     ``verify`` builds it again.
     """
-    found = retired(rows)
+    return retired_again(retired(rows), before, after, base=base, commit=commit)
+
+
+def retired_again(found, before: dict, after: dict, *, base, commit):
+    """:func:`retired_record` for tests that are already known to be retired:
+    ``found`` names each with how (``test``, ``how``), and the texts are read
+    from ``before`` and ``after``. What the merge queue writes where it reads
+    no rows — the matrix is off at the replay — so that the package it seals
+    says no less about what was retired than the one it renews."""
+    found = [{"test": entry["test"], "how": entry["how"]} for entry in found or ()]
     if not found:
         return None
     tests = [{**entry, "definition": definition(entry["test"])} for entry in found]

@@ -157,11 +157,17 @@ CRITERIA_NOTE = ("The acceptance criteria carry ids (K1, K2, …). Put the id of
 # edited is a changed test too: Task 128 of 2026-12-14 lost an attempt to ten
 # of them, and a run of the same suite on a cheaper model had thirteen to
 # sixteen behind one helper and did not recover. So the Worker is told before
-# it starts what the gate will say afterwards.
+# it starts what the gate will say afterwards — also where a new case of a
+# parametrized test may go: the gate reads a list case by case only where it
+# is written out, and takes an edit to any other list for a change of every
+# case.
 EXISTING_TESTS_NOTE = ("A test already in a file you change stays as it is: it "
                        "keeps its name — ids in it are an earlier Task's — and "
-                       "its text, and you remove none; add yours beside it, a "
-                       "new case of a parametrized test at the end of its list. A "
+                       "its text, and you remove none; add yours beside it. A "
+                       "new case of a parametrized test goes at the end of its "
+                       "list only where that list is written out — in the test's "
+                       "decorator, or bound once in the file — and otherwise into "
+                       "a test of its own. A "
                        "helper, fixture or constant that existing tests use is "
                        "left as it is too: a new test that needs it differently "
                        "gets its own.")
@@ -174,8 +180,10 @@ EXISTING_TESTS_NOTE_CHANGE = (
     "for the old rule — change it or remove it — and only such a test: every "
     "other test in a file you change stays as it is and keeps its name (ids in "
     "it are an earlier Task's). A test you change must fail now, like one you "
-    "add; in a parametrized test change only the entries the new rule changes, "
-    "and put a new entry at the end of the list. "
+    "add. In a parametrized test whose list is written out — in the test's "
+    "decorator, or bound once in the file — change only the entries the new "
+    "rule changes, each in its place, and put a new entry at the end; where "
+    "the list is built otherwise you cannot change one case of it. "
     "A helper, fixture or constant that existing tests use is left as it is: a "
     "test that needs it differently gets its own.")
 

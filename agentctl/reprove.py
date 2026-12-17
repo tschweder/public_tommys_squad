@@ -284,6 +284,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
     told = {"changed": [], "renamed": {}, "per_case": per_case}
     if per_case:
         told["retires"] = previous.get("spec_type") == "change"
+        told["task_type"] = previous.get("spec_type")
     else:
         told["removable"] = matrix.removable(previous.get("spec_body") or "")
     retired = proof = None
@@ -324,6 +325,16 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             # The tests the Task retired, as they read on today's base commit.
             retired = matrix.retired_record(
                 rows, *texts(mapping[old["base"]], test),
+                base=mapping[old["base"]], commit=test)
+        elif per_case:
+            # The matrix is off at this replay: no rows are read, and without
+            # the stubbed run they could not say what the red run said then.
+            # The renewed package must not say less about what was retired
+            # than the one it renews, so the tests are that package's, and
+            # their texts are read again from the replayed commits.
+            retired = matrix.retired_again(
+                (earlier.get("retired") or {}).get("tests"),
+                *texts(mapping[old["base"]], test),
                 base=mapping[old["base"]], commit=test)
 
         if old.get("crosscheck") and old.get("crosschecked"):
