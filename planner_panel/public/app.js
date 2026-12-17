@@ -648,6 +648,7 @@
         spec.versions && spec.versions.length ? ` — this would be version ${spec.versions.length + (spec.approved ? 0 : 1)}` : ' — this would be version 1'),
       open.length ? TS.ui.notice('warning', 'The Planner has open questions',
         h('ul', {}, open.map((q) => h('li', { text: q })))) : null,
+      TS.ui.changeNotice(data.task && data.task.type),
       isProtected && named.length ? TS.ui.notice('danger', 'This Task changes protected paths',
         h('div', {}, 'Approving it allows exactly these paths for this Task: ',
           h('span', { class: 'mono', text: named.join(', ') }))) : null,
