@@ -11,10 +11,17 @@ that part of the harness instead of somebody's memory:
 - **The provider's own usage figure is read** before the step, before every
   action that can spend, after every Task and after the step. Every reading is
   one line of `usage.jsonl`.
-- **At the cap the step is stopped.** The guard records where, refuses every
-  further action that can spend, and counts what it refused; the report says
-  so. A stopped step is not reopened by a figure that falls: a new step needs
-  a new go.
+- **At the cap the step is stopped — with room for what is in flight.** A
+  provider's figure is read after the spending, and a Planner turn or a
+  Worker's attempt may still be running when it reaches the cap. So each cap
+  has an **allowance**, and the step stops when what is spent plus the
+  allowance reaches the cap. The allowance is given at the go per provider,
+  or else is :data:`DEFAULT_ALLOWANCE_SHARE` of the cap; the step records it
+  and how it was set. The guard records where it stopped, refuses every
+  further action that can spend, and counts what it refused; the report
+  says so, and says in words by how much a closed step overran its cap when
+  what was in flight cost more than its allowance. A stopped step is not
+  reopened by a figure that falls: a new step needs a new go.
 - **A figure that cannot be read refuses spending too.** The guard never
   assumes that nothing was spent. When the watcher cannot read a figure, the
   step is **halted**: marked so, with the reason, and nothing spends until
@@ -50,6 +57,12 @@ from typing import Callable
 from scripts.bench import actions
 
 ZERO = Decimal(0)
+#: The allowance for what may be in flight when none is given at the go: a
+#: twentieth of the cap. The first paid checkpoint overran a cap of 8 USD by
+#: 0.0458 USD with a Planner turn in flight; this leaves 0.40 USD there.
+DEFAULT_ALLOWANCE_SHARE = Decimal("0.05")
+DEFAULT_ALLOWANCE = "default: 5 % of the cap"
+GIVEN_ALLOWANCE = "given at the go"
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _READ_TIMEOUT = 30
 
@@ -284,14 +297,16 @@ class Guard:
     # the step
 
     def open_step(self, name: str, *, by: str, at: str, caps: dict, sources: dict,
-                  note: str = "") -> dict:
-        """Record the go and the caps, read every figure, and open the step."""
+                  note: str = "", allowances: dict | None = None) -> dict:
+        """Record the go, the caps and their allowances, read every figure,
+        and open the step."""
         with self._locked():
             return self._open_step(name, by=by, at=at, caps=caps,
-                                   sources=sources, note=note)
+                                   sources=sources, note=note,
+                                   allowances=allowances or {})
 
     def _open_step(self, name: str, *, by: str, at: str, caps: dict, sources: dict,
-                   note: str = "") -> dict:
+                   note: str = "", allowances: dict) -> dict:
         doc = self._load()
         if doc["steps"] and doc["steps"][-1]["closed_at"] is None:
             raise Refused(f"step {doc['steps'][-1]['name']} is open: close it"
@@ -313,11 +328,30 @@ class Guard:
         for provider in sources:
             if provider not in caps:
                 raise Refused(f"there is no cap for {provider}")
+        kept, how = {}, {}
+        for provider, allowance in allowances.items():
+            if provider not in caps:
+                raise Refused(f"there is no cap for {provider}: an allowance is"
+                              f" room under a cap")
+            if not isinstance(allowance, Decimal) or allowance < 0:
+                raise Refused(f"the allowance for {provider} is an amount of 0 or"
+                              f" more")
+            if allowance >= caps[provider]:
+                raise Refused(f"the allowance for {provider} is below the cap: one"
+                              f" at the cap would stop the step before it starts")
+        for provider, cap in caps.items():
+            if provider in allowances:
+                kept[provider], how[provider] = allowances[provider], GIVEN_ALLOWANCE
+            else:
+                kept[provider] = cap * DEFAULT_ALLOWANCE_SHARE
+                how[provider] = DEFAULT_ALLOWANCE
         now = self.clock()
         before = self._read({provider: sources[provider] for provider in caps})
         step = {"name": name.strip(),
                 "go": {"by": by.strip(), "at": at.strip(), "note": note},
                 "caps": {provider: _text(cap) for provider, cap in caps.items()},
+                "allowances": {provider: _text(kept[provider]) for provider in caps},
+                "allowance_set": {provider: how[provider] for provider in caps},
                 "sources": {provider: list(sources[provider]) for provider in caps},
                 "opened_at": _stamp(now),
                 "before": {provider: _text(figure)
@@ -363,11 +397,13 @@ class Guard:
                         "provider": provider, "usage": _text(figure),
                         "spent": _text(spent[provider]),
                         "cap": step["caps"][provider], **where})
-            if step["stopped"] is None and spent[provider] >= Decimal(
+            allowance = allowance_of(step, provider)
+            if step["stopped"] is None and spent[provider] + allowance >= Decimal(
                     step["caps"][provider]):
                 step["stopped"] = {"provider": provider,
                                    "spent": _text(spent[provider]),
                                    "cap": step["caps"][provider],
+                                   "allowance": _text(allowance),
                                    "at": _stamp(now), "when": when}
         self._save(doc)
         return {"step": step["name"], "stopped": step["stopped"] is not None,
@@ -505,10 +541,27 @@ class Guard:
         return step
 
 
+def allowance_of(step: dict, provider: str) -> Decimal:
+    """A cap's allowance; none for a step recorded before allowances existed."""
+    return Decimal((step.get("allowances") or {}).get(provider) or "0")
+
+
+def overrun(step: dict) -> dict:
+    """By how much each provider of a closed step spent more than its cap."""
+    return {provider: Decimal(amount) - Decimal(step["caps"][provider])
+            for provider, amount in sorted((step.get("spent") or {}).items())
+            if provider in step["caps"]
+            and Decimal(amount) > Decimal(step["caps"][provider])}
+
+
 def _reason(step: dict) -> str:
     stopped = step.get("stopped")
     if not stopped:
         return ""
+    allowance = stopped.get("allowance")
+    held = (f", and the allowance of {allowance} USD for what may still be in"
+            f" flight" if allowance and Decimal(allowance) else "")
     return (f"the cap of {stopped['cap']} USD for {stopped['provider']} is reached"
-            f" in step {step['name']}: {stopped['spent']} USD spent — nothing more"
-            f" that can spend is done until a new go with a new cap is recorded")
+            f" in step {step['name']}: {stopped['spent']} USD spent{held} — nothing"
+            f" more that can spend is done until a new go with a new cap is"
+            f" recorded")

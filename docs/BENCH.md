@@ -360,7 +360,8 @@ measure anything.
 ```bash
 drive step-open --run cp1 --step checkpoint-1 \
     --go-by "<who gave the go>" --go-at <when, ISO 8601> --go-note "<the request's words>" \
-    --cap openrouter=8 --source openrouter=openrouter-key:OPENROUTER_API_KEY@/run/bench/providers.env
+    --cap openrouter=8 --source openrouter=openrouter-key:OPENROUTER_API_KEY@/run/bench/providers.env \
+    --allowance openrouter=0.40          # room for what is in flight; 5 % of the cap when left out
 drive arm --run cp1                        # the Arm's Endpoint Settings, each with its Capability Probe
 …
 drive step-close --run cp1
@@ -565,11 +566,22 @@ when `watch` starts and after every Task it sees end, before and after every
 Claude Code session, and after the step; each reading is a line of
 `usage.jsonl`.
 
-**At the cap the step is stopped.** Every project of the run is paused in
-the builder's control row, a running Planner turn is stopped, every further
-action that can spend is refused with exit code 3, and the report says so.
-Nothing is cancelled. A new step — a new go, a new cap — resumes the
-projects.
+**At the cap the step is stopped — with room for what is in flight.** A
+provider's figure is read after the spending, and a Planner turn or a
+Worker's attempt may still run when the figure reaches the cap: in the first
+paid checkpoint a step stopped at 8.0027 USD of a cap of 8 and closed at
+8.0458. So every cap has an **allowance**, and the step stops when what is
+spent plus the allowance reaches the cap. Give it at the go with
+`--allowance <provider>=<USD>`; without one it is 5 % of the cap (0.40 USD on
+a cap of 8). The step records each allowance and how it was set
+(`allowances`, `allowance_set` in `money.json`), and the report names both. A
+closed step that still spent more than its cap — what was in flight cost
+more than the allowance — is named in the report with the overrun in words.
+
+When the step is stopped, every project of the run is paused in the builder's
+control row, a running Planner turn is stopped, every further action that can
+spend is refused with exit code 3, and the report says so. Nothing is
+cancelled. A new step — a new go, a new cap — resumes the projects.
 
 **A figure that cannot be read halts the step.** An action that can spend is
 refused while its figure cannot be read. When `watch` cannot read a figure
@@ -597,8 +609,9 @@ the Tasks it blocked start. Cancelling, stopping, an approval, the owner's
 commit, grading and the report cost nothing and are never refused by the
 guard.
 
-A Worker that is running when the cap is reached finishes its attempt, so a
-step can overshoot by what one attempt costs.
+A Worker that is running when the step stops finishes its attempt, and a
+Planner turn ends at its next step: the allowance is there for them, and the
+report shows by how much a step overran when they cost more.
 
 ## Claude Code alone, and the blind review
 

@@ -165,13 +165,73 @@ def test_each_provider_has_its_own_cap_and_the_first_one_reached_stops_the_step(
     guard = a_guard(tmp_path, usage)
     guard.open_step("full-run", by="Thomas", at="2026-12-20T08:00:00Z",
                     caps={"openrouter": Decimal("35"), "anthropic": Decimal("45")},
-                    sources={"openrouter": ["key"], "anthropic": ["queue", "sessions"]})
+                    sources={"openrouter": ["key"], "anthropic": ["queue", "sessions"]},
+                    allowances={"openrouter": Decimal("0"), "anthropic": Decimal("0")})
     usage.figures.update(key=Decimal("3"), queue=Decimal("40"), sessions=Decimal("4.99"))
     assert not guard.check("after-task")["stopped"]
     usage.figures["sessions"] = Decimal("5")        # the two sources of one provider add up
     status = guard.check("after-task")
     assert status["stopped"] and "anthropic" in status["reason"]
     assert status["spent"] == {"openrouter": Decimal("3"), "anthropic": Decimal("45")}
+
+
+def test_a_step_stops_when_what_is_spent_and_the_allowance_reach_the_cap(tmp_path):
+    """The provider's figure is read after the spending, and a Planner turn
+    or an attempt may be in flight when it reaches the cap: the step keeps
+    an allowance for that, and stops when the two together reach the cap."""
+    usage = Usage(key="1.00")
+    guard = opened(tmp_path, usage)
+    step = guard.step()
+    assert step["allowances"] == {"openrouter": "0.40"}
+    assert step["allowance_set"] == {"openrouter": "default: 5 % of the cap"}
+    usage.figures["key"] = Decimal("8.59")          # 7.59 spent, 7.99 with the allowance
+    assert not guard.check("after-task")["stopped"]
+    usage.figures["key"] = Decimal("8.60")          # 7.60 spent, 8.00 with the allowance
+    status = guard.check("after-task", task=12)
+    assert status["stopped"]
+    assert "cap of 8 USD for openrouter" in status["reason"]
+    assert "7.60 USD spent" in status["reason"]
+    assert "allowance of 0.40 USD" in status["reason"]
+    stopped = guard.summary()[0]["stopped"]
+    assert (stopped["spent"], stopped["allowance"]) == ("7.60", "0.40")
+    with pytest.raises(money.CapReached):
+        guard.allow("go")
+
+
+def test_an_allowance_given_at_the_go_is_recorded_as_given(tmp_path):
+    guard = opened(tmp_path, Usage(key="0"),
+                   allowances={"openrouter": Decimal("1.5")})
+    step = guard.step()
+    assert step["allowances"] == {"openrouter": "1.5"}
+    assert step["allowance_set"] == {"openrouter": "given at the go"}
+
+
+@pytest.mark.parametrize("allowances, said", [
+    ({"openrouter": Decimal("-1")}, "0 or more"),
+    ({"openrouter": Decimal("8")}, "below the cap"),
+    ({"anthropic": Decimal("1")}, "no cap for anthropic"),
+])
+def test_an_allowance_that_leaves_no_room_or_names_no_cap_is_refused(
+        tmp_path, allowances, said):
+    guard = a_guard(tmp_path, Usage(key="0"))
+    with pytest.raises(money.Refused, match=said):
+        guard.open_step("s", by="Thomas", at="2026-12-17T09:00:00Z",
+                        caps={"openrouter": Decimal("8")},
+                        sources={"openrouter": ["key"]}, allowances=allowances)
+    assert guard.step() is None
+
+
+def test_a_step_written_before_allowances_existed_is_read_with_none(tmp_path):
+    usage = Usage(key="0")
+    guard = opened(tmp_path, usage)
+    doc = json.loads((tmp_path / "money.json").read_text())
+    for name in ("allowances", "allowance_set"):
+        doc["steps"][0].pop(name)
+    (tmp_path / "money.json").write_text(json.dumps(doc))
+    usage.figures["key"] = Decimal("7.99")
+    assert not guard.check("after-task")["stopped"]
+    usage.figures["key"] = Decimal("8")
+    assert guard.check("after-task")["stopped"]
 
 
 def test_a_figure_that_cannot_be_read_refuses_spending_and_is_written_down(tmp_path):

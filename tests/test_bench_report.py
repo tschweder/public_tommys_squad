@@ -804,3 +804,51 @@ def test_the_blind_review_is_in_the_report_when_it_was_scored(conn, tmp_path):
     assert "| all-cheap | 110 of 175 |" in text
     assert "review prompt `review-prompt.txt` (7 criteria, 1 to 5 each)" in text
     assert "not run for this report" not in text
+
+
+# --- the money of a step, as the report says it ---------------------------------------------
+
+
+def _step(**changes):
+    step = {"name": "checkpoint-1",
+            "go": {"by": "Thomas", "at": "2026-12-17T08:00:00Z", "note": ""},
+            "caps": {"openrouter": "8"}, "sources": {"openrouter": ["key"]},
+            "allowances": {"openrouter": "0.40"},
+            "allowance_set": {"openrouter": "default: 5 % of the cap"},
+            "opened_at": "2026-12-17T08:59:00Z", "before": {"openrouter": "1.00"},
+            "after": {"openrouter": "5.00"}, "spent": {"openrouter": "4.00"},
+            "closed_at": "2026-12-17T11:00:00Z", "stopped": None, "refused": [],
+            "paused": []}
+    step.update(changes)
+    return step
+
+
+def _money_text(*steps) -> str:
+    doc = {"labels": ["all-cheap"], "arms": [{"money": list(steps)}]}
+    return "\n".join(report._money_section(doc))
+
+
+def test_the_report_names_each_steps_allowance_and_how_it_was_set():
+    text = _money_text(_step())
+    assert "allowance 0.40 USD for openrouter (default: 5 % of the cap)" in text
+    assert "over its cap" not in text
+
+
+def test_the_report_says_in_words_by_how_much_a_closed_step_overran_its_cap():
+    """The first paid checkpoint: 8.0027 at the stop, 8.0458 at the close."""
+    text = _money_text(_step(
+        after={"openrouter": "9.0458"}, spent={"openrouter": "8.0458"},
+        stopped={"provider": "openrouter", "spent": "8.0027", "cap": "8",
+                 "allowance": "0", "at": "2026-12-17T10:40:00Z",
+                 "when": "after-task"}))
+    assert ("**Over its cap:** openrouter spent 8.0458 USD, 0.0458 USD more than its"
+            " cap of 8 USD") in text
+    assert "what was in flight when the step stopped" in text
+
+
+def test_a_step_recorded_before_allowances_is_reported_without_one():
+    step = _step()
+    for name in ("allowances", "allowance_set"):
+        step.pop(name)
+    text = _money_text(step)
+    assert "no allowance" in text

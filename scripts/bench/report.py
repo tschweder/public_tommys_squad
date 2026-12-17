@@ -777,11 +777,14 @@ def _review_section(doc) -> list[str]:
 
 
 def _money_section(doc) -> list[str]:
+    from scripts.bench import money
+
     lines = ["", "## Money", "",
              "Every paid step runs under a recorded go and a cap per provider."
              " The Money Guard reads the provider's own usage figure before the"
              " step, before every action that can spend, after every Task and"
-             " after the step, and stops the step at the cap."]
+             " after the step, and stops the step when what is spent plus the"
+             " cap's allowance for what may still be in flight reaches the cap."]
     for label, arm in zip(doc["labels"], doc["arms"]):
         lines += ["", f"### {label}", ""]
         if not arm["money"]:
@@ -789,6 +792,12 @@ def _money_section(doc) -> list[str]:
         for step in arm["money"]:
             caps = ", ".join(f"cap {cap} USD for {provider}"
                              for provider, cap in sorted(step["caps"].items()))
+            allowances = step.get("allowances") or {}
+            caps += ("; " + ", ".join(
+                f"allowance {allowances[provider]} USD for {provider}"
+                f" ({(step.get('allowance_set') or {}).get(provider, 'set')})"
+                for provider in sorted(allowances)) if allowances
+                     else "; no allowance (recorded before the guard had one)")
             spent = ", ".join(f"{provider} {amount} USD" for provider, amount
                               in sorted((step.get("spent") or {}).items()))
             stopped = step.get("stopped")
@@ -809,6 +818,13 @@ def _money_section(doc) -> list[str]:
                       for halt in halts]
             if step.get("unread"):
                 lines.append(f"  - Closed without a last reading: {step['unread']}.")
+            for provider, over in money.overrun(step).items():
+                lines.append(
+                    f"  - **Over its cap:** {provider} spent"
+                    f" {step['spent'][provider]} USD, {over} USD more than its cap of"
+                    f" {step['caps'][provider]} USD: what was in flight when the step"
+                    f" stopped cost more than its allowance of"
+                    f" {money.allowance_of(step, provider)} USD.")
     return lines
 
 

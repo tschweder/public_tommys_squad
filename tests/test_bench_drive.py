@@ -1249,6 +1249,21 @@ def test_the_commands_drive_the_owner_and_the_guard_end_to_end(tmp_path, monkeyp
     assert [entry["kind"] for entry in steps[0]["refused"]] == ["yes", "continue"]
 
 
+def test_a_step_takes_an_allowance_per_provider_on_the_command_line(tmp_path, capsys):
+    common = ["--run", "cp1", "--results", str(tmp_path)]
+    drive.main(["create", *common, "--arm", str(_arm_file(tmp_path)),
+                "--prefix", "bd-", "--owner", "bench"])
+    opening = ["step-open", *common, "--step", "s1", "--go-by", "Thomas", "--go-at",
+               "2026-12-17T09:00:00Z", "--cap", "openrouter=8", "--source",
+               "openrouter=claude-code"]
+    assert drive.main([*opening, "--allowance", "openrouter=lots"]) == 2
+    assert "allowance" in capsys.readouterr().err
+    assert drive.main([*opening, "--allowance", "openrouter=0.75"]) == 0
+    step = json.loads((tmp_path / "cp1" / "money.json").read_text())["steps"][0]
+    assert step["allowances"] == {"openrouter": "0.75"}
+    assert step["allowance_set"] == {"openrouter": "given at the go"}
+
+
 def test_a_step_is_not_closed_while_tasks_of_the_run_can_still_spend(tmp_path,
                                                                     monkeypatch, capsys):
     common = ["--run", "cp1", "--results", str(tmp_path)]

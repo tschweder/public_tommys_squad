@@ -130,6 +130,10 @@ def parser() -> argparse.ArgumentParser:
                       metavar="PROVIDER=USD")
     step.add_argument("--source", action="append", default=[],
                       metavar="PROVIDER=SOURCE")
+    step.add_argument("--allowance", action="append", default=[],
+                      metavar="PROVIDER=USD",
+                      help="room under the cap for what may be in flight when it"
+                           " is reached; 5 %% of the cap when not given")
     add("step-close")
     add("guard")
     add("resume")
@@ -175,6 +179,21 @@ def parser() -> argparse.ArgumentParser:
     reporter.add_argument("--beside", action="append", default=[],
                           help="another run to put beside this one")
     return top
+
+
+def allowances_of(texts) -> dict:
+    """``--allowance provider=amount`` as a mapping."""
+    found = {}
+    for text in texts:
+        provider, _, amount = text.partition("=")
+        if not provider or not amount:
+            raise Refused(f"an allowance is written provider=amount, got {text!r}")
+        try:
+            found[provider] = Decimal(amount)
+        except InvalidOperation:
+            raise Refused(f"the allowance for {provider} is an amount in USD,"
+                          f" got {amount!r}") from None
+    return found
 
 
 def caps_and_sources(caps, sources) -> tuple[dict, dict]:
@@ -504,10 +523,11 @@ def _step_open(args, run, guard) -> int:
         raise Refused("the arm spends at " + ", ".join(missing) + " and the step"
                       " names no cap for it: a cap is given per provider, by the"
                       " provider's name in the arm")
+    allowances = allowances_of(args.allowance)
     sources = counted_sources(run.arm, sources)
     before = guard.summary()
     step = guard.open_step(args.step, by=args.go_by, at=args.go_at, caps=caps,
-                           sources=sources, note=args.go_note)
+                           sources=sources, note=args.go_note, allowances=allowances)
     paused = before[-1].get("paused") if before else []
     if paused:
         # The step before this one ended paused, at its cap or halted: a new

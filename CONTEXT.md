@@ -325,7 +325,7 @@ The record of what the owner did in a benchmark run: one line per action with it
 _Avoid_: audit log, intervention log, transcript
 
 **Money Guard**:
-The part of the benchmark harness that holds a paid step to the owner's go: a cap per provider recorded before the step starts, the provider's own usage figure read before every action that can spend and after every Task, and the step stopped at the cap.
+The part of the benchmark harness that holds a paid step to the owner's go: a cap per provider recorded before the step starts, the provider's own usage figure read before every action that can spend and after every Task, and the step stopped when what is spent plus the cap's allowance for what may still be in flight reaches the cap.
 _Avoid_: budget (that is a Task suite's, or an attempt's), quota, limit (on its own)
 
 **Public-Source Case**:
