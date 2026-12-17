@@ -635,6 +635,36 @@ def test_a_project_that_is_not_the_trials_is_refused_with_no_file_changed(
     assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("column", ["docs_enabled", "architecture_enabled"])
+def test_a_project_that_keeps_documentation_or_a_model_is_refused_with_no_file_changed(
+        tester, world, conn, column):
+    """A project made with New project starts with both on; the trial's
+    reference ran without both, so the trial says so before it writes a preset
+    or puts the seed on the default branch."""
+    conn.execute(f"UPDATE projects SET {column} = true WHERE slug = 'bench-shop'")
+    conn.commit()
+    path = tester["folder"] / "bench-shop.yaml"
+    before = path.read_text(encoding="utf-8")
+    world.main = {"README.md": b"a new repository"}
+
+    with pytest.raises((trial.Refused, bench.Refused)) as refusal:
+        a_trial(tester, preset="gpu")
+
+    assert "docs.enabled" in str(refusal.value)
+    assert "architecture.enabled" in str(refusal.value)
+    assert path.read_text(encoding="utf-8") == before
+    assert world.pushed == []
+    assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+
+
+def test_local_md_tells_the_tester_to_switch_documentation_and_the_model_off():
+    text = (ROOT / "docs" / "LOCAL.md").read_text(encoding="utf-8")
+    once = text.split("**Once.**", 1)[1].split("**The trial.**", 1)[0]
+
+    assert "`docs.enabled`" in once and "`architecture.enabled`" in once
+    assert "starter pull request" in once
+
+
 def test_an_endpoint_without_a_passed_probe_refuses_the_trial(tester, conn, world):
     conn.execute("UPDATE endpoint_probes SET state = 'failed'"
                  " WHERE profile = 'implementer-small'")

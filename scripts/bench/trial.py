@@ -1026,10 +1026,14 @@ def run_shop(deps: Deps, *, preset: Preset, run_id: str, profiles=None,
     known = known_before(deps, run_id, profiles)
     # The project is shown to be the trial's before its settings are touched:
     # it is in the queue, and its default branch is the suite's seed or a new
-    # repository that takes it. Another project is refused here, unchanged.
+    # repository that takes it. Another project is refused here, unchanged, and
+    # so is one that keeps documentation or an Architecture Model (a project
+    # made with New project starts with both on), which the run itself would
+    # refuse only after the preset was written.
     conn = deps.bench.human()
     try:
         row = run.project_row(conn, project)
+        run._without_docs_and_model(conn, project)
     finally:
         conn.close()
     try:
