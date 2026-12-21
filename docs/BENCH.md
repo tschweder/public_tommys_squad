@@ -98,7 +98,14 @@ files several Tasks change are named at the top of `suite.yaml`.
    project, and the benchmark does not set it. Without it the first Task is
    refused by the engine and the run ends there, saying so.
 3. **The prices.** `config/prices.yaml` names every model the environment
-   uses.
+   uses, each row with where and when its figures were read. A model served
+   through OpenRouter has the list price of OpenRouter's public model list,
+   marked as an estimate: OpenRouter chooses one of several endpoints for each
+   request, each with a price of its own, and the list names the cheapest.
+   Such a provider answers what its cache served only as a count that is never
+   priced, so every prompt token of the model is priced at the input price and
+   it needs no cache price. Money that must hold is the key's own usage at
+   OpenRouter, which the Money Guard's `openrouter-key` source reads.
 4. **The seed.**
 
    ```bash

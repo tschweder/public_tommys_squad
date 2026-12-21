@@ -13,10 +13,17 @@
 # as the input price does. A model that cached and names no cache price is
 # unpriced, never priced as if nothing had been cached.
 #
-# Source: Anthropic's published list prices, as read on 2026-10-06 and entered
-# at the owner's request. The cache-write price is the 5-minute one, the only
-# lifetime the client asks for. Batch discounts are not modelled. Check the
-# source before relying on a figure after that date.
+# An OpenAI-compatible provider (OpenRouter among them) answers only how much
+# of a prompt its server's cache served (`cached`). That count is kept and never
+# priced, so such a model needs no cache price: its whole prompt is priced by
+# the input price, which is more than a provider that bills a cached token for
+# less has charged.
+#
+# Source, where a row's own comment names no other: Anthropic's published list
+# prices, as read on 2026-10-06 and entered at the owner's request. The
+# cache-write price is the 5-minute one, the only lifetime the client asks for.
+# Batch discounts are not modelled. Check the source before relying on a figure
+# after the date it was read.
 models:
   claude-opus-5-5:
     input_per_million: 4
@@ -27,8 +34,23 @@ models:
   claude-sonnet-5-5:
     input_per_million: 2
     output_per_million: 10
-    cache_read_per_million: 0.20
+    # Corrected from 0.20 on 2026-12-22: Anthropic's pricing page
+    # (https://platform.claude.com/docs/en/about-claude/pricing), read on
+    # 2026-12-22, prices a cache read of this model at 0.05 x the input price,
+    # 0.10 USD; OpenRouter's public model list says the same that day.
+    cache_read_per_million: 0.10
     # 1.25 x the input price, Anthropic's rule for a 5-minute cache write.
+    cache_write_per_million: 2.50
+    currency: USD
+  # Anthropic's pricing page (https://platform.claude.com/docs/en/about-claude/pricing),
+  # read on 2026-12-22: 2 USD in, 10 out, a cache read 0.10 (0.05 x the input
+  # price), a 5-minute cache write 2.50 — the price per token of the row above.
+  # OpenRouter's public model list (https://openrouter.ai/api/v1/models), read
+  # the same day, names the same four figures.
+  claude-sonnet-5-6:
+    input_per_million: 2
+    output_per_million: 10
+    cache_read_per_million: 0.10
     cache_write_per_million: 2.50
     currency: USD
   claude-haiku-5-5:
@@ -41,6 +63,19 @@ models:
     # price for a read and 1.25 x for a 5-minute write.
     cache_read_per_million: 0.01
     cache_write_per_million: 0.125
+    currency: USD
+  # An estimate. OpenRouter's public model list (https://openrouter.ai/api/v1/models),
+  # read on 2026-12-22, names 0.02 USD in and 0.15 out per million tokens and
+  # no cache price. OpenRouter spreads this model over 17 endpoints with prices
+  # of their own (https://openrouter.ai/api/v1/models/qwen/qwen4-35b-a3b/endpoints,
+  # the same day: from 0.02 / 0.15 up to 0.12 / 0.72), chooses one per request,
+  # and the squad cannot pin one; the list price is the cheapest of them. Its
+  # cached prompt tokens are priced at the input price (see above). A figure
+  # that must hold is the key's own usage at OpenRouter, which the Money Guard's
+  # `openrouter-key` source reads, not this row.
+  qwen/qwen4-35b-a3b:
+    input_per_million: 0.02
+    output_per_million: 0.15
     currency: USD
 # models:
 #   some-provider/some-model:
