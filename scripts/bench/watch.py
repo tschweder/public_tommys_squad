@@ -22,6 +22,9 @@ waits for the owner, naming each thing in one line:
 - a Task waits on a blocker that is cancelled or failed and will never start;
 - every Task of the plan is done or cancelled;
 - the money guard stopped the step;
+- a provider answered that the account has no money left — in a Task's last
+  attempt, in the error that ended the Planner's turn, or in the guard's own
+  reading — and the step is to be halted (:func:`account_empty`);
 - or the time given to the watcher is up.
 
 When it starts, after every Task that reached an end — a pull request, a
@@ -40,6 +43,8 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
+
+from scripts.bench import money
 
 #: A Task that left the builder's hands, one way or the other.
 ENDED = ("reviewing", "needs_rebase", "failed", "done", "cancelled")
@@ -106,19 +111,31 @@ TASKS = (
     "   WHERE d.blocked_id = t.id AND b.state <> 'done'),"
     " (SELECT count(*) FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id"
     "   WHERE d.blocked_id = t.id AND b.state IN ('cancelled', 'failed')),"
-    " t.spec_version IS NOT NULL"
-    " FROM tasks t WHERE t.planner_session = ANY(%s) ORDER BY t.id")
+    " t.spec_version IS NOT NULL,"
+    # The Task's last finished attempt: where a provider's answer is written.
+    " last.reason, extract(epoch FROM last.finished_at)"
+    " FROM tasks t LEFT JOIN LATERAL (SELECT a.reason, a.finished_at FROM attempts a"
+    "   WHERE a.task_id = t.id AND a.finished_at IS NOT NULL"
+    "   ORDER BY a.id DESC LIMIT 1) last ON true"
+    " WHERE t.planner_session = ANY(%s) ORDER BY t.id")
 
 
 def tasks_of(conn, sessions) -> list[dict]:
-    """The plan's Tasks as the watcher needs them, from the queue."""
+    """The plan's Tasks as the watcher needs them, from the queue.
+
+    ``last_reason`` and ``last_at`` are the reason and the end, in seconds
+    since the epoch, of each Task's last finished attempt ("" and None when
+    none has finished).
+    """
     if not sessions:
         return []
     rows = conn.execute(TASKS, (list(sessions),)).fetchall()
     conn.commit()
     return [{"id": row[0], "title": row[1], "state": row[2], "pr_number": row[3],
              "failure_reason": row[4] or "", "blockers_open": row[5],
-             "blockers_dead": row[6], "approved": bool(row[7])} for row in rows]
+             "blockers_dead": row[6], "approved": bool(row[7]),
+             "last_reason": row[8] or "",
+             "last_at": None if row[9] is None else float(row[9])} for row in rows]
 
 
 def turn_state(events) -> dict:
@@ -323,6 +340,39 @@ def waiting(tasks, turn: dict) -> list[dict]:
     return found
 
 
+def account_empty(tasks, turn: dict, *, since: float | None = None) -> list[dict]:
+    """A provider's answer that the account has no money left, where the plan
+    met it: one entry, or none.
+
+    It is read where the product writes an endpoint's answer: the last finished
+    attempt of each Task — of one still building, whose next attempt could not
+    succeed either, as of one that failed — and the error that ended the
+    Planner's turn. An answer written before ``since`` (when the step was
+    opened or last resumed) halts nothing again: the step was halted for it
+    already, or it belongs to an earlier step. The entry says where it was met
+    and what the provider said, and asks for the Money Guard's halt.
+    """
+    def fresh(at) -> bool:
+        return since is None or at is None or at >= since
+
+    for task in tasks:
+        said = money.empty_account(task.get("last_reason"))
+        if said and fresh(task.get("last_at")):
+            return [_halt(f"the last attempt of Task {task['id']} ({task['title']})",
+                          said)]
+    if turn.get("how") == "error" and fresh(turn.get("last_at")):
+        said = money.empty_account(turn.get("answer"))
+        if said:
+            return [_halt(f"the error that ended the Planner's turn, session event"
+                          f" {turn.get('last_seq')}", said)]
+    return []
+
+
+def _halt(where: str, said: str) -> dict:
+    return {"what": "guard", "halt": True, "cause": money.EMPTY_CAUSE,
+            "say": money.empty_reason(where, said)}
+
+
 @dataclass
 class Deps:
     """``read()`` answers ``(tasks, turn)`` for the plan; ``check(when, …)``
@@ -360,13 +410,17 @@ def silent(tasks, turn: dict, *, quiet: float, since: float, now: float) -> list
 
 def watch(deps: Deps, *, project: str, wave: int, max_seconds: float,
           poll: float = 20.0, quiet: float = QUIET_SECONDS,
-          read_every: float = READ_EVERY) -> list[dict]:
+          read_every: float = READ_EVERY,
+          answers_since: float | None = None) -> list[dict]:
     """Wait until something waits for the owner; what waits.
 
     A reply of the Planner is believed only when the session has not moved for
     one poll: the events of a tool call land a moment after the reply that
     makes them. A turn that has produced no event for ``quiet`` seconds while
-    nothing else of the plan runs is named too (:func:`silent`).
+    nothing else of the plan runs is named too (:func:`silent`). A provider's
+    answer that the account has no money left, written at or after
+    ``answers_since``, comes before everything else that waits
+    (:func:`account_empty`).
     """
     deadline = deps.clock() + max_seconds
     states: dict | None = None
@@ -390,9 +444,12 @@ def watch(deps: Deps, *, project: str, wave: int, max_seconds: float,
             last_reading = deps.clock()
         for when, task_id in readings:
             status = deps.check(when, project=project, wave=wave, task=task_id)
-            if status.get("stopped"):
+            if status.get("stopped") or status.get("empty"):
                 return [{"what": "guard", "say": status.get("reason") or
                          "the Money Guard stopped the step"}]
+        empty = account_empty(tasks, turn, since=answers_since)
+        if empty:
+            return empty
         states = now
         settled = dict(turn)
         if turn.get("ended") and not turn.get("question") and last_seq != turn.get(

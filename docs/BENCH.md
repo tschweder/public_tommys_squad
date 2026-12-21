@@ -472,7 +472,8 @@ drive grade  --run cp1 --project zins --wave 1      # before the next Wave's com
 one line per thing that waits: a question or a reply of the Planner, drafts
 that wait for the go, a pull request that waits for its merge, a failed Task
 (one already handed to the Planner with `replan` is not named again), a
-Stalled Task, a finished plan, the Money Guard's stop, or the end of
+Stalled Task, a finished plan, the Money Guard's stop or halt — a provider's
+answer that the account is empty among its causes — or the end of
 `--max-seconds`. A reply of the Planner counts as its last word only when the
 Planner's harness recorded that it called no tool; a message sent while a
 turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
@@ -731,6 +732,35 @@ halted step can also be closed with `step-close`, with what could not be
 read written down; the projects then stay paused until the next step opens,
 which needs figures that read. The guard never assumes that nothing was
 spent.
+
+**A provider that answers that the account is empty halts the step too.** A
+cap does not see the account behind it. In the mixed run of 2026-12-17 the
+strong model's account ran out of credit at 19.15 USD of a cap of 55, every
+request to that provider failed from then on, and work that could not
+succeed went on starting. So the guard reads the providers' own answers:
+
+- `watch` reads the last finished attempt of each Task of the plan, when it
+  failed at the gate `infra` or `config`, and the error that ended the
+  Planner's turn. These are the places where the product writes what an
+  endpoint answered; a test or a model that says the same words is not read.
+- It looks for the words a provider uses for an account or a key with no
+  money left: Anthropic's "credit balance is too low", as it answered in that
+  run, and OpenRouter's insufficient credits (HTTP 402) and its spent budget
+  or key limit (HTTP 403, "Budget limit exceeded"), as OpenRouter's public
+  error reference names them.
+- The `openrouter-key` source reads the same from the key's own answer:
+  nothing left of the key's limit or of its budget.
+
+Then the step is halted as for a figure that cannot be read. The halt names
+where the answer was met and the provider's words; the run's projects are
+paused, a running Planner turn is stopped, every action that can spend is
+refused with exit code 3, and the report names the cause. Nothing is
+cancelled, and the step can be closed and graded as it stands. A step is not
+opened on a key that answers that nothing is left. Top the account up, then
+`drive resume`: it goes on when every figure reads under its cap and no
+reading still says that the account is empty. An answer met before the step
+was opened or last resumed halts nothing again. What a Claude Code session
+answers is not read.
 
 What the guard cannot do: it records the go it is told and cannot verify it,
 and a Planner turn that is running when a step is closed is not waited for.

@@ -921,10 +921,14 @@ def _money_section(doc) -> list[str]:
                 + f"{len(step.get('refused') or [])} actions refused.")
             halts = list(step.get("halts") or []) + (
                 [step["halted"]] if step.get("halted") else [])
-            lines += [f"  - Halted at {halt['at']} because a figure could not be"
-                      f" read ({halt['reason']}); "
-                      + (f"resumed at {halt['resumed_at']}."
-                         if halt.get("resumed_at") else "not resumed.")
+            # A halt for an empty account says why in its own reason; one
+            # recorded without a cause was made for a figure that could not
+            # be read.
+            lines += [f"  - Halted at {halt['at']} because "
+                      + (halt["reason"] if halt.get("cause") == money.EMPTY_CAUSE
+                         else f"a figure could not be read ({halt['reason']})")
+                      + "; " + (f"resumed at {halt['resumed_at']}."
+                                if halt.get("resumed_at") else "not resumed.")
                       for halt in halts]
             if step.get("unread"):
                 lines.append(f"  - Closed without a last reading: {step['unread']}.")

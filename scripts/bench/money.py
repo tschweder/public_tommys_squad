@@ -30,6 +30,15 @@ that part of the harness instead of somebody's memory:
   step is **halted**: marked so, with the reason, and nothing spends until
   `resume` has read every figure again and found it under its cap. A halted
   step can also be closed, with what could not be read written down.
+- **A provider that answers that the account is empty halts the step too.**
+  A cap is no use when the account behind it has no money left: every request
+  fails, and work that cannot succeed goes on starting. The answer is met
+  where it is written — in the key's own usage figure (:class:`AccountEmpty`),
+  or in what the product recorded of an endpoint's answer, a Worker's attempt
+  or the error that ended a Planner turn (:func:`empty_account`, read by the
+  watcher) — and the step is halted with the provider's words, as above:
+  nothing spends until `resume`, which goes on only when no provider says so
+  any more. The step can be closed and graded as it stands.
 
 A usage source is named by a word, never by a key:
 
@@ -46,6 +55,7 @@ reading, and is never stored or printed.
 """
 from __future__ import annotations
 
+import calendar
 import contextlib
 import fcntl
 import json
@@ -85,8 +95,68 @@ class CapReached(Refused):
 
 
 class Halted(Refused):
-    """The open step is halted because a figure could not be read: nothing
-    that spends is done until the step is resumed on a figure that reads."""
+    """The open step is halted — a figure could not be read, or a provider
+    answered that the account has no money left: nothing that spends is done
+    until the step is resumed on figures that read."""
+
+
+class AccountEmpty(Refused):
+    """A usage source's provider answered that the account, or the key, has no
+    money left. ``usage`` is the figure the same answer gave, so the reading is
+    kept like any other."""
+
+    def __init__(self, words: str, usage: Decimal):
+        super().__init__(words)
+        self.usage = usage
+
+
+#: The cause a halt records when a provider answered that the account has no
+#: money left; a halt without one was made for a figure that could not be read.
+EMPTY_CAUSE = "empty account"
+
+#: Where the product writes an endpoint's own answer, by how the text begins: an
+#: attempt that failed at the gate `infra` or `config` (agentctl/carry.py), and
+#: the error that ended a Planner turn — an endpoint's error status (`HTTP …`)
+#: or its refusal of the key (`auth: …`) (agentctl/agent/model.py). Anything else
+#: may quote a test or a model, and is never read as a provider's answer.
+PROVIDER_ANSWER = ("infra: ", "config: ", "HTTP ", "auth: ")
+#: How a provider says that the account, or the key, has no money left, as the
+#: product records the answer:
+#: - Anthropic, word for word as it answered in the run `full-mixed` of
+#:   2026-12-17: "Your credit balance is too low to access the Anthropic API";
+#: - OpenRouter, by its public error reference (openrouter.ai/docs/api-reference/
+#:   errors, read on 2026-12-22): a 402 is "insufficient credits", which the
+#:   product writes as `HTTP 402`; a spent budget or key limit is a 403 whose
+#:   message begins "Budget limit exceeded" and whose `limit_source` names the
+#:   budget.
+EMPTY_WORDS = ("credit balance is too low", "http 402", "insufficient credits",
+               "budget limit exceeded", "openrouter_key_limit",
+               "openrouter_guardrail_budget", "openrouter_workspace_budget")
+#: A 402 for money still in flight is a wait, not an empty account (the same
+#: reference).
+NOT_EMPTY_WORDS = ("openrouter_in_flight_budget",)
+_QUOTED = 400
+
+
+def empty_account(text) -> str:
+    """The provider's words, on one line, when ``text`` — an attempt's reason,
+    or the error that ended a Planner turn — is an endpoint's answer that the
+    account has no money left; ``""`` when it is not."""
+    said = " ".join(str(text or "").split())
+    if not said.startswith(PROVIDER_ANSWER):
+        return ""
+    lowered = said.lower()
+    if any(word in lowered for word in NOT_EMPTY_WORDS) or not any(
+            word in lowered for word in EMPTY_WORDS):
+        return ""
+    return said if len(said) <= _QUOTED else said[:_QUOTED - 1] + "…"
+
+
+def empty_reason(where: str, said: str) -> str:
+    """The reason a halt for an empty account records and the owner reads."""
+    return (f"a provider answered that the account has no money left ({where}:"
+            f" {said}); the work that would start next could not succeed —"
+            f" top the account up before `resume`")
 
 
 def _text(value: Decimal) -> str:
@@ -95,6 +165,11 @@ def _text(value: Decimal) -> str:
 
 def _stamp(at: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+def _epoch(stamp: str) -> float:
+    """A stamp of :func:`_stamp` as seconds since the epoch."""
+    return float(calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")))
 
 
 # --- the usage sources ---------------------------------------------------------------------
@@ -158,19 +233,56 @@ def _key(name: str, path: str, environ) -> str:
     return value
 
 
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _nothing_left(data: dict) -> str:
+    """What the key's own answer says is left, when that is nothing; or "".
+
+    `limit_remaining` is what is left of the key's own limit — the runs `qwen1`
+    and `glimmer1` read it as 24.56 of a weekly 50 USD — and
+    `effective_budget.remaining_usd` what is left of the budget that blocks the
+    key first; at zero or below OpenRouter refuses the key's requests.
+    """
+    budget = data.get("effective_budget")
+    for value, of in ((data.get("limit_remaining"), "its limit"),
+                      ((budget if isinstance(budget, dict) else {}).get(
+                          "remaining_usd"), "its budget")):
+        if _number(value) and value <= 0:
+            limit = data.get("limit")
+            reset = data.get("limit_reset")
+            more = (f" of {_text(Decimal(str(limit)))} USD" if of == "its limit"
+                    and _number(limit) else "") + (
+                f", reset {reset}" if of == "its limit" and isinstance(reset, str)
+                else "")
+            return f"{_text(Decimal(str(value)))} USD left of {of}{more}"
+    return ""
+
+
 def openrouter_key(env: str, path: str = "", *, fetch=_fetch, environ=None,
                    base: str | None = None) -> Callable[[], Decimal]:
-    """The usage of one OpenRouter key in USD, as OpenRouter itself counts it."""
+    """The usage of one OpenRouter key in USD, as OpenRouter itself counts it.
+
+    When the same answer says that nothing is left of the key's limit or
+    budget, the reading raises :class:`AccountEmpty` with the figure.
+    """
     import os
 
     def read() -> Decimal:
         key = _key(env, path, os.environ if environ is None else environ)
         address = (base or catalog_base("openrouter")).rstrip("/") + "/key"
         answer = fetch(address, {"Authorization": "Bearer " + key})
-        usage = ((answer or {}).get("data") or {}).get("usage")
-        if isinstance(usage, bool) or not isinstance(usage, (int, float)):
+        data = (answer or {}).get("data") or {}
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if not _number(usage):
             raise Refused("the usage endpoint's answer holds no usage figure")
-        return Decimal(str(usage))
+        figure = Decimal(str(usage))
+        left = _nothing_left(data)
+        if left:
+            raise AccountEmpty(f"OpenRouter answers that the key {env} has {left}",
+                               figure)
+        return figure
 
     return read
 
@@ -292,11 +404,21 @@ class Guard:
 
     # the readings
 
-    def _read(self, sources: dict) -> dict:
-        figures = {}
+    def _read(self, sources: dict) -> tuple[dict, list]:
+        """Every provider's figure, and what a provider answered of an account
+        with no money left (``"<provider>: <its words>"``), which the same
+        answer's figure does not hide."""
+        figures, empty = {}, []
         for provider, specs in sources.items():
-            figures[provider] = sum((self.resolve(spec)() for spec in specs), ZERO)
-        return figures
+            total = ZERO
+            for spec in specs:
+                try:
+                    total += self.resolve(spec)()
+                except AccountEmpty as said:
+                    total += said.usage
+                    empty.append(f"{provider}: {said}")
+            figures[provider] = total
+        return figures, empty
 
     def _note(self, line: dict) -> None:
         self.usage_log.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +477,11 @@ class Guard:
                 kept[provider] = cap * DEFAULT_ALLOWANCE_SHARE
                 how[provider] = DEFAULT_ALLOWANCE
         now = self.clock()
-        before = self._read({provider: sources[provider] for provider in caps})
+        before, empty = self._read({provider: sources[provider] for provider in caps})
+        if empty:
+            raise Refused(f"the step is not opened: {'; '.join(empty)} — a step on an"
+                          f" account with no money left would start work that cannot"
+                          f" succeed")
         step = {"name": name.strip(),
                 "go": {"by": by.strip(), "at": at.strip(), "note": note},
                 "caps": {provider: _text(cap) for provider, cap in caps.items()},
@@ -378,10 +504,13 @@ class Guard:
         return step
 
     def check(self, when: str, **where) -> dict:
-        """Read every figure of the open step and stop it at a cap.
+        """Read every figure of the open step, stop it at a cap, and halt it
+        when a provider answered that the account has no money left.
 
-        ``{"step", "stopped", "reason", "spent"}``. ``where`` — a project, a
-        wave, a Task — is written beside the reading.
+        ``{"step", "stopped", "reason", "spent", "empty"}``: ``empty`` holds
+        what a provider answered of an empty account, and ``reason`` then says
+        why the step is halted. ``where`` — a project, a wave, a Task — is
+        written beside the reading.
         """
         with self._locked():
             return self._check(when, **where)
@@ -394,7 +523,7 @@ class Guard:
                           " recorded go and a cap before anything is spent")
         now = self.clock()
         try:
-            figures = self._read(step["sources"])
+            figures, empty = self._read(step["sources"])
         except Refused as blind:
             self._note({"at": _stamp(now), "step": step["name"], "when": when,
                         "error": str(blind), **where})
@@ -414,9 +543,14 @@ class Guard:
                                    "cap": step["caps"][provider],
                                    "allowance": _text(allowance),
                                    "at": _stamp(now), "when": when}
+        if empty and step["stopped"] is None and not step.get("halted"):
+            reason = empty_reason(f"the Money Guard's {when} reading", "; ".join(empty))
+            step["halted"] = {"at": _stamp(now), "cause": EMPTY_CAUSE, "reason": reason}
         self._save(doc)
+        halted = step.get("halted") or {}
         return {"step": step["name"], "stopped": step["stopped"] is not None,
-                "reason": _reason(step), "spent": spent}
+                "reason": _reason(step) or (halted.get("reason", "") if empty else ""),
+                "spent": spent, "empty": empty}
 
     def allow(self, kind: str, **where) -> None:
         """Let an action that can spend go ahead, or refuse it."""
@@ -471,8 +605,10 @@ class Guard:
         return min(Decimal(step["caps"][provider]) - spent[provider]
                    for provider in counting)
 
-    def halt(self, reason: str) -> dict:
-        """Mark the open step halted: a figure could not be read."""
+    def halt(self, reason: str, cause: str | None = None) -> dict:
+        """Mark the open step halted: a figure could not be read, or — with
+        ``cause`` :data:`EMPTY_CAUSE` — a provider answered that the account
+        has no money left."""
         with self._locked():
             doc = self._load()
             step = doc["steps"][-1] if doc["steps"] else None
@@ -480,14 +616,32 @@ class Guard:
                 raise Refused("no paid step is open")
             if not step.get("halted"):
                 step["halted"] = {"at": _stamp(self.clock()), "reason": reason}
+                if cause:
+                    step["halted"]["cause"] = cause
                 self._save(doc)
             return step
+
+    def since(self) -> float | None:
+        """From when a provider's answer counts for the open step: its opening,
+        or its last resume, in seconds since the epoch; None without a step.
+
+        An answer met before it has been halted for already, or belongs to a
+        step before this one, and halts nothing again.
+        """
+        step = self.step()
+        if step is None:
+            return None
+        marks = [step["opened_at"]] + [halt["resumed_at"]
+                                       for halt in step.get("halts") or []
+                                       if halt.get("resumed_at")]
+        return max(_epoch(mark) for mark in marks)
 
     def resume(self) -> dict:
         """Take a halted step up again, on figures that read under their caps.
 
         ``{"step", "paused"}``: the projects the halt paused, for the caller
-        to set running. A figure that still cannot be read leaves the step
+        to set running. A figure that still cannot be read, or a provider that
+        still answers that the account has no money left, leaves the step
         halted; one at its cap stops the step, and that needs a new go.
         """
         step = self.step()
@@ -496,7 +650,9 @@ class Guard:
         if step["stopped"] is None and not step.get("halted"):
             raise Refused(f"step {step['name']} is not halted")
         if step["stopped"] is None:
-            self.check("resume")
+            empty = self.check("resume")["empty"]
+            if empty:
+                raise Refused(f"step {step['name']} stays halted: {'; '.join(empty)}")
             step = self.step()
         if step["stopped"] is not None:
             raise CapReached(_reason(step))
@@ -530,7 +686,9 @@ class Guard:
             raise Refused("no paid step is open")
         now = self.clock()
         try:
-            figures = self._read(step["sources"])
+            # A provider that says the account is empty still gave its figure,
+            # and the step is closed on it.
+            figures, _empty = self._read(step["sources"])
         except Refused as blind:
             if not step.get("halted"):
                 raise
