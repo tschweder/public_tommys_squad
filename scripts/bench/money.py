@@ -240,8 +240,8 @@ def _number(value) -> bool:
 def _nothing_left(data: dict) -> str:
     """What the key's own answer says is left, when that is nothing; or "".
 
-    `limit_remaining` is what is left of the key's own limit — the runs `qwen1`
-    and `glimmer1` read it as 24.56 of a weekly 50 USD — and
+    `limit_remaining` is what is left of the key's own limit — the benchmark
+    runs on OpenRouter of 2026-12-20 read it as 24.56 of a weekly 50 USD — and
     `effective_budget.remaining_usd` what is left of the budget that blocks the
     key first; at zero or below OpenRouter refuses the key's requests.
     """

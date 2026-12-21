@@ -481,11 +481,12 @@ def test_halting_needs_an_open_step(tmp_path):
 # In the run `full-mixed` of 2026-12-17 the Anthropic account ran empty at a
 # queue-priced 19.15 USD of a cap of 55, and the harness went on starting work
 # that could not succeed. The answers below are the providers' own: Anthropic's
-# as that run recorded them; OpenRouter's key route with the figures the runs
-# `qwen1` and `glimmer1` read from it; and OpenRouter's error statuses with the
-# words of its public error reference (openrouter.ai/docs/api-reference/errors,
-# read on 2026-12-22) — each passed through the product's own handling of an
-# endpoint's answer, so that the words are the ones the queue holds.
+# as that run recorded them; OpenRouter's key route with the figures the two
+# benchmark runs on OpenRouter of 2026-12-20 read from it; and OpenRouter's error
+# statuses with the words of its public error reference
+# (openrouter.ai/docs/api-reference/errors, read on 2026-12-22) — each passed
+# through the product's own handling of an endpoint's answer, so that the words
+# are the ones the queue holds.
 
 #: Anthropic's answer in the run `full-mixed`, word for word: the failure of a
 #: Worker's attempt (`zins`, Task 256) and the error that ended a Planner turn
@@ -594,7 +595,8 @@ def test_the_openrouter_key_with_no_money_left_says_so_and_still_gives_its_figur
     read = money.openrouter_key("OPENROUTER_API_KEY", "", fetch=lambda *a: answers[-1],
                                 environ={"OPENROUTER_API_KEY": "k-secret"},
                                 base="https://provider.example/api/v1")
-    # The key of `qwen1` before its step: a weekly limit of 50 USD, 24.56 left.
+    # The key as read before the first step of 2026-12-20: a weekly limit of
+    # 50 USD, 24.56 left.
     answers.append({"data": {"usage": 25.438944419, "usage_weekly": 25.4377,
                              "limit": 50, "limit_remaining": 24.56,
                              "limit_reset": "weekly"}})
