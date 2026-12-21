@@ -117,6 +117,44 @@ def test_an_arm_that_cannot_be_run_is_refused_by_what_is_wrong(arm, said):
         arms.validate(arm)
 
 
+def test_a_key_the_harness_does_not_know_is_refused_with_the_keys_it_knows(tmp_path):
+    """A key dropped without a word would let a run be paid for as one
+    configuration and run as another: the refusal names the key and every key
+    the arm's kind knows, from the file as from a mapping."""
+    with pytest.raises(arms.ArmError) as refused:
+        arms.validate({"name": "x", "kind": "squad", "shape": "all-cheap",
+                       "cheap": CHEAP, "holdut": True})
+    said = str(refused.value)
+    assert "`holdut`" in said
+    assert all(f"`{key}`" in said for key in arms.SQUAD_KEYS)
+    assert "holdout" in arms.SQUAD_KEYS and "holdut" not in arms.SQUAD_KEYS
+    with pytest.raises(arms.ArmError) as refused:
+        arms.validate(dict(CC_ARM, shape="mixed", cheap=CHEAP))
+    said = str(refused.value)
+    assert "`cheap`" in said and "`shape`" in said
+    assert all(f"`{key}`" in said for key in ("name", "kind", *arms.CLAUDE_CODE_KEYS))
+    path = tmp_path / "arm.yaml"
+    path.write_text("name: x\nkind: squad\nshape: all-cheap\n"
+                    "cheap: {provider: openrouter, model: a-cheap-model}\n"
+                    "hold-out: true\n")
+    with pytest.raises(arms.ArmError, match="`hold-out`"):
+        arms.load(path)
+
+
+def test_an_arm_that_switches_documentation_is_refused_until_the_harness_knows_the_switch():
+    with pytest.raises(arms.ArmError, match="`docs`"):
+        arms.validate({"name": "docs-on", "kind": "squad", "shape": "all-cheap",
+                       "cheap": CHEAP, "docs": True})
+
+
+def test_endpoint_settings_for_a_profile_the_repository_does_not_ship_are_refused():
+    with pytest.raises(arms.ArmError) as refused:
+        arms.validate({"name": "x", "kind": "squad", "shape": "all-cheap",
+                       "cheap": CHEAP, "endpoints": {"plannr": STRONG}})
+    said = str(refused.value)
+    assert "`endpoints.plannr`" in said and "`planner`" in said
+
+
 def test_a_key_pasted_where_a_variables_name_belongs_is_not_repeated():
     with pytest.raises(arms.ArmError) as refused:
         arms.validate({"name": "x", "kind": "squad", "shape": "all-cheap",
