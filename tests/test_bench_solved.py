@@ -1186,15 +1186,7 @@ def test_a_suite_without_a_baseline_that_counts_points_has_its_totals(tmp_path):
 
     from test_bench_chain import ALONE, a_run
 
-    def points(document):
-        del document["counting"]
-        for project in document["projects"]:
-            for wave in project["waves"]:
-                wave.pop("may_change", None)
-        document["projects"] = [project for project in document["projects"]
-                                if project["key"] != "a3"]
-
-    plain = invented.load(tmp_path / "suites", points)
+    plain = invented.load(tmp_path / "suites", _counting_points)
     run = a_run(tmp_path, plain, ALONE)
     _session(run, "a1", 1)
     run.grades.mkdir()

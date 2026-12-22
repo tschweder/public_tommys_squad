@@ -255,7 +255,7 @@ follows describes the keys and nothing of any suite's content.
 | `seed` | the suite | The directory, inside the suite's own, of the one seed every project starts from. A project then has no `seed/` of its own, and one that has is refused. One seed kept thirteen times would take this repository's tree past the headroom the code graph's file cap is held to (`tests/test_codegraph_facts.py`) |
 | `frames` | the suite | One wording for every Arm. `squad:` and `claude-code:` each name a file of the suite, the frame of that kind of Arm. A Wave's Order is then one text, `orders/w<wave>.txt` in the project's directory, and a file per Arm beside it is refused |
 | `counting` | the suite | How the report counts an Order: `points` (the Standing Suite, and what a suite that leaves the key out gets) or `solved`. A suite that counts Solved Orders needs no `baseline`, and its hidden checks are pytest files |
-| `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused |
+| `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused. Only a suite that counts Solved Orders has a Chain, and the mark is refused elsewhere |
 | `may_change` | a Wave | The seed's tests this Order may change, each a test the seed has, named as below. Read only where Solved Orders are counted |
 | `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, and `id`, the rule's identifier as that file writes it. A refusal names `conflict` or `rule`, never both. Read only where Solved Orders are counted |
 | `hidden.seed_tests` | a Wave | May be left out: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside the project's seed |
@@ -314,6 +314,13 @@ not depend on each other and may run side by side; the links of a Chain run
 in order, each after the grade of the one before.
 
 ### The Chain, link by link
+
+A Chain is a project of a suite that counts Solved Orders. Everything below
+rests on what the grade of such a suite keeps — the start apart from the
+link's own grade, and the commit that was graded — so the loader refuses
+`chain: true` where points are counted: there a grade made before the Order
+would open the next link, no commit would be stored and no earlier tree would
+reach a link's checks.
 
 **A run for the Chain alone.** `drive create … --chain` makes a run that
 holds only the projects the suite marks as a Chain. Its `run.json` says so

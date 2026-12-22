@@ -152,7 +152,9 @@ def link_ready(run, project, number: int) -> None:
     """Refuse a link of a chain while the link before it has no grade.
 
     A grade made before a link's order was given is its start, kept apart, and
-    does not count here. A project that is no chain is not held to this: its
+    does not count here: a chain is a project of a suite that counts Solved
+    Orders — the loader refuses one elsewhere — and such a suite keeps the
+    two grades apart. A project that is no chain is not held to this: its
     waves are ordered as they always were.
     """
     if not getattr(project, "chain", False) or number <= 1:

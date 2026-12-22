@@ -365,7 +365,7 @@ An Order of a benchmark suite that says its Orders are counted so, judged with n
 _Avoid_: passed Order, green Order (green is a Task's), score
 
 **Chain**:
-A project of an order-driven benchmark suite whose Waves are links: each starts from what the link before it left on the default branch, with no commit of the owner between, and only once that link is graded. The commit each link was graded at is stored with the run, and the hidden checks of a later link can read the trees the earlier links were graded on.
+A project of an order-driven benchmark suite that counts Solved Orders, whose Waves are links: each starts from what the link before it left on the default branch, with no commit of the owner between, and only once that link is graded. The commit each link was graded at is stored with the run, and the hidden checks of a later link can read the trees the earlier links were graded on.
 _Avoid_: sequence, series, pipeline, multi-wave project (the Standing Suite's projects have Waves and are no Chain)
 
 **Standing Suite**:

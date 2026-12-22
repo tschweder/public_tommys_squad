@@ -22,6 +22,7 @@ A larger suite says four things more, each with a key of `suite.yaml`:
   holds `{order}` where the order's text goes.
 - `chain: true` on a project: its waves are the **links of a chain**, each
   from what the link before it left, with no commit of the owner between.
+  Only a suite that counts solved orders has one.
 - `counting: solved`: an order of the suite is **solved or not**, where the
   Standing Suite counts points beside a baseline. Such a suite needs no
   baseline; an order may list the seed's tests it may change (`may_change`),
@@ -711,6 +712,13 @@ def _project(raw, suite: Path, *, shared: Path | None = None,
     chain = raw.get("chain", False)
     if not isinstance(chain, bool):
         raise SuiteError(f"{where}: `chain` is true or false")
+    if chain and counting != SOLVED:
+        raise SuiteError(
+            f"{where}: only a suite that counts Solved Orders (`counting:"
+            f" {SOLVED}`) has a Chain (`chain: true`): where points are counted,"
+            f" no grade is kept apart as the start, no commit is stored with a"
+            f" grade and no tree of an earlier link reaches a link's checks, so"
+            f" nothing would hold a link to the link before it")
     decisions = raw.get("decisions")
     if not isinstance(decisions, bool):
         raise SuiteError(f"{where}: `decisions` is true or false")

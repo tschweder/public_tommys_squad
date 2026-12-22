@@ -426,8 +426,12 @@ def test_a_suite_says_how_its_orders_are_counted_and_needs_no_baseline(tmp_path)
         invented.load(tmp_path / "x", lambda document: document.update(counting="marks"))
 
 
-def _points(document):
+def _points(document, chain: bool = False):
+    """The invented suite without `counting: solved`; its Chain, unless it is
+    asked for, as a project with Waves and no more."""
     del document["counting"]
+    if not chain:
+        invented.project_of(document, "k").pop("chain")
 
 
 @pytest.mark.parametrize("edit, said", [
@@ -438,11 +442,31 @@ def _points(document):
         "may_change")),
      "project a3, wave 1, refusal over-limit: only a suite that counts Solved Orders"
      " \\(`counting: solved`\\) reads a refusal against a rule of the contract"),
+    # A Chain: where points are counted no grade is kept apart as the start and
+    # no commit is stored, so nothing would hold a link to the link before it.
+    (lambda document: (_points(document, chain=True), document["projects"].pop(2),
+                       invented.wave_of(document, "k").pop("may_change")),
+     "project k: only a suite that counts Solved Orders \\(`counting: solved`\\) has"
+     " a Chain \\(`chain: true`\\)"),
+    (lambda document: (document.update(counting="points"),
+                       document["projects"].pop(2),
+                       invented.wave_of(document, "k").pop("may_change")),
+     "project k: only a suite that counts Solved Orders"),
 ])
 def test_what_only_a_solved_count_reads_is_refused_where_points_are_counted(
         tmp_path, edit, said):
     with pytest.raises(suites.SuiteError, match=said):
         invented.load(tmp_path, edit)
+
+
+def test_without_its_chain_the_same_suite_loads_where_points_are_counted(tmp_path):
+    """The refusal is of the mark and of nothing else: the same project, as
+    Waves that are no links, loads."""
+    plain = invented.load(tmp_path, lambda document: (
+        _points(document), document["projects"].pop(2),
+        invented.wave_of(document, "k").pop("may_change")))
+    assert plain.counting == "points"
+    assert plain.project("k").chain is False and len(plain.project("k").waves) == 4
 
 
 def test_a_suite_that_counts_solved_orders_is_graded_by_pytest_files(tmp_path):
