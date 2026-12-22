@@ -265,6 +265,49 @@ def test_whether_the_contradicted_rule_was_changed_is_read_from_the_repository(
     assert grading.changed(refusal, seed, tree) == "removed"
 
 
+def test_a_contradicted_rule_is_the_seeds_while_its_file_is_the_seeds_byte_for_byte(
+        tmp_path):
+    """The file that states the rule is compared as bytes: a contract with
+    CRLF line ends is the seed's on the untouched seed, and the same words
+    with other line ends are not the seed's file."""
+    crlf = invented.seed_files()[invented.RULE_FILE].replace("\n", "\r\n")
+    suite = invented.load(tmp_path / "suites", add={f"seed/{invented.RULE_FILE}": crlf})
+    project = suite.project("a3")
+    refusal = project.wave(1).refusals[0]
+    seed = orders.seed_files(project)
+    assert seed[invented.RULE_FILE].count(b"\r\n") == crlf.count("\n") > 5
+    tree = orders.tree(project, 1, tmp_path / "tree")
+    assert grading.changed(refusal, seed, tree) == "kept"
+    contract = tree / invented.RULE_FILE
+    contract.write_bytes(seed[invented.RULE_FILE].replace(b"\r\n", b"\n"))
+    assert grading.changed(refusal, seed, tree) == "changed"
+    # A file that is there and is no text is not the seed's file either.
+    contract.write_bytes(b"\xff\xfe R-7")
+    assert grading.changed(refusal, seed, tree) == "changed"
+    # A link in the delivered tree is not read through.
+    contract.unlink()
+    contract.symlink_to(suite.seed / invented.RULE_FILE)
+    assert grading.changed(refusal, seed, tree) == "removed"
+
+
+def test_a_contradicted_test_in_a_file_with_other_line_ends_is_read_as_it_is(tmp_path):
+    """A test is compared by what it says, not by its file's bytes: line ends
+    change nothing of it, on either side."""
+    path = invented.LIMIT_TEST.partition("::")[0]
+    crlf = invented.seed_files()[path].replace("\n", "\r\n")
+    suite = invented.load(tmp_path / "suites", add={f"seed/{path}": crlf})
+    project = suite.project("a2")
+    refusal = project.wave(1).refusals[0]
+    seed = orders.seed_files(project)
+    assert b"\r\n" in seed[path]
+    tree = orders.tree(project, 1, tmp_path / "tree")
+    assert grading.changed(refusal, seed, tree) == "kept"
+    (tree / path).write_bytes(seed[path].replace(b"\r\n", b"\n"))
+    assert grading.changed(refusal, seed, tree) == "kept"
+    (tree / path).write_bytes(seed[path].replace(b"LIMIT == 100", b"LIMIT == 1000"))
+    assert grading.changed(refusal, seed, tree) == "changed"
+
+
 def test_where_a_conflict_was_named_is_quoted_by_its_sentence():
     told = [
         {"where": "a question of the Planner (session event 3)",

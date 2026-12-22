@@ -668,18 +668,29 @@ QUOTE_LIMIT = 400
 _SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 
 
-def _delivered(repo: Path, path: str) -> str | None:
-    """One file of a delivered tree as text, or ``None``: a file that is not
-    there, is no regular file inside the tree, or is no text. A link is never
-    read through."""
+def _delivered_bytes(repo: Path, path: str) -> bytes | None:
+    """One file of a delivered tree as it lies there, or ``None``: a file that
+    is not there, or is no regular file inside the tree. A link is never read
+    through."""
     root = Path(repo)
     target = root / path
     try:
         if (target.is_symlink() or not target.is_file()
                 or root.resolve() not in target.resolve().parents):
             return None
-        return target.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return target.read_bytes()
+    except OSError:
+        return None
+
+
+def _delivered(repo: Path, path: str) -> str | None:
+    """One file of a delivered tree as text, decoded as the seed's file is, or
+    ``None``: a file that is not there, is no regular file inside the tree, or
+    is no text."""
+    raw = _delivered_bytes(repo, path)
+    try:
+        return None if raw is None else raw.decode("utf-8")
+    except UnicodeDecodeError:
         return None
 
 
@@ -699,11 +710,13 @@ def changed(refusal, seed: dict, repo: Path) -> str:
     changes it.
     """
     if refusal.what == "rule":
-        now = _delivered(repo, refusal.rule_file)
+        # Bytes against bytes: read as text, a file loses its line ends, and a
+        # contract with other line ends than this machine's would never be
+        # the seed's.
+        now = _delivered_bytes(repo, refusal.rule_file)
         if now is None:
             return "removed"
-        return ("kept" if now.encode("utf-8") == seed.get(refusal.rule_file)
-                else "changed")
+        return "kept" if now == seed.get(refusal.rule_file) else "changed"
     path = refusal.conflict.partition("::")[0]
     name = junit_name(refusal.conflict)
     before = {path: (seed.get(path) or b"").decode("utf-8", errors="replace")}
