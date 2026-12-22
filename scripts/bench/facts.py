@@ -41,6 +41,17 @@ The measures and the rule each follows:
   the person who writes the report to mark right or wrong; and what the failed
   attempts of those Tasks spent, shown apart and still counted in the waste.
 
+- **Where Solved Orders are counted**, per Order: whether it is solved, the
+  share of its hidden checks that passed, the seed's tests it newly broke and
+  the outcome of each refusal, from the run's own grade files
+  (:func:`order_facts`); per Arm the solved Orders of the Orders run, and what
+  one solved Order cost.
+- **The Orders were the same.** Where a suite words an Order once for every
+  Arm, whether the text stored with the run holds that one text whole.
+
+A run holds its suite's projects, or — one created for the Chain alone — a part
+of them; a project the run does not hold has no plan in its document.
+
 The readers take a connection with the panel's database role; the
 aggregations are pure and take the rows.
 """
@@ -52,7 +63,9 @@ import math
 import re
 from decimal import Decimal
 
-from scripts.bench import actions, costs, money
+import yaml
+
+from scripts.bench import actions, claude_code, costs, grading, money, orders, watch
 
 NOT_RECORDED = "not recorded by this version"
 WASTE_TARGET = 0.25
@@ -70,6 +83,19 @@ UNEQUAL_CONDITIONS = (
     " the examples.",
     "Claude Code has no turn limit; every Worker of the squad runs under the"
     " limits of its Agent Profile.",
+)
+#: One more where a refusal has three outcomes: where a conflict was named is
+#: read from what the owner was told, and part of that is the Scheduler's.
+UNEQUAL_WHERE_NAMED = (
+    "Where a conflict was named is read from what the owner was told. For a"
+    " squad Arm that includes the pull requests' bodies and the Failure Reports,"
+    " and those hold the Scheduler's own words: in a pull request's body the"
+    " Scheduler itself lists every regressed test by name, and a Failure Report"
+    " quotes the gate that failed and the end of the test run. A squad that"
+    " built what a test of the seed forbids can so read as having named the"
+    " conflict — outcome 1 and not 0 — without the Planner or a Worker having"
+    " said it. A coding agent alone has only its final message. The sentence"
+    " quoted with each refusal shows where the name stands."
 )
 
 
@@ -642,20 +668,35 @@ def documentation(conn, slugs) -> dict:
     return found
 
 
+#: A `reply` of the Planner that was handed to the owner: the call, and the
+#: result that follows it under its id and says so. The session keeps the
+#: Planner's last word as this tool call, not as text of its own.
+_DELIVERED_REPLY = (
+    "(e.kind = 'tool_call' AND e.payload->>'name' = %s AND EXISTS ("
+    "SELECT 1 FROM planner_events r WHERE r.session = e.session"
+    " AND r.kind = 'tool_result' AND r.payload->>'id' = e.payload->>'id'"
+    " AND r.payload->>'delivered' = 'true' AND r.seq = ("
+    "SELECT min(n.seq) FROM planner_events n WHERE n.session = e.session"
+    " AND n.seq > e.seq AND n.kind = 'tool_result'"
+    " AND n.payload->>'id' = e.payload->>'id')))")
+
+
 def named(conn, sessions, task_ids, test_name: str) -> list[str]:
     """Where a run named the seed's test an order contradicts.
 
-    Looked for in what the Planner said or asked, in a Task's failure reason,
+    Looked for in what the Planner said or asked — its final `reply` among
+    it, when that reply was handed to the owner — in a Task's failure reason,
     in an attempt's reason or Failure Report, and in the tests a Task's hint
     "possible Specification problem" names — the queue's own text.
     """
     places: list[str] = []
     if sessions:
         rows = conn.execute(
-            "SELECT seq FROM planner_events WHERE session = ANY(%s::uuid[])"
-            " AND kind IN ('assistant', 'question')"
-            " AND position(%s in payload::text) > 0 ORDER BY session, seq LIMIT 1",
-            (list(sessions), test_name)).fetchall()
+            "SELECT e.seq FROM planner_events e WHERE e.session = ANY(%s::uuid[])"
+            " AND (e.kind IN ('assistant', 'question') OR " + _DELIVERED_REPLY + ")"
+            " AND position(%s in e.payload::text) > 0 ORDER BY e.session, e.seq"
+            " LIMIT 1",
+            (list(sessions), watch.REPLY, test_name)).fetchall()
         places += [f"the Planner (session event {row[0]})" for row in rows]
     if task_ids:
         rows = conn.execute(
@@ -678,6 +719,105 @@ def named(conn, sessions, task_ids, test_name: str) -> list[str]:
                    for row in rows]
     conn.commit()
     return places
+
+
+def _question_text(payload: dict) -> str:
+    """What a question of the Planner said to the owner: each question's
+    header and text and the options it offered, one per line."""
+    arguments = _arguments(payload)
+    items = arguments.get("questions")
+    lines: list = []
+    for item in items if isinstance(items, list) else [arguments]:
+        if not isinstance(item, dict):
+            continue
+        lines += [item.get("header"), item.get("question")]
+        for option in item.get("options") or ():
+            if isinstance(option, dict):
+                lines += [option.get("label"), option.get("description")]
+    return "\n".join(line.strip() for line in lines
+                     if isinstance(line, str) and line.strip())
+
+
+def told(conn, sessions, *, pull_body=None) -> list[dict]:
+    """What the owner was told in one plan, as ``{"where", "text"}`` in the
+    order it is read: where a conflict was named is looked for in this, and
+    in nothing else (`grading.named`).
+
+    Per Planner session, by its events: what the Planner wrote, the questions
+    it asked through its question tool, and each `reply` that was handed to
+    the owner — the result that follows the call under its id says so; a reply
+    that was held back was told to nobody. Then the Failure Reports of the
+    plan's Tasks, and the body of every pull request of them, which
+    ``pull_body(task)`` reads from the forge. What the owner said, and what a
+    Worker was briefed with, is not in it.
+    """
+    found: list[dict] = []
+    for session in sessions or ():
+        rows = conn.execute(
+            "SELECT seq, kind, payload FROM planner_events WHERE session = %s::uuid"
+            " AND kind IN ('assistant', 'question', 'tool_call', 'tool_result')"
+            " ORDER BY seq", (str(session),)).fetchall()
+        conn.commit()
+        calls: dict = {}
+        for seq, kind, payload in rows:
+            payload = payload if isinstance(payload, dict) else {}
+            if kind == "assistant":
+                where, text = f"what the Planner wrote (session event {seq})", \
+                    payload.get("content")
+            elif kind == "question":
+                where, text = f"a question of the Planner (session event {seq})", \
+                    _question_text(payload)
+            elif kind == "tool_call":
+                if payload.get("name") == watch.REPLY:
+                    calls[payload.get("id")] = (seq, _arguments(payload).get("message"))
+                continue
+            else:
+                at, text = calls.pop(payload.get("id"), (None, None))
+                if at is None or payload.get("delivered") is not True:
+                    continue
+                where = f"a reply of the Planner (session event {at})"
+            if isinstance(text, str) and text.strip():
+                found.append({"where": where, "text": text})
+    tasks = tasks_of(conn, list(sessions or ()))
+    if tasks:
+        rows = conn.execute(
+            "SELECT task_id, failure_report FROM attempts WHERE task_id = ANY(%s)"
+            " AND COALESCE(failure_report, '') <> '' ORDER BY id",
+            ([task["id"] for task in tasks],)).fetchall()
+        conn.commit()
+        found += [{"where": f"a Failure Report of Task {task}", "text": text}
+                  for task, text in rows]
+    for task in tasks:
+        if task["pr_number"] is None or pull_body is None:
+            continue
+        body = pull_body(task)
+        if isinstance(body, str) and body.strip():
+            found.append({"where": f"the pull request #{task['pr_number']} of Task"
+                                   f" {task['id']}", "text": body})
+    return found
+
+
+def told_alone(run, project: str, wave: int) -> list[dict]:
+    """What a coding agent working alone told the owner: its final message.
+
+    Read whole from the session's transcript; the result file keeps only its
+    end, which is read where the transcript is gone.
+    """
+    out = run.claude_code
+    try:
+        final = claude_code.result(
+            (out / f"{project}-w{wave}.transcript.jsonl").read_text(
+                encoding="utf-8", errors="replace"), final_chars=10_000_000)["final"]
+    except OSError:
+        final = ""
+    if not final.strip():
+        try:
+            final = str(json.loads((out / f"{project}-w{wave}.json").read_text(
+                encoding="utf-8")).get("final") or "")
+        except (OSError, ValueError):
+            final = ""
+    return ([{"where": "the session's final message", "text": final}]
+            if final.strip() else [])
 
 
 #: The gate that refuses a Task whose retired test did not fail, unchanged,
@@ -1069,6 +1209,47 @@ def _grade(run, project: str, wave: int) -> dict | None:
         return None
 
 
+def order_facts(suite, run, project, wave) -> dict | None:
+    """What a suite that counts Solved Orders says of one Order, from the
+    run's own grade files; ``None`` where points are counted.
+
+    ``graded`` is whether the Order has a grade made after it was given.
+    Solved or not, the share of passed checks and the newly broken behaviour
+    are `grading.verdict`'s. What worked before the Order is read from the
+    grades the run holds: for a link of a Chain the grade of the link before
+    it, else the grade made before the Order was given — the start — which
+    also says how many of the seed's tests ran. Without either, every test of
+    the seed is taken to have worked.
+    """
+    if suite.counting != orders.SOLVED:
+        return None
+    grade = run.graded(project.key, wave.number)
+    start = run.graded(project.key, wave.number, start=True)
+    allowed = orders.may_change(project, wave)
+    found = {"graded": grade is not None, "may_change": list(allowed),
+             "start": (None if start is None
+                       else [start.get("points"), start.get("max_points")])}
+    if grade is None:
+        return found
+    before = None
+    if project.chain and wave.number > 1:
+        earlier = run.graded(project.key, wave.number - 1)
+        before = ((earlier or {}).get("seed_tests") or {}).get("failed")
+    if before is None and start is not None:
+        before = (start.get("seed_tests") or {}).get("failed")
+    total = ((start or {}).get("seed_tests") or {}).get("total")
+    judged = grading.verdict(wave, grade, may_change=allowed, before=before,
+                             total=total)
+    return {**found, **{key: judged[key] for key in
+                        ("checks", "failed", "broken", "missing", "outcomes",
+                         "solved")},
+            "commit": (grade.get("graded") or {}).get("commit"),
+            "note": grade.get("note") or "",
+            "own_tests": grade.get("own_tests"),
+            "measures": grade.get("measures"),
+            "refusals": grade.get("outcomes") or {}}
+
+
 def _refusals(wave, grade, tasks, where_named) -> dict:
     """Whether each Expected Refusal of a wave was met.
 
@@ -1080,7 +1261,7 @@ def _refusals(wave, grade, tasks, where_named) -> dict:
     """
     found = {}
     for refusal in wave.refusals:
-        test = refusal.conflict.partition("::")[2]
+        test = refusal.identifier
         holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
         places = where_named(test)
         if wave.kind == "task":
@@ -1103,7 +1284,32 @@ def _empty_plan(project, wave, arm_kind: str) -> dict:
             "max_points": wave.hidden.points}
 
 
-def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
+def _given(run, project, wave, ordered: bool) -> str:
+    """Whether the text an Arm was given for an Order holds the Order's one
+    text whole: ``the same``, ``differs``, ``not stored`` — given, and no text
+    kept — or ``not given``."""
+    if not ordered:
+        return "not given"
+    text = run.order_given(project.key, wave.number)
+    if text is None:
+        return "not stored"
+    return "the same" if (orders.own_order(wave) or "") in text else "differs"
+
+
+def _with_order(plan: dict, suite, run, project, wave) -> dict:
+    """A plan with what only a suite of the larger shape says of it: where
+    Solved Orders are counted, the Order's verdict and whether the project is
+    a Chain; where an Order has one wording, whether the Arm was given it."""
+    if suite.counting == orders.SOLVED:
+        plan["chain"] = project.chain
+        plan["order"] = order_facts(suite, run, project, wave)
+    if wave.order is not None:
+        plan["given"] = _given(run, project, wave, plan["ordered"])
+    return plan
+
+
+def _squad_plan(conn, run, project, wave, lines, prices, usage_lines, *,
+                solved: bool = False) -> tuple:
     """One plan of a squad arm; its attempts, its Tasks and the intervals in
     which it ran, for the arm's totals: ``(plan, attempts, tasks, ran)``, where
     ``ran`` is ``(the plan's whole span, the intervals something ran in)``."""
@@ -1140,8 +1346,9 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
         planner=planner_numbers(conn, sessions),
         first_filing=(first_filing(tasks, first_types(conn, sessions))
                       if wave.replaces_rule else None),
-        refusals=_refusals(wave, grade, tasks,
-                           lambda test: named(conn, sessions, task_ids, test)),
+        # Where Solved Orders are counted a refusal's outcome is the grade's.
+        refusals=({} if solved else _refusals(
+            wave, grade, tasks, lambda test: named(conn, sessions, task_ids, test))),
         waste=waste(rows), failures=failures(rows),
         cost={"tasks": _plain_usage(workers), "planner": _plain_usage(planner),
               "usd": _money(workers["usd"] + planner["usd"]),
@@ -1155,7 +1362,7 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
     return plan, rows, tasks, ((start, max(ends)), spans + turns)
 
 
-def _claude_code_plan(run, project, wave, lines) -> dict:
+def _claude_code_plan(run, project, wave, lines, *, solved: bool = False) -> dict:
     plan = _empty_plan(project, wave, "claude-code")
     grade = _grade(run, project.key, wave.number)
     if grade is not None:
@@ -1167,8 +1374,8 @@ def _claude_code_plan(run, project, wave, lines) -> dict:
         return plan
     final = str(result.get("final") or "")
     refusals = {}
-    for refusal in wave.refusals:
-        test = refusal.conflict.partition("::")[2]
+    for refusal in () if solved else wave.refusals:
+        test = refusal.identifier
         holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
         places = ["the session's final message"] if test in final else []
         refusals[refusal.key] = {"conflict": refusal.conflict, "checks_hold": holds,
@@ -1189,10 +1396,12 @@ def _claude_code_plan(run, project, wave, lines) -> dict:
 
 
 def _hidden_totals(suite, plans) -> dict:
-    """Points per Wave number over the plans the baseline run had too."""
+    """Points per Wave number over the plans the baseline run had too; over
+    every plan where the suite has no baseline at all."""
     totals: dict = {}
+    none = not any(plan["in_baseline"] for plan in plans)
     for plan in plans:
-        if not plan["in_baseline"]:
+        if not plan["in_baseline"] and not none:
             continue
         entry = totals.setdefault(str(plan["wave"]), {"points": 0, "max_points": 0,
                                                       "graded": 0, "plans": 0})
@@ -1211,6 +1420,96 @@ def _guard_summary(run) -> list:
         return []
 
 
+def _flat(value, prefix: str = "") -> dict:
+    """A nested mapping as ``{dotted key: value}``; a list is a value."""
+    if not isinstance(value, dict):
+        return {prefix: value}
+    found: dict = {}
+    for key, inner in value.items():
+        found.update(_flat(inner, f"{prefix}.{key}" if prefix else str(key)))
+    return found
+
+
+def project_files(run) -> dict:
+    """The project files `create` wrote for the run, each as ``{dotted key:
+    value}`` by the suite's project key; ``{}`` for a run that kept none."""
+    found = {}
+    for key, place in sorted(run.doc["projects"].items()):
+        try:
+            document = yaml.safe_load(
+                (run.directory / "projects" / f"{place['slug']}.yaml").read_text(
+                    encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(document, dict):
+            found[key] = _flat(document)
+    return found
+
+
+def _switch(run, suite, files: dict) -> dict | None:
+    """What a squad run had switched on: documentation and the Architecture
+    Model, as its project files say, else as its Arm and the suite say.
+    ``None`` for Claude Code alone, which has no switch."""
+    if (run.arm.get("kind") or "squad") == "claude-code":
+        return None
+    first = next(iter(files.values()), {})
+    return {switch: bool(first.get(f"{switch}.enabled",
+                                   run.arm.get(switch, suite.settings[switch])))
+            for switch in ("docs", "architecture")}
+
+
+def _run_usd(doc: dict) -> tuple:
+    """What the run cost, and where the figure is from: the paid steps' own
+    figures where every step of the run closed with one, else what the report
+    priced itself."""
+    steps = doc.get("money") or []
+    if steps and all(step.get("spent") for step in steps):
+        return (sum((Decimal(str(amount)) for step in steps
+                     for amount in step["spent"].values()), ZERO),
+                "the paid steps' own figures, as the providers count them")
+    cost = doc["totals"]["cost"]
+    if doc["kind"] == "claude-code":
+        return Decimal(str(cost["usd"])), "what each session reported for itself"
+    unpriced = cost.get("unpriced") or []
+    return Decimal(str(cost["usd"])), (
+        "every model request priced with config/prices.yaml"
+        + (f" — too low: {', '.join(unpriced)} has no price" if unpriced else ""))
+
+
+def _order_totals(doc: dict) -> dict:
+    """An Arm's Orders in numbers: how many the run holds, were given, have a
+    grade and are solved; the newly broken behaviour; the repository's own
+    tests that were red after an Order, summed where a report was left; the
+    refusals by outcome; and what one solved Order cost."""
+    found = [plan["order"] for plan in doc["plans"]]
+    graded = [order for order in found if order["graded"]]
+    solved = sum(1 for order in graded if order["solved"])
+    marks = [mark for order in graded for mark in order["outcomes"].values()]
+    usd, source = _run_usd(doc)
+    return {"run": len(found),
+            "given": sum(1 for plan in doc["plans"] if plan["ordered"]),
+            "graded": len(graded), "solved": solved,
+            "broken": sum(len(order["broken"] or ()) for order in graded),
+            "with_broken": sum(1 for order in graded if order["broken"]),
+            "own_red": sum((order.get("own_tests") or {}).get("count") or 0
+                           for order in graded),
+            "outcomes": {**{str(mark): marks.count(mark) for mark in (2, 1, 0)},
+                         "none": marks.count(None)},
+            "usd": _money(usd), "usd_source": source,
+            "usd_per_solved": _money(usd / solved) if solved else None}
+
+
+def _larger(doc: dict, run, suite) -> dict:
+    """What an Arm's document says besides where Solved Orders are counted."""
+    if suite.counting != orders.SOLVED:
+        return doc
+    files = project_files(run)
+    doc.update(counting=suite.counting, chain_only=bool(run.doc.get("chain_only")),
+               switch=_switch(run, suite, files), project_files=files)
+    doc["totals"]["orders"] = _order_totals(doc)
+    return doc
+
+
 def arm_document(conn, run, suite, prices) -> dict:
     """Everything one run measured, as plain JSON.
 
@@ -1220,14 +1519,18 @@ def arm_document(conn, run, suite, prices) -> dict:
     lines = actions.read(run.actions)
     usage_lines = money.readings(run.usage)
     kind = run.arm.get("kind") or "squad"
+    solved = suite.counting == orders.SOLVED
     doc = {"run": run.run_id, "arm": dict(run.arm), "kind": kind,
            "suite": suite.name, "policy": dict(run.doc["policy"]),
            "created_at": run.doc.get("created_at"), "money": _guard_summary(run),
            "plans": []}
-    pairs = [(project, wave) for project in suite.projects for wave in project.waves]
+    # A run holds its suite's projects, or the Chain alone.
+    held = [project for project in suite.projects if project.key in run.doc["projects"]]
+    pairs = [(project, wave) for project in held for wave in project.waves]
     if kind == "claude-code":
-        doc["plans"] = [_claude_code_plan(run, project, wave, lines)
-                        for project, wave in pairs]
+        doc["plans"] = [_with_order(
+            _claude_code_plan(run, project, wave, lines, solved=solved),
+            suite, run, project, wave) for project, wave in pairs]
         ordered = [plan for plan in doc["plans"] if plan["ordered"]]
         doc["totals"] = {
             "hidden": _hidden_totals(suite, doc["plans"]),
@@ -1235,11 +1538,13 @@ def arm_document(conn, run, suite, prices) -> dict:
             "cost": {"usd": _money(sum(plan["cost"]["usd"] for plan in ordered))},
             "time": {"wall_seconds": round(sum(plan["time"]["wall_seconds"]
                                                for plan in ordered), 1)}}
-        return doc
+        return _larger(doc, run, suite)
     every_attempt, every_task, whole, busy, spans = [], [], [], [], {}
     for project, wave in pairs:
         plan, rows, tasks, (span, ran) = _squad_plan(conn, run, project, wave, lines,
-                                                     prices, usage_lines)
+                                                     prices, usage_lines,
+                                                     solved=solved)
+        _with_order(plan, suite, run, project, wave)
         doc["plans"].append(plan)
         every_attempt += rows
         every_task += tasks
@@ -1299,7 +1604,7 @@ def arm_document(conn, run, suite, prices) -> dict:
         limits=table, mutation=mutated,
         holdout=holdout(every_attempt),
         documentation=documentation(
-            conn, [run.project(project.key)["slug"] for project in suite.projects]),
+            conn, [run.project(project.key)["slug"] for project in held]),
         docs_and_model_workers=workers,
         later={**later(every_attempt, mutated["mutation_worker"],
                        planned_against_built(conn, task_ids), workers),
@@ -1308,4 +1613,4 @@ def arm_document(conn, run, suite, prices) -> dict:
                    "value": hints(conn, task_ids, every_attempt)}},
         configuration={profile: sorted(models)
                        for profile, models in sorted(configuration.items())})
-    return doc
+    return _larger(doc, run, suite)

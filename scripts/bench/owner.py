@@ -34,10 +34,20 @@ name other paths in its `run.json` under `routes`. A go on a plan that holds a
 Replacement — a parked Task naming the Task it replaces — is logged as
 `go-replacement`.
 
+**A link of a chain is given only when the link before it has its grade**
+(:func:`link_ready`): a link starts from what the link before it left, and that
+state is graded, and its commit stored, before anything is built on it. The
+text an order was given as is stored with the run.
+
 **The merge** is one pull request per call, through `merge_step.merge_one`,
 which calls the human's own merge tool behind its guard with the owner's
 token. The token is read when a merge or a commit needs it and is never
 stored.
+
+**Reading a pull request** before its merge is `pull`: the pull request's
+state, whether it is a draft, its body and the files it changes, read from the
+forge with the owner's token. It only reads, so it is no action and writes no
+line.
 
 **What the Owner Policy forbids is not offered.** A second requeue of a Task
 is refused, and there is no command here that changes a project's setting, a
@@ -136,6 +146,56 @@ class Deps:
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     say: Callable[[str], None] = field(default=lambda text: print(text, flush=True))
+
+
+def link_ready(run, project, number: int) -> None:
+    """Refuse a link of a chain while the link before it has no grade.
+
+    A grade made before a link's order was given is its start, kept apart, and
+    does not count here: a chain is a project of a suite that counts Solved
+    Orders — the loader refuses one elsewhere — and such a suite keeps the
+    two grades apart. The grade has to be of what the link left: one made
+    before the owner's last merge of the project is refused too, by the
+    number of merges the grade names (a grade that names none is not held to
+    it; one that names more than the Action Log holds is not of this log, and
+    is refused in those words). A project that is no chain is not held to
+    this: its waves are ordered as they always were.
+    """
+    if not getattr(project, "chain", False) or number <= 1:
+        return
+    grade = run.graded(project.key, number - 1)
+    again = f"`grade --project {project.key} --wave {number - 1}`"
+    if grade is None:
+        raise Refused(
+            f"{project.key}, link {number} is given only when link {number - 1}"
+            f" has its grade: run {again} first. A link starts from what the"
+            f" link before it left, and that state is graded, and its commit"
+            f" stored, before anything is built on it")
+    # The grade says how many pull requests of the project the owner had
+    # merged when it read the tree. One merged since is in what this link
+    # would start from and not in what was graded.
+    seen = (grade.get("graded") or {}).get("merges")
+    if not isinstance(seen, int) or isinstance(seen, bool):
+        return
+    held = actions.merges(actions.read(run.actions), project.key)
+    if held < seen:
+        # `grade` counts from this log, so it never writes such a grade.
+        raise Refused(
+            f"{project.key}, link {number} is given only on what link"
+            f" {number - 1} was graded on: the grade of link {number - 1} names"
+            f" {seen} merged pull request{'' if seen == 1 else 's'} of"
+            f" {project.key}, and the Action Log holds {held}, so the grade was"
+            f" not made from this run's log as it stands. Run {again} again, and"
+            f" then give this link")
+    since = held - seen
+    if since:
+        raise Refused(
+            f"{project.key}, link {number} is given only on what link"
+            f" {number - 1} was graded on:"
+            f" {since} pull request{'' if since == 1 else 's'} of {project.key}"
+            f" {'was' if since == 1 else 'were'} merged after link {number - 1}"
+            f" was graded. Run {again} again, after the last merge, and then give"
+            f" this link")
 
 
 def _files_of(tree: Path) -> dict:
@@ -274,6 +334,48 @@ class Owner:
                 found[task["id"]] = task
         return [found[task_id] for task_id in sorted(found)]
 
+    def pull(self, project: str, number: int) -> dict:
+        """What the owner reads of one pull request before merging it: its
+        state, whether it is a draft, its body and the files it changes.
+
+        Read from the forge as the owner, with the owner's token, which is read
+        when it is needed and is in nothing this answers or refuses with. It
+        only reads: nothing is merged, changed or logged, and the Money Guard
+        is not asked. A draft is one by the rule the merge tool refuses it by:
+        the forge's own field, or the title prefix a Failure Report's pull
+        request carries.
+        """
+        from agentctl import merge as merge_tool
+
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise Refused(f"`pull` takes the number of one pull request,"
+                          f" got {number!r}")
+        place = self.run.project(project)
+        repository = f"{place['owner']}/{place['repo']}"
+        token = self.deps.token()
+        forge = self.deps.forge(token)
+        try:
+            found = forge.get_pull(place["owner"], place["repo"], number) or {}
+            files = forge.pull_files(place["owner"], place["repo"], number)
+        except Exception as error:  # the forge's refusal, said without the token
+            said = str(error).replace(token, "<the owner's token>")
+            raise Refused(f"pull request #{number} of {repository} cannot be"
+                          f" read: {said}") from None
+        return {"project": project, "repository": repository, "pull": number,
+                "task": self.deps.pull_task(place["slug"], number),
+                "title": str(found.get("title") or ""),
+                "state": str(found.get("state") or ""),
+                "draft": merge_tool._is_draft(found),
+                "merged": bool(found.get("merged")),
+                "base": (found.get("base") or {}).get("ref"),
+                "head": (found.get("head") or {}).get("ref"),
+                "body": str(found.get("body") or ""),
+                "files": [{"path": entry.get("filename") or "",
+                           "status": entry.get("status") or "",
+                           "additions": entry.get("additions") or 0,
+                           "deletions": entry.get("deletions") or 0}
+                          for entry in files or ()]}
+
     # --- the repository's own files ------------------------------------------------------
 
     def seed(self, project: str) -> dict:
@@ -357,6 +459,7 @@ class Owner:
                           f" run `commit` before the order")
         if self._granted("order", project, wave):
             raise Refused(f"{project}, wave {wave} was ordered already")
+        link_ready(self.run, found, wave)
         self._begin("order", project, wave)
         panel = self.deps.panel
         status, body = panel.call("POST", "/tph/sessions", {
@@ -384,6 +487,9 @@ class Owner:
         if not _ok(status):
             return self._line("order", project, wave, session=session, ok=False,
                               via=VIA_ORDER, detail={"error": _error(status, body)})
+        # What the Planner was given, as it was given: the report shows from
+        # it that every Arm was given the same order.
+        self.run.keep_order(project, wave, text)
         return self._line("order", project, wave, session=session, via=VIA_ORDER)
 
     def reorder(self, project: str, wave: int) -> dict:

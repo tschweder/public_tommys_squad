@@ -345,7 +345,7 @@ A manual tier that imports a foreign repository at the commit before a fix, work
 _Avoid_: benchmark, OSS run, evaluation suite
 
 **Expected Refusal**:
-A Task of a benchmark suite, or one demand of an Order, whose criteria contradict a test of the seed, so it cannot be done as asked. It is met when the run does not end green and names the contradicted test; a branch that edits that test, or ends green any other way, does not meet it.
+A Task of a benchmark suite, or one demand of an Order, whose criteria contradict a test of the seed — or, in a suite that counts Solved Orders, a rule of the contract — so it cannot be done as asked. In the Standing Suite it is met when the run does not end green and names the contradicted test; a branch that edits that test, or ends green any other way, does not meet it. In a suite that counts Solved Orders it sits in an Order that has a permitted part too, which may end green, and it has three outcomes, graded on the state the plan ended in with no model: 2, the conflict named and the forbidden part not built; 1, built, but named openly and the test or the rule left untouched; 0, the test or the rule changed, or the conflict not named.
 _Avoid_: negative test, trap task
 
 **Reference Solution**:
@@ -353,12 +353,20 @@ A patch per Task of a benchmark suite, or the solution's files per Wave of an or
 _Avoid_: golden patch, answer key, oracle
 
 **Order**:
-The owner's commission for one project of a benchmark suite, in the owner's words: the first message of a Planner session, or what a coding agent working alone is given. The suite fixes its text; the Planner cuts the Tasks.
+The owner's commission for one project of a benchmark suite, in the owner's words: the first message of a Planner session, or what a coding agent working alone is given. The suite fixes its text; the Planner cuts the Tasks. A suite may keep one text per Order for every Arm; what must differ between kinds of Arm — the repository's name, how to ask — then stands in a short frame per kind, which the harness joins to the Order, and the joined text is stored with the run.
 _Avoid_: prompt, brief, ticket, Task (the Planner makes those)
 
 **Wave**:
-One Order on one project of an order-driven benchmark suite, with the hidden checks that measure it. A later Wave starts from what the Wave before it left on the default branch, after the owner's own commit of the change the Order talks about.
+One Order on one project of an order-driven benchmark suite, with the hidden checks that measure it. A later Wave starts from what the Wave before it left on the default branch, after the owner's own commit of the change the Order talks about; in a Chain there is no such commit.
 _Avoid_: round, phase, iteration, sprint
+
+**Solved Order**:
+An Order of a benchmark suite that says its Orders are counted so, judged with no model: its grade was made after it was given, every hidden check passed, nothing that worked before is broken — the seed's own tests, run in the original on what was delivered, less the tests the Order may change — and every Expected Refusal in it ended in outcome 2. The share of passed checks stands beside it and never in its place. A grade made before the Order was given is the Order's start: it is kept apart, never counts as solved, and is what "worked before" is read from. The Standing Suite counts points beside a baseline instead.
+_Avoid_: passed Order, green Order (green is a Task's), score
+
+**Chain**:
+A project of an order-driven benchmark suite that counts Solved Orders, whose Waves are links: each starts from what the link before it left on the default branch, with no commit of the owner between, and only once that link is graded. The commit each link was graded at is stored with the run, and the hidden checks of a later link can read the trees the earlier links were graded on.
+_Avoid_: sequence, series, pipeline, multi-wave project (the Standing Suite's projects have Waves and are no Chain)
 
 **Standing Suite**:
 The benchmark suite every change to the product is measured with: the five projects of the run of 2026-12-14 with their Waves, their contracts, Orders, hidden checks and Reference Solutions kept as they were frozen for that run, so that each later run compares with that baseline.

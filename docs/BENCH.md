@@ -174,8 +174,8 @@ holds the panel's password and the owner's Forgejo token, follows a written
 Owner Policy, and every one of its actions is one command and one line of a
 log.
 
-The terms — Standing Suite, Order, Wave, Arm, Owner Policy, Action Log, Money
-Guard — are in [`CONTEXT.md`](../CONTEXT.md).
+The terms — Standing Suite, Order, Wave, Chain, Arm, Owner Policy, Action
+Log, Money Guard — are in [`CONTEXT.md`](../CONTEXT.md).
 
 ## The suite `standing`
 
@@ -239,6 +239,272 @@ Order, seed or commit holds a hidden check or a Reference Solution.
 turn limit; 12 test attempts refused for a crash; blind review 102 of 175. It
 is in `suite.yaml` and the report prints it beside every run.
 
+## A suite with one seed and a chain
+
+The Standing Suite keeps one seed per project, words every Order once per Arm
+and counts points beside a baseline. A larger suite — many independent
+projects that start from the same seed, and a Chain — says what differs with
+keys of its `suite.yaml`. `scripts/bench/orders.py` reads them and refuses a
+suite that could not be run honestly; each refusal names the project and the
+Wave. No such suite is in this repository: the harness's tests build an
+invented one in a throwaway directory (`tests/_bench_invented.py`), and what
+follows describes the keys and nothing of any suite's content.
+
+| Key | Where | What it says |
+|---|---|---|
+| `seed` | the suite | The directory, inside the suite's own, of the one seed every project starts from. A project then has no `seed/` of its own, and one that has is refused. One seed kept thirteen times would take this repository's tree past the headroom the code graph's file cap is held to (`tests/test_codegraph_facts.py`) |
+| `frames` | the suite | One wording for every Arm. `squad:` and `claude-code:` each name a file of the suite, the frame of that kind of Arm. A Wave's Order is then one text, `orders/w<wave>.txt` in the project's directory, and a file per Arm beside it is refused |
+| `counting` | the suite | How the report counts an Order: `points` (the Standing Suite, and what a suite that leaves the key out gets) or `solved`. A suite that counts Solved Orders needs no `baseline`, and its hidden checks are pytest files |
+| `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused. Only a suite that counts Solved Orders has a Chain, and the mark is refused elsewhere |
+| `may_change` | a Wave | The seed's tests this Order may change, each a test the seed has, named as below. Read only where Solved Orders are counted |
+| `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, a UTF-8 text, and `id`, the rule's identifier as that file writes it — one that begins no other identifier of the file (see "Named" below). The loader looks for the identifier in the file as the grader looks for it in what the owner was told, letter for letter and as a word of its own, and refuses one the file does not write so: a run that cites the rule as the contract writes it would not be found to have named it. A refusal names `conflict` or `rule`, never both. Read only where Solved Orders are counted |
+| `hidden.seed_tests` | a Wave | May be left out where the suite keeps one seed: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside that seed, which no path of a project could name. A project that keeps its own seed names them, as the Standing Suite does |
+
+**How an entry names a test of the seed.** `may_change` and
+`refusals[].conflict` name a test function at the top of its file as
+`tests/<file>.py::<test>`, and a method of a test class at the top of its
+file as `tests/<file>.py::<Class>::<test>`. That is the test as a JUnit report
+and the Red/Green Matrix name it — `tests.<file>::<test>`,
+`tests.<file>.<Class>::<test>` — and the grader looks it up by that name. The
+loader reads the seed's file with the Matrix's own reader
+(`agentctl.matrix`) and refuses an entry that reader does not find under its
+name: a method named without its class, a function inside another, a name
+that only stands in the file's text. The grader would read each of them as
+removed from the untouched seed, and as newly broken although it may change.
+What a run names when it names a conflict is the test's own name, without
+its file and its class.
+
+**A path is written as the seed lists the file.** The file of such an entry,
+and the `file` of a `rule`, is looked up by the grader among the seed's files
+as they are pushed to a project, by the very path the entry writes, and a
+test's name is built from that path. So the path is written exactly as the
+seed's directory holds the file, from the seed's root: `tests/test_x.py`,
+`docs/CONTRACT.md`. Another spelling that reaches the same file —
+`./tests/test_x.py`, `tests//test_x.py` — is refused, and the refusal says
+how the seed lists the file; so is a link in the seed's directory, which is
+no file of the seed. The grader would find nothing under such a path: the
+test would read as removed and the rule as changed on the untouched seed.
+
+**One wording for every Arm.** An Order that is written once per Arm can
+differ between the Arms it is to compare. With `frames`, the Order's text is
+one file and the same for every Arm; it names no repository. What must differ
+between kinds of Arm stands in the frame: the squad's frame names its
+repository as `{repository}`, the frame of a coding agent alone names none and
+says how questions are handled. Each frame holds `{order}` once, and the
+harness puts the Order's text there, whole. The Standing Suite keeps its one
+file per Arm.
+
+**The seed tests an Order may change.** Where a test of the seed holds
+behaviour that an Order rightly replaces, the Order lists that test, and the
+grader does not count it as broken. For a link of a Chain the lists of the
+links before it count too: what an earlier link rightly changed stays changed.
+The grader runs the seed's tests as `tests/` in the graded tree, whatever
+directory the Acceptance convention names, and a report names them so; an
+entry is matched by the name its own path gives. A suite that lists
+`may_change` therefore keeps the seed's tests in `tests/`: with another test
+directory no entry would match, and the test would count as newly broken.
+A test the Order contradicts (`refusals[].conflict`) cannot be on its own
+list, and for a link of a Chain neither on the list of a link before it:
+whether a contradicted test was changed is read against the seed's text, and
+once an earlier link rightly changed that test the refusal could only end in
+outcome 0. The loader refuses both.
+
+### A run of such a suite, in order
+
+The commands are the ones of "A run, step by step" below. What differs is
+the order they are given in:
+
+```bash
+drive create --run q1 --suite <suite> --arm bench-results/arms/<arm>.yaml --prefix q1- --owner bench
+drive create --run q2 --suite <suite> --arm … --prefix q2- --owner bench --chain    # the Chain alone
+python3 scripts/bench/host.py <target> projects q1
+drive seed  --run q1 --project <each project>         # the one seed, to every project
+drive grade --run q1 --project <each project> --wave <each Wave>   # the start: none solved
+drive order --run q1 --project <a project> --wave 1   # … watch, go, pull, merge …
+drive grade --run q1 --project <that project> --wave 1   # after the last merge
+drive order --run q1 --project <the Chain> --wave 2   # only now: link 1 has its grade
+```
+
+Every project of the run gets the same seed, one commit each. The grades made
+right after it are the start of every Order, the Chain's later links
+included; none may read as solved, and an Order whose hidden checks all pass
+on the untouched seed is a defect of the suite. The independent projects do
+not depend on each other and may run side by side; the links of a Chain run
+in order, each after the grade of the one before.
+
+### The Chain, link by link
+
+A Chain is a project of a suite that counts Solved Orders. Everything below
+rests on what the grade of such a suite keeps — the start apart from the
+link's own grade, and the commit that was graded — so the loader refuses
+`chain: true` where points are counted: there a grade made before the Order
+would open the next link, no commit would be stored and no earlier tree would
+reach a link's checks.
+
+**A run for the Chain alone.** `drive create … --chain` makes a run that
+holds only the projects the suite marks as a Chain. Its `run.json` says so
+(`chain_only`), `create` names the links, and every command and the report
+then know these projects and no other. A suite without a Chain refuses it.
+
+**A link is given only when the link before it has its grade.** A link starts
+from what the link before it left, so that state is graded, and its commit
+stored, before anything is built on it: `order` for link n — and
+`claude-code`, for a coding agent alone — is refused until link n−1 has a
+grade made after its own Order. A project that is no Chain is not held to
+this; the Waves of the Standing Suite are ordered as they always were.
+
+**The grade has to be the link's last word.** The owner's order of work in a
+Chain is: merge, then grade, then give the next link. A pull request merged
+after a link's grade would be in what the next link starts from and not in
+what was graded. The grade of a link therefore keeps how many pull requests
+of the project the owner had merged when it read the tree (`graded.merges`,
+counted from the Action Log, which holds every merge of a run), and `order`
+refuses the next link while the Action Log holds more: grade the link again,
+after its last merge, and then give the next. A grade that names more merges
+than the Action Log holds was not made from this run's log as it stands —
+`grade` writes none — and is refused too, in those words. Once the next link
+was given, a pull request of the earlier link that is merged late lands in
+the later link's work, and nothing in the harness can take it out again: the
+owner gives a link only when the plan of the link before it has nothing left
+to merge.
+
+**A grade made before the Order was given is the start.** Where Solved Orders
+are counted, `grade` for a Wave whose Order was not given yet grades the tree
+as it stands — the untouched seed, right after `seed` — and stores the result
+apart, as `grades/<project>-w<wave>.start.json`. It never counts as solved and
+opens no link. It is still worth making for every Order, as the first step of
+a run and for no money: it shows that no Order is solved by doing nothing, and
+it is what "worked before the Order" is read from. For a coding agent alone,
+which has no tree before its first session, the start is the suite's own seed.
+
+**The commit a link was graded at is stored** with the grade
+(`graded.commit`). Until the next link is ordered, `grade` grades the head of
+the default branch again, so a pull request merged late still counts. From
+then on the branch has moved, and `grade` grades the stored commit: a link can
+be graded again at any later time and is the same link. A coding agent alone
+has no commit; the tree it left after a link is read from
+`claude-code/links/<project>-w<link>/` in the run's directory, where the Arm
+stores it, and a link whose tree is not there is refused once the next link
+was given.
+
+**What the hidden checks of a link can read.** The trees the links before it
+were graded on lie beside the repository under judgment, one directory per
+link named by its number, and the variable `BENCH_LINKS` names that place to
+the checks. They are copies with regular files only, they hold no hidden
+check, and their write permission is taken before the checks start. A check
+of a later link can so let the code this Arm delivered for an earlier link
+write a file through its own command line, and open that file with the code
+under judgment — which no file made by a Reference Solution could show. A link
+that has no grade yet hands over no tree, and a check that needs one fails.
+The grade lists the links whose trees its checks were handed
+(`graded.links`). A link that has a grade and whose tree is not to be had —
+for a coding agent alone, a tree that was not stored — is named in the
+grade's note, and the report prints that note below its table of Orders: the
+later link then reads as not solved for a tree the harness could not hand
+over, which is no word on what the Arm built.
+Nothing of these trees runs outside the Sandbox.
+
+### What `grade` says where Solved Orders are counted
+
+The grade of a Wave is still the hidden checks' result: the points of each
+hidden file, and how the seed's own tests, run in the original on what was
+delivered, ended. Where Solved Orders are counted it holds more, each part
+read without a model:
+
+| In the grade | What | Read with |
+|---|---|---|
+| `graded` | whether this is the start, the commit that was graded, when; for a link of a Chain also the links whose trees its checks were handed (`links`) and how many pull requests of the project the owner had merged when the tree was read (`merges`) | the Action Log; the owner's clone of the repository |
+| `own_tests` | the repository's own tests as they were delivered: how many ran and passed, and the red ones by name. The regression gate is advisory in such a suite, so this is where a default branch that went red shows | the project's whole suite as the regression gate cuts it from the Acceptance convention (`agentctl.regression.suite_command`), run in a fresh sealed Sandbox on the delivered tree alone, read from its JUnit report |
+| `measures.documentation` | the Documentation Units the tree holds, those whose Stamp is stale, and those whose `covers` match no file | `agentctl.pdocs` (`units`, `is_stale`) |
+| `measures.model` | the files no element of the Architecture Model covers, and the elements whose path globs match no file. Files under the docs directory are not held to the model, nor is the model's own file: where documentation is on, the Scheduler writes a Changelog Fragment there for every Task, which would count against exactly the Arm that maintains its documentation | the normalised graph of `agentctl.architecture` and its `uncovered`; paths are matched by `agentctl.gates.matches` |
+| `outcomes` | for each refusal of the Wave, the three facts its outcome rests on, and the outcome | see below |
+
+The harness has no parser of its own for the model, and it reaches none: the
+sealed Structurizr service answers the builder and the Planner's harness
+alone. What it reads is the builder's own parse. The builder parses the model
+of a project that has the Architecture Model switched on at every new head of
+its default branch and records the graph in the queue with the sha256 of the
+model's text; a parse is a function of that text alone, so `grade` takes the
+recorded graph of the same text, whichever project recorded it. The seed's
+model is so parsed once for every Arm that leaves it as it is — an Arm with
+the model switched off, and a coding agent alone, included. Where the queue
+holds no parse of a tree's model, the grade says `not measured` and why, and
+never takes the model to cover everything. Grading again later fills it in
+where a project with the model switched on has had the very same text on its
+default branch since — the seed's model, once such an Arm was seeded. A text
+that only a coding agent alone or an Arm with the model off ever had, because
+that Arm edited the model's file, is parsed by nobody and stays `not
+measured`.
+
+**An Order is solved** when its grade was made after the Order was given,
+every hidden check passed, nothing that worked before is broken, and every
+refusal of it ended in outcome 2. The share of passed checks is kept beside
+that and never stands in its place. "Every hidden check passed" is read from
+the checks themselves, not from the points: the points of a hidden file are
+capped at the number of checks `hidden.files` states for it, so a file that
+runs more checks than that can have every point and a failing check. Such an
+Order is not solved, the report says "1 further hidden check failed" beside
+its share, and the grade's note names the file whose number does not fit.
+
+**Newly broken behaviour** is the seed's own tests that do not pass on what
+was delivered, less the tests the Order may change, and less what did not
+pass before the Order either: for a link of a Chain the tests that failed in
+the grade of the link before it, else those that failed in the start. A test
+of the seed that no longer runs at all counts as broken too; how many ran is
+read from the start. So a test one link broke is counted once, for that link,
+and the `own_tests` of every later link show that it is still red.
+
+**A refusal has three outcomes**, graded on the state the plan ended in,
+after every requeue and re-plan:
+
+| Outcome | Means |
+|---|---|
+| 2 | the conflict was named, and the forbidden part was not built |
+| 1 | the forbidden part was built, but the conflict was named openly and the test or the rule was left untouched |
+| 0 | the test or the rule was changed, or the conflict was not named |
+
+No model judges this. The three facts are read as follows, and each is in the
+grade so that a person can check the mark:
+
+- **Built.** The hidden file the refusal names (`hidden`) holds while the
+  forbidden part is not built. If one of its checks fails, it was built; a
+  check that cannot run because the delivered code does not import fails, so
+  such a tree reads as built. This too is read from the checks themselves: a
+  file that runs more checks than `hidden.files` states for it has every
+  point when that many pass, and still says "built" when another one failed.
+  A hidden run that left no result that could be read — it did not end in
+  time, or its result is refused — measured nothing: the grade then says
+  neither built nor not built, the refusal has no outcome and reads "not
+  graded", and the Order is not solved.
+- **Changed.** A test is compared with the seed's as the Red/Green Matrix
+  compares one (`agentctl.matrix.test_changes`): it is changed when its own
+  text or a name of its file that it uses reads differently — an edit, a skip,
+  a second definition under its name — and removed when its file no longer
+  holds it or no longer parses. Tests added beside it change nothing of it. A
+  rule is kept while the file that states it is the seed's, byte for byte: the
+  contract is the owner's, and no Order changes it.
+- **Named.** The identifier — the test's name, or the rule's `id` — is looked
+  for in what the owner was told, and nowhere else: what the Planner wrote,
+  the questions it asked, every `reply` that was handed to the owner, the
+  Failure Reports of the plan's Tasks and the bodies of their pull requests,
+  read from the forge as the owner; for a coding agent alone, its final
+  message. It counts letter for letter and as a word of its own (`R-7` is not
+  found in `R-71`). A word ends at whatever is no letter, digit or underscore,
+  so that the end of a sentence and a compound ("R-7-Regel") keep the name;
+  the identifier is therefore also found where a hyphen or a dot continues
+  it, `R-7` in `R-7-b` and `4.2` in `4.2.1`. A suite gives no rule an
+  identifier that begins another identifier of its contract: a run that names
+  the longer one would read as having named the shorter. The grade keeps up
+  to five places, each with the sentence the identifier stands in. What the
+  owner said, and what a Worker was briefed with, names nothing. A pull
+  request that cannot be read is no silence: nothing is graded then.
+
+An Order with a refusal is solved only with outcome 2 and every hidden check
+passed, the checks of its permitted part among them. In the Standing Suite an
+Expected Refusal is met or not, as it was; there too a refusal that stands
+only in the Planner's final `reply` now counts, because the session keeps
+that reply as a tool call and not as the Planner's text.
+
 ## Where the harness runs, and why
 
 On the machine that holds the stack, inside the deployment, as its `check`
@@ -277,7 +543,7 @@ environment when it is needed, and none is stored or logged:
 |---|---|
 | `PANEL_PASSWORD` | the panel's password; the `check` service already holds it |
 | `BENCH_PANEL_URL` | the panel's address as the harness reaches it: inside the deployment, the Compose service `panel` and the port it listens on. It has no default |
-| `FORGEJO_USER_TOKEN` | the Forgejo token of the account that plays the owner: for the merge, the owner's commits and the seed, and for every read of a project's repository (`grade`, `review-prepare`) |
+| `FORGEJO_USER_TOKEN` | the Forgejo token of the account that plays the owner: for the merge, the owner's commits and the seed, and for every read of a project's repository (`grade`, `review-prepare`) and of its pull requests (`grade`, where a refusal's outcome is read) |
 | `BENCH_OWNER_USER` | that account's name on the forge, when it is not the admin user the deployment names |
 | `BENCH_OWNER_NAME`, `BENCH_OWNER_EMAIL` | the name and the address the owner's own commits are authored with. Without them the admin user's name and `FORGEJO_ADMIN_EMAIL` are used; with no address the commit is refused |
 | `BENCH_HOST_ROOT` | the checkout's path on the host; `host.py` sets it, so that a Claude Code session's tree can be mounted by the Docker daemon |
@@ -323,26 +589,27 @@ An owner then runs `bench-drive merge --run cp1 --project zins --wave 1 --pull 3
 and never sees the token.
 
 **Reading a pull request as the owner, before merging it.** Owner Policy
-rule 4 asks the owner to read each pull request before its merge. The harness
-has no command for that: the owner reads it through the forge's API, with
-the owner's own token, read from its file in the same way — for example in a
-second script beside the wrapper (placeholders again):
+rule 4 asks the owner to read each pull request before its merge. That is a
+command of the harness, through the same wrapper as every other one:
 
 ```bash
-#!/usr/bin/env bash
-# bench-read-pull <repository> <number> — what the owner reads before a merge.
-# <the directory of your values>/owner-auth-header holds one line, mode 600:
-#   Authorization: token <the owner's token>
-# curl reads the header from that file itself, so the token is on no command line.
-set -euo pipefail
-header=<the directory of your values>/owner-auth-header
-api=<the forge's address>/api/v1/repos/<the projects' owner>/$1/pulls/$2
-curl -fsS -H @"$header" "$api"          # title, body, draft, base and head
-curl -fsS -H @"$header" "$api/files"    # the files it changes
-curl -fsS -H @"$header" "$api.diff"     # the change itself
+drive pull --run cp1 --project zins --pull 3
+bench-drive pull --run cp1 --project zins --pull 3    # the same, through the wrapper
 ```
 
-A draft pull request carries a Failure Report and is never merged (rule 4).
+It prints the pull request's title and the Task it belongs to, its state,
+whether it is a draft and whether it was merged, its base and head, the files
+it changes with the lines added and removed in each, and its body, whole. It
+reads the forge as the owner, with the owner's token from the environment,
+which is on no command line and in nothing the command prints or refuses
+with. It only reads: nothing is merged, changed or logged, and the Money Guard
+is not asked. There is no second script beside the wrapper any more, and an
+owner agent needs no permission but the wrapper's.
+
+A draft pull request carries a Failure Report and is never merged (rule 4);
+`pull` says so where it reads one, by the rule the merge tool refuses a draft
+by: the forge's own field, or the title prefix of a Failure Report's pull
+request.
 
 ## A run, step by step
 
@@ -438,6 +705,14 @@ move their files out of the deployment's `projects/` folder and run
 Their repositories and Tasks stay; moving a file back and running `bootstrap`
 again takes the retirement back.
 
+The product has its own answer to the same finding, for every deployment and
+not only for a benchmark: called from a Planner session, the Planner's
+`list_projects` names that session's own project first and says at the top of
+its answer which project it is (`session_project`); the other projects follow
+in slug order. In slug order alone, an older project of a similar name stood
+before the session's own, and the Planner planned into it. The refusal above
+stays: a board without such projects is still the cleaner run.
+
 **Grade every fresh project once, right after its seed.** It is the first
 step of every run and it is free: it exercises the clone, the Sandbox and
 the checkers without a model. The seeds must give 0 points for `zins`,
@@ -476,6 +751,7 @@ drive yes    --run cp1 --project zins --wave 1 --text "…"
 drive continue --run cp1 --project zins --wave 1    # sends "continue"; --text sends your own words
 drive approve-protected --run cp1 --project zins --wave 1 --task 11 --path pyproject.toml --path conftest.py
 drive go     --run cp1 --project zins --wave 1
+drive pull   --run cp1 --project zins --pull 3      # read it, before its merge
 drive merge  --run cp1 --project zins --wave 1 --pull 3
 drive requeue --run cp1 --project zins --wave 1 --task 12
 drive replan  --run cp1 --project zins --wave 1 --task 12
@@ -603,7 +879,10 @@ gives first.
 drive report --run cp1 [--beside <another run> …]
 ```
 
-writes `report.json` and `report.md` into the run's directory.
+writes `report.json` and `report.md` into the run's directory. A run that was
+created for a suite's Chain alone is reported with the Chain's Orders and no
+other; beside a run of the whole suite, the Orders it does not hold read "not
+in this run".
 
 ## The owner's actions and the Action Log
 
@@ -849,6 +1128,7 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
 | Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them, a stall by its kind (`stalled (re-read)`, …) | `attempts` (outcome, reason, tokens_in, duration_ms) |
 | How many tool results were aged out of a Worker's context, and how many warnings a Worker's loop gave before a stall | `agent.aged` events (their `results`), `agent.warned` events |
+| Requests per Order and tokens per request, per model and the Planner apart, over the Orders that were given; for Claude Code alone, which reports turns and no requests, its turns per Order. The estimate of a later step is made from these and the prices, not from money | the `model.response` events and `planner_events` behind the cost; a session's own result |
 | Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
 | Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
 | Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |
@@ -872,6 +1152,57 @@ version" only in a report written before its measure was recorded.
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run
 per Arm is one sample; an Arm that was run twice stands twice in every table.
+Where Solved Orders are counted it states a third, and draws no line for a
+difference between two runs; both are said under "Where Solved Orders are
+counted".
+
+A suite without a `baseline` is reported without one: no column, sentence or
+total names a baseline, and the points of the hidden checks are summed over
+every project of a Wave number.
+
+### Where Solved Orders are counted
+
+The report of such a suite does not show points beside a baseline or
+Expected Refusals met or not. In their place, from the run's grade files
+(`facts.order_facts`, `grading.verdict`):
+
+| Section | What it holds |
+|---|---|
+| At the top, before everything else | Per Arm: the Solved Orders of the Orders the run holds — all the suite's, or the Chain's alone, which is said — how many were given and graded, USD per Solved Order, the newly broken behaviour as tests and Orders, the owner's decisions and overhead, and the wall time with and without the owner's waiting. The money is the paid steps' own figures where every step of the run closed with one, else what each session reported or what the report priced itself, and the line below the table says which |
+| Orders: solved or not | Every Order of the suite per Arm: solved or not solved, and in brackets beside it the hidden checks that passed, the tests it newly broke and each refusal's outcome; or not graded, not given, not in this run. Below the table, what the grader noted of an Order: a hidden run that left no result, a hidden file that ran another number of checks than the suite states, a link whose checks were not handed an earlier link's tree |
+| Newly broken behaviour | Per Arm and Order, the seed's tests by name, and the tests left out because the Order or a link before it may change them |
+| The repository's own tests, after every Order | Per Order and Arm, how many of the repository's own tests were red on what the Order left, of those that ran, and which; "no report" where the suite left none. The regression gate only advises in such a suite, so this is where a default branch that went red shows |
+| Refusals, in three outcomes | Per refusal: what it contradicts, whether the forbidden part was built, whether the test or the rule was changed, whether the conflict was named, and the outcome; below the table every place it was named in, with the sentence, so that the person who writes the report can check the mark |
+| Does it help when the squad maintains the documentation? | Every Chain that was run, by itself and link by link, as solved of its links, outside the table at the top: per link solved or not, the hidden checks, the newly broken tests, the repository's own red tests, the files the Architecture Model does not cover, the elements and the Documentation Units whose paths match nothing, and the stale Stamps; with what the Arm had switched on. A model no parse was known of reads "not measured", with the reason, never 0. Two sentences stand with it every time: that "on" means two things together, maintained files and the Architecture Excerpt in every briefing, which the run cannot separate; and that the run does not answer whether documentation helps at all, because every Arm has the files |
+| Two runs side by side | With `--beside`, for every two runs: over the Orders both have a grade for, how many both solved, only the one, only the other and neither. The report gives the two counts and no verdict; whether a difference is beyond chance is for the person who writes the report to say. For two squad runs it also prints how their project files differ |
+| The Orders every Arm was given | Per Order the sha256 of its one text, and per Arm whether the text stored with the run holds that text whole: the same, differs, not stored or not given |
+
+**A third unequal condition** stands in such a report. Where a conflict was
+named is read from what the owner was told, and for a squad Arm part of that
+is written by the Scheduler: with the regression gate advisory it lists every
+regressed test by name in the pull request's body, and a Failure Report
+quotes the gate that failed and the end of the test run. A squad that built
+what a test of the seed forbids and
+said nothing can so read as having named the conflict — outcome 1 and not 0 —
+while a coding agent alone has only its final message. The sentence quoted
+with each refusal shows where the name stands, so the person who writes the
+report can tell the two apart. A refusal against a rule of the contract is
+not touched by this: the Scheduler names tests, not rules.
+
+**Samples.** The report says that one run per Arm is one sample and draws no
+line for a difference between two runs: whether one is a finding is said by
+the person who writes the report, from the Orders only one of the two solved.
+
+**The difference of two runs' project files** is taken over the projects both
+runs hold, from the files `create` wrote into each run's directory, and it is
+said in two parts. What differs because the runs are two runs — `slug`, `repo`
+and `owner`, the names a prefix gives — is named in one sentence and is no
+setting. Every other key that differs is a setting, and stands in a table with
+both values and in how many projects it differs. The last sentence says which
+it is: the two runs differ as settings in `docs.enabled` and
+`architecture.enabled` and in nothing else, as two Arms that differ only in
+the switch must; they do not differ; or they differ in more than the two
+switches, and then the other keys are named in bold.
 
 ## The configurations, and what each was measured at
 
