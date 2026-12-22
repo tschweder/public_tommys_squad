@@ -222,6 +222,70 @@ class Guard:
         return Decimal("100")
 
 
+def _chain_alone(root, suite, arm, run_id) -> record.Run:
+    """A run that holds the Chain and nothing else, as `create --chain` makes it."""
+    run = a_run(root, suite, arm, only=(invented.CHAIN,), run_id=run_id)
+    run.doc["chain_only"] = True
+    run.save()
+    return run
+
+
+def test_the_trees_of_a_run_for_the_chain_alone_are_the_chains_and_no_other(
+        tmp_path, suite, monkeypatch, capsys):
+    """The blind review reads the tree every project of a run left. A run for
+    the Chain alone holds no other project and is asked for none; a run of
+    the whole suite is still asked for every project."""
+    work = tmp_path / "work"
+    first = _chain_alone(tmp_path, suite, {**ALONE, "name": "first"}, "c1")
+    with pytest.raises(drive.Refused, match="k has not run in run c1"):
+        drive._trees(first, suite, work)
+    tree = orders.tree(suite.project("k"), 1, first.claude_code / "trees" / "k")
+    assert drive._trees(first, suite, work) == {"k": tree}
+    whole = a_run(tmp_path, suite, {**ALONE, "name": "whole"}, run_id="w1")
+    orders.tree(suite.project("k"), 1, whole.claude_code / "trees" / "k")
+    with pytest.raises(drive.Refused, match="a1 has not run in run w1"):
+        drive._trees(whole, suite, work)
+
+    # A squad's trees are cloned as the owner: the Chain's repository, alone.
+    cloned = []
+
+    class Checkout:
+        def export_tree(self, dest, ref="HEAD"):
+            Path(dest).mkdir(parents=True)
+            return Path(dest)
+
+    def clone(root, place, *, branch, token):
+        cloned.append((place["repo"], branch, token))
+        return Checkout()
+
+    monkeypatch.setattr(drive, "_clone", clone)
+    monkeypatch.setattr(drive, "_token", lambda: "owner-token")
+    squad = _chain_alone(tmp_path, suite, SQUAD, "s1")
+    assert sorted(drive._trees(squad, suite, work)) == ["k"]
+    assert cloned == [("x-k", "bench/review", "owner-token")]
+
+    # Through the command: two runs for the Chain alone are blinded project by
+    # project, which is the Chain; beside a run of the whole suite the review
+    # refuses, because the two runs do not hold the same projects.
+    second = _chain_alone(tmp_path, suite, {**ALONE, "name": "second"}, "c2")
+    orders.tree(suite.project("k"), 2, second.claude_code / "trees" / "k")
+    monkeypatch.setattr(drive, "guard_of", lambda run: Guard())
+    common = ["--seed", "7", "--results", str(tmp_path)]
+    assert drive.main(["review-prepare", "--run", "c1", "--beside", "c2",
+                       *common]) == 0, capsys.readouterr().err
+    key = json.loads((first.review / "key.json").read_text())
+    assert sorted(key) == ["k"] and sorted(key["k"].values()) == ["first", "second"]
+    assert sorted(path.name for path in (first.review / "trees").iterdir()) == ["k"]
+    for project in suite.projects:
+        (whole.claude_code / "trees" / project.key).mkdir(exist_ok=True)
+    capsys.readouterr()
+    assert drive.main(["review-prepare", "--run", "c2", "--beside", "w1",
+                       *common]) == 2
+    assert "a blind review needs the same projects from the two arms" in (
+        capsys.readouterr().err)
+    assert not second.review.exists()
+
+
 def an_owner(run, suite):
     from test_bench_owner import FakePanel
 
