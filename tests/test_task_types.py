@@ -26,7 +26,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agentctl import queue, spec, stages  # noqa: E402
+from agentctl import owner_words, queue, spec, stages  # noqa: E402
 from test_plan_intent import (  # noqa: E402,F401
     as_owner,
     call,
@@ -243,14 +243,18 @@ def test_a_task_that_still_lists_tests_it_may_remove_is_filed_with_a_warning(con
                   goal=OLD_SECTION, acceptance_criteria=["the largest line gets it"],
                   test_paths=["tests/test_geld.py"], impl_paths=["geld.py"],
                   acceptance=ACCEPTANCE)
-    # A Task without the heading is told nothing of it, whatever its type.
+    # A Task without the heading is told nothing of it, whatever its type. This
+    # `change` comes through the board's MCP door, which has no Planner session:
+    # it is told that its quotation of the owner was not checked, and nothing
+    # else.
     plain = dict(intent, goal="The rest goes to the largest line.\n\n## Rule it"
                   " replaces\n\n- As it is: the rest goes to the first line.\n- As it"
                   " shall be: to the largest.\n- Where the owner said so: the order.",
                  type="change")
     preview = json.loads(text_of(call(planner_factory(conn), "preview_task", **plain)))
     as_owner(conn)
-    assert preview["valid"] and preview["warnings"] == []
+    assert preview["valid"]
+    assert preview["warnings"] == [{"message": owner_words.UNCHECKED}]
 
     preview = json.loads(text_of(call(planner_factory(conn), "preview_task", **intent)))
     as_owner(conn)

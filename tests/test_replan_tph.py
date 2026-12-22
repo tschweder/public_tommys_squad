@@ -133,17 +133,17 @@ def test_tph_starts_one_turn_whose_first_message_the_system_wrote(
 def test_the_turn_may_end_with_parked_drafts_that_name_the_task_they_replace(
         conn, fresh_db, planner_conn_factory, tph_servers, fake_model):
     """The Planner files the re-cut in the same turn, with no yes asked first,
-    and the drafts wait for the owner's go: nothing else moved."""
+    and the drafts wait for the owner's go: nothing else moved. The re-cut is
+    of the type the failed Task had: only the owner says that a rule is
+    replaced (the test below)."""
     project = make_project(conn)
     session = make_session(conn, project)
     task_id = failed_task(conn, project, session)
     intent = {"project": "replanproj", "title": "Round the net to cents",
-              "goal": ("Round the net to cents.\n\n## Rule it replaces\n\n"
-                       "- As it is: the net is not rounded.\n- As it shall be:"
-                       " to cents.\n- Where the owner said so: the re-plan."),
+              "goal": "Round the net to cents.",
               "acceptance_criteria": ["K1 cents"],
               "test_paths": ["tests/test_net.py"], "impl_paths": ["src/net.py"],
-              "acceptance": ACCEPTANCE, "replaces": task_id, "type": "change"}
+              "acceptance": ACCEPTANCE, "replaces": task_id, "type": "feature"}
     script, base_url = fake_model(
         {"content": None, "tool_calls": [{"name": "create_task", "arguments": intent}]},
         _done("Filed Task as a draft that replaces the failed one; give go when ready."))
@@ -167,6 +167,52 @@ def test_the_turn_may_end_with_parked_drafts_that_name_the_task_they_replace(
     state = conn.execute("SELECT state FROM tasks WHERE id = %s", (task_id,)).fetchone()
     conn.commit()
     assert state == ("failed",)
+
+
+def test_in_the_re_plan_turn_a_re_cut_becomes_a_change_only_on_the_owners_word(
+        conn, fresh_db, planner_conn_factory, tph_servers, fake_model):
+    """The failed Task is a `feature`. The re-plan turn's re-cut as a `change`
+    is refused — the system wrote the turn's message, and no word of the owner
+    stands after it — and nothing is filed. Once the owner answered, the same
+    re-cut, quoting that answer, is filed."""
+    project = make_project(conn)
+    session = make_session(conn, project)
+    task_id = failed_task(conn, project, session)
+    answer = "Ja, das Netto wird ab jetzt auf Cent gerundet."
+    intent = {"project": "replanproj", "title": "Round the net to cents",
+              "goal": ("Round the net to cents.\n\n## Rule it replaces\n\n"
+                       "- As it is: the net is not rounded.\n- As it shall be:"
+                       " to cents.\n- Where the owner said so: the owner answered"
+                       f" \"{answer}\""),
+              "acceptance_criteria": ["K1 cents"],
+              "test_paths": ["tests/test_net.py"], "impl_paths": ["src/net.py"],
+              "acceptance": ACCEPTANCE, "replaces": task_id, "type": "change"}
+    filing = {"content": None, "tool_calls": [{"name": "create_task", "arguments": intent}]}
+    script, base_url = fake_model(filing, _done("May the rule change?"),
+                                  filing, _done("Filed the re-cut as a change."))
+    server = tph_servers(conn_factory=planner_conn_factory,
+                         endpoint_for=lambda: _endpoint(base_url))
+
+    assert _replan(server, task_id)[0] == 200
+    wait_until(lambda: _finished(fresh_db, session, REPLIED), what="the re-plan turn",
+               timeout=15)
+    results = [row["payload"]["content"] for row in _events(fresh_db, session)
+               if row["kind"] == "tool_result"]
+    assert f"Task {task_id} failed as a `feature`" in results[0]
+    assert "only on the owner's word" in results[0]
+    assert conn.execute("SELECT count(*) FROM tasks WHERE replaces = %s",
+                        (task_id,)).fetchone() == (0,)
+    conn.commit()
+
+    assert server.request("POST", f"/sessions/{session}/messages",
+                          body=json.dumps({"content": answer}).encode())[0] == 200
+    wait_until(lambda: len(script.requests) == 4
+               and _finished(fresh_db, session, REPLIED), what="the owner's turn",
+               timeout=15)
+    drafts = conn.execute("SELECT state, task_type FROM tasks WHERE replaces = %s",
+                          (task_id,)).fetchall()
+    conn.commit()
+    assert drafts == [("parked", "change")]
 
 
 def test_a_re_plan_turn_offers_the_planner_the_tools_of_any_other_turn(

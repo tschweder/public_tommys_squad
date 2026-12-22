@@ -533,7 +533,7 @@ def test_a_change_task_without_the_rule_it_replaces_is_refused(conn, name):
         problems
     for said in ("`## Rule it replaces`", "the rule as it is",
                  "the rule as it shall be", "where the owner said so",
-                 "in the owner's words where possible"):
+                 "in a quotation of the owner's own words"):
         assert said in planner_tools.RULE_REFUSAL, said
 
 
