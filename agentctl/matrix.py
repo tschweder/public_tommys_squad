@@ -26,8 +26,13 @@ beside it. The rules it is read by:
 - **a new test, and a retired test in its new form, must be green** after the
   implementation, and a test is changed in the test Stage only: one changed
   after its red run was never red as it now stands;
-- **an existing test must be green before and after** — a Task proves its own
-  change, and a suite that was already failing proves nothing about it;
+- **an existing test must be green after the implementation** — and before
+  it, unless it failed on the base commit already: such a test, kept as it
+  was, still failing in the red run — the plain one, where it holds the test
+  — and passing after the implementation, is *repaired* (:func:`repaired`);
+  one that still does not pass after it is
+  refused, and the refusal names the way past it — its file left out of the
+  Acceptance Command (:func:`red_before_sentence`). It is never removed;
 - **only a Task of type ``change`` retires a test** — in every other Task an
   existing test that was changed, or that the red run no longer holds, is
   refused by name, with the type a Task that replaces a rule is filed with. No
@@ -37,7 +42,11 @@ A package sealed before that was read per function — one edited entry of a
 parameter list changed every case — and by a list: an existing test could go
 when the Specification named it under ``## Tests it may remove``
 (:func:`removable`), and any Task could change one that was red first. Such a
-package is still read by that rule (``per_case``).
+package is still read by that rule (``per_case``). A package sealed before a
+test that failed on the base commit could count as repaired was judged with
+every existing test green before the Task, and with a Task of type ``change``
+free to remove one that was not, on the proof run alone; it is read by that
+rule (``repairs``).
 
 Whether a failure is *an assertion* is the test runner's wording, so it is a
 pattern: the default knows pytest and unittest, and a project names its own
@@ -53,7 +62,10 @@ same way every time is a proof of nothing, whichever way it ended first.
 A retired test is held by one more run, the **proof run**: the base commit's
 test files over the green commit. :func:`proof_entries` reads how each retired
 test ended there — it must fail, unchanged, on the new implementation — and
-:func:`old_tests_section` is what the pull request says of them.
+:func:`old_tests_section` is what the pull request says of them. A test that
+failed on the base commit already fails there whatever the Task changed, so
+the run proves nothing of it: removed, it is refused; changed, its new form
+holds it, red before the implementation and green after it.
 
 Everything here is pure: no Sandbox, no queue, no model. ``carry`` decides what
 a problem costs; ``verify`` rebuilds the matrix from the stored reports.
@@ -96,6 +108,21 @@ REMOVALS = "Tests it may remove"
 #: top of a test file, which every test of the file runs after.
 TOP_LEVEL = "a statement at the top of the file"
 
+#: How a test ended the base commit's run when it was red there: it failed, at
+#: an assertion or by a crash (JUnit's ``failure`` and ``error``).
+RED_ON_BASE = ("failure", "error")
+
+#: The way past a test that failed on the base commit and that no
+#: implementation can make pass — a test that pins a file the owner changed by
+#: its hash is one. It is no Worker's: it is a Task whose Acceptance Command
+#: does not run the test's file. Every sentence about such a test says what it
+#: has to do and this, the way out before any name it lists, so that a reader
+#: who sees only the beginning of a refusal — a re-plan quotes the reason of
+#: each failed attempt bounded — sees it.
+WAY_OUT = "its file is left out of the Acceptance Command"
+MUST_PASS = "it must pass after the implementation, or " + WAY_OUT
+_NEVER_REMOVED = "a test that failed on the base commit is never removed: " + MUST_PASS
+
 
 def red_kind(detail, *, pattern: str = ASSERTION) -> str:
     """How one test ended a run: ``assertion``, ``crashed``, ``passed``,
@@ -118,7 +145,8 @@ def red_kind(detail, *, pattern: str = ASSERTION) -> str:
 def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
           changed=(), altered=(), removable=(), renamed=None,
           crash_is_red: bool = True, per_case: bool = True, cases=None,
-          why=None, retires: bool = False, task_type=None) -> list:
+          why=None, retires: bool = False, task_type=None,
+          repairs: bool = True) -> list:
     """One row per test, sorted by name.
 
     ``base``, ``red``, ``green`` and ``stubbed`` are ``junit.details`` of the
@@ -140,14 +168,20 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     red run (between the test commit and the green one); and ``renamed`` maps
     a new test's definition to the existing one it is a copy of.
 
-    ``crash_is_red`` and ``per_case`` are the rules. ``crash_is_red=False``
-    builds the rows a package sealed before a crash was red holds — ``error``
-    where a crash is. ``per_case=False`` builds the rows a package sealed
-    while the matrix was read per function holds — ``changed`` for every case
-    of a changed definition, ``existing`` for a test that is gone — and reads
-    them with ``removable``, the Specification's list of tests it might remove
-    (:func:`removable`), which nothing else reads. Both read the rows by the
-    rule they name, so ``verify`` confirms what was judged then.
+    ``crash_is_red``, ``per_case`` and ``repairs`` are the rules.
+    ``crash_is_red=False`` builds the rows a package sealed before a crash was
+    red holds — ``error`` where a crash is. ``per_case=False`` builds the rows
+    a package sealed while the matrix was read per function holds — ``changed``
+    for every case of a changed definition, ``existing`` for a test that is
+    gone — and reads them with ``removable``, the Specification's list of
+    tests it might remove (:func:`removable`), which nothing else reads.
+    ``repairs=False`` reads the rows as a package sealed before a test that
+    failed on the base commit could be repaired was judged: every existing test
+    green before the Task, and a test retired by a Task of type ``change``
+    held by the proof run alone. It builds the same rows, and only what they
+    are read by differs; a package read per function is read by that rule too.
+    Each reads the rows by the rule it names, so ``verify`` confirms what was
+    judged then.
     """
     base, red = base or {}, red or {}
     changed = set(changed)
@@ -165,6 +199,7 @@ def build(base, red, green, *, stubbed=None, pattern: str = ASSERTION,
     rows.crash_is_red = crash_is_red
     rows.per_case = per_case
     rows.retires = bool(retires) and per_case
+    rows.repairs = bool(repairs) and per_case
     rows.task_type = task_type
     rows.altered = set(altered)
     rows.removable = [] if per_case else list(removable)
@@ -499,6 +534,7 @@ class Rows(list):
         self.crash_is_red: bool = True
         self.per_case: bool = True
         self.retires: bool = False
+        self.repairs: bool = False
         self.task_type = None
         self.altered: set = set()
         self.removable: list = []
@@ -568,6 +604,7 @@ def _red_findings(rows) -> list:
     copies = set(moved.values())
     per_case = getattr(rows, "per_case", True)
     retires = getattr(rows, "retires", False)
+    repairs = getattr(rows, "repairs", False)
     removable = getattr(rows, "removable", ())
     stays = "; ".join(_stays(rows))
     apart = renamed | copies | set(moved)
@@ -627,12 +664,41 @@ def _red_findings(rows) -> list:
                         f" red run — it stays unless the Specification names it"
                         f" under \"{REMOVALS}\""))
                 continue
-            if row["base"] not in ("passed", "skipped"):
+            if row["base"] in ("passed", "skipped"):
+                continue
+            if not repairs:
+                # Read by the rule before: every existing test green first.
                 found.append(([name], f"{name} was not green before the Task"
                                       f" ({row['base']} on the base commit)"))
+            elif not _still_red(row):
+                # Red before the Task, and what repairs it is the
+                # implementation: one the test Stage made pass is not red
+                # before the implementation, and proves nothing about it.
+                # Read from the stubbed run, the test Worker kept the test
+                # and the stub may be what passed it: the sentence says what
+                # the Worker can do, so that the plain run reads it.
+                found.append(([name], f"{name} failed on the base commit"
+                                      f"{_where_not_red(row)}, before the"
+                                      f" implementation exists — a test that was"
+                                      f" red before the Task stays as it was and"
+                                      f" fails until the implementation makes it"
+                                      f" pass"
+                                      + ("" if _red_end(row)[0] else
+                                         ": keep its file collectable without the"
+                                         " implementation, so that the plain red"
+                                         " run reads it, and put a new test that"
+                                         " imports what does not exist yet into a"
+                                         " file of its own")))
             continue
         if row["kind"] == RETIRED:
             if gone(row):
+                if repairs and removed_red_test(row):
+                    # Removed, though it failed on the base commit: the
+                    # proof run would show it failing, which says nothing.
+                    # What to do and the way out come before the name.
+                    found.append(([name], f"{_NEVER_REMOVED} — {name} is not in the"
+                                          f" red run"))
+                    continue
                 # Removed. A Task of type `change` may; what holds the test
                 # then is not the red run.
                 if not retires:
@@ -819,6 +885,156 @@ def gone(row) -> bool:
             and row["stubbed"] in (None, "missing"))
 
 
+#: How a test that failed on the base commit ended a red run it did not fail.
+_HOW_IT_ENDED = {"passed": "passed", "skipped": "was skipped"}
+
+
+def _red_end(row) -> tuple:
+    """``(plain, end)``: the red run an existing test is read by before the
+    implementation, and how it ended there. It is the plain run wherever that
+    run held the test: the test commit as the test Stage left it, nothing
+    stubbed. The stubbed run is made for the Task's new tests and stubs every
+    name the implementation has yet to write — a name an owner's test may ask
+    for — so it is read only for a test the plain run did not hold, in a file
+    that run could not collect."""
+    if row["red"] not in (None, "missing"):
+        return True, row["red"]
+    return False, row["stubbed"]
+
+
+def _still_red(row) -> bool:
+    """Whether an existing test that failed on the base commit still failed
+    before the implementation, in the red run it is read by (:func:`_red_end`):
+    at an assertion or by a crash."""
+    return _red_end(row)[1] in (ASSERTED, CRASHED, ERROR_BEFORE)
+
+
+def _where_not_red(row) -> str:
+    """Where and how such a test did not fail before the implementation, as
+    the refusal says it."""
+    plain, end = _red_end(row)
+    how = _HOW_IT_ENDED.get(end, "did not fail")
+    if plain:
+        return f" and {how} in the red run"
+    return f", was not collected by the plain red run and {how} in the stubbed one"
+
+
+def repaired(rows) -> list:
+    """The tests a Task repaired, by name, in the rows' order: existing tests
+    that failed on the base commit, kept their text — not changed after the
+    red run either — still failed in the red run they are read by and pass in
+    the green run. What a package lists under ``tests.repaired`` and the pull
+    request names at its top; a package sealed before such a test counted
+    lists none. Where the matrix only reports, a test that ends green without
+    holding to all of it is not listed: the matrix's sentences report it."""
+    altered = getattr(rows, "altered", set())
+    return [row["test"] for row in rows
+            if row["kind"] == EXISTING and row["base"] in RED_ON_BASE
+            and _still_red(row) and row["green"] == "passed"
+            and definition(row["test"]) not in altered]
+
+
+def new_form_held(row, rows) -> bool:
+    """Whether a retired test's new form held to the rule of every changed
+    test: red before the implementation, green after it, and not changed after
+    its red run. Under ``required`` a green Task's every one did; where the
+    matrix only reports, its sentences name the ones that did not."""
+    return (_red_of(row, rows) is not None and row["green"] == "passed"
+            and definition(row["test"]) not in getattr(rows, "altered", set()))
+
+
+def red_before(rows) -> list:
+    """The existing tests that failed on the base commit and fail in the green
+    run too, by name: what the implementation did not make pass. The tests of
+    a file no run could collect are left out — its own row says what is
+    wrong."""
+    return [row["test"] for row in rows
+            if row["kind"] == EXISTING and row["base"] in RED_ON_BASE
+            and not gone(row) and row["green"] in RED_ON_BASE]
+
+
+def no_test(name: str, base) -> bool:
+    """Whether an entry of the base commit's run is no test: the pseudo-test
+    of a file that run could not collect — a name with no module in front that
+    did not pass or skip there. A runner that names its tests with no module
+    names tests that passed, and those are tests."""
+    return name.startswith("::") and base in RED_ON_BASE
+
+
+def removed_red_test(row) -> bool:
+    """Whether a row is a test that failed on the base commit and that the
+    test Stage removed: what the test gate refuses where a test that failed
+    before can be repaired, as the proof run refuses it (:func:`removed_red`).
+    The pseudo-test of a file the base run could not collect is no test
+    (:func:`no_test`), and is not one of them: the rules that were there read
+    it, and a Task of type ``change`` may remove or rename such a file."""
+    return (row["kind"] == RETIRED and gone(row) and row["base"] in RED_ON_BASE
+            and not no_test(row["test"], row["base"]))
+
+
+def changed_red(rows) -> list:
+    """The tests a Task changed that failed on the base commit, by name:
+    retired tests in a new form, which the pull request names at its top."""
+    return [row["test"] for row in rows
+            if row["kind"] == RETIRED and row["base"] in RED_ON_BASE and not gone(row)]
+
+
+def listed(names, limit: int) -> str:
+    """The first ``limit`` of some tests by name, each a code span, and how
+    many more — the way a line at the top of a pull request names them."""
+    names = list(names)
+    more = len(names) - limit
+    return (", ".join(_code(name) for name in names[:limit])
+            + (f" and {more} more" if more > 0 else ""))
+
+
+def file_of_test(name: str) -> str | None:
+    """The path of a test's file, read from its name as pytest writes it into
+    a JUnit report — ``tests.test_x.TestZ::test_y[a]`` is in ``tests/test_x.py``
+    — or ``None`` for a name that is not of that shape (another runner's)."""
+    if "::" not in name or name.startswith("::"):
+        return None
+    parts = _file_of(name).split(".")
+    if not all(part.isidentifier() for part in parts):
+        return None
+    return "/".join(parts) + ".py"
+
+
+#: How many tests of one file the way out names by their short names.
+WAY_OUT_TESTS = 3
+
+
+def red_before_sentence(names) -> str:
+    """What the green gate adds to its refusal when tests that failed on the
+    base commit still fail in its run (:func:`red_before`): how many, what such
+    a test has to do, the way past it, and the files with their tests — each
+    file once, its tests by their short names, the first :data:`WAY_OUT_TESTS`
+    and how many more; a test whose name leads to no Python file is named
+    whole. The way out comes before the names, so a reader that sees only the
+    beginning of the refusal sees it. ``""`` for no test."""
+    names = list(names or ())
+    if not names:
+        return ""
+    files: dict = {}
+    for name in names:
+        files.setdefault(file_of_test(name), []).append(name)
+    parts = []
+    for path, tests in files.items():
+        if path is None:
+            parts += [_code(name) for name in tests]
+            continue
+        short = [_code(name.split("::", 1)[1]) for name in tests]
+        more = len(short) - WAY_OUT_TESTS
+        parts.append(f"{_code(path)} ({', '.join(short[:WAY_OUT_TESTS])}"
+                     f"{f' and {more} more' if more > 0 else ''})")
+    if len(names) == 1:
+        head = f"1 test that failed on the base commit still fails: {MUST_PASS}"
+    else:
+        head = (f"{len(names)} tests that failed on the base commit still fail: each"
+                f" must pass after the implementation, or {WAY_OUT}")
+    return f"{head} — {', '.join(parts)}"
+
+
 def _uncollected(name, rows) -> bool:
     """Whether the test's file is one no run could collect: its pseudo-test is
     a row of its own and refused as one, so its tests are not named again."""
@@ -904,6 +1120,7 @@ def green_problems(rows) -> list:
     removable = getattr(rows, "removable", ())
     per_case = getattr(rows, "per_case", True)
     retires = getattr(rows, "retires", False)
+    repairs = getattr(rows, "repairs", False)
     for row in rows:
         name, green = row["test"], row["green"]
         if name in paired:
@@ -915,7 +1132,15 @@ def green_problems(rows) -> list:
             # rule before, removed and named by the Specification's list.
             continue
         allowed = ("passed", "skipped") if row["base"] == "skipped" else ("passed",)
-        if green not in allowed:
+        if green not in allowed and repairs and row["kind"] == EXISTING \
+                and row["base"] in RED_ON_BASE:
+            # Red before the Task and not repaired: the way past a test no
+            # implementation can make pass is named with it.
+            path = file_of_test(name)
+            problems.append(f"{name} failed on the base commit and is {green} in the"
+                            f" green run: {MUST_PASS}"
+                            + (f" ({_code(path)})" if path else ""))
+        elif green not in allowed:
             problems.append(f"{name} is {green} in the green run")
         elif row["kind"] != EXISTING and not _red_of(row, rows):
             problems.append(f"{name} is green but was never red")
@@ -1844,7 +2069,7 @@ def proof_entries(retired, plain, stubbed=None, *, base=None,
         name = entry["test"]
         before = ((base or {}).get(name) or {}).get("outcome")
         end, by_stub = _proof_end((plain or {}).get(name), pattern), False
-        if name.startswith("::") and before in ("failure", "error"):
+        if no_test(name, before):
             end = NO_TEST
         elif end == UNCOLLECTED and stubbed is not None:
             end = _proof_end(stubbed.get(name), pattern)
@@ -1871,14 +2096,46 @@ def proven(entry) -> bool:
     return entry["end"] in (ASSERTED, CRASHED, NO_TEST)
 
 
+def removed_red(entry) -> bool:
+    """Whether a retired test was removed though it failed on the base commit
+    already: its failing in the proof run proves nothing, and nothing else
+    holds a test that is gone. The pseudo-test of a file the base run could not
+    collect is no test (:func:`no_test`), and is not one of them; the test gate
+    reads it the same way (:func:`removed_red_test`)."""
+    return (entry["how"] == "removed" and entry["base"] in RED_ON_BASE
+            and entry["end"] != NO_TEST)
+
+
+def proof_refused(entries, *, repairs: bool) -> tuple:
+    """``(needless, removed)`` — the entries the proof run refused, by why:
+    retired tests that did not fail, unchanged, on the new implementation —
+    retired without need, or not collected — and, where the run was read by the
+    rule that a test that failed on the base commit is not retired on it alone
+    (``repairs``), tests that failed there and were removed
+    (:func:`removed_red`). Both empty when the run proves what it should."""
+    entries = list(entries or ())
+    removed = [entry for entry in entries if repairs and removed_red(entry)]
+    needless = [entry for entry in entries
+                if not proven(entry) and not (repairs and removed_red(entry))]
+    return needless, removed
+
+
 def proof_problems(entries, plain, stubbed=None, *, retired=None,
-                   quote: bool = True) -> list:
+                   quote: bool = True, repairs: bool = True) -> list:
     """Why the proof run does not prove what it should; ``[]`` when it does.
 
     One sentence per retired test that did not fail: one that still passes or
     is skipped was retired without need, and the sentence asks for it back as
     it was; one no run collected is refused with what its file's collection
     said — in the stubbed run where one was made, else in the plain one.
+
+    A test that failed on the base commit fails here whatever the Task
+    changed, so it is not retired on this run alone (``repairs``): one that was
+    removed is refused, however it ended (:func:`removed_red`); one that was
+    changed is held by its new form, red before the implementation and green
+    after it, and is read here like any other — one whose old text passes now
+    was repaired, and is asked back as it was. ``repairs=False`` reads the run
+    as a package sealed before that rule was judged.
 
     ``retired`` is the record the entries were read for. Where it says that a
     passing test is a case of a parametrized test the gate could not read case
@@ -1900,11 +2157,19 @@ def proof_problems(entries, plain, stubbed=None, *, retired=None,
               if (held.get("why") or {}).get("unread")}
     behind: dict = {}
     for entry in entries:
-        if entry["end"] == "passed" and definition(entry["test"]) in unread:
+        if entry["end"] == "passed" and definition(entry["test"]) in unread \
+                and not (repairs and removed_red(entry)):
             behind.setdefault(definition(entry["test"]), []).append(entry)
     problems, told = [], set()
     for entry in entries:
         name, end = entry["test"], entry["end"]
+        if repairs and removed_red(entry):
+            # It fails here whatever the Task changed, so the run proves
+            # nothing of it. The test gate's words: the reader who acts on
+            # them is the test Worker of the next execution, whose commit,
+            # cut from the default branch, holds the test.
+            problems.append(f"{_NEVER_REMOVED} — {name} was removed")
+            continue
         if proven(entry):
             continue
         target = definition(name)
@@ -2022,12 +2287,19 @@ def old_tests_section(retired, proof=None) -> str:
     it had on the base commit and the text it has now, or that it is removed.
     A test changed only through a helper has the text it had: the helper is
     named instead.
+
+    The proof run says by which rule it was read (``repairs``): where a test
+    that failed on the base commit is not retired on it alone, a removed one is
+    a reason the Task was refused, and the section says the rule that holds
+    such tests — a changed one by its new form, none removed — as a rule, not
+    as what each of them did.
     """
     tests = (retired or {}).get("tests") or []
     if not tests:
         return ""
     ended = {entry["test"]: entry for entry in (proof or {}).get("tests") or ()}
-    needless = [entry for entry in ended.values() if not proven(entry)]
+    repairs = bool((proof or {}).get("repairs"))
+    needless, removed = proof_refused(ended.values(), repairs=repairs)
     count = f"{len(tests)} existing test{'' if len(tests) == 1 else 's'}"
     lines = ["", f"Existing tests retired — {count}, changed or removed by the test"
                  f" Stage. The Scheduler ran each once more as it was on the base"
@@ -2036,8 +2308,12 @@ def old_tests_section(retired, proof=None) -> str:
              if proof else
              f"Existing tests retired — {count}, changed or removed by the test"
              f" Stage. No proof run was made of them.", ""]
-    if needless:
-        lines += [f"**{len(needless)} of them did not fail there**, so the Task was"
+    if needless or removed:
+        why = [f"{len(needless)} of them did not fail there"] if needless else []
+        if removed:
+            why.append(f"{len(removed)} that failed on the base commit already"
+                       f" {'was' if len(removed) == 1 else 'were'} removed")
+        lines += [f"**{' and '.join(why)}**, so the Task was"
                   f" refused. What the gate found, test by test:", "",
                   *[f"- {sentence}" for sentence in (proof or {}).get("problems") or ()],
                   "", "Requeue the Task, and the test Workers of its next execution"
@@ -2054,12 +2330,19 @@ def old_tests_section(retired, proof=None) -> str:
     if len(tests) > OLD_TESTS_ROWS:
         lines.append(f"| … {len(tests) - OLD_TESTS_ROWS} more | | | |")
     red_before = [entry["test"] for entry in ended.values()
-                  if entry["base"] in ("failure", "error") and entry["end"] != NO_TEST]
+                  if entry["base"] in RED_ON_BASE and entry["end"] != NO_TEST]
     if red_before:
         lines += ["", f"{len(red_before)} of them did not pass on the base commit"
                       f" either ({', '.join(_code(name) for name in red_before[:5])}"
                       f"{' and more' if len(red_before) > 5 else ''}): that such a"
-                      f" test fails in the proof run says nothing about the change."]
+                      f" test fails in the proof run says nothing about the change."
+                      # The rule that holds them, not how they ended: the draft
+                      # of a Task refused for removing one shows it here too,
+                      # and where the matrix only reports a new form may not
+                      # have held — its findings say so.
+                      + (" A changed one is held by its new form, which must fail"
+                         " before the implementation and pass after it, and none"
+                         " of them may be removed." if repairs else "")]
     definitions = retired.get("definitions") or {}
     shown = [name for name in dict.fromkeys(entry["definition"] for entry in tests)
              if name in definitions]

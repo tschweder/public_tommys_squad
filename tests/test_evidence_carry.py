@@ -462,6 +462,9 @@ def test_a_refused_task_leaves_a_package_too(conn, forge_root, tmp_path, image,
             ] == [("fail", "paths"), ("fail", "paths")]
     assert manifest["positions"] == []
     assert manifest["tests"] == {"red": None, "green": None, "matrix": None,
+                                 # The existing tests that failed on the base
+                                 # commit and pass after the implementation.
+                                 "repaired": None,
                                  # The existing tests a test attempt retired.
                                  "retired": None,
                                  # The proof run of the tests it retired.

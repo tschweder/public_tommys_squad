@@ -1355,6 +1355,11 @@ def record_points(package, manifest) -> list:
     held = (manifest.get("tests") or {}).get("matrix")
     if held:
         points.append(_matrix(package, manifest, held))
+    elif (manifest.get("tests") or {}).get("repaired"):
+        # Which tests a Task repaired is read from its matrix: a package that
+        # names some and holds none says what nothing shows.
+        points.append(Point("matrix", REFUTED,
+                            "the package names repaired tests and holds no matrix"))
     proven = _proof(package, manifest)
     if proven is not None:
         points.append(proven)
@@ -1494,6 +1499,17 @@ def _matrix(package, manifest, held) -> Point:
             return Point("matrix", REFUTED,
                          "the tests it may remove are not the ones the stored"
                          " Specification names")
+        # The rule for a test that failed on the base commit: a package that
+        # names the tests it repaired (`tests.repaired`, be they none) was
+        # sealed since such a test, kept and passing after the
+        # implementation, counts as repaired and is never removed. One that
+        # names none was sealed when every existing test had to be green
+        # before the Task and a Task of type `change` could remove one that
+        # was not; it is read by that rule, and so is a package read per
+        # function, which knew no such test. The rows are the same under
+        # both, so what keeps the marker is the seal — and where it would
+        # change the verdict, the verdict refutes a package that dropped it.
+        repairs = "repaired" in tests
         # The red rule the package was sealed under: one that does not say
         # was sealed while only an assertion was red, and its rows say
         # `error` for a crash. It is read by that rule; one that says is read
@@ -1525,12 +1541,17 @@ def _matrix(package, manifest, held) -> Point:
             changed=held.get("changed") or (), altered=held.get("altered") or (),
             removable=removable if "removable" in held else (),
             crash_is_red=bool(held.get("crash_is_red")),
-            per_case=per_case, cases=held.get("cases"), retires=retires)
+            per_case=per_case, cases=held.get("cases"), retires=retires,
+            repairs=repairs)
     except (OSError, ValueError, KeyError) as error:
         return Point("matrix", REFUTED, f"a stored report cannot be read: {error}")
     if list(rows) != held.get("rows"):
         return Point("matrix", REFUTED,
                      "the matrix is not the one the stored reports give")
+    if repairs and matrix.repaired(rows) != tests.get("repaired"):
+        return Point("matrix", REFUTED,
+                     "the repaired tests the package names are not the ones its"
+                     " matrix gives")
     problems = matrix.red_problems(rows) + matrix.green_problems(rows)
     if problems and held.get("mode") == "required" and manifest.get("outcome") == "green":
         return Point("matrix", REFUTED,
@@ -1550,7 +1571,11 @@ def _proof(package, manifest):
     the base run's for how the test ended before the Task — and must be what
     the package says. A package recorded as green whose retired test did not
     fail there is refuted, and so is one that retired tests and holds no proof
-    run at all, or one made on another commit than the implementation's.
+    run at all, or one made on another commit than the implementation's. The
+    run is read by the rule it names: since ``repairs``, a test that failed on
+    the base commit and was removed is not proven by failing there. A package
+    whose proof run names that rule while its test results do not name their
+    repaired tests, or the other way round, is refuted.
     """
     name = matrix.PROOF_GATE
     tests = manifest.get("tests") or {}
@@ -1576,6 +1601,15 @@ def _proof(package, manifest):
                          f" test{'' if len(named) == 1 else 's'}, and the package"
                          f" holds no proof run of them")
         return None
+    if ("repaired" in tests) != bool(held.get("repairs")):
+        # The rule for a test that failed on the base commit is named twice
+        # and the Scheduler writes both or, before the rule, neither: one
+        # without the other would read the matrix by one rule and this run by
+        # the other.
+        return Point(name, REFUTED,
+                     "the test results and the proof run do not name the same rule"
+                     " for a test that failed on the base commit: `tests.repaired`"
+                     " and the proof run's `repairs` are held together or not at all")
     try:
         plain = _stored(package, held.get("report"))
         stubbed = _stored(package, held["stubbed"]) if held.get("stubbed") else None
@@ -1585,9 +1619,14 @@ def _proof(package, manifest):
             return Point(name, REFUTED, "the base run it names is not the matrix's")
         entries = matrix.proof_entries(retired, plain, stubbed, base=base,
                                        pattern=held.get("assertion") or matrix.ASSERTION)
-        problems = matrix.proof_problems(entries, plain, stubbed, retired=retired)
+        # The rule the run was read by: one that says `repairs` does not
+        # retire a test that failed on the base commit on this run alone; one
+        # that does not was read before that rule, and is read by it here.
+        repairs = bool(held.get("repairs"))
+        problems = matrix.proof_problems(entries, plain, stubbed, retired=retired,
+                                         repairs=repairs)
         told = matrix.proof_problems(entries, plain, stubbed, retired=retired,
-                                     quote=False)
+                                     quote=False, repairs=repairs)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return Point(name, REFUTED,
                      f"the proof run cannot be read: {type(error).__name__}: {error}")

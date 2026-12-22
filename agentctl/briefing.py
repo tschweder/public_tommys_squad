@@ -211,6 +211,9 @@ EXISTING_TESTS_NOTE = ("A test already in a file you change stays as it is: it "
 # replaces, and nothing else about the tests that were there. The note points
 # at the section of the goal that states that rule (`stages.RULE_HEADING`),
 # which every `change` Task carries: the Planner's tools refuse one without it.
+# A test that already fails before the Task is no test of the old rule: the
+# proof run would only show it failing, so the gate refuses its removal, and
+# the Worker is told so before it starts.
 EXISTING_TESTS_NOTE_CHANGE = (
     "This Task replaces a rule — its goal's section \"Rule it replaces\" says "
     "the rule as it is and as it shall be — so you may retire an existing test "
@@ -222,7 +225,9 @@ EXISTING_TESTS_NOTE_CHANGE = (
     "rule changes, each in its place, and put a new entry at the end; where "
     "the list is built otherwise you cannot change one case of it. "
     "A helper, fixture or constant that existing tests use is left as it is: a "
-    "test that needs it differently gets its own.")
+    "test that needs it differently gets its own. A test that already fails "
+    "before this Task is never removed: leave it as it is, or change it so that "
+    "it fails now and passes after the implementation.")
 
 # What a test Worker is told, up front, about the proof run — in every Task
 # that may retire a test: a Task of type `change`, and any Task while the
@@ -240,7 +245,10 @@ PROOF_RUN_NOTE = (
 
 # What the test Workers of a Task are told when the execution before this one
 # was refused by the proof run: the gate's own sentences, each naming a test
-# that was retired without need. They are the Scheduler's sentences about
+# that was retired without need — or removed although it failed on the base
+# commit already, which the run refuses however it ended there, because a
+# test that was red before the Task proves nothing by failing and is never
+# removed. They are the Scheduler's sentences about
 # that execution; none quotes what a run printed or what a Worker noted —
 # where the Failure Report quotes a collection error, these say that it
 # stands there. The full form carries so many of them, the compact form as
@@ -252,8 +260,9 @@ PREVIOUS_EXECUTION_HEADING = "## The execution before this one"
 PREVIOUS_EXECUTION_NOTE = (
     "This Task was built once before, and the proof run refused it: a test "
     "that was changed or removed there did not fail, unchanged, on the "
-    "finished implementation. These are the Scheduler's facts, test by test; "
-    "do with each test what its sentence says.")
+    "finished implementation, or a test that already failed before the Task "
+    "was removed, which is never done. These are the Scheduler's facts, test "
+    "by test; do with each test what its sentence says.")
 
 # What a test Worker is told about how to change a file that is there, beside
 # the note above and apart from it: a Worker that writes a whole test file back

@@ -199,9 +199,10 @@ and it is read by four rules:
    implementation — and a test is changed in the test Stage only: one whose
    definition moved after its red run was never red as it now stands, and is
    refused.
-3. **An existing test must be green before and after.** A suite that was
-   already failing proves nothing about this Task's change. It needs no red:
-   it is not this Task's.
+3. **An existing test must be green after the implementation** — and before
+   it, unless it failed on the base commit already: kept as it was, such a
+   test is repaired when it passes after (below, *A test that was red before
+   the Task*). It needs no red: it is not this Task's.
 4. **Only a Task of type `change` retires a test.** In every other Task an
    existing test that was changed, or that the red run no longer holds — in
    the plain run or the stubbed one — is refused at the test gate by name,
@@ -228,6 +229,75 @@ A package sealed before a crash was red holds `error` where `crashed` stands
 now, and no word of its rule; `verify` rebuilds and reads its matrix by the
 rule it was judged by. A package sealed since says so (`crash_is_red`), and is
 read by the rule it names.
+
+**A test that was red before the Task.** An owner's commit can turn existing
+tests red before any Task begins. In the benchmark runs of 2026-12-20 the
+commit that started a Wave replaced the examples a data-driven test of the
+Wave before reads, and the matrix refused every attempt of the Task that was
+to build the new rule, because that test "was not green before the Task" —
+whatever the Task was about. So an existing test that failed on the base
+commit needs no green before the Task. It is **repaired** when it keeps its
+text, still fails in the red run — what repairs it is the implementation, and
+one the test Stage made pass is refused at the test gate — and passes after
+the implementation. The red run that reads it is the plain one, the test
+commit as the test Stage left it: the stubbed run is made for the Task's new
+tests and stubs every name the implementation has yet to write, which an
+owner's test may ask for, so it reads such a test only where the plain run
+could not collect its file; one that passed or was skipped there is refused
+with what the test Worker can do: keep the file collectable without the
+implementation, so that the plain red run reads it, and put a new test that
+imports what does not exist yet — the test briefing asks for such imports at
+the top of the file — into a file of its own. The matrix accepts a repaired
+test in every Task it
+reads: the Evidence Package lists the repaired tests (`tests.repaired`), and
+the pull request names them at its top. A Task of type `refactor` or
+`protected` is still refused by the gate `suite`, which asks for a whole suite
+that was green on the base commit (*The whole suite*, above): a test that
+failed there ends such a Task, as it did before. Where the matrix only
+reports, a test that ends green without holding to all of this is not listed:
+the matrix's findings report it.
+
+One that still fails after the implementation is refused at the green gate,
+and the refusal says which tests failed on the base commit already and how to
+get past them: such a test must pass after the implementation; where it
+cannot, its file is left out of the Acceptance Command. Some cannot: a test
+that pins one of the owner's files by its hash fails for good once the owner
+changes the file, and no implementation mends that. The way out stands in the
+refused attempt's reason before the names of the tests, so the Failure Report,
+the draft pull request and the message a re-plan hands the Planner — which
+quotes each reason bounded — carry it: ``green: exit code 1; 1 test that
+failed on the base commit still fails: it must pass after the implementation,
+or its file is left out of the Acceptance Command — `tests/test_readme.py`
+(`test_k6_vertrag_unveraendert`)``. One the green run skipped or lost is
+refused by the matrix in the same words.
+
+Such a test is **never removed where the matrix is read** — while the
+project's matrix is not `off`, and in a Task of type `change` always: the test
+gate refuses it by name, and the proof run, which proves nothing of a test
+that failed before — it fails there whatever the Task changed — refuses it too
+where the matrix only reports. A Task of another type in a project whose
+matrix is `off` reads no matrix and makes no proof run, as before. Both
+refusals say what to do and the way out before the test's name: `a test that failed on the base commit is never removed: it must
+pass after the implementation, or its file is left out of the Acceptance
+Command — <test> is not in the red run`. A `feature` that removed such a test
+gets no hint that it may belong to type `change`: that type may not remove it
+either. A file the base run could not collect is no such test: its one
+pseudo-test there, `::<module>`, is no test, the proof run reads it as none,
+and so does the test gate — a Task of type `change` may remove or rename such
+a file, and a `feature` that does is refused as before, with the hint. A Task
+of type `change` may change a test that failed on the base commit: its new form must
+fail before the implementation and pass after it, as every changed test, and
+the pull request names it at its top beside the repaired ones.
+
+A package sealed before this rule names no repaired tests: every existing test
+had to be green before the Task then, and a Task of type `change` could remove
+one that was not, on the proof run alone. `verify` and the merge queue read
+such a package by the rule before, and the merge queue's renewed package says
+the same rule. A package sealed since lists `tests.repaired`, be it empty, and
+its proof run says `repairs`; `verify` refutes a package whose proof run says
+`repairs` while its test results do not name their repaired tests, or the
+other way round. A package that retired no test holds no proof run, and its
+`tests.repaired` alone names the rule.
 
 **What a refusal says, and how the stubbed run names a test.** A file no run
 could collect is quoted by the last line of the exception its report ends in
@@ -388,11 +458,13 @@ unreadable, that the list is to stay written out as it was.
 
 The refusal is a gate of its own and **final for the execution**: the test
 files are frozen, no implementation can mend a test that was retired without
-need, and there is no way back to the test Stage inside one execution. So no
-further implementation attempt is made — one implementation is lost, and no
-more. The Task ends `failed` in its draft pull request; the Failure Report
-names every such test, and the pull request's section for the tests that
-were there shows how each
+need or put back a removed test that failed on the base commit (*What a retired
+test's end on the base commit says*, below), and there is no way back to the
+test Stage inside one execution. So no further implementation attempt is
+made — one implementation is lost, and no more. The Task ends `failed` in its
+draft pull request; the Failure Report names every such test, its line
+`attempt:` says which of the two the run refused, and the pull request's
+section for the tests that were there shows how each
 retired test ended, with the gate's sentences, one per test, however many. The
 owner requeues, which is a human action as always, and the test Workers of the
 next execution read those sentences under *The execution before this one*, in
@@ -432,10 +504,19 @@ each value of `gates.matrix.mode`:
 **What a retired test's end on the base commit says.** The proof run asks
 that a retired test does not pass on the new implementation; a test that was
 already failing on the base commit does not pass there whatever the Task
-changed. The record keeps how each retired test ended on the base commit, and
-the pull request shows it beside the proof run's end and points out every
-retired test that did not pass before the Task. The pseudo-test of a file the
-base run could not collect is no test and has nothing to prove.
+changed. So the run proves nothing of such a test, and does not retire it
+alone: one that was removed is refused, however it ended, in the test gate's
+words — `a test that failed on the base commit is never removed: it must pass
+after the implementation, or its file is left out of the Acceptance Command —
+<test> was removed`; the test Worker of the next execution, which reads them,
+starts from the default branch, where the test is there — and one
+that was changed is held by its new form, red before the implementation and
+green after it; where its text as it was passes on the new implementation,
+the Task repaired it, and it is asked back as it was like any other. The
+record keeps how each retired test ended on the base commit, and the pull
+request shows it beside the proof run's end and points out every retired test
+that did not pass before the Task. The pseudo-test of a file the base run
+could not collect is no test and has nothing to prove.
 
 **What the pull request shows.** A section *Existing tests retired*, apart
 from the matrix's table: the commit the test Stage left the tests in; a row
@@ -447,7 +528,8 @@ function's, with its decorators: for one edited case of a parametrized test it
 is the function before and after. A test that was changed only through a
 helper has the text it had, so the section names the helper instead of showing
 the same text twice. The draft pull request of a Task the proof run refused
-carries the same section, with the tests that did not fail.
+carries the same section, with the tests that did not fail and the removed
+ones that failed on the base commit.
 
 **What is kept, and what `verify` does with it.** The proof run's report, and
 the stubbed proof run's where one was made, are stored beside the other JUnit
@@ -457,7 +539,9 @@ the run was made on, the base commit, the files that were put over the export,
 the two reports and each retired test with its end on the base commit and in
 the proof run; the queue keeps the tests and the gate's sentences with the
 attempt (`attempts.evidence`, key `proof_run`). `verify` rebuilds the verdict from
-the stored reports (the point `proof-run`) and refutes a package recorded as
+the stored reports (the point `proof-run`), by the rule the proof run names —
+one that does not say `repairs` was read when a removed test that failed on
+the base commit was proven by failing there — and refutes a package recorded as
 green whose retired test did not fail, one that retired tests and holds no
 proof run, one of type `change` that holds no matrix to say which tests it
 retired, and one whose proof run was not made on the implementation commit;

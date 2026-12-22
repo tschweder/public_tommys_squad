@@ -152,12 +152,18 @@ def test_a_test_the_stub_satisfies_asserts_nothing_the_implementation_must_do():
     assert "passes on an implementation that does nothing" in problem
 
 
-def test_an_existing_test_must_have_been_green_before_the_task():
+def test_an_existing_test_red_before_the_task_must_pass_after_it():
+    """It needs no green before the Task — an owner's commit may have turned it
+    red — and it must pass after the implementation. Read by the rule before,
+    which a package sealed then was judged by, it had to be green first."""
     base = details(("old", "failure", ASSERT))
-    rows = matrix.build(base, details(("old", "failure", ASSERT),
-                                      ("new", "failure", ASSERT)), None)
+    red = details(("old", "failure", ASSERT), ("new", "failure", ASSERT))
 
-    (problem,) = matrix.red_problems(rows)
+    assert matrix.red_problems(matrix.build(base, red, None)) == []
+    (problem,) = matrix.green_problems(matrix.build(
+        base, red, details(("old", "failure", ASSERT), ("new", "passed"))))
+    assert problem.startswith("tests.test_x::old failed on the base commit")
+    (problem,) = matrix.red_problems(matrix.build(base, red, None, repairs=False))
     assert "tests.test_x::old" in problem and "before the Task" in problem
 
 

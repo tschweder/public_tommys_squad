@@ -405,6 +405,20 @@ def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
         assert briefing.EXISTING_TESTS_NOTE in plain and note not in plain
 
 
+def test_the_test_worker_of_a_change_task_is_told_a_test_red_before_is_never_removed():
+    """A test that already fails before the Task — an owner's commit can turn
+    one red — is no test of the old rule: the gate refuses its removal, and the
+    Worker is told so before it starts, with what it may do instead."""
+    stage = PLAN["stages"][0]
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0])
+    said = ("A test that already fails before this Task is never removed: leave it as"
+            " it is, or change it so that it fails now and passes after the"
+            " implementation.")
+    assert said in briefing.EXISTING_TESTS_NOTE_CHANGE and said in text
+    assert "may remove" not in briefing.EXISTING_TESTS_NOTE_CHANGE
+
+
 def test_a_test_worker_that_may_retire_a_test_is_told_of_the_proof_run_up_front():
     """Every test briefing of a Task that may retire tests says, before the
     Worker starts, that a test it changes or removes is run unchanged against
@@ -470,6 +484,32 @@ def test_the_test_worker_of_a_requeued_task_reads_what_the_proof_run_refused():
     later = PLAN["stages"][1]
     assert briefing.PREVIOUS_EXECUTION_HEADING not in briefing.worker_briefing(
         task, PLAN, later, later["workers"][0], previous_execution=said)
+
+
+def test_the_note_on_what_the_proof_run_refused_is_true_of_every_refusal_under_it():
+    """The proof run refuses a retired test that did not fail, unchanged, on the
+    finished implementation — and a removed test that failed on the base
+    commit already, however it ended there: its failing proves nothing, and
+    such a test is never removed. The note above the sentences says both, so
+    that it is true of each sentence it stands above."""
+    from agentctl import matrix
+    note = briefing.PREVIOUS_EXECUTION_NOTE
+    for said in ("the proof run refused it", "did not fail, unchanged, on the finished"
+                 " implementation", "already failed before the Task was removed",
+                 "never done", "do with each test what its sentence says"):
+        assert said in note, said
+    removed = {"test": "tests.test_readme::test_k6_vertrag_unveraendert",
+               "how": "removed", "base": "failure", "end": "assertion",
+               "stubbed": False}
+    passing = {"test": "tests.test_geld::test_k1_summe_bleibt", "how": "changed",
+               "base": "passed", "end": "passed", "stubbed": False}
+    said = matrix.proof_problems([removed, passing], {}, quote=False)
+    assert len(said) == 2
+    stage = PLAN["stages"][0]
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0], previous_execution=said)
+    section = text[text.index(briefing.PREVIOUS_EXECUTION_HEADING):]
+    assert section.index(note) < min(section.index(f"- {sentence}") for sentence in said)
 
 
 def _refused(count: int) -> list:

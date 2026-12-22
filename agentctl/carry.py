@@ -1028,6 +1028,13 @@ def _manifest(proof: _Proof, identity: dict, outcome: str) -> dict:
         "green": (proof.reports.get(implementation.attempt_id)
                   if implementation else None),
         "matrix": _matrix_fact(facts),
+        # The existing tests that failed on the base commit, were kept as they
+        # were and pass after the implementation: repaired by this Task, by
+        # name; None when no matrix was read. A package without the key was
+        # sealed when every existing test had to be green before the Task, and
+        # `verify` and the merge queue read it by that rule.
+        "repaired": (matrix.repaired(facts.matrix["rows_read"])
+                     if facts.matrix.get("rows_read") is not None else None),
         # The tests the passed test attempt retired, case by case, each with
         # the text it had on the base commit; None when it retired none.
         "retired": facts.matrix.get("retired") if test else None,
@@ -2636,12 +2643,20 @@ def _judge(conn, view, facts: _Facts, run: _Run) -> attempt.AttemptGate:
                             red_skipped=queue.red_skipped(conn, task_id, epoch),
                             max_new_skips=_settings_of(facts).get(
                                 "gates.green.max_new_skips"))
-                    except gates.StageFailure:
+                    except gates.StageFailure as failure:
                         # A hint for the Failure Report; the verdict is the
                         # gate's.
                         run.failing_alike = _failing_alike(facts, acceptance)
                         run.hint_fact = _red_existing_hint_fact(facts, acceptance)
-                        raise
+                        # Tests that failed on the base commit and still
+                        # fail: the refusal names them and the way past
+                        # one no implementation can make pass.
+                        said = _red_before_said(facts, acceptance)
+                        if not said:
+                            raise
+                        raise gates.StageFailure(str(failure), {
+                            **failure.facts, "detail": f"{failure.facts.get('detail')}"
+                                                       f"; {said}"}) from None
                 _check(facts, run, "green", green, detail=_tests_detail(run.tests))
                 # Green again, as often as the project asks: a test that
                 # ends differently on the same commit proves nothing.
@@ -3185,7 +3200,12 @@ def _matrix_red(facts: _Facts, run: _Run, checkout, tree, acceptance, gate: dict
             "retires": _task_type(facts) == specs.CHANGE,
             # The Task's type, for the words of a refusal: a `protected` Task
             # is not sent to a type that may name no Protected Path.
-            "task_type": _task_type(facts)}
+            "task_type": _task_type(facts),
+            # The rule for a test that failed on the base commit: kept, still
+            # failing before the implementation and passing after it, it is
+            # repaired; it is never removed. The package says so by naming
+            # the tests it repaired (`tests.repaired`).
+            "repairs": True}
     rows = matrix.build(base, red, None, pattern=pattern, **told)
     paths = _implementation_paths(facts)
     unreached = any(row["kind"] == matrix.NEW and row["red"] == matrix.CRASHED
@@ -3278,6 +3298,29 @@ def _failing_alike(facts: _Facts, acceptance) -> list:
         return []
 
 
+def _red_before_said(facts: _Facts, acceptance) -> str:
+    """What the green gate's refusal says beside its verdict when existing
+    tests that failed on the base commit fail in the refused run too
+    (:func:`matrix.red_before_sentence`): which, what such a test has to do,
+    and the way past one no implementation can make pass — its file left out
+    of the Acceptance Command. ``""`` where the matrix read no red run.
+
+    It runs inside the green gate's refusal and adds words to it, never a
+    verdict: whatever it meets, it raises nothing and adds nothing."""
+    try:
+        if "red" not in facts.matrix:
+            return ""
+        rows = matrix.build(facts.matrix.get("base"), facts.matrix["red"],
+                            _details(acceptance), stubbed=facts.matrix.get("stubbed"),
+                            pattern=_assertion(facts), **facts.matrix["told"])
+        return matrix.red_before_sentence(matrix.red_before(rows)) if rows.repairs else ""
+    except Exception as error:  # noqa: BLE001 — words never reach a verdict
+        debuglog.emit(COMPONENT, "scheduler.hint_failed",
+                      **getattr(facts, "correlation", {}), hint="red_before",
+                      error=f"{type(error).__name__}: {error}")
+        return ""
+
+
 def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
     """Read the green run test by test, beside the base and the red runs."""
     mode = _matrix_mode(facts)
@@ -3314,10 +3357,12 @@ def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
 # test files put over it, the Acceptance Command in a fresh Sandbox, the JUnit
 # report read (``matrix.proof_entries``). A retired test that fails there,
 # unchanged, is contradicted by the change. One that still passes was retired
-# without need, and the refusal is final for the execution: the test files are
-# frozen, so no implementation can mend it, and the human's requeue is the way
-# back to the test Stage. The gate has no mode of its own: whatever the
-# Scheduler knows to be retired is held to it.
+# without need; one that failed on the base commit fails there whatever the
+# Task changed, and removed, it is refused too. The refusal is final for the
+# execution: the test files are frozen, so no implementation can mend the one
+# or put back the other, and the human's requeue is the way back to the test
+# Stage. The gate has no mode of its own: whatever the Scheduler knows to be
+# retired is held to it.
 
 
 def _blob_at(checkout, commit: str, path: str) -> bytes | None:
@@ -3398,7 +3443,11 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
         # The same sentences as a later execution's Task Briefing may carry
         # them: none quotes what a run printed.
         "told": matrix.proof_problems(entries, plain, stubbed, retired=retired,
-                                      quote=False)}
+                                      quote=False),
+        # The rule the run was read by: a test that failed on the base commit
+        # is not retired on it alone. A proof run without the key was read
+        # before that rule, and `verify` reads it by the rule before.
+        "repairs": True}
     facts.matrix["proof_run"] = run.proof_run
     said = "; ".join(problems[:3]) + (
         f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
@@ -3416,10 +3465,10 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
 
 def _refused_before(facts: _Facts):
     """What the proof run said when it refused the execution before this one:
-    its sentences, each naming a test that was retired without need — or
-    ``None``. They are the sentences kept for a briefing (``told``): where the
-    Failure Report quotes a run's collection error, these say only that the
-    error stands there.
+    its sentences, each naming a test that was retired without need or a
+    removed test that failed on the base commit — or ``None``. They are the
+    sentences kept for a briefing (``told``): where the Failure Report quotes a
+    run's collection error, these say only that the error stands there.
 
     Read once per execution, from the queue: the last attempt of an earlier
     execution of this Task that the proof run refused. The human requeued the
@@ -6032,11 +6081,12 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
     advisory Finding, an Independent Review with a note, a regression of the
     whole suite — which decides nothing by itself and is easy to merge past.
     ``findings`` are the Findings the body lists, ``regressions`` how many
-    regressions it names. A green Task (``green``) adds that its Architecture
-    Model was not updated, and why, where the Model Worker was considered and
-    did not update it, and what its documentation left undone: the units the
-    docs Worker did not bring up to date, and the files it added that no unit
-    covers. A later first line of the body joins
+    regressions it names. A green Task (``green``) adds the existing tests that
+    failed on the base commit and that it repaired or changed; that its
+    Architecture Model was not updated, and why, where the Model Worker was
+    considered and did not update it; and what its documentation left undone:
+    the units the docs Worker did not bring up to date, and the files it added
+    that no unit covers. A later first line of the body joins
     the list here,
     so the body has one top. ``""`` when there is nothing to say, and the body
     opens as it always did.
@@ -6050,6 +6100,9 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
                      f" request carries in its sections below: {carried}."
                      f" No gate's verdict depends on any of it.")
     if green:
+        # A green Task's tests that failed on the base commit: the ones it
+        # repaired, and the ones its test Stage changed.
+        lines.extend(_red_before_top(facts))
         # A green Task's Architecture Model, when the Model Worker did not
         # update it; then its documentation: the units the docs Worker did not
         # bring up to date, and the files no unit covers.
@@ -6057,6 +6110,54 @@ def _top_of_body(facts: _Facts, *, findings, regressions: int = 0,
         lines.extend(_planned_top(facts))
         lines.extend(_docs_top(facts))
     return "".join(f"{line}\n\n" for line in lines)
+
+
+#: How many tests a line at the top of a pull request names; the rest are
+#: counted, and the matrix's table and the Evidence Package hold them all.
+TOP_TESTS = 5
+
+
+def _red_before_top(facts: _Facts) -> list:
+    """The lines at the top of a green Task's pull request about existing
+    tests that failed on the base commit: the ones the Task repaired — kept as
+    they were, passing now — and the ones its test Stage changed, whose new
+    form failed before the implementation and passes after it. Both decide
+    nothing the gates did not; they are what an owner would otherwise have to
+    find in the matrix. Where the matrix only reports, neither line claims
+    what its findings say was not so."""
+    rows = facts.matrix.get("rows_read")
+    if not rows or not getattr(rows, "repairs", False):
+        return []
+    lines = []
+    fixed = matrix.repaired(rows)
+    if fixed:
+        one = len(fixed) == 1
+        lines.append(f"**Repaired tests:** {len(fixed)} existing test{'' if one else 's'}"
+                     f" that failed on the base commit pass{'es' if one else ''} now,"
+                     f" as {'it was' if one else 'they were'}:"
+                     f" {matrix.listed(fixed, TOP_TESTS)}.")
+    changed = matrix.changed_red(rows)
+    if changed:
+        one = len(changed) == 1
+        by_name = {row["test"]: row for row in rows}
+        # Under `required` each new form held to the rule, or the Task would
+        # not be green; where the matrix only reports, the line claims it
+        # only where it is so.
+        if all(matrix.new_form_held(by_name[name], rows) for name in changed):
+            held = (f"{'Its' if one else 'Each'} new form failed before the"
+                    f" implementation and passes after it")
+        else:
+            held = (("Its new form did not both fail before the implementation and"
+                     " pass after it" if one else
+                     "Not every new form both failed before the implementation and"
+                     " passes after it")
+                    + ": the project's matrix only reports, and its findings say so")
+        lines.append(f"**Changed tests that failed before:** the test Stage changed"
+                     f" {len(changed)} existing test{'' if one else 's'} that failed on"
+                     f" the base commit: {matrix.listed(changed, TOP_TESTS)}. {held};"
+                     f" the section *Existing tests retired* shows the text before"
+                     f" and after.")
+    return lines
 
 
 #: How much of a failed reviewer's reason the pull request carries.
@@ -6589,7 +6690,8 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     body += reports.failure_report(failure)
     if run.gate == matrix.PROOF_GATE:
         # The tests the Task retired, each with how it ended in the proof run
-        # that refused it: every test retired without need, by name.
+        # that refused it: every test retired without need, and every removed
+        # test that failed on the base commit, by name.
         body += _old_tests_section(facts, run.proof_run)
     body += _decisions_pull_section(facts)
 
@@ -6828,6 +6930,26 @@ def _skills_fact(run: _Run) -> list:
     return [{"skill": name, "version": version} for name, version, _body in run.skills]
 
 
+#: Why no implementation can change a refusal of the proof run, by what it
+#: refused: a retired test that did not fail there was retired without need; a
+#: removed test that failed on the base commit was not — the run proved nothing
+#: of it — and the frozen test files cannot bring it back.
+_NEEDLESS = "mend a test that was retired without need"
+_PUT_BACK = "put back a removed test that failed on the base commit"
+
+
+def _unmendable(proof) -> str:
+    """What no implementation can do about the proof run that refused this
+    attempt, in the words of what it refused: one of the two, or both. A run
+    with no record of its tests says what it always said."""
+    proof = proof or {}
+    needless, removed = matrix.proof_refused(proof.get("tests"),
+                                             repairs=bool(proof.get("repairs")))
+    if not removed:
+        return _NEEDLESS
+    return f"{_NEEDLESS} or {_PUT_BACK}" if needless else _PUT_BACK
+
+
 def _budget_status(run: _Run) -> str:
     """The statement the Failure Report's ``Attempt`` line carries.
 
@@ -6841,8 +6963,7 @@ def _budget_status(run: _Run) -> str:
         return str(run.attempt_no)
     if run.gate == matrix.PROOF_GATE and run.final:
         return (f"{run.attempt_no} — no further attempt was made: the test files"
-                f" are frozen, and no implementation can mend a test that was"
-                f" retired without need")
+                f" are frozen, and no implementation can {_unmendable(run.proof_run)}")
     counts = run.counts or {}
     if run.budget == "tokens":
         return (f"{run.attempt_no} — the project's token ceiling was reached"
