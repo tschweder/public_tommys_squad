@@ -375,6 +375,8 @@ def _settings(raw, where: str) -> dict:
 
 def _hidden(raw, directory: Path, number: int, where: str, *,
             seed: Path | None = None, test_dir: str = "tests") -> Hidden:
+    """The hidden checks of one wave. ``seed`` is the suite's one seed, where
+    it keeps one: only then may a pytest wave leave `seed_tests` out."""
     raw = _mapping(raw, _HIDDEN_KEYS, f"{where}: `hidden`")
     kind = raw.get("kind")
     if kind not in HIDDEN_KINDS:
@@ -428,12 +430,13 @@ def _hidden(raw, directory: Path, number: int, where: str, *,
             raise SuiteError(f"{where}: the hidden checks {name}/{stem}.py are"
                              f" missing")
     if "seed_tests" in raw or seed is None:
+        # A project that keeps its own seed names the seed's tests.
         named = raw.get("seed_tests")
         tests = directory / _relative(named, f"{where}: `hidden.seed_tests`")
     else:
-        # Left out, they are the seed's own test directory, the one the
-        # Acceptance convention names: a seed the suite keeps once lies
-        # outside every project, where no path of a project names it.
+        # Left out, they are the test directory of the suite's one seed, the
+        # one the Acceptance convention names: a seed the suite keeps once
+        # lies outside every project, where no path of a project names it.
         named, tests = f"{test_dir}/", seed / test_dir
     if not tests.is_dir() or not _files(tests):
         raise SuiteError(f"{where}: the seed's tests {named} are missing")
@@ -610,7 +613,8 @@ def _may_change(raw, seed: Path, where: str, counting: str) -> tuple:
 
 
 def _wave(raw, directory: Path, seed: Path, where: str, *, frames: dict | None = None,
-          counting: str = "points", test_dir: str = "tests") -> Wave:
+          counting: str = "points", test_dir: str = "tests",
+          one_seed: bool = False) -> Wave:
     raw = _mapping(raw, _WAVE_KEYS, where)
     number = raw["number"]
     title = _text(raw, "title", where)
@@ -655,8 +659,8 @@ def _wave(raw, directory: Path, seed: Path, where: str, *, frames: dict | None =
     if not isinstance(replaces_rule, bool):
         raise SuiteError(f"{where}: `replaces_rule` is true or false")
 
-    hidden = _hidden(raw.get("hidden"), directory, number, where, seed=seed,
-                     test_dir=test_dir)
+    hidden = _hidden(raw.get("hidden"), directory, number, where,
+                     seed=seed if one_seed else None, test_dir=test_dir)
     if counting == SOLVED and hidden.kind != "pytest":
         raise SuiteError(f"{where}: a suite that counts Solved Orders has pytest"
                          f" hidden checks: the seed's own tests, run in the"
@@ -741,7 +745,8 @@ def _project(raw, suite: Path, *, shared: Path | None = None,
     waves = []
     for wave in raw_waves:
         found = _wave(wave, directory, seed, f"{where}, wave {wave['number']}",
-                      frames=frames, counting=counting, test_dir=test_dir)
+                      frames=frames, counting=counting, test_dir=test_dir,
+                      one_seed=shared is not None)
         if chain and found.commit is not None:
             raise SuiteError(f"{where}, wave {found.number}: a link of a chain"
                              f" starts from what the link before it left, with no"

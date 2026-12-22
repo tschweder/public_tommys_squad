@@ -113,6 +113,34 @@ def test_the_seeds_own_tests_are_what_a_pytest_wave_is_graded_beside(tmp_path):
     assert wave.hidden.seed_tests == STANDING.project("ledger-fix").seed / "tests"
 
 
+def test_a_suite_with_a_seed_per_project_names_the_seeds_tests_as_it_always_did(
+        tmp_path):
+    """Only the one seed of a suite lies where no path of a project names it.
+    A project that keeps its own seed names the seed's tests, and one that
+    leaves them out is refused, as before a suite could keep one seed."""
+    own = {f"a1/seed/{path}": content
+           for path, content in invented.seed_files().items()}
+
+    def per_project(document):
+        del document["seed"]
+
+    with pytest.raises(suites.SuiteError,
+                       match="project a1, wave 1: `hidden.seed_tests`: None is not a"
+                             " path inside the project"):
+        invented.load(tmp_path / "left-out", per_project, independent=("a1",),
+                      chain=False, add=own)
+
+    def named(document):
+        del document["seed"]
+        invented.wave_of(document, "a1")["hidden"]["seed_tests"] = "seed/tests"
+
+    suite = invented.load(tmp_path / "named", named, independent=("a1",),
+                          chain=False, add=own)
+    project = suite.project("a1")
+    assert suite.seed is None and project.seed == project.directory / "seed"
+    assert project.wave(1).hidden.seed_tests == project.seed / "tests"
+
+
 def test_the_standing_suite_loads_as_it_did():
     assert STANDING.seed is None and STANDING.counting == "points"
     assert STANDING.frames == {}

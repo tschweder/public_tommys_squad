@@ -258,7 +258,7 @@ follows describes the keys and nothing of any suite's content.
 | `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused. Only a suite that counts Solved Orders has a Chain, and the mark is refused elsewhere |
 | `may_change` | a Wave | The seed's tests this Order may change, each a test the seed has, named as below. Read only where Solved Orders are counted |
 | `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, and `id`, the rule's identifier as that file writes it. A refusal names `conflict` or `rule`, never both. Read only where Solved Orders are counted |
-| `hidden.seed_tests` | a Wave | May be left out: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside the project's seed |
+| `hidden.seed_tests` | a Wave | May be left out where the suite keeps one seed: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside that seed, which no path of a project could name. A project that keeps its own seed names them, as the Standing Suite does |
 
 **How an entry names a test of the seed.** `may_change` and
 `refusals[].conflict` name a test function at the top of its file as
