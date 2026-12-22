@@ -65,8 +65,9 @@ the unit is stale, and the owner's Refresh asks for a docs Task.
 The Model Worker's commit is carried the same way, and its gate is made again
 on the replayed commits: its position's diff holds the model's file and nothing
 else; both versions of the model pass the pre-screen and parse again through
-the sealed service; the second holds every element, relationship and path glob
-of the first — today's default branch's model — unchanged; and every file the
+the sealed service; the second holds every element, path glob and declared
+relationship of the first — today's default branch's model — unchanged, an
+Implied Relationship of the first not held; and every file the
 Task added on top of today's default branch is covered. A refusal is a refusal
 of the proof like any other gate's; a service that cannot be reached judges
 nothing, and the proof ends in an error with the Task as it was.
@@ -769,9 +770,10 @@ def _model_again(judged, checkout, previous: dict, positions: list, *, base=None
     runs here. Its position's new diff must still hold the model's file and
     nothing else, rewritten and never removed; both versions of the model on
     the replayed commits must pass the pre-screen and parse through the sealed
-    service; the second must hold every element, relationship and path glob of
-    the first unchanged — the first is today's default branch's model, so an
-    owner's commit that changed it is judged against — and every file the Task
+    service; the second must hold every element, path glob and declared
+    relationship of the first unchanged, an Implied Relationship of the first
+    not held — the first is today's default branch's model, so an owner's
+    commit that changed it is judged against — and every file the Task
     added on top of today's default branch (``added``, read from the replay
     when not given) must be covered. A service that cannot be reached is no
     refusal: the proof ends in an error and the Task stays as it was. The

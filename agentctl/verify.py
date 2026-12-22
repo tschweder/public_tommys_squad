@@ -37,8 +37,9 @@ implementation commit; the files the Task added before it are read again. From
 the package: the normalised graph of the model before and after it — the parse
 needs the sealed parser, which this command does not run — each bound by its
 sha256 to the text git holds. Made again on those: the second graph holds every
-element, relationship and path glob of the first unchanged, and covers every
-file the Task added.
+element, path glob and declared relationship of the first unchanged — an
+Implied Relationship of the first is not held — and covers every file the Task
+added.
 
 A point that could not be checked — no repository, no image, ``--no-rerun`` —
 is **not checked**, and a package with one is not confirmed: the command exits
@@ -436,8 +437,9 @@ def _model_points(manifest, repository, package=None) -> list:
     head from it. Read from the package: the two normalised graphs — the parse
     of the model before and after, which needs the sealed parser this command
     does not run — each bound to the text git holds by its sha256. Compared
-    again: every element, relationship and path glob of the first is in the
-    second unchanged. Planned against built is computed again from the
+    again: every element, path glob and declared relationship of the first is
+    in the second unchanged, an Implied Relationship of the first not held.
+    Planned against built is computed again from the
     statement in the Specification the package stores and the same two graphs
     — the model before, and after where the Worker updated it.
     """

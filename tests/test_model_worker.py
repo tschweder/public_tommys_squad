@@ -5,9 +5,10 @@ no element covers, or an import the model has no relationship for, gets one
 more Worker on the ``modelwriter`` profile once its implementation is green,
 after the Mutation Worker and before the docs Worker. Its path gate admits the
 model's file and nothing else; its gate uses no model: the text passes the
-pre-screen and parses, the change only adds — every element, relationship and
-path glob of the model it started from is in the new one unchanged — and every
-file the Task added is covered. Its failure, an exhausted budget or a refusal
+pre-screen and parses, the change only adds — every element, path glob and
+declared relationship of the model it started from is in the new one unchanged,
+an Implied Relationship of it not held — and every file the Task added is
+covered. Its failure, an exhausted budget or a refusal
 never fails the Task: the model stays as it was, the Findings are reported as
 they always were, and the pull request says at its top that the model was not
 updated and why. When it passes, the pull request shows the model's diff.

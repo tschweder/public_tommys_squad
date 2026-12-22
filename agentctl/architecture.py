@@ -538,8 +538,8 @@ def uncovered(graph: Graph, paths) -> list:
 #
 # The Worker that adds what a Task built to the model may only add. Whether it
 # did is decided here, on the two normalised graphs and with no model: every
-# element, relationship and path glob of the model it started from is in the
-# model it left, unchanged. An element is known by where it stands — its kind
+# element, path glob and declared relationship of the model it started from is
+# in the model it left, unchanged. An element is known by where it stands — its kind
 # and name, and those of every element that contains it — and never by the
 # number the parser gave it, because a new element written above an old one
 # renumbers every element after it. A relationship is known by its two ends,

@@ -27,6 +27,7 @@ the Compose file declares it) and are skipped unless ``TOMSQUAD_DOCKER ==
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -546,3 +547,47 @@ def test_the_model_workers_gate_still_refuses_a_declared_relationship_removed_or
         " or altered"]
     assert architecture.missing(base, changed) == [
         "the relationship Gast -> Kasse / Tresen (bestellt) is removed or altered"]
+
+
+# --- what the documents say of the gate ------------------------------------------------
+
+ROOT = Path(__file__).resolve().parent.parent
+#: The rule as it stood before the mark: every relationship held, implied ones
+#: too. Put together here, so this file does not say it.
+BEFORE_THE_MARK = "every element, " + "relationship and path glob"
+
+
+def _said(path: str) -> str:
+    """The text of a file of the repository, comment marks and line breaks
+    read as single spaces."""
+    text = (ROOT / path).read_text(encoding="utf-8")
+    return " ".join(re.sub(r"\n\s*#", " ", text).split())
+
+
+def test_the_evidence_document_says_what_verify_holds_of_the_model():
+    """`verify` holds the second graph to every element, path glob and
+    declared relationship of the first; an Implied Relationship of the first
+    is not held, as the glossary's Model Worker entry and the proofs say."""
+    evidence = _said("docs/EVIDENCE.md")
+    row = evidence[evidence.index("| `model` |"):].split(" | git and the package |")[0]
+    assert ("the second holds every element, path glob and declared relationship of"
+            " the first unchanged") in row
+    assert "an Implied Relationship of the first is not held" in row
+    context, proofs = _said("CONTEXT.md"), _said("docs/PROOFS.md")
+    model_worker = context[context.index("**Model Worker**:"):].split("_Avoid_:")[0]
+    assert ("every element, path glob and declared relationship of the model it"
+            " started from") in model_worker
+    assert "An Implied Relationship of the model it started from is not held" in proofs
+
+
+@pytest.mark.parametrize("path", [
+    "docs/EVIDENCE.md", "docs/PROOFS.md", "CONTEXT.md", "agentctl/architecture.py",
+    "agentctl/carry.py", "agentctl/verify.py", "agentctl/reprove.py",
+    "tests/test_architecture_additions.py", "tests/test_model_worker.py"])
+def test_no_description_of_the_gate_holds_it_to_every_relationship(path):
+    """Where the gate is described for a reader — the documents, the comments
+    and docstrings of the modules that make it, the detail a passing gate
+    records, its tests — it holds what the model declares. The Worker's own
+    instruction (``Every element, …``) stays: a Worker writes declared
+    relationships only."""
+    assert BEFORE_THE_MARK not in _said(path)
