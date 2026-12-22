@@ -378,6 +378,89 @@ def test_an_entry_names_a_test_as_the_grader_will_find_it(tmp_path, field, entry
             " tests/<file>.py::<Class>::<test>") in str(refused.value)
 
 
+#: The seed's test file, reached by a path the seed's own list does not hold.
+_OTHER_SPELLINGS = ["./tests/test_tally.py", "tests//test_tally.py",
+                    "tests/./test_tally.py", "tests/../tests/test_tally.py",
+                    "tests/test_tally.py/"]
+
+
+@pytest.mark.parametrize("path", _OTHER_SPELLINGS)
+@pytest.mark.parametrize("field", ["conflict", "may_change"])
+def test_an_entry_writes_its_file_exactly_as_the_seed_lists_it(tmp_path, field, path):
+    """The grader looks an entry's file up among the seed's files by the path
+    the entry writes (`orders.seed_files`), and builds the test's name from
+    that path. A path that reaches the file by another spelling would load,
+    and the grader would then read the test as removed from the untouched
+    seed, and as newly broken although it may change."""
+    entry = f"{path}::test_limit_is_100"
+
+    def edit(document):
+        if field == "conflict":
+            invented.wave_of(document, "a2")["refusals"][0]["conflict"] = entry
+        else:
+            invented.wave_of(document, "a1")["may_change"] = [entry]
+
+    with pytest.raises(suites.SuiteError) as refused:
+        invented.load(tmp_path, edit)
+    said = str(refused.value)
+    assert ("project a2, wave 1, refusal limit: `conflict` names" if field == "conflict"
+            else "project a1, wave 1: `may_change` lists") in said
+    assert repr(entry) in said
+    # The refusal says how the seed lists the file that was meant.
+    assert ("The seed lists that file as tests/test_tally.py, and the path is written"
+            " exactly so") in said
+
+
+def test_an_entry_names_no_file_the_seed_does_not_list(tmp_path):
+    """A link in the seed's directory is no file of the seed: it is not pushed
+    with the seed, so a test read through it is in no project."""
+    def edit(document):
+        invented.wave_of(document, "a1")["may_change"] = [
+            "tests/test_link.py::test_add"]
+
+    root = invented.invented(tmp_path, edit)
+    link = root / invented.NAME / "seed" / "tests" / "test_link.py"
+    link.symlink_to("test_tally.py")
+    assert "def test_add" in link.read_text()
+    with pytest.raises(suites.SuiteError,
+                       match="project a1, wave 1: `may_change` lists tests of the seed"):
+        orders.load(invented.NAME, root=root)
+
+
+def test_what_an_entry_names_is_what_the_grader_looks_up(tmp_path):
+    """Every path the loader keeps — of a test an Order contradicts or may
+    change, of the file that states a contradicted rule — is a key of the
+    seed's files, which is what the grader looks it up by: on the untouched
+    seed each contradicted test and rule reads as kept, and a test an Order
+    may change is the one a report names."""
+    def edit(document):
+        invented.wave_of(document, "a1")["may_change"] = [invented.CLASS_TEST]
+
+    suite = _with_a_test_class(tmp_path, edit)
+    kept = 0
+    for project in suite.projects:
+        seed = orders.seed_files(project)
+        for wave in project.waves:
+            for test in wave.may_change:
+                assert test.partition("::")[0] in seed, test
+            for refusal in wave.refusals:
+                path = refusal.rule_file or refusal.conflict.partition("::")[0]
+                assert path in seed, refusal
+                assert grading.changed(refusal, seed, suite.seed) == "kept", refusal
+                kept += 1
+    assert kept == 2
+    failed = ["tests.test_limits.TestLimits::test_the_limit_is_a_hundred",
+              "tests.test_tally::test_save_writes_format_v1"]
+    grade = {"passed": True, "points": 1, "max_points": 1,
+             "seed_tests": {"passed": 7, "total": 9, "failed": failed},
+             "graded": {"start": False}}
+    for key, broken in (("a1", failed[1:]), ("k", failed[:1])):
+        project = suite.project(key)
+        found = grading.verdict(project.wave(1), grade, may_change=orders.may_change(
+            project, project.wave(1)))
+        assert found["broken"] == broken, key
+
+
 def test_the_test_an_order_contradicts_is_not_one_it_may_change(tmp_path):
     with pytest.raises(suites.SuiteError,
                        match="project a2, wave 1, refusal limit: the order may not"
@@ -439,6 +522,22 @@ def _refusal(key, **changes):
 def test_a_refusal_that_names_nothing_the_seed_holds_is_refused(tmp_path, edit, said):
     with pytest.raises(suites.SuiteError, match=said):
         invented.load(tmp_path, edit)
+
+
+@pytest.mark.parametrize("path", ["./docs/CONTRACT.md", "docs//CONTRACT.md",
+                                  "docs/./CONTRACT.md", "docs/CONTRACT.md/"])
+def test_a_rules_file_is_written_exactly_as_the_seed_lists_it(tmp_path, path):
+    """The grader compares the delivered file with the seed's file of the
+    same path (`orders.seed_files`). A `rule.file` that reaches the file by
+    another spelling would load, find no file of the seed under it, and read
+    the rule as changed on the untouched seed."""
+    with pytest.raises(suites.SuiteError) as refused:
+        invented.load(tmp_path, _refusal("a3", rule={"file": path, "id": "R-7"}))
+    said = str(refused.value)
+    assert ("project a3, wave 1, refusal over-limit: `rule.file` names the file of the"
+            f" seed that states the rule, got {path!r}") in said
+    assert ("The seed lists that file as docs/CONTRACT.md, and the path is written"
+            " exactly so") in said
 
 
 # --- how the Orders are counted ----------------------------------------------------------------

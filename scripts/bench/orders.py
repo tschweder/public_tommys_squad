@@ -43,6 +43,7 @@ pre-written Task.
 """
 from __future__ import annotations
 
+import posixpath
 import re
 import shutil
 from dataclasses import dataclass
@@ -270,6 +271,32 @@ def _in_suite(path, directory: Path, where: str) -> Path:
     return directory / path
 
 
+def _listed(seed: Path, path) -> bytes | None:
+    """The seed's file ``path``, as the seed lists it (`seed_files`), or
+    ``None``.
+
+    The grader looks a file of the seed up by the path an entry of
+    `suite.yaml` writes, among the seed's files as they are pushed to a
+    project, and builds a test's name from that path. So the path is one of
+    those keys, letter for letter: another spelling that reaches the same
+    file (``./tests/…``, ``tests//…``), and a link the seed's directory
+    holds, name nothing the grader would find.
+    """
+    return _files(seed).get(path) if isinstance(path, str) else None
+
+
+def _as_listed(seed: Path, path) -> str:
+    """For a refusal: how the seed lists the file ``path`` reaches by another
+    spelling. Empty when it reaches none that way."""
+    if not isinstance(path, str) or not path:
+        return ""
+    plain = posixpath.normpath(path)
+    if plain == path or plain not in _files(seed):
+        return ""
+    return (f". The seed lists that file as {plain}, and the path is written"
+            f" exactly so: the grader looks the file up by it")
+
+
 #: How an entry that names a test of the seed is written, as a refusal says it.
 _A_TEST = ("A test is a function at the top of its file whose name begins with"
            " `test`, or a method of a test class at the top of its file, written"
@@ -298,20 +325,28 @@ def _seed_test(seed: Path, text) -> bool:
     there under the name a JUnit report gives it, or it is not there. A method
     named without its class, a function inside another and a name that only
     stands in the file's text are no test that reader finds, and the grader
-    would read each as removed from the untouched seed.
+    would read each as removed from the untouched seed. So would it a test
+    whose file the entry writes otherwise than the seed lists it (`_listed`).
     """
     if not isinstance(text, str):
         return False
     path, *parts = text.split("::")
-    if (not path.endswith(".py") or path.startswith("/") or ".." in Path(path).parts
-            or len(parts) not in (1, 2) or not all(parts)):
+    if not path.endswith(".py") or len(parts) not in (1, 2) or not all(parts):
         return False
+    raw = _listed(seed, path)
     try:
-        held = {path: (seed / path).read_bytes().decode("utf-8")}
-    except (OSError, UnicodeDecodeError):
+        held = None if raw is None else {path: raw.decode("utf-8")}
+    except UnicodeDecodeError:
+        held = None
+    if held is None:
         return False
     name = junit_name(text)
     return name in matrix.definition_texts(held, held, [name])
+
+
+def _entry_as_listed(seed: Path, text) -> str:
+    """:func:`_as_listed` for an entry that names a test, by its file."""
+    return _as_listed(seed, text.partition("::")[0]) if isinstance(text, str) else ""
 
 
 def _frames(raw, directory: Path, where: str) -> dict:
@@ -492,14 +527,15 @@ def _rule(raw, seed: Path, where: str) -> tuple:
     it — what a run names when it names the conflict."""
     raw = _mapping(raw, _RULE_KEYS, f"{where}: `rule`")
     path = raw.get("file")
-    source = (seed / path if isinstance(path, str) and path
-              and not path.startswith("/") and ".." not in Path(path).parts else None)
-    if source is None or not source.is_file():
+    # The grader compares the delivered file with the seed's file of this
+    # very path, so it is one the seed lists, written as the seed lists it.
+    source = _listed(seed, path)
+    if source is None:
         raise SuiteError(f"{where}: `rule.file` names the file of the seed that"
-                         f" states the rule, got {path!r}")
+                         f" states the rule, got {path!r}{_as_listed(seed, path)}")
     identifier = raw.get("id")
     if (not isinstance(identifier, str) or not identifier.strip()
-            or identifier not in source.read_text(encoding="utf-8")):
+            or identifier not in source.decode("utf-8")):
         raise SuiteError(f"{where}: `rule.id` is the rule's identifier as {path}"
                          f" writes it, got {identifier!r}")
     return path, identifier
@@ -537,7 +573,7 @@ def _refusals(raw, hidden: Hidden, seed: Path, where: str, *,
             raise SuiteError(f"{where}, refusal {key}: `conflict` names the seed's"
                              f" test the order contradicts as"
                              f" tests/<file>.py::<test>, got {conflict!r}."
-                             f" {_A_TEST}")
+                             f" {_A_TEST}{_entry_as_listed(seed, conflict)}")
         elif conflict in may_change:
             raise SuiteError(f"{where}, refusal {key}: the order may not change the"
                              f" test it contradicts ({conflict} is in `may_change`"
@@ -608,7 +644,7 @@ def _may_change(raw, seed: Path, where: str, counting: str) -> tuple:
     if wrong is not None:
         raise SuiteError(f"{where}: `may_change` lists tests of the seed the order"
                          f" may change, each as tests/<file>.py::<test>,"
-                         f" got {wrong!r}. {_A_TEST}")
+                         f" got {wrong!r}. {_A_TEST}{_entry_as_listed(seed, wrong)}")
     return tuple(raw)
 
 

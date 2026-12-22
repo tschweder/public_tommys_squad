@@ -274,6 +274,17 @@ removed from the untouched seed, and as newly broken although it may change.
 What a run names when it names a conflict is the test's own name, without
 its file and its class.
 
+**A path is written as the seed lists the file.** The file of such an entry,
+and the `file` of a `rule`, is looked up by the grader among the seed's files
+as they are pushed to a project, by the very path the entry writes, and a
+test's name is built from that path. So the path is written exactly as the
+seed's directory holds the file, from the seed's root: `tests/test_x.py`,
+`docs/CONTRACT.md`. Another spelling that reaches the same file —
+`./tests/test_x.py`, `tests//test_x.py` — is refused, and the refusal says
+how the seed lists the file; so is a link in the seed's directory, which is
+no file of the seed. The grader would find nothing under such a path: the
+test would read as removed and the rule as changed on the untouched seed.
+
 **One wording for every Arm.** An Order that is written once per Arm can
 differ between the Arms it is to compare. With `frames`, the Order's text is
 one file and the same for every Arm; it names no repository. What must differ
