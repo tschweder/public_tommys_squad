@@ -109,7 +109,7 @@ PAIRS = {
 }
 
 #: The marks that are also an apostrophe, or look like one: they open and
-#: close only at a word's edge, so ``accountant's`` and ``owners\u2019`` quote
+#: close only at a word's edge, so ``accountant's`` and ``owners’`` quote
 #: nothing.
 SINGLE = frozenset("'\u2018\u2019\u201a\u2039\u203a")
 
@@ -137,7 +137,7 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 _BLOCK = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?>\s?(.*)$")
 #: A line of the section that begins a list item with a bullet, or a
 #: heading: a quotation does not run on into it from the line before. A line
-#: that begins with a number does not end one \u2014 a wrapped date does too.
+#: that begins with a number does not end one — a wrapped date does too.
 _ITEM = re.compile(r"^\s*(?:[-*+]|#{1,6})(?:\s|$)")
 #: The marks of a block quote at a line's start.
 _QUOTE_MARKS = re.compile(r"^\s*(?:>\s?)+")

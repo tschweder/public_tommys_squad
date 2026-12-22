@@ -477,7 +477,7 @@ def test_a_short_quotation_counts_only_as_a_whole_message_or_answer():
     assert owner_words.MIN_WORDS == 3
 
 
-def test_omission_marks_split_a_quotation_into_parts_each_found_on_its_own():
+def test_omission_marks_cut_a_quotation_into_parts_that_must_all_be_found():
     held = owner_words.verdict(
         section("- Where: „Im Zinsplan wird […] am Ende gerundet“."), words(AENDERUNG))
     gap = owner_words.verdict(
