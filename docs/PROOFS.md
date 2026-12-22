@@ -84,9 +84,11 @@ of the owner's own words. A filing call from a Planner session — `create_task`
 quotation, with no model, against what the owner said or wrote
 (`agentctl/owner_words.py`): the owner's messages and answers in that session,
 not the message the system writes for a re-plan and not the Planner's own
-questions, and a file only the owner changes that the session read with
+questions, also where an answer given in the panel repeats them before the
+owner's choice, and a file only the owner changes that the session read with
 `read_file` — a path of the project's own Protected Paths, and never the
-Architecture Model, which the Model Worker adds to. A quotation stands between
+Architecture Model, which the Model Worker adds to, nor the Decision Record,
+whose entries the Planner proposes. A quotation stands between
 quotation marks of any style or in a Markdown block quote; what stands between
 backticks is a name or code. Word for word means the same words in the same
 order: quotation marks, line breaks and other white space, Markdown emphasis,

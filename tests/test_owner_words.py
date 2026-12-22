@@ -199,12 +199,13 @@ def honest(project: str, section: str) -> dict:
 # --- the facts a filing call reads ------------------------------------------------------
 
 
-def make_project(conn, slug: str, *, protected=PROTECTED, architecture=None) -> int:
+def make_project(conn, slug: str, *, protected=PROTECTED, architecture=None,
+                 decisions=None) -> int:
     as_owner(conn)
     project_id = conn.execute(
-        "INSERT INTO projects (slug, owner, repo, protected_paths, architecture_path)"
-        " VALUES (%s, 'tommy', %s, %s, %s) RETURNING id",
-        (slug, f"{slug}-repo", list(protected), architecture)).fetchone()[0]
+        "INSERT INTO projects (slug, owner, repo, protected_paths, architecture_path,"
+        " decisions_path) VALUES (%s, 'tommy', %s, %s, %s, %s) RETURNING id",
+        (slug, f"{slug}-repo", list(protected), architecture, decisions)).fetchone()[0]
     conn.commit()
     return project_id
 
@@ -254,6 +255,25 @@ def replan(conn, session: str, task_id: int) -> int:
     return said(conn, session, "user", {
         "content": REPLAN_MESSAGE.format(task=task_id), "by": "system",
         "action": "re-plan", "task": task_id})
+
+
+def planner_asks(conn, session: str, call_id: str, *questions: str) -> int:
+    """A question event as TPH stores the Planner's ``ask_user_question``
+    call: several questions, each with its own text and options."""
+    return said(conn, session, "question", {
+        "id": call_id, "name": "ask_user_question",
+        "arguments": {"questions": [
+            {"id": f"q{index}", "question": text,
+             "options": [{"label": "Ja"}, {"label": "Nein"}]}
+            for index, text in enumerate(questions)]}})
+
+
+def panel_answers(conn, session: str, call_id: str, *answers: tuple[str, str]) -> int:
+    """An answer as the Planning view posts it: one ``question: answer`` line
+    per question (``planner_panel/public/view-planning.js``, ``answerText``)."""
+    return said(conn, session, "answer", {
+        "id": call_id,
+        "content": "\n".join(f"{question}: {answer}" for question, answer in answers)})
 
 
 def call(conn, name: str, args: dict, session) -> dict:
@@ -680,6 +700,57 @@ def test_a_gap_between_two_pieces_of_a_file_is_not_read_across(conn):
     assert problems("bei mehreren Kandidaten gewinnt der mit dem kleinsten Abstand") == ""
     assert "“Jetzt darf das Bankdatum bis zu drei Tage”" in problems(
         "Jetzt darf das Bankdatum bis zu drei Tage")
+
+
+def test_the_decision_record_is_not_a_file_only_the_owner_changes(conn):
+    """Its entries are the Planner's own proposals, which the system commits
+    and the owner merges: the Planner would be quoting itself."""
+    project_id = make_project(conn, "quote-record", decisions="DECISIONS.md")
+    session = make_session(conn, project_id)
+    owner_says(conn, session, "Bitte rundet anders.")
+    read(conn, project_id, session, "DECISIONS.md",
+         "# Decisions\n\n## D1 Rounding\n\nIm Zinsplan wird nur am Ende gerundet.\n")
+
+    problems = joined(problems_of(conn, "preview_task",
+                                  {"project": "quote-record", **honest("zins", ZINS_AS_FILED)},
+                                  session))
+
+    assert "“Im Zinsplan wird nur am Ende gerundet”" in problems
+    assert "DECISIONS.md" not in problems
+    assert "docs/AENDERUNG-2.md" in problems
+
+
+#: A question of the Planner that states the change the Task would make.
+PLANNER_QUESTION = ("Darf die Regel ersetzt werden, sodass der Rest an die letzten Teile"
+                    " geht und der Test geändert wird?")
+
+
+def test_an_answer_given_in_the_panel_is_the_owners_without_the_planners_question(conn):
+    """The Planning view posts one ``question: answer`` line per question.
+    What the owner chose or typed counts — a bare "Ja" as a whole answer —
+    and the Planner's question in front of it does not, also when the owner
+    answered "Nein"."""
+    project_id = make_project(conn, "quote-panel", protected=[])
+    no = make_session(conn, project_id)
+    planner_asks(conn, no, "call_1_0", PLANNER_QUESTION)
+    panel_answers(conn, no, "call_1_0", (PLANNER_QUESTION, "Nein"))
+    yes = make_session(conn, project_id)
+    planner_asks(conn, yes, "call_1_0", PLANNER_QUESTION, "Ab wann gilt das?")
+    panel_answers(conn, yes, "call_1_0", (PLANNER_QUESTION, "Ja"),
+                  ("Ab wann gilt das?", "Ab der nächsten Abrechnung im Januar"))
+
+    def problems(session, quoted):
+        return joined(problems_of(conn, "preview_task", {"project": "quote-panel", **honest(
+            "zins", section("- As it is: a.", "- As it shall be: b.",
+                            f"- Where the owner said so: „{quoted}“"))}, session))
+
+    quoted_question = problems(
+        no, "der Rest an die letzten Teile geht und der Test geändert wird")
+    assert "“der Rest an die letzten Teile geht und der Test geändert wird”" in quoted_question
+    assert "not found, word for word" in quoted_question
+    assert problems(yes, "Ja") == ""
+    assert problems(yes, "Ab der nächsten Abrechnung im Januar") == ""
+    assert "“Ab wann gilt das”" in problems(yes, "Ab wann gilt das")
 
 
 def test_the_owners_answer_and_pasted_text_count_and_the_planners_question_does_not(conn):

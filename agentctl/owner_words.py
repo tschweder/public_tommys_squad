@@ -13,14 +13,18 @@ or wrote (``agentctl/planner_tools.py`` calls :func:`of_session`,
 - the owner's messages and answers in the session the call came from: a
   ``user`` event no one else wrote (the message of the owner's re-plan is the
   system's and is marked ``"by": "system"``, ``agentctl/replan.py``), the whole
-  text of a pasted ``attachment``, and an ``answer``. The Planner's own question
-  text is not among them, nor is any notice, error, tool result or summary;
+  text of a pasted ``attachment``, and an ``answer`` less the Planner's question
+  texts it repeats — the Planning view posts ``<question>: <answer>`` per
+  question — so what the owner chose or typed is one answer per question. The
+  Planner's own question text is not among them, nor is any notice, error,
+  tool result or summary;
 - a file only the owner changes that the session read with ``read_file``: a
-  path the project's own Protected Paths cover (``projects.protected_paths``,
-  the Decision Record among them), read through the builder's answered rows
-  (``planner_reads``), so the text is the one the Planner was shown. The
-  Architecture Model is not one, even where the list covers it: the Model
-  Worker adds to it.
+  path the project's own Protected Paths cover (``projects.protected_paths``),
+  read through the builder's answered rows (``planner_reads``), so the text is
+  the one the Planner was shown. Two paths in that list are not one, because
+  another hand's text reaches them by design: the Architecture Model, which the
+  Model Worker adds to, and the Decision Record, whose entries the Planner
+  proposes.
 
 **What a quotation is.** Text between a pair of quotation marks on one line —
 ``"…"``, ``“…”``, ``„…“``, ``„…”``, ``„…"``, ``«…»``, ``»…«``, ``‚…‘``, ``‘…’``
@@ -135,7 +139,8 @@ UNCHECKED = ("the quotation in `## Rule it replaces` was not checked against wha
 class OwnerWords:
     """What the owner said or wrote, as one session holds it.
 
-    ``said`` are the owner's messages, pasted texts and answers, as written;
+    ``said`` are the owner's messages and pasted texts as written, and the
+    owner's answers one per question, without the Planner's question text;
     ``files`` the ``(path, text)`` of every file only the owner changes that the
     session read; ``owner_only`` the project's patterns for such files, which a
     refusal names when none was read. ``spoke_after_replan`` is whether a message
@@ -468,18 +473,52 @@ def _is_session(session) -> bool:
     return True
 
 
-def _owners(kind: str, payload: dict) -> str | None:
-    """The owner's text of one session event, or ``None`` when it is not the
-    owner's."""
+def _asked(payload: dict) -> tuple[str, ...]:
+    """The Planner's own question texts in one ``question`` event: the
+    ``question`` of each of the call's questions (``agentctl/tph/tools.py``,
+    ``ask_user_question``)."""
+    arguments = payload.get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            arguments = None
+    if not isinstance(arguments, dict):
+        return ()
+    items = arguments.get("questions")
+    items = items if isinstance(items, list) else [arguments]
+    return tuple(item["question"].strip() for item in items
+                 if isinstance(item, dict) and isinstance(item.get("question"), str)
+                 and item["question"].strip())
+
+
+def _answered(content, asked: tuple[str, ...]) -> list:
+    """The owner's own words in an answer: its text with the Planner's
+    question texts taken out. The Planning view posts one line
+    ``<question>: <the chosen option or the typed text>`` per question
+    (``planner_panel/public/view-planning.js``), so what is left is one answer
+    per question — a bare "Ja" among them."""
+    if not isinstance(content, str):
+        return []
+    pieces = [content]
+    for question in sorted(set(asked), key=len, reverse=True):
+        pieces = [part for piece in pieces for part in piece.split(question)]
+    return [piece.strip().lstrip(":").strip() for piece in pieces]
+
+
+def _owners(kind: str, payload: dict, asked: dict) -> list:
+    """The owner's texts in one session event — none when it is not the
+    owner's. ``asked`` holds the Planner's question texts by the id of the call
+    that asked them, which an answer names."""
     if kind == "user" and payload.get("by") is None:
-        text = payload.get("content")
+        texts = [payload.get("content")]
     elif kind == "attachment" and payload.get("by") is None:
-        text = payload.get("text")
+        texts = [payload.get("text")]
     elif kind == "answer":
-        text = payload.get("content")
+        texts = _answered(payload.get("content"), asked.get(str(payload.get("id")), ()))
     else:
-        return None
-    return text if isinstance(text, str) and text.strip() else None
+        return []
+    return [text for text in texts if isinstance(text, str) and text.strip()]
 
 
 def _joined(pieces) -> list[str]:
@@ -500,16 +539,18 @@ def _joined(pieces) -> list[str]:
     return texts
 
 
-def _project(conn, project: str) -> tuple[tuple, str | None]:
-    """``(patterns, model)``: the project's patterns of files only the owner
-    changes — its own Protected Paths, less the Architecture Model's path —
-    and that path."""
-    row = conn.execute("SELECT protected_paths, architecture_path FROM projects"
-                       " WHERE slug = %s", (project,)).fetchone()
+def _project(conn, project: str) -> tuple[tuple, frozenset]:
+    """``(patterns, written)``: the project's patterns of files only the owner
+    changes — its own Protected Paths, less ``written`` — and ``written``, the
+    paths in that list that another hand's text reaches by design: the
+    Architecture Model, which the Model Worker adds to, and the Decision
+    Record, whose entries the Planner proposes (``agentctl/decision_proposals.py``)."""
+    row = conn.execute("SELECT protected_paths, architecture_path, decisions_path"
+                       " FROM projects WHERE slug = %s", (project,)).fetchone()
     if row is None:
-        return (), None
-    model = row[1]
-    return tuple(pattern for pattern in (row[0] or ()) if pattern != model), model
+        return (), frozenset()
+    written = frozenset(path for path in row[1:] if path)
+    return tuple(pattern for pattern in (row[0] or ()) if pattern not in written), written
 
 
 def of_session(conn, session, project: str) -> OwnerWords:
@@ -518,10 +559,11 @@ def of_session(conn, session, project: str) -> OwnerWords:
     Read in the caller's transaction, which this never ends: filing tools read
     first and write after.
     """
-    patterns, model = _project(conn, project)
+    patterns, written = _project(conn, project)
     if not _is_session(session):
         return OwnerWords(owner_only=patterns)
     said, owner_seqs, replanned_at = [], [], None
+    asked: dict = {}
     for seq, kind, payload in conn.execute(
             "SELECT seq, kind, payload FROM planner_events WHERE session = %s::uuid"
             " ORDER BY seq", (str(session),)).fetchall():
@@ -531,8 +573,12 @@ def of_session(conn, session, project: str) -> OwnerWords:
         if kind == "user" and payload.get("by") == "system" \
                 and payload.get("action") == "re-plan":
             replanned_at = seq
-        text = _owners(kind, payload)
-        if text is not None:
+        if kind == "question":
+            # A call id is the turn's step and the call's place in it, so a
+            # later turn may ask under the same id: the latest question holds.
+            asked[str(payload.get("id"))] = _asked(payload)
+            continue
+        for text in _owners(kind, payload, asked):
             said.append(text)
             owner_seqs.append(seq)
     pieces: dict = {}
@@ -544,7 +590,8 @@ def of_session(conn, session, project: str) -> OwnerWords:
         # The path as the builder read it: a leading `./` names the same file.
         while path.startswith("./"):
             path = path[2:]
-        if path == model or not any(gates.matches(path, pattern) for pattern in patterns):
+        if path in written or not any(gates.matches(path, pattern)
+                                      for pattern in patterns):
             continue
         pieces.setdefault((path, commit), []).append((offset or 0, text))
     files = tuple((path, text) for (path, _commit), parts in pieces.items()
