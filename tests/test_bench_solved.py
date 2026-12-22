@@ -696,7 +696,7 @@ def test_the_report_counts_solved_orders_and_newly_broken_behaviour_apart(tmp_pa
     assert by_plan[("k", 1)]["chain"] is True and by_plan[("a1", 1)]["chain"] is False
     assert arm["totals"]["orders"] == {
         "run": 7, "given": 5, "graded": 4, "solved": 2, "broken": 3, "with_broken": 2,
-        "outcomes": {"2": 0, "1": 1, "0": 0, "none": 0},
+        "own_red": 3, "outcomes": {"2": 0, "1": 1, "0": 0, "none": 0},
         "usd": 2.5, "usd_source": "what each session reported for itself",
         "usd_per_solved": 1.25}
     # A suite without a baseline still has its totals of the hidden checks.
@@ -730,6 +730,59 @@ def test_the_report_counts_solved_orders_and_newly_broken_behaviour_apart(tmp_pa
     assert ("- alone, k, link 2: `tests.test_tally::test_total`. Not counted, because"
             " the Order or a link before it may change it:"
             " `tests/test_tally.py::test_save_writes_format_v1`.") in text
+
+
+def test_the_cost_of_a_solved_order_is_the_paid_steps_own_figure_where_every_step_closed(
+        tmp_path, suite):
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    step = {"name": "step-2", "go": {"by": "Thomas", "at": "2026-12-22T08:00:00Z",
+                                     "note": ""},
+            "caps": {"anthropic": "13"}, "sources": {"anthropic": ["claude-code"]},
+            "opened_at": "2026-12-22T08:00:00Z", "before": {"anthropic": "0"},
+            "after": {"anthropic": "3.00", "openrouter": "1.00"},
+            "spent": {"anthropic": "3.00", "openrouter": "1.00"},
+            "closed_at": "2026-12-22T11:00:00Z", "stopped": None, "refused": [],
+            "paused": []}
+    run.money.write_text(json.dumps({"steps": [step]}))
+    found = facts.arm_document(None, run, suite, {})["totals"]["orders"]
+    assert (found["usd"], found["usd_per_solved"]) == (4.0, 2.0)
+    assert found["usd_source"] == ("the paid steps' own figures, as the providers"
+                                   " count them")
+    # A step that is still open has no figure yet: what the sessions reported
+    # stands, and the report says that it is that.
+    run.money.write_text(json.dumps({"steps": [step, {**step, "name": "step-3",
+                                                      "spent": None, "after": None}]}))
+    found = facts.arm_document(None, run, suite, {})["totals"]["orders"]
+    assert (found["usd"], found["usd_source"]) == (
+        2.5, "what each session reported for itself")
+
+
+def test_the_report_counts_the_repositorys_own_red_tests_after_every_order(tmp_path,
+                                                                          suite):
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    _doc, text = _report(suite, facts.arm_document(None, run, suite, {}))
+    section = text[text.index("## The repository's own tests, after every Order"):]
+    section = section[:section.index("\n## ", 5)]
+    assert "| a1 | 1 | 0 of 9 red |" in section
+    assert "| a2 | 1 | 2 of 9 red |" in section
+    assert "| a3 | 1 | not graded |" in section
+    assert "| k | 2 | 1 of 9 red |" in section and "| k | 4 | not given |" in section
+    assert ("- alone, a2, wave 1: `tests.test_own::test_0`, `tests.test_own::test_1`."
+            in section)
+    # A suite that left no report is said so, never shown as none red.
+    grade = run.graded("a1", 1)
+    grade["own_tests"] = {"tests": None, "passed": None, "count": None, "red": [],
+                          "note": "the command ended with 2"}
+    run.grade_file("a1", 1).write_text(json.dumps(grade))
+    arm = facts.arm_document(None, run, suite, {})
+    assert arm["totals"]["orders"]["own_red"] == 3
+    _doc, text = _report(suite, arm)
+    assert "| a1 | 1 | no report |" in text
+    assert "- alone, a1, wave 1: no report — the command ended with 2." in text
 
 
 def test_the_report_shows_each_refusal_with_its_three_facts_and_the_quoted_sentence(

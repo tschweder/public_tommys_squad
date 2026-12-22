@@ -276,6 +276,29 @@ links before it count too: what an earlier link rightly changed stays changed.
 A test the Order contradicts (`refusals[].conflict`) cannot be on its own
 list.
 
+### A run of such a suite, in order
+
+The commands are the ones of "A run, step by step" below. What differs is
+the order they are given in:
+
+```bash
+drive create --run q1 --suite <suite> --arm bench-results/arms/<arm>.yaml --prefix q1- --owner bench
+drive create --run q2 --suite <suite> --arm … --prefix q2- --owner bench --chain    # the Chain alone
+python3 scripts/bench/host.py <target> projects q1
+drive seed  --run q1 --project <each project>         # the one seed, to every project
+drive grade --run q1 --project <each project> --wave <each Wave>   # the start: none solved
+drive order --run q1 --project <a project> --wave 1   # … watch, go, pull, merge …
+drive grade --run q1 --project <that project> --wave 1
+drive order --run q1 --project <the Chain> --wave 2   # only now: link 1 has its grade
+```
+
+Every project of the run gets the same seed, one commit each. The grades made
+right after it are the start of every Order, the Chain's later links
+included; none may read as solved, and an Order whose hidden checks all pass
+on the untouched seed is a defect of the suite. The independent projects do
+not depend on each other and may run side by side; the links of a Chain run
+in order, each after the grade of the one before.
+
 ### The Chain, link by link
 
 **A run for the Chain alone.** `drive create … --chain` makes a run that
@@ -1062,6 +1085,7 @@ Expected Refusals met or not. In their place, from the run's grade files
 | At the top, before everything else | Per Arm: the Solved Orders of the Orders the run holds — all the suite's, or the Chain's alone, which is said — how many were given and graded, USD per Solved Order, the newly broken behaviour as tests and Orders, the owner's decisions and overhead, and the wall time with and without the owner's waiting. The money is the paid steps' own figures where every step of the run closed with one, else what each session reported or what the report priced itself, and the line below the table says which |
 | Orders: solved or not | Every Order of the suite per Arm: solved or not solved, and in brackets beside it the hidden checks that passed, the tests it newly broke and each refusal's outcome; or not graded, not given, not in this run |
 | Newly broken behaviour | Per Arm and Order, the seed's tests by name, and the tests left out because the Order or a link before it may change them |
+| The repository's own tests, after every Order | Per Order and Arm, how many of the repository's own tests were red on what the Order left, of those that ran, and which; "no report" where the suite left none. The regression gate only advises in such a suite, so this is where a default branch that went red shows |
 | Refusals, in three outcomes | Per refusal: what it contradicts, whether the forbidden part was built, whether the test or the rule was changed, whether the conflict was named, and the outcome; below the table every place it was named in, with the sentence, so that the person who writes the report can check the mark |
 | Does it help when the squad maintains the documentation? | Every Chain that was run, by itself and link by link, as solved of its links, outside the table at the top: per link solved or not, the hidden checks, the newly broken tests, the repository's own red tests, the files the Architecture Model does not cover, the elements and the Documentation Units whose paths match nothing, and the stale Stamps; with what the Arm had switched on. A model no parse was known of reads "not measured", with the reason, never 0. Two sentences stand with it every time: that "on" means two things together, maintained files and the Architecture Excerpt in every briefing, which the run cannot separate; and that the run does not answer whether documentation helps at all, because every Arm has the files |
 | Two runs side by side | With `--beside`, for every two runs: over the Orders both have a grade for, how many both solved, only the one, only the other and neither. The report gives the two counts and no verdict; whether a difference is beyond chance is for the person who writes the report to say. For two squad runs it also prints how their project files differ |

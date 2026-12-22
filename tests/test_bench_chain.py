@@ -256,6 +256,25 @@ def test_the_text_the_squad_was_given_is_stored_with_the_run(tmp_path, suite):
     assert run.order_given("a2", 1) is None
 
 
+def test_the_one_seed_is_pushed_to_every_project_of_the_run(tmp_path, suite):
+    from test_bench_owner import World
+
+    world = World(tmp_path / "world")
+    run = a_run(tmp_path, suite)
+    owner = world.owner()
+    owner.run, owner.suite = run, suite
+    pushed = {}
+    for key in ("a1", "a3", "k"):
+        world.remote = {}
+        line = owner.seed(key)
+        assert line["kind"] == "seed" and line["project"] == key
+        pushed[key] = dict(world.remote)
+    seed = orders.seed_files(suite.project("a1"))
+    assert pushed["a1"] == pushed["a3"] == pushed["k"] == seed
+    assert "tally/store.py" in seed and invented.UNIT in seed
+    assert len(world.pushes) == 3 and len(world.commits) == 3
+
+
 def test_a_link_is_ordered_only_when_the_link_before_it_has_its_grade(tmp_path, suite):
     run = a_run(tmp_path, suite)
     owner, panel = an_owner(run, suite)

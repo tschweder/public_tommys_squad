@@ -860,6 +860,52 @@ def _broken_section(doc) -> list[str]:
     return lines + (found or ["No Order that has a grade broke a test of the seed."])
 
 
+def _own_cell(plan) -> str:
+    if plan is None:
+        return "not in this run"
+    order = plan["order"]
+    if not order["graded"]:
+        return "not graded" if plan["ordered"] else "not given"
+    own = order.get("own_tests") or {}
+    return ("no report" if own.get("count") is None
+            else f"{own['count']} of {own['tests']} red")
+
+
+def _own_tests_section(doc) -> list[str]:
+    """The repository's own tests that are red on what an Order left: the
+    regression gate is advisory in such a suite, so this is where a default
+    branch that went red shows."""
+    lines = ["", "## The repository's own tests, after every Order", "",
+             "The project's whole suite, run on the repository as it was"
+             " delivered: the tests the seed brought and the ones the Arm added"
+             " or changed. The regression gate only advises in such a suite, so a"
+             " Task can end green and leave the default branch red; these are"
+             " the tests that were red when the Order was graded, of those that"
+             " ran.", "",
+             "| Project | Wave | " + " | ".join(doc["labels"]) + " |",
+             "|---|---|" + "---|" * len(doc["labels"])]
+    plans = [_plans(arm) for arm in doc["arms"]]
+    for wave in doc["waves"]:
+        cells = [_own_cell(found.get((wave["project"], wave["wave"])))
+                 for found in plans]
+        lines.append(f"| {wave['project']} | {wave['wave']} | " + " | ".join(cells)
+                     + " |")
+    named = []
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        for plan in arm["plans"]:
+            own = (plan["order"].get("own_tests") or {}) if plan["order"]["graded"] \
+                else {}
+            if own.get("count"):
+                more = own["count"] - len(own["red"])
+                named.append(f"- {label}, {_where(plan)}: "
+                             + ", ".join(f"`{test}`" for test in own["red"])
+                             + (f", and {more} more" if more else "") + ".")
+            elif own and own.get("count") is None:
+                named.append(f"- {label}, {_where(plan)}: no report —"
+                             f" {own.get('note') or 'the suite left none'}.")
+    return lines + ([""] + named if named else [])
+
+
 def _yes(value) -> str:
     return "not graded" if value is None else "yes" if value else "no"
 
@@ -1488,8 +1534,8 @@ def run_markdown(doc: dict) -> str:
               " twice, both runs stand in every table.", ""]
     # Where Solved Orders are counted, the Orders stand in place of the points
     # beside a baseline, and the refusals' outcomes in place of met or not.
-    first = ((_orders_section, _broken_section, _outcomes_section,
-              _documentation_section, _pairs_section) if solved
+    first = ((_orders_section, _broken_section, _own_tests_section,
+              _outcomes_section, _documentation_section, _pairs_section) if solved
              else (_hidden_section, _refusal_section))
     if solved:
         lines.pop()     # the Orders' heading brings its own empty line

@@ -1464,8 +1464,9 @@ def _run_usd(doc: dict) -> tuple:
 
 def _order_totals(doc: dict) -> dict:
     """An Arm's Orders in numbers: how many the run holds, were given, have a
-    grade and are solved; the newly broken behaviour; the refusals by outcome;
-    and what one solved Order cost."""
+    grade and are solved; the newly broken behaviour; the repository's own
+    tests that were red after an Order, summed where a report was left; the
+    refusals by outcome; and what one solved Order cost."""
     found = [plan["order"] for plan in doc["plans"]]
     graded = [order for order in found if order["graded"]]
     solved = sum(1 for order in graded if order["solved"])
@@ -1476,6 +1477,8 @@ def _order_totals(doc: dict) -> dict:
             "graded": len(graded), "solved": solved,
             "broken": sum(len(order["broken"] or ()) for order in graded),
             "with_broken": sum(1 for order in graded if order["broken"]),
+            "own_red": sum((order.get("own_tests") or {}).get("count") or 0
+                           for order in graded),
             "outcomes": {**{str(mark): marks.count(mark) for mark in (2, 1, 0)},
                          "none": marks.count(None)},
             "usd": _money(usd), "usd_source": source,
