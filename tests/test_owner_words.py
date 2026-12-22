@@ -906,6 +906,37 @@ def test_an_answer_given_in_the_panel_is_the_owners_without_the_planners_questio
     assert "“Ab wann gilt das”" in problems(yes, "Ab wann gilt das")
 
 
+def test_an_answer_is_the_owners_without_any_question_asked_before_it(conn):
+    """A call id is the turn's step and the call's place in it, so a later turn
+    asks under the id an earlier question had, while the panel leaves the
+    earlier card open. An answer to that card, and an answer whose id names no
+    question, are the owner's without every question the session asked before
+    them."""
+    project_id = make_project(conn, "quote-panel-earlier", protected=[])
+    earlier = make_session(conn, project_id)
+    planner_asks(conn, earlier, "call_1_0", PLANNER_QUESTION)
+    owner_says(conn, earlier, "Ich schaue mir das morgen an.")
+    planner_asks(conn, earlier, "call_1_0", "Soll der Bericht monatlich erscheinen?")
+    panel_answers(conn, earlier, "call_1_0", (PLANNER_QUESTION, "Nein"))
+    no_question = make_session(conn, project_id)
+    planner_asks(conn, no_question, "call_1_0", PLANNER_QUESTION)
+    panel_answers(conn, no_question, "call_7_3", (PLANNER_QUESTION, "Nein"))
+
+    def problems(session, quoted):
+        return joined(problems_of(conn, "preview_task", {
+            "project": "quote-panel-earlier", **honest("zins", section(
+                "- As it is: a.", "- As it shall be: b.",
+                f"- Where the owner said so: „{quoted}“"))}, session))
+
+    for session in (earlier, no_question):
+        quoted_question = problems(
+            session, "der Rest an die letzten Teile geht und der Test geändert wird")
+        assert ("“der Rest an die letzten Teile geht und der Test geändert wird”"
+                in quoted_question), quoted_question
+        assert "not found, word for word" in quoted_question
+        assert problems(session, "Nein") == ""
+
+
 def test_the_owners_answer_and_pasted_text_count_and_the_planners_question_does_not(conn):
     project_id = make_project(conn, "quote-answers", protected=[])
     session = make_session(conn, project_id)

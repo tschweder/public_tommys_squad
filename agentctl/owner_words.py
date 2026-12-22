@@ -13,11 +13,11 @@ or wrote (``agentctl/planner_tools.py`` calls :func:`of_session`,
 - the owner's messages and answers in the session the call came from: a
   ``user`` event no one else wrote (the message of the owner's re-plan is the
   system's and is marked ``"by": "system"``, ``agentctl/replan.py``), the whole
-  text of a pasted ``attachment``, and an ``answer`` less the Planner's question
-  texts it repeats — the Planning view posts ``<question>: <answer>`` per
-  question — so what the owner chose or typed is one answer per question. The
-  Planner's own question text is not among them, nor is any notice, error,
-  tool result or summary;
+  text of a pasted ``attachment``, and an ``answer`` less every question text
+  the Planner asked in the session before it — the Planning view posts
+  ``<question>: <answer>`` per question — so what the owner chose or typed is
+  one answer per question. The Planner's own question text is not among them,
+  nor is any notice, error, tool result or summary;
 - a file only the owner changes that the session read with ``read_file``: a
   path the project's own Protected Paths cover (``projects.protected_paths``),
   read through the builder's answered rows (``planner_reads``), so the text is
@@ -598,7 +598,7 @@ def _asked(payload: dict) -> tuple[str, ...]:
                  and item["question"].strip())
 
 
-def _answered(content, asked: tuple[str, ...]) -> list:
+def _answered(content, asked) -> list:
     """The owner's own words in an answer: its text with the Planner's
     question texts taken out. The Planning view posts one line
     ``<question>: <the chosen option or the typed text>`` per question
@@ -612,16 +612,20 @@ def _answered(content, asked: tuple[str, ...]) -> list:
     return [piece.strip().lstrip(":").strip() for piece in pieces]
 
 
-def _owners(kind: str, payload: dict, asked: dict) -> list:
+def _owners(kind: str, payload: dict, asked) -> list:
     """The owner's texts in one session event — none when it is not the
-    owner's. ``asked`` holds the Planner's question texts by the id of the call
-    that asked them, which an answer names."""
+    owner's. ``asked`` holds every question text the Planner asked in the
+    session before the event: an answer is cut of all of them, not only of the
+    question whose call id it names, because a call id is the turn's step and
+    the call's place in it, so a later turn asks under an earlier question's
+    id while the Planning view leaves that question's card open, and an answer
+    may name no question at all."""
     if kind == "user" and payload.get("by") is None:
         texts = [payload.get("content")]
     elif kind == "attachment" and payload.get("by") is None:
         texts = [payload.get("text")]
     elif kind == "answer":
-        texts = _answered(payload.get("content"), asked.get(str(payload.get("id")), ()))
+        texts = _answered(payload.get("content"), asked)
     else:
         return []
     return [text for text in texts if isinstance(text, str) and text.strip()]
@@ -669,7 +673,7 @@ def of_session(conn, session, project: str) -> OwnerWords:
     if not _is_session(session):
         return OwnerWords(owner_only=patterns)
     said, owner_seqs, replanned_at = [], [], None
-    asked: dict = {}
+    asked: list = []
     for seq, kind, payload in conn.execute(
             "SELECT seq, kind, payload FROM planner_events WHERE session = %s::uuid"
             " ORDER BY seq", (str(session),)).fetchall():
@@ -680,9 +684,7 @@ def of_session(conn, session, project: str) -> OwnerWords:
                 and payload.get("action") == "re-plan":
             replanned_at = seq
         if kind == "question":
-            # A call id is the turn's step and the call's place in it, so a
-            # later turn may ask under the same id: the latest question holds.
-            asked[str(payload.get("id"))] = _asked(payload)
+            asked.extend(_asked(payload))
             continue
         for text in _owners(kind, payload, asked):
             said.append(text)
