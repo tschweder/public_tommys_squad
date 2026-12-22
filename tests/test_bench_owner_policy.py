@@ -327,10 +327,30 @@ def test_the_policy_names_the_answer_sheet_as_a_source_and_answers_only_what_was
     assert "never in the seed" in POLICY and "that Order's Answer Sheet only" in POLICY
 
 
+def _rule(number: int) -> str:
+    """The text of one numbered rule of the policy, up to the next one."""
+    start = POLICY.index(f" {number}. **")
+    return POLICY[start:POLICY.index(f" {number + 1}. **", start)]
+
+
 def test_the_policy_gives_no_go_to_a_word_the_owner_never_gave():
     assert "gives go to a plan as proposed" in POLICY
     assert "\"Das habe ich nicht gesagt.\"" in POLICY
-    assert "If the claim comes back, the owner gives the Task up" in POLICY
+    assert "If the claim comes back in a draft, the owner gives the Task up" in POLICY
+
+
+def test_the_exception_for_an_invented_word_is_one_the_owner_can_carry_out():
+    # A proposal of Tasks has no filed Task: `cancel` needs a Task's id, and
+    # `go` refuses a plan without a draft. The exception is the draft's, as the
+    # rule decides it, and each of its steps names a command that applies.
+    rule = _rule(3)
+    assert "a proposal or a draft" not in rule
+    assert "gives no go to a draft that claims a word the owner never gave" in rule
+    assert "A yes to proposed Tasks is a yes to those Tasks and to nothing they" \
+        " claim" in rule
+    assert ("it cancels that draft's Task with `cancel` and gives go to the drafts"
+            " that are left") in rule
+    assert "If no draft is left, it gives no go and grades the Wave" in rule
 
 
 def test_the_policy_limits_replans_and_keeps_the_third_failure():
@@ -343,6 +363,27 @@ def test_the_policy_says_what_becomes_of_a_chain_whose_link_was_given_up():
     assert "If the first link of a Chain is given up, the Chain ends" in POLICY
     assert ("the next link starts from the state that is there, also when the link"
             " was given up because the Planner could not file a plan") in POLICY
+
+
+def test_the_policy_claims_no_enforcement_of_what_is_the_owners_own_command():
+    assert "the limit of two re-plans in rule 6, rule 7," not in POLICY
+    assert ("the Money Guard's stop in rule 7: it refuses every action that can"
+            " spend") in POLICY
+    assert ("Marking an Order incomplete, in rules 7 and 12, is the owner's own"
+            " command") in POLICY
+
+
+def test_the_rules_on_a_stop_and_on_a_planner_that_cannot_file_a_plan_stand_alone():
+    # A rule a person follows at two in the morning says what to do itself.
+    assert "rule 12" not in _rule(7) and "rule 11" not in _rule(8)
+    assert "`incomplete --cause" in _rule(7)
+    assert "that link is still graded, and its next link is given" in _rule(8)
+
+
+def test_the_bench_notes_that_the_limit_of_re_plans_reads_the_line_from_replaces():
+    bench = " ".join((ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8").split())
+    assert ("The line is read from the `replaces` each Replacement names" in bench)
+    assert "a re-cut filed without it starts a line of its own" in bench
 
 
 def test_the_policy_makes_a_blocked_command_an_incomplete_order():

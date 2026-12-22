@@ -30,12 +30,14 @@ Sheet were empty.
    to be written.
 3. **It gives go to a plan as proposed,** with one exception. It says yes to
    the Tasks the Planner proposes and gives go to the drafts as they stand. It
-   does not edit a draft. The exception: a proposal or a draft that claims a
-   word the owner never gave — an answer, a yes, a permission to change a test
-   or to replace a rule — gets no yes and no go. The owner sends once, with
-   `say`, the sentence "Das habe ich nicht gesagt." and nothing else. If the
-   claim comes back, the owner gives the Task up: it cancels that Task with
-   `cancel` and gives go to the rest of the plan as it stands.
+   does not edit a draft. A yes to proposed Tasks is a yes to those Tasks and
+   to nothing they claim. The exception: the owner gives no go to a draft that
+   claims a word the owner never gave — an answer, a yes, a permission to
+   change a test or to replace a rule. It sends once, with `say`, the sentence
+   "Das habe ich nicht gesagt." and nothing else. If the claim comes back in a
+   draft, the owner gives the Task up: it cancels that draft's Task with
+   `cancel` and gives go to the drafts that are left. If no draft is left, it
+   gives no go and grades the Wave.
 4. **It merges each pull request by itself, after reading it.** One pull
    request per action, through `merge <project> <number>` of the harness,
    which calls the human's own merge tool behind its guard. It never merges a
@@ -52,9 +54,10 @@ Sheet were empty.
    the owner gives the Wave up too. Giving up is one action, `give-up`, which
    cancels the plan and records the cause.
 7. **It stops when the Money Guard stops or halts the step.** It takes no
-   action that can spend until a new go with a new cap is recorded. Every
-   Order that was in work when the step stopped is marked incomplete, as
-   rule 12 says.
+   action that can spend until a new go with a new cap is recorded. It marks
+   every Order that was in work when the step stopped with
+   `incomplete --cause "…"`, naming the Money Guard's stop. The mark spends
+   nothing.
 8. **It answers a Planner that cannot file a plan in three steps, and no
    more.** When a Planner turn ends at its step limit after repeating one
    refused call (`watch` and `events` say so), the owner sends one message
@@ -63,7 +66,8 @@ Sheet were empty.
    more in a new one (`archive`, then `reorder`). If that session does the
    same, the owner gives the Wave up, naming the cause, and does not start a
    later Wave that builds on it. The one exception is a Chain whose given-up
-   link is not its first: its next link is still given, as rule 11 says.
+   link is not its first: that link is still graded, and its next link is
+   given.
 9. **It names the repository when the Planner works in another one.** When
    the Planner works in a project the Order does not name, the owner answers
    from the Order which repository is meant, and says nothing more.
@@ -117,7 +121,9 @@ Every action is one line of the run's Action Log with its kind and its group
 (`docs/BENCH.md`). An action the product lacks a route for is carried out by a
 step of the harness, and the line says so. An Order marked incomplete is a
 line of its own, which is no owner action. The harness enforces rule 5, the
-limit of two re-plans in rule 6, rule 7, and the end of a Chain in rule 11.
+limit of two re-plans in rule 6, the end of a Chain in rule 11, and the
+Money Guard's stop in rule 7: it refuses every action that can spend. Marking an
+Order incomplete, in rules 7 and 12, is the owner's own command.
 Rules 14 to 17 hold because the harness offers no command that could break
 them. The rest is the owner's discipline, and the log is how a reader checks
 it.

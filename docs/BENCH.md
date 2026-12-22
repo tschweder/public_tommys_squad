@@ -968,7 +968,11 @@ to the policy's text between two runs changes its hash; that is expected, and
 the report names the hash each run was held to. The
 policy's countable rules are enforced: a second requeue of a Task is refused,
 and so is a third re-plan of a Task's line — the Task and every Replacement
-that replaces it or a Task of the line, whatever gate each failed at. A
+that replaces it or a Task of the line, whatever gate each failed at. The line is
+read from the `replaces` each Replacement names. The Planner's prompt tells it
+to name the Task it re-cuts, but no filing call requires it: a re-cut filed
+without it starts a line of its own, which the harness counts from nought, and
+the owner holds rule 6 for it by its own count. A
 re-plan is counted when the product's own re-plan was granted, or when the
 failure was carried to the Planner by hand in its place; one the product
 refused re-planned nothing. A link of a Chain after a first link that was
