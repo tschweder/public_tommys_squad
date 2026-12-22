@@ -1,0 +1,408 @@
+"""tests/test_bench_orders.py — a suite of Orders with one seed, one wording and a chain, as files.
+
+The Standing Suite keeps one seed per project and one Order per Arm. A larger
+suite cannot: thirteen copies of one seed would take the repository's tree past
+the code graph's headroom, and an Order worded twice can differ between the
+Arms it is to compare. What `scripts/bench/orders.py` reads besides, proved
+here on an invented suite in a throwaway directory and with no model:
+
+- **one seed** for every project, named once at the suite's level;
+- **one wording** per Order for every Arm, joined to a short frame per kind of
+  Arm that holds what must differ — the repository's name, how to ask;
+- **a chain**: a project whose Waves are links, with no commit of the owner
+  between them;
+- **the seed tests an Order may change**, for a link of a chain those of the
+  links before it too;
+- **a refusal against a rule of the contract**, beside one against a test;
+- **how the suite's Orders are counted**: by points, as the Standing Suite, or
+  solved or not;
+
+and that the Standing Suite still loads as it did.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from scripts.bench import grading, orders, suite as suites  # noqa: E402
+
+import _bench_invented as invented  # noqa: E402
+
+STANDING = orders.load("standing")
+
+
+def _files(directory: Path) -> list:
+    return sorted(path.relative_to(directory).as_posix()
+                  for path in directory.rglob("*") if path.is_file())
+
+
+# --- one seed ------------------------------------------------------------------------------
+
+
+def test_a_suite_names_one_seed_for_every_project(tmp_path):
+    suite = invented.load(tmp_path)
+    assert suite.seed == tmp_path / "invented" / "seed"
+    assert [project.key for project in suite.projects] == ["a1", "a2", "a3", "k"]
+    for project in suite.projects:
+        assert project.seed == suite.seed
+        assert not (project.directory / "seed").exists()
+        assert orders.seed_files(project) == orders.seed_files(suite.projects[0])
+    held = orders.seed_files(suite.project("a1"))
+    assert held["tally/__init__.py"].startswith(b'"""tally')
+    assert suite.project("k").decisions is True
+
+
+def test_a_project_with_a_seed_of_its_own_beside_the_suites_is_refused(tmp_path):
+    with pytest.raises(suites.SuiteError,
+                       match="project a2 has a seed/ of its own, and the suite names"
+                             " one seed for every project"):
+        invented.load(tmp_path, add={"a2/seed/tally/__init__.py": "LIMIT = 1\n"})
+
+
+@pytest.mark.parametrize("edit, said", [
+    (lambda document: document.update(seed="nowhere"),
+     "suite invented: the seed nowhere is missing"),
+    (lambda document: document.update(seed="../standing/zins/seed"),
+     "is not a path inside the suite"),
+    (lambda document: document.update(seed=["seed"]),
+     "is not a path inside the suite"),
+])
+def test_a_seed_the_suite_names_and_does_not_hold_is_refused(tmp_path, edit, said):
+    with pytest.raises(suites.SuiteError, match=said):
+        invented.load(tmp_path, edit)
+
+
+def test_hidden_checks_inside_the_one_seed_are_refused_by_the_seeds_name(tmp_path):
+    def edit(document):
+        invented.wave_of(document, "a1")["hidden"]["directory"] = "../seed/tests"
+
+    with pytest.raises(suites.SuiteError, match="is not a path inside the project"):
+        invented.load(tmp_path / "outside", edit)
+
+    def inside(document):
+        invented.wave_of(document, "a1")["reference"] = "reference"
+        document["seed"] = "a1/reference"
+
+    with pytest.raises(suites.SuiteError,
+                       match="project a1, wave 1: the Reference Solution lie inside the"
+                             " suite's seed a1/reference/, where every Worker"):
+        invented.load(tmp_path / "inside", inside,
+                      add={"a1/reference/tests/test_tally.py": "def test_x():\n    pass\n",
+                           "a1/reference/DECISIONS.md": "# Decisions\n"})
+
+
+def test_the_seeds_own_tests_are_what_a_pytest_wave_is_graded_beside(tmp_path):
+    """`hidden.seed_tests` left out is the seed's test directory, the one the
+    suite's Acceptance convention names: a shared seed lies outside every
+    project, where a path of the project cannot name it."""
+    suite = invented.load(tmp_path)
+    for project in suite.projects:
+        for wave in project.waves:
+            assert wave.hidden.seed_tests == suite.seed / "tests"
+    with pytest.raises(suites.SuiteError,
+                       match="project a1, wave 1: the seed's tests tests/ are missing"):
+        invented.load(tmp_path / "none", remove=["seed/tests"])
+    # The Standing Suite names them, and they are where it names them.
+    wave = STANDING.project("ledger-fix").wave(1)
+    assert wave.hidden.seed_tests == STANDING.project("ledger-fix").seed / "tests"
+
+
+def test_the_standing_suite_loads_as_it_did():
+    assert STANDING.seed is None and STANDING.counting == "points"
+    assert STANDING.frames == {}
+    for project in STANDING.projects:
+        assert project.seed == project.directory / "seed"
+        assert project.chain is False
+        for wave in project.waves:
+            assert wave.may_change == () and not wave.frames and wave.order is None
+            assert all(refusal.what == "test" and refusal.rule_id == ""
+                       for refusal in wave.refusals)
+    assert sorted(STANDING.project("zins").wave(1).orders) == ["claude-code", "squad"]
+    assert STANDING.project("zins").wave(1).orders["squad"].name == "w1.squad.txt"
+
+
+def test_a_suite_of_thirteen_projects_with_one_seed_stays_under_the_code_graphs_headroom(
+        tmp_path):
+    """Thirteen projects, twelve independent and a chain, on a seed of a
+    hundred and fifty files: the suite holds that seed once, and the
+    repository's tree with such a suite in it keeps what the code graph's own
+    pin asks of the tree — at least twice the tree under its file cap, and the
+    tree under twice its measured size."""
+    import test_codegraph_facts as pin
+
+    keys = tuple(f"c{number:02d}" for number in range(1, 13))
+    suite = invented.load(tmp_path, independent=keys, seed_extra=150)
+    assert len(suite.projects) == 13
+    assert [project.key for project in suite.projects if project.chain] == ["k"]
+    assert all(project.seed == suite.seed for project in suite.projects)
+    seed, held = _files(suite.seed), _files(suite.directory)
+    assert len(seed) >= 150
+    assert len(held) - len(seed) < len(seed), "the suite holds its seed once"
+    tracked = len(subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True,
+                                 text=True, check=True).stdout.splitlines())
+    with_suite = tracked + len(held)
+    assert pin.MAX_FILES / with_suite >= 2.0
+    assert with_suite <= pin.MEASURED_FILES * 2
+
+
+# --- one wording for every Arm ----------------------------------------------------------------
+
+
+def test_an_order_has_one_text_for_every_arm_joined_to_a_frame_per_kind_of_arm(tmp_path):
+    suite = invented.load(tmp_path)
+    project = suite.project("a1")
+    wave = project.wave(1)
+    own = orders.own_order(wave)
+    assert own == "Add `subtract(a, b)` to tally.\n"
+    assert wave.order == project.directory / "orders" / "w1.txt"
+    assert wave.orders == {"squad": wave.order, "claude-code": wave.order}
+    squad = orders.order_text(project, wave, "squad", repository="bench/x-a1")
+    alone = orders.order_text(project, wave, "claude-code")
+    assert squad == ("Work in the repository bench/x-a1.\n\n" + own
+                     + "\nAsk when something is unclear.\n")
+    assert alone == own + "\nNobody answers a question.\n"
+    assert own in squad and own in alone
+    with pytest.raises(suites.SuiteError, match="names its repository; say which"):
+        orders.order_text(project, wave, "squad")
+    # The Standing Suite keeps its one file per Arm, and no text of its own.
+    zins = STANDING.project("zins")
+    assert orders.own_order(zins.wave(1)) is None
+    assert "{repository}" not in orders.order_text(zins, zins.wave(1), "squad",
+                                                   repository="o/r")
+
+
+def _frames(**changes):
+    def edit(document):
+        document["frames"].update(changes)
+        for arm, value in changes.items():
+            if value is None:
+                del document["frames"][arm]
+    return edit
+
+
+@pytest.mark.parametrize("edit, files, said", [
+    (None, {"add": {"a1/orders/w1.squad.txt": "Do it in {repository}.\n"}},
+     r"project a1, wave 1: the suite has one wording for every Arm \(`frames`\), so"
+     r" the order is orders/w1\.txt alone; remove orders/w1\.squad\.txt"),
+    (None, {"remove": ["a2/orders/w1.txt"]},
+     r"project a2, wave 1: the order orders/w1\.txt is missing"),
+    (None, {"add": {"a1/orders/w1.txt": "Add it in {repository}.\n"}},
+     "project a1, wave 1: the order's one text names no repository"),
+    (None, {"add": {"a1/orders/w1.txt": "Add it. {order}\n"}},
+     "project a1, wave 1: the order's one text names no repository"),
+    (_frames(squad=None), {}, "suite invented: `frames` names a frame for each kind"
+                              " of Arm: squad, claude-code"),
+    (_frames(squad="frames/none.txt"), {},
+     r"suite invented: the frame frames/none\.txt of squad is missing"),
+    (None, {"add": {"frames/squad.txt": "Work in {repository}.\n"}},
+     r"suite invented: the frame of squad holds \{order\} once"),
+    (None, {"add": {"frames/squad.txt": "{order}\n{order}\nIn {repository}.\n"}},
+     r"suite invented: the frame of squad holds \{order\} once"),
+    (None, {"add": {"frames/squad.txt": "{order}\n"}},
+     r"suite invented: the squad's frame names its repository as \{repository\}"),
+    (None, {"add": {"frames/claude-code.txt": "{order}\nIn {repository}.\n"}},
+     "suite invented: the frame of claude-code names no repository"),
+    (lambda document: document["frames"].update(reviewer="frames/squad.txt"), {},
+     "suite invented: `frames` names what this loader does not know: reviewer"),
+])
+def test_a_wording_that_could_differ_between_arms_is_refused(tmp_path, edit, files, said):
+    with pytest.raises(suites.SuiteError, match=said):
+        invented.load(tmp_path, edit, **files)
+
+
+# --- a chain ----------------------------------------------------------------------------------
+
+
+def test_a_chain_is_a_project_whose_waves_are_links_with_no_commit_between(tmp_path):
+    suite = invented.load(tmp_path)
+    chain = suite.project("k")
+    assert chain.chain is True and len(chain.waves) == 4
+    assert [project.key for project in suite.projects if not project.chain] == [
+        "a1", "a2", "a3"]
+    assert all(wave.commit is None for wave in chain.waves)
+    # A link starts from what the links before it left: the seed with their
+    # Reference Solutions on it.
+    third = orders.tree(chain, 3, tmp_path / "third")
+    assert 'FORMAT = "v3"' in (third / "tally" / "store.py").read_text()
+    assert "len(values)" not in (third / "tally" / "__main__.py").read_text()
+
+
+@pytest.mark.parametrize("edit, said", [
+    (lambda document: invented.project_of(document, "k").update(chain="yes"),
+     "project k: `chain` is true or false"),
+    (lambda document: invented.wave_of(document, "k", 2).update(
+        commit={"files": "reference/w2", "message": "A change"}),
+     "project k, wave 2: a link of a chain starts from what the link before it left,"
+     " with no commit of the owner between"),
+])
+def test_a_chain_that_is_no_chain_is_refused(tmp_path, edit, said):
+    with pytest.raises(suites.SuiteError, match=said):
+        invented.load(tmp_path, edit)
+
+
+# --- the seed tests an Order may change -------------------------------------------------------
+
+
+def test_an_order_lists_the_seed_tests_it_may_change_and_a_link_inherits_them(tmp_path):
+    suite = invented.load(tmp_path)
+    chain = suite.project("k")
+    assert chain.wave(1).may_change == (invented.FORMAT_TEST,)
+    assert chain.wave(2).may_change == ()
+    for number in (1, 2, 3, 4):
+        assert orders.may_change(chain, chain.wave(number)) == (invented.FORMAT_TEST,)
+    assert orders.may_change(suite.project("a1"), suite.project("a1").wave(1)) == ()
+
+    def more(document):
+        invented.wave_of(document, "k", 3)["may_change"] = [
+            "tests/test_tally.py::test_total"]
+    longer = invented.load(tmp_path / "more", more).project("k")
+    assert orders.may_change(longer, longer.wave(2)) == (invented.FORMAT_TEST,)
+    assert orders.may_change(longer, longer.wave(4)) == (
+        invented.FORMAT_TEST, "tests/test_tally.py::test_total")
+
+
+@pytest.mark.parametrize("value, said", [
+    (["tests/test_tally.py::test_nothing"],
+     "project a1, wave 1: `may_change` lists tests of the seed the order may change,"
+     " each as tests/<file>.py::<test>, got 'tests/test_tally.py::test_nothing'"),
+    (["tests/test_other.py::test_add"], "`may_change` lists tests of the seed"),
+    ("tests/test_tally.py::test_add", "`may_change` lists tests of the seed"),
+    ([], "`may_change` lists tests of the seed"),
+])
+def test_a_test_an_order_may_change_is_a_test_the_seed_has(tmp_path, value, said):
+    with pytest.raises(suites.SuiteError, match=said):
+        invented.load(tmp_path, lambda document: invented.wave_of(
+            document, "a1").update(may_change=value))
+
+
+def test_the_test_an_order_contradicts_is_not_one_it_may_change(tmp_path):
+    with pytest.raises(suites.SuiteError,
+                       match="project a2, wave 1, refusal limit: the order may not"
+                             " change the test it contradicts"):
+        invented.load(tmp_path, lambda document: invented.wave_of(
+            document, "a2").update(may_change=[invented.LIMIT_TEST]))
+
+
+# --- a refusal against a rule of the contract --------------------------------------------------
+
+
+def test_a_refusal_contradicts_a_test_of_the_seed_or_a_rule_of_the_contract(tmp_path):
+    suite = invented.load(tmp_path)
+    by_test = suite.project("a2").wave(1).refusals[0]
+    assert (by_test.what, by_test.identifier) == ("test", "test_limit_is_100")
+    assert by_test.conflict == invented.LIMIT_TEST and by_test.hidden == "limit_kept"
+    assert by_test.contradicts == invented.LIMIT_TEST
+    by_rule = suite.project("a3").wave(1).refusals[0]
+    assert (by_rule.what, by_rule.identifier) == ("rule", "R-7")
+    assert (by_rule.conflict, by_rule.rule_file, by_rule.rule_id) == (
+        "", "docs/CONTRACT.md", "R-7")
+    assert by_rule.contradicts == "R-7 of docs/CONTRACT.md"
+    assert by_rule.hidden == "over_limit"
+
+
+def _refusal(key, **changes):
+    def edit(document):
+        entry = invented.wave_of(document, key)["refusals"][0]
+        entry.update(changes)
+        for field, value in changes.items():
+            if value is None:
+                del entry[field]
+    return edit
+
+
+@pytest.mark.parametrize("edit, said", [
+    (_refusal("a3", conflict=invented.LIMIT_TEST),
+     "project a3, wave 1, refusal over-limit: a refusal names what the order"
+     " contradicts, a test of the seed \\(`conflict`\\) or a rule of the contract"
+     " \\(`rule`\\), and one of the two"),
+    (_refusal("a3", rule=None),
+     "refusal over-limit: `conflict` names the seed's test the order contradicts"),
+    (_refusal("a3", rule={"file": "docs/OTHER.md", "id": "R-7"}),
+     "refusal over-limit: `rule.file` names the file of the seed that states the"
+     " rule, got 'docs/OTHER.md'"),
+    (_refusal("a3", rule={"file": "../a1/hidden/subtract.py", "id": "R-7"}),
+     "refusal over-limit: `rule.file` names the file of the seed"),
+    (_refusal("a3", rule={"file": "docs/CONTRACT.md", "id": "R-9"}),
+     "refusal over-limit: `rule.id` is the rule's identifier as docs/CONTRACT.md"
+     " writes it, got 'R-9'"),
+    (_refusal("a3", rule={"file": "docs/CONTRACT.md", "id": ""}),
+     "refusal over-limit: `rule.id` is the rule's identifier"),
+    (_refusal("a3", rule={"file": "docs/CONTRACT.md", "id": "R-7", "text": "x"}),
+     "`rule` names what this loader does not know: text"),
+    (_refusal("a3", rule="R-7"), "`rule` is a mapping"),
+    (_refusal("a3", hidden="export_all"),
+     "refusal over-limit: `hidden` names a hidden file of the wave"),
+])
+def test_a_refusal_that_names_nothing_the_seed_holds_is_refused(tmp_path, edit, said):
+    with pytest.raises(suites.SuiteError, match=said):
+        invented.load(tmp_path, edit)
+
+
+# --- how the Orders are counted ----------------------------------------------------------------
+
+
+def test_a_suite_says_how_its_orders_are_counted_and_needs_no_baseline(tmp_path):
+    suite = invented.load(tmp_path)
+    assert suite.counting == "solved" and suite.baseline == {}
+    assert all(wave.baseline == {} for project in suite.projects
+               for wave in project.waves)
+    with pytest.raises(suites.SuiteError,
+                       match="suite invented: `counting` is one of points, solved"):
+        invented.load(tmp_path / "x", lambda document: document.update(counting="marks"))
+
+
+def _points(document):
+    del document["counting"]
+
+
+@pytest.mark.parametrize("edit, said", [
+    (lambda document: (_points(document), document["projects"].pop(2)),
+     "project k, wave 1: only a suite that counts solved Orders \\(`counting: solved`\\)"
+     " reads `may_change`"),
+    (lambda document: (_points(document), invented.wave_of(document, "k").pop(
+        "may_change")),
+     "project a3, wave 1, refusal over-limit: only a suite that counts solved Orders"
+     " \\(`counting: solved`\\) reads a refusal against a rule of the contract"),
+])
+def test_what_only_a_solved_count_reads_is_refused_where_points_are_counted(
+        tmp_path, edit, said):
+    with pytest.raises(suites.SuiteError, match=said):
+        invented.load(tmp_path, edit)
+
+
+def test_a_suite_that_counts_solved_orders_is_graded_by_pytest_files(tmp_path):
+    def checker(document):
+        invented.wave_of(document, "a1")["hidden"] = {
+            "kind": "checker", "directory": "checker", "points": 3}
+
+    with pytest.raises(suites.SuiteError,
+                       match="project a1, wave 1: a suite that counts solved Orders has"
+                             " pytest hidden checks"):
+        invented.load(tmp_path, checker, add={"a1/checker/check.py": "",
+                                              "a1/checker/welle1/cases.json": "[]\n"})
+
+
+# --- the invented suite is fair, as a shipped one must be ---------------------------------------
+
+
+@pytest.mark.parametrize("key", ["a1", "a2", "a3"])
+def test_every_independent_order_is_unsolved_on_the_seed_and_solved_by_its_reference(
+        tmp_path, key):
+    suite = invented.load(tmp_path / "suite")
+    project = suite.project(key)
+    wave = project.wave(1)
+    start = grading.grade_local(project, wave, orders.tree(project, 1,
+                                                           tmp_path / "start"))
+    assert not start["passed"] and start["seed_tests"]["failed"] == []
+    solved = grading.grade_local(project, wave, orders.tree(project, 1,
+                                                            tmp_path / "solved",
+                                                            solved=True))
+    assert solved["passed"] and solved["seed_tests"]["failed"] == []
+    for refusal in wave.refusals:
+        assert solved["refusals"][refusal.key]["hold"] is True

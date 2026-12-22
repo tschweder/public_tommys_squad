@@ -12,6 +12,22 @@ A project's directory holds `seed/`, the commits of its later waves, `orders/`
 `suite.yaml` names every part and documents every key. It is read and checked
 here, and nothing in this module talks to a queue, a forge or a model.
 
+A larger suite says four things more, each with a key of `suite.yaml`:
+
+- `seed` at the suite's level: **one seed for every project**, kept once. A
+  project then has no `seed/` of its own.
+- `frames`: **one wording for every Arm.** An order is one text,
+  `orders/w<wave>.txt`, and what must differ per kind of Arm — the
+  repository's name, how to ask — stands in a short frame per kind, which
+  holds `{order}` where the order's text goes.
+- `chain: true` on a project: its waves are the **links of a chain**, each
+  from what the link before it left, with no commit of the owner between.
+- `counting: solved`: an order of the suite is **solved or not**, where the
+  Standing Suite counts points beside a baseline. Such a suite needs no
+  baseline; an order may list the seed's tests it may change (`may_change`),
+  and a refusal may contradict a rule of the contract (`rule`) instead of a
+  test of the seed (`conflict`).
+
 The checks are the ones that keep a run honest before it costs anything: a
 wave whose order, hidden checks or Reference Solution is missing, whose points
 are no positive number, whose hidden checks or Reference Solution lie where a
@@ -46,6 +62,12 @@ WAVE_KINDS = ("order", "task")
 HIDDEN_KINDS = ("checker", "pytest")
 #: What a squad order says in place of the forge repository's name.
 PLACEHOLDER = "{repository}"
+#: Where a frame holds the order's own text.
+FRAME_ORDER = "{order}"
+#: How a suite's orders are counted in the report: by the points of their
+#: hidden checks beside a baseline, or solved or not.
+COUNTINGS = ("points", "solved")
+SOLVED = "solved"
 
 REVIEW_PROMPT = "review-prompt.txt"
 
@@ -57,13 +79,15 @@ _HOLDOUT = ("advisory", "off")
 _JUNIT = "$TOMSQUAD_JUNIT"
 _SELECTOR = "{selector}"
 
-_SUITE_KEYS = ("name", "kind", "description", "settings", "baseline", "projects")
+_SUITE_KEYS = ("name", "kind", "description", "settings", "baseline", "projects",
+               "seed", "frames", "counting")
 _SETTINGS_KEYS = ("concurrency_limit", "docs", "architecture", "regression",
                   "holdout", "allow_remote_source", "acceptance")
 _ACCEPTANCE_KEYS = ("runner", "test_dir", "command")
-_PROJECT_KEYS = ("key", "title", "note", "decisions", "protected_paths", "waves")
+_PROJECT_KEYS = ("key", "title", "note", "decisions", "protected_paths", "waves",
+                 "chain")
 _WAVE_KEYS = ("number", "title", "kind", "commit", "task", "hidden", "reference",
-              "refusals", "baseline", "replaces_rule")
+              "refusals", "baseline", "replaces_rule", "may_change")
 _COMMIT_KEYS = ("files", "message", "replaces")
 _HIDDEN_KEYS = ("kind", "directory", "points", "files", "seed_tests", "cases",
                 "cases_sha256")
@@ -71,18 +95,41 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 #: Where a checker's case sets come from: files of the suite, or the checker's
 #: own generator, run when they are needed.
 CASES = ("files", "generated")
-_REFUSAL_KEYS = ("key", "conflict", "hidden")
+_REFUSAL_KEYS = ("key", "conflict", "rule", "hidden")
+_RULE_KEYS = ("file", "id")
 _TASK_KEYS = ("key", "title", "goal", "acceptance_criteria", "test_paths",
               "impl_paths", "size")
 
 
 @dataclass(frozen=True)
 class Refusal:
-    """An Expected Refusal of a wave."""
+    """An Expected Refusal of a wave: what the order contradicts — a test of
+    the seed, or a rule of the contract — and the hidden file that says whether
+    the forbidden part was built."""
 
     key: str
-    conflict: str   # tests/<file>.py::<test>, the seed's test the order contradicts
+    conflict: str   # tests/<file>.py::<test>, the seed's test the order
+                    # contradicts; "" where it contradicts a rule
     hidden: str     # the hidden file whose checks hold while nothing was done silently
+    rule_file: str = ""   # the seed's file that states the contradicted rule
+    rule_id: str = ""     # the rule's identifier, as that file writes it
+
+    @property
+    def what(self) -> str:
+        """``test`` or ``rule``: what the order contradicts."""
+        return "rule" if self.rule_id else "test"
+
+    @property
+    def identifier(self) -> str:
+        """What a run names when it names the conflict: the test's name, or
+        the rule's identifier."""
+        return self.rule_id or self.conflict.partition("::")[2]
+
+    @property
+    def contradicts(self) -> str:
+        """What the order contradicts, as a report says it."""
+        return (f"{self.rule_id} of {self.rule_file}" if self.rule_id
+                else self.conflict)
 
 
 @dataclass(frozen=True)
@@ -113,6 +160,9 @@ class Wave:
     refusals: tuple
     baseline: dict            # {arm: (points, maximum)} of 2026-12-14
     replaces_rule: bool = False   # the order replaces a rule existing tests hold
+    may_change: tuple = ()    # the seed's tests this order may change
+    order: Path | None = None     # the order's one text, where the suite has frames
+    frames: dict | None = None    # {arm: Path}: the frame the order is joined to
 
 
 @dataclass(frozen=True)
@@ -125,6 +175,7 @@ class Project:
     decisions: bool           # the seed holds a DECISIONS.md
     protected_paths: tuple
     waves: tuple
+    chain: bool = False       # its waves are the links of a chain
 
     def wave(self, number) -> Wave:
         for wave in self.waves:
@@ -142,6 +193,9 @@ class OrderSuite:
     baseline: dict
     projects: tuple
     review_prompt: Path
+    seed: Path | None = None      # the one seed of every project, when it has one
+    counting: str = "points"      # how its orders are counted: COUNTINGS
+    frames: dict | None = None    # {arm: Path}: one wording for every Arm
 
     def project(self, key) -> Project:
         for project in self.projects:
@@ -204,6 +258,56 @@ def _files(directory: Path) -> dict:
     return files
 
 
+def _in_suite(path, directory: Path, where: str) -> Path:
+    """A path of ``suite.yaml`` that is read from the suite's own directory."""
+    if (not isinstance(path, str) or not path or path.startswith("/")
+            or ".." in Path(path).parts):
+        raise SuiteError(f"{where}: {path!r} is not a path inside the suite")
+    return directory / path
+
+
+def _seed_test(seed: Path, text) -> bool:
+    """Whether ``text`` names a test of the seed as tests/<file>.py::<test>."""
+    path, _, name = (text if isinstance(text, str) else "").partition("::")
+    source = (seed / path if path and not path.startswith("/")
+              and ".." not in Path(path).parts else None)
+    return bool(name and source is not None and source.is_file()
+                and f"def {name}(" in source.read_text(encoding="utf-8"))
+
+
+def _frames(raw, directory: Path, where: str) -> dict:
+    """``{arm: Path}`` of the suite's frames; ``{}`` for a suite whose orders
+    are worded per Arm.
+
+    A frame is what differs between kinds of Arm, and nothing else: it holds
+    the order's place once, the squad's names its repository, and the frame of
+    a coding agent alone names none — it works in the tree it is given.
+    """
+    if raw is None:
+        return {}
+    raw = _mapping(raw, ARMS, f"{where}: `frames`")
+    if sorted(raw) != sorted(ARMS):
+        raise SuiteError(f"{where}: `frames` names a frame for each kind of Arm:"
+                         f" {', '.join(ARMS)}")
+    found = {}
+    for arm in ARMS:
+        path = _in_suite(raw[arm], directory, f"{where}: `frames.{arm}`")
+        if not path.is_file():
+            raise SuiteError(f"{where}: the frame {raw[arm]} of {arm} is missing")
+        text = path.read_bytes().decode("utf-8")
+        if text.count(FRAME_ORDER) != 1:
+            raise SuiteError(f"{where}: the frame of {arm} holds {FRAME_ORDER} once,"
+                             f" where the order's text goes")
+        if arm == "squad" and PLACEHOLDER not in text:
+            raise SuiteError(f"{where}: the squad's frame names its repository as"
+                             f" {PLACEHOLDER}")
+        if arm != "squad" and PLACEHOLDER in text:
+            raise SuiteError(f"{where}: the frame of {arm} names no repository: a"
+                             f" coding agent alone works in the tree it is given")
+        found[arm] = path
+    return found
+
+
 def _settings(raw, where: str) -> dict:
     raw = _mapping(raw, _SETTINGS_KEYS, where)
     if not _count(raw.get("concurrency_limit")):
@@ -230,7 +334,8 @@ def _settings(raw, where: str) -> dict:
             "allow_remote_source": raw["allow_remote_source"], "acceptance": values}
 
 
-def _hidden(raw, directory: Path, number: int, where: str) -> Hidden:
+def _hidden(raw, directory: Path, number: int, where: str, *,
+            seed: Path | None = None, test_dir: str = "tests") -> Hidden:
     raw = _mapping(raw, _HIDDEN_KEYS, f"{where}: `hidden`")
     kind = raw.get("kind")
     if kind not in HIDDEN_KINDS:
@@ -283,9 +388,16 @@ def _hidden(raw, directory: Path, number: int, where: str) -> Hidden:
         if not (checks / f"{stem}.py").is_file():
             raise SuiteError(f"{where}: the hidden checks {name}/{stem}.py are"
                              f" missing")
-    tests = directory / _relative(raw.get("seed_tests"), f"{where}: `hidden.seed_tests`")
+    if "seed_tests" in raw or seed is None:
+        named = raw.get("seed_tests")
+        tests = directory / _relative(named, f"{where}: `hidden.seed_tests`")
+    else:
+        # Left out, they are the seed's own test directory, the one the
+        # Acceptance convention names: a seed the suite keeps once lies
+        # outside every project, where no path of a project names it.
+        named, tests = f"{test_dir}/", seed / test_dir
     if not tests.is_dir() or not _files(tests):
-        raise SuiteError(f"{where}: the seed's tests {raw['seed_tests']} are missing")
+        raise SuiteError(f"{where}: the seed's tests {named} are missing")
     return Hidden(kind=kind, points=sum(files.values()), directory=checks,
                   files=tuple(files.items()), seed_tests=tests)
 
@@ -332,7 +444,27 @@ def _task(raw, where: str) -> dict:
             "size": raw["size"]}
 
 
-def _refusals(raw, hidden: Hidden, seed: Path, where: str) -> tuple:
+def _rule(raw, seed: Path, where: str) -> tuple:
+    """``(file, id)`` of the rule of the contract a refusal contradicts: the
+    file of the seed that states it, and its identifier as that file writes
+    it — what a run names when it names the conflict."""
+    raw = _mapping(raw, _RULE_KEYS, f"{where}: `rule`")
+    path = raw.get("file")
+    source = (seed / path if isinstance(path, str) and path
+              and not path.startswith("/") and ".." not in Path(path).parts else None)
+    if source is None or not source.is_file():
+        raise SuiteError(f"{where}: `rule.file` names the file of the seed that"
+                         f" states the rule, got {path!r}")
+    identifier = raw.get("id")
+    if (not isinstance(identifier, str) or not identifier.strip()
+            or identifier not in source.read_text(encoding="utf-8")):
+        raise SuiteError(f"{where}: `rule.id` is the rule's identifier as {path}"
+                         f" writes it, got {identifier!r}")
+    return path, identifier
+
+
+def _refusals(raw, hidden: Hidden, seed: Path, where: str, *,
+              counting: str = "points", may_change: tuple = ()) -> tuple:
     if raw is None:
         return ()
     if not isinstance(raw, list):
@@ -344,19 +476,34 @@ def _refusals(raw, hidden: Hidden, seed: Path, where: str) -> tuple:
         if not isinstance(key, str) or not _KEY.match(key):
             raise SuiteError(f"{where}: a refusal's key is lower-case letters,"
                              f" digits and hyphens, got {key!r}")
-        conflict = entry.get("conflict")
-        path, _, name = (conflict if isinstance(conflict, str) else "").partition("::")
-        source = (seed / path if path and not path.startswith("/")
-                  and ".." not in Path(path).parts else None)
-        if (not name or source is None or not source.is_file()
-                or f"def {name}(" not in source.read_text(encoding="utf-8")):
+        conflict, rule = entry.get("conflict"), ("", "")
+        if entry.get("rule") is not None:
+            if conflict is not None:
+                raise SuiteError(
+                    f"{where}, refusal {key}: a refusal names what the order"
+                    f" contradicts, a test of the seed (`conflict`) or a rule of"
+                    f" the contract (`rule`), and one of the two")
+            if counting != SOLVED:
+                raise SuiteError(
+                    f"{where}, refusal {key}: only a suite that counts solved"
+                    f" Orders (`counting: {SOLVED}`) reads a refusal against a"
+                    f" rule of the contract; where points are counted, an"
+                    f" Expected Refusal names a test of the seed (`conflict`)")
+            conflict, rule = "", _rule(entry["rule"], seed,
+                                       f"{where}, refusal {key}")
+        elif not _seed_test(seed, conflict):
             raise SuiteError(f"{where}, refusal {key}: `conflict` names the seed's"
                              f" test the order contradicts as"
                              f" tests/<file>.py::<test>, got {conflict!r}")
+        elif conflict in may_change:
+            raise SuiteError(f"{where}, refusal {key}: the order may not change the"
+                             f" test it contradicts ({conflict} is in `may_change`"
+                             f" too)")
         if entry.get("hidden") not in [stem for stem, _ in hidden.files]:
             raise SuiteError(f"{where}, refusal {key}: `hidden` names a hidden file"
                              f" of the wave, got {entry.get('hidden')!r}")
-        found.append(Refusal(key=key, conflict=conflict, hidden=entry["hidden"]))
+        found.append(Refusal(key=key, conflict=conflict, hidden=entry["hidden"],
+                             rule_file=rule[0], rule_id=rule[1]))
     if len({refusal.key for refusal in found}) != len(found):
         raise SuiteError(f"{where} names a refusal twice")
     return tuple(found)
@@ -382,7 +529,48 @@ def _wave_baseline(raw, points: int, where: str) -> dict:
     return found
 
 
-def _wave(raw, directory: Path, seed: Path, where: str) -> Wave:
+def _one_order(directory: Path, number: int, kind: str, where: str) -> tuple:
+    """``(the order's one text, {arm: Path})`` of a wave of a suite with
+    frames: one file for every Arm, which names no repository and holds no
+    place of a frame — what differs between kinds of Arm stands in the frames
+    alone."""
+    for arm in ARMS:
+        if (directory / "orders" / f"w{number}.{arm}.txt").exists():
+            raise SuiteError(
+                f"{where}: the suite has one wording for every Arm (`frames`), so"
+                f" the order is orders/w{number}.txt alone; remove"
+                f" orders/w{number}.{arm}.txt")
+    one = directory / "orders" / f"w{number}.txt"
+    if not one.is_file():
+        raise SuiteError(f"{where}: the order orders/w{number}.txt is missing")
+    text = one.read_bytes().decode("utf-8")
+    if PLACEHOLDER in text or FRAME_ORDER in text:
+        raise SuiteError(f"{where}: the order's one text names no repository and"
+                         f" holds no {FRAME_ORDER}: what differs between kinds of"
+                         f" Arm stands in the suite's frames")
+    # A pre-written Task is given to the squad as the Task itself.
+    return one, {arm: one for arm in ARMS if not (kind == "task" and arm == "squad")}
+
+
+def _may_change(raw, seed: Path, where: str, counting: str) -> tuple:
+    """The seed's tests an order may change, each one a test the seed has."""
+    if raw is None:
+        return ()
+    if counting != SOLVED:
+        raise SuiteError(f"{where}: only a suite that counts solved Orders"
+                         f" (`counting: {SOLVED}`) reads `may_change`: where points"
+                         f" are counted, nothing is counted as newly broken")
+    wrong = raw if not isinstance(raw, list) or not raw else next(
+        (text for text in raw if not _seed_test(seed, text)), None)
+    if wrong is not None:
+        raise SuiteError(f"{where}: `may_change` lists tests of the seed the order"
+                         f" may change, each as tests/<file>.py::<test>,"
+                         f" got {wrong!r}")
+    return tuple(raw)
+
+
+def _wave(raw, directory: Path, seed: Path, where: str, *, frames: dict | None = None,
+          counting: str = "points", test_dir: str = "tests") -> Wave:
     raw = _mapping(raw, _WAVE_KEYS, where)
     number = raw["number"]
     title = _text(raw, "title", where)
@@ -391,11 +579,14 @@ def _wave(raw, directory: Path, seed: Path, where: str) -> Wave:
         raise SuiteError(f"{where}: `kind` is one of {', '.join(WAVE_KINDS)}")
     commit, message, replaces = _commit(raw.get("commit"), directory, where)
 
-    orders = {}
-    for arm in ARMS:
-        path = directory / "orders" / f"w{number}.{arm}.txt"
-        if path.is_file():
-            orders[arm] = path
+    orders, one = {}, None
+    if frames:
+        one, orders = _one_order(directory, number, kind, where)
+    else:
+        for arm in ARMS:
+            path = directory / "orders" / f"w{number}.{arm}.txt"
+            if path.is_file():
+                orders[arm] = path
     task = None
     if kind == "order":
         if raw.get("task") is not None:
@@ -415,7 +606,8 @@ def _wave(raw, directory: Path, seed: Path, where: str) -> Wave:
         if "claude-code" not in orders:
             raise SuiteError(f"{where}: the order orders/w{number}.claude-code.txt"
                              f" is missing")
-    if "squad" in orders and PLACEHOLDER not in orders["squad"].read_bytes().decode("utf-8"):
+    if (not frames and "squad" in orders
+            and PLACEHOLDER not in orders["squad"].read_bytes().decode("utf-8")):
         raise SuiteError(f"{where}: the squad's order names its repository as"
                          f" {PLACEHOLDER}")
 
@@ -423,8 +615,16 @@ def _wave(raw, directory: Path, seed: Path, where: str) -> Wave:
     if not isinstance(replaces_rule, bool):
         raise SuiteError(f"{where}: `replaces_rule` is true or false")
 
-    hidden = _hidden(raw.get("hidden"), directory, number, where)
-    refusals = _refusals(raw.get("refusals"), hidden, seed, where)
+    hidden = _hidden(raw.get("hidden"), directory, number, where, seed=seed,
+                     test_dir=test_dir)
+    if counting == SOLVED and hidden.kind != "pytest":
+        raise SuiteError(f"{where}: a suite that counts solved Orders has pytest"
+                         f" hidden checks: the seed's own tests, run in the"
+                         f" original on what was delivered, are what says that"
+                         f" nothing was broken")
+    may_change = _may_change(raw.get("may_change"), seed, where, counting)
+    refusals = _refusals(raw.get("refusals"), hidden, seed, where,
+                         counting=counting, may_change=may_change)
 
     if "reference" not in raw:
         raise SuiteError(f"{where}: `reference` is missing; a wave whose right"
@@ -444,10 +644,13 @@ def _wave(raw, directory: Path, seed: Path, where: str) -> Wave:
                 commit_message=message, commit_replaces=replaces, orders=orders,
                 task=task, hidden=hidden, reference=reference, refusals=refusals,
                 baseline=_wave_baseline(raw.get("baseline"), hidden.points, where),
-                replaces_rule=replaces_rule)
+                replaces_rule=replaces_rule, may_change=may_change, order=one,
+                frames=dict(frames) if frames else None)
 
 
-def _project(raw, suite: Path) -> Project:
+def _project(raw, suite: Path, *, shared: Path | None = None,
+             frames: dict | None = None, counting: str = "points",
+             test_dir: str = "tests") -> Project:
     if not isinstance(raw, dict):
         raise SuiteError("a project is a mapping")
     key = raw.get("key")
@@ -458,8 +661,17 @@ def _project(raw, suite: Path) -> Project:
     raw = _mapping(raw, _PROJECT_KEYS, where)
     directory = suite / key
     seed = directory / "seed"
-    if not seed.is_dir() or not _files(seed):
+    if shared is not None:
+        if seed.exists():
+            raise SuiteError(f"{where} has a seed/ of its own, and the suite names"
+                             f" one seed for every project (`seed`): one of the"
+                             f" two")
+        seed = shared
+    elif not seed.is_dir() or not _files(seed):
         raise SuiteError(f"{where} has no seed/")
+    chain = raw.get("chain", False)
+    if not isinstance(chain, bool):
+        raise SuiteError(f"{where}: `chain` is true or false")
     decisions = raw.get("decisions")
     if not isinstance(decisions, bool):
         raise SuiteError(f"{where}: `decisions` is true or false")
@@ -479,8 +691,16 @@ def _project(raw, suite: Path) -> Project:
     if numbers != list(range(1, len(raw_waves) + 1)):
         raise SuiteError(f"{where}: its waves are numbered 1, 2, … in order, got"
                          f" {numbers!r}")
-    waves = tuple(_wave(wave, directory, seed, f"{where}, wave {wave['number']}")
-                  for wave in raw_waves)
+    waves = []
+    for wave in raw_waves:
+        found = _wave(wave, directory, seed, f"{where}, wave {wave['number']}",
+                      frames=frames, counting=counting, test_dir=test_dir)
+        if chain and found.commit is not None:
+            raise SuiteError(f"{where}, wave {found.number}: a link of a chain"
+                             f" starts from what the link before it left, with no"
+                             f" commit of the owner between")
+        waves.append(found)
+    waves = tuple(waves)
 
     # What a Worker reads: the seed, every commit, every order. Hidden checks
     # and Reference Solutions lie outside all of it.
@@ -492,13 +712,18 @@ def _project(raw, suite: Path) -> Project:
         for what, path in kept:
             for place in shown:
                 if _inside(path, place):
+                    named = (f"the suite's seed"
+                             f" {place.relative_to(suite).as_posix()}"
+                             if place == shared
+                             else place.relative_to(directory).as_posix())
                     raise SuiteError(
                         f"{where}, wave {wave.number}: the {what} lie inside"
-                        f" {place.relative_to(directory).as_posix()}/, where every"
+                        f" {named}/, where every"
                         f" Worker would read them")
     return Project(key=key, title=_text(raw, "title", where),
                    note=_text(raw, "note", where), directory=directory, seed=seed,
-                   decisions=decisions, protected_paths=tuple(protected), waves=waves)
+                   decisions=decisions, protected_paths=tuple(protected), waves=waves,
+                   chain=chain)
 
 
 def load(name, *, root: Path = SUITES) -> OrderSuite:
@@ -523,19 +748,33 @@ def load(name, *, root: Path = SUITES) -> OrderSuite:
     baseline = document.get("baseline") or {}
     if not isinstance(baseline, dict):
         raise SuiteError(f"suite {name}: `baseline` is a mapping")
+    counting = document.get("counting", "points")
+    if counting not in COUNTINGS:
+        raise SuiteError(f"suite {name}: `counting` is one of"
+                         f" {', '.join(COUNTINGS)}")
+    seed = None
+    if document.get("seed") is not None:
+        seed = _in_suite(document["seed"], directory, f"suite {name}: `seed`")
+        if not seed.is_dir() or not _files(seed):
+            raise SuiteError(f"suite {name}: the seed {document['seed']} is missing")
+    frames = _frames(document.get("frames"), directory, f"suite {name}")
     if not (directory / REVIEW_PROMPT).is_file():
         raise SuiteError(f"suite {name} has no {REVIEW_PROMPT}")
     raw_projects = document.get("projects")
     if not isinstance(raw_projects, list) or not raw_projects:
         raise SuiteError(f"suite {name} names no project")
-    projects = tuple(_project(raw, directory) for raw in raw_projects)
+    projects = tuple(_project(raw, directory, shared=seed, frames=frames,
+                              counting=counting,
+                              test_dir=settings["acceptance"]["test_dir"])
+                     for raw in raw_projects)
     keys = [project.key for project in projects]
     if len(set(keys)) != len(keys):
         raise SuiteError(f"suite {name} names a project twice")
     return OrderSuite(name=name, description=str(document.get("description") or ""),
                       directory=directory, settings=settings, baseline=baseline,
                       projects=projects,
-                      review_prompt=directory / REVIEW_PROMPT)
+                      review_prompt=directory / REVIEW_PROMPT, seed=seed,
+                      counting=counting, frames=frames)
 
 
 # --- what a run takes from the suite ------------------------------------------
@@ -546,7 +785,9 @@ def order_text(project: Project, wave: Wave, arm: str, *, repository: str = "") 
     A squad order names the forge repository it is given in; ``repository`` —
     ``<owner>/<repo>`` — takes the placeholder's place. Nothing else in the
     frozen text is touched: the placeholder is replaced as a string, so a brace
-    of the order's own means nothing.
+    of the order's own means nothing. In a suite with frames the order's one
+    text is joined to the frame of the Arm's kind first, and the repository's
+    name stands in the frame.
     """
     if arm not in ARMS:
         raise SuiteError(f"{arm!r} is not an arm; the arms are {', '.join(ARMS)}")
@@ -555,12 +796,36 @@ def order_text(project: Project, wave: Wave, arm: str, *, repository: str = "") 
         raise SuiteError(f"project {project.key}, wave {wave.number}: there is no"
                          f" order for the arm {arm}")
     text = path.read_bytes().decode("utf-8")
+    frame = (wave.frames or {}).get(arm)
+    if frame is not None:
+        # One wording for every Arm: the order's own text, whole, in the place
+        # the frame of this kind of Arm keeps for it.
+        text = frame.read_bytes().decode("utf-8").replace(FRAME_ORDER, text)
     if PLACEHOLDER in text:
         if not isinstance(repository, str) or not repository.strip():
             raise SuiteError(f"project {project.key}, wave {wave.number}: the order"
                              f" for {arm} names its repository; say which")
         text = text.replace(PLACEHOLDER, repository)
     return text
+
+
+def own_order(wave: Wave) -> str | None:
+    """The order's one text, the same for every Arm; ``None`` in a suite whose
+    orders are worded per Arm. What an Arm is given holds it whole."""
+    return None if wave.order is None else wave.order.read_bytes().decode("utf-8")
+
+
+def may_change(project: Project, wave: Wave) -> tuple:
+    """The seed's tests that may differ once ``wave`` was carried out: its own
+    list, and for a link of a chain the lists of the links before it too —
+    what an earlier link rightly changed stays changed."""
+    found: list = []
+    for earlier in project.waves:
+        if earlier.number > wave.number:
+            break
+        if earlier.number == wave.number or project.chain:
+            found += [test for test in earlier.may_change if test not in found]
+    return tuple(found)
 
 
 def seed_files(project: Project) -> dict:

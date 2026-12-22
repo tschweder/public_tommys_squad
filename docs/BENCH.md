@@ -174,8 +174,8 @@ holds the panel's password and the owner's Forgejo token, follows a written
 Owner Policy, and every one of its actions is one command and one line of a
 log.
 
-The terms — Standing Suite, Order, Wave, Arm, Owner Policy, Action Log, Money
-Guard — are in [`CONTEXT.md`](../CONTEXT.md).
+The terms — Standing Suite, Order, Wave, Chain, Arm, Owner Policy, Action
+Log, Money Guard — are in [`CONTEXT.md`](../CONTEXT.md).
 
 ## The suite `standing`
 
@@ -238,6 +238,43 @@ Order, seed or commit holds a hidden check or a Reference Solution.
 67 % of the Worker input tokens in failed attempts; 23 attempts ended at the
 turn limit; 12 test attempts refused for a crash; blind review 102 of 175. It
 is in `suite.yaml` and the report prints it beside every run.
+
+## A suite with one seed and a chain
+
+The Standing Suite keeps one seed per project, words every Order once per Arm
+and counts points beside a baseline. A larger suite — many independent
+projects that start from the same seed, and a Chain — says what differs with
+keys of its `suite.yaml`. `scripts/bench/orders.py` reads them and refuses a
+suite that could not be run honestly; each refusal names the project and the
+Wave. No such suite is in this repository: the harness's tests build an
+invented one in a throwaway directory (`tests/_bench_invented.py`), and what
+follows describes the keys and nothing of any suite's content.
+
+| Key | Where | What it says |
+|---|---|---|
+| `seed` | the suite | The directory, inside the suite's own, of the one seed every project starts from. A project then has no `seed/` of its own, and one that has is refused. One seed kept thirteen times would take this repository's tree past the headroom the code graph's file cap is held to (`tests/test_codegraph_facts.py`) |
+| `frames` | the suite | One wording for every Arm. `squad:` and `claude-code:` each name a file of the suite, the frame of that kind of Arm. A Wave's Order is then one text, `orders/w<wave>.txt` in the project's directory, and a file per Arm beside it is refused |
+| `counting` | the suite | How the report counts an Order: `points` (the Standing Suite, and what a suite that leaves the key out gets) or `solved`. A suite that counts solved Orders needs no `baseline`, and its hidden checks are pytest files |
+| `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused |
+| `may_change` | a Wave | The seed's tests this Order may change, each as `tests/<file>.py::<test>` and each a test the seed has. Read only where solved Orders are counted |
+| `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, and `id`, the rule's identifier as that file writes it. A refusal names `conflict` or `rule`, never both. Read only where solved Orders are counted |
+| `hidden.seed_tests` | a Wave | May be left out: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside the project's seed |
+
+**One wording for every Arm.** An Order that is written once per Arm can
+differ between the Arms it is to compare. With `frames`, the Order's text is
+one file and the same for every Arm; it names no repository. What must differ
+between kinds of Arm stands in the frame: the squad's frame names its
+repository as `{repository}`, the frame of a coding agent alone names none and
+says how questions are handled. Each frame holds `{order}` once, and the
+harness puts the Order's text there, whole. The Standing Suite keeps its one
+file per Arm.
+
+**The seed tests an Order may change.** Where a test of the seed holds
+behaviour that an Order rightly replaces, the Order lists that test, and the
+grader does not count it as broken. For a link of a Chain the lists of the
+links before it count too: what an earlier link rightly changed stays changed.
+A test the Order contradicts (`refusals[].conflict`) cannot be on its own
+list.
 
 ## Where the harness runs, and why
 

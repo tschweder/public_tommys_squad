@@ -353,12 +353,16 @@ A patch per Task of a benchmark suite, or the solution's files per Wave of an or
 _Avoid_: golden patch, answer key, oracle
 
 **Order**:
-The owner's commission for one project of a benchmark suite, in the owner's words: the first message of a Planner session, or what a coding agent working alone is given. The suite fixes its text; the Planner cuts the Tasks.
+The owner's commission for one project of a benchmark suite, in the owner's words: the first message of a Planner session, or what a coding agent working alone is given. The suite fixes its text; the Planner cuts the Tasks. A suite may keep one text per Order for every Arm; what must differ between kinds of Arm — the repository's name, how to ask — then stands in a short frame per kind, which the harness joins to the Order, and the joined text is stored with the run.
 _Avoid_: prompt, brief, ticket, Task (the Planner makes those)
 
 **Wave**:
-One Order on one project of an order-driven benchmark suite, with the hidden checks that measure it. A later Wave starts from what the Wave before it left on the default branch, after the owner's own commit of the change the Order talks about.
+One Order on one project of an order-driven benchmark suite, with the hidden checks that measure it. A later Wave starts from what the Wave before it left on the default branch, after the owner's own commit of the change the Order talks about; in a Chain there is no such commit.
 _Avoid_: round, phase, iteration, sprint
+
+**Chain**:
+A project of an order-driven benchmark suite whose Waves are links: each starts from what the link before it left on the default branch, with no commit of the owner between, and only once that link is graded. The commit each link was graded at is stored with the run, and the hidden checks of a later link can read the trees the earlier links were graded on.
+_Avoid_: sequence, series, pipeline, multi-wave project (the Standing Suite's projects have Waves and are no Chain)
 
 **Standing Suite**:
 The benchmark suite every change to the product is measured with: the five projects of the run of 2026-12-14 with their Waves, their contracts, Orders, hidden checks and Reference Solutions kept as they were frozen for that run, so that each later run compares with that baseline.
