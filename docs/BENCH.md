@@ -355,11 +355,13 @@ what was graded. The grade of a link therefore keeps how many pull requests
 of the project the owner had merged when it read the tree (`graded.merges`,
 counted from the Action Log, which holds every merge of a run), and `order`
 refuses the next link while the Action Log holds more: grade the link again,
-after its last merge, and then give the next. Once the next link was given,
-a pull request of the earlier link that is merged late lands in the later
-link's work, and nothing in the harness can take it out again: the owner
-gives a link only when the plan of the link before it has nothing left to
-merge.
+after its last merge, and then give the next. A grade that names more merges
+than the Action Log holds was not made from this run's log as it stands —
+`grade` writes none — and is refused too, in those words. Once the next link
+was given, a pull request of the earlier link that is merged late lands in
+the later link's work, and nothing in the harness can take it out again: the
+owner gives a link only when the plan of the link before it has nothing left
+to merge.
 
 **A grade made before the Order was given is the start.** Where Solved Orders
 are counted, `grade` for a Wave whose Order was not given yet grades the tree

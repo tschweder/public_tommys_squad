@@ -621,6 +621,31 @@ def test_a_grade_whose_count_of_merges_is_no_whole_number_is_not_held_to_one(
     assert owners.link_ready(run, chain, 2) is None
 
 
+def test_a_grade_that_names_more_merges_than_the_action_log_holds_is_refused_in_plain_words(
+        tmp_path, suite):
+    """`grade` reads its count from the Action Log, so it never names more
+    merges than the log holds. A grade that does is not of this log — a file
+    copied in, a log cut short — and the link stays refused until the link
+    before it is graded again. The refusal says that, and counts no pull
+    requests "merged after" the grade: there are none."""
+    run = a_run(tmp_path, suite)
+    chain = suite.project("k")
+    actions.append(run.actions, kind="merge", project="k", wave=1, task=7, pull=3,
+                   at=1010.0)
+    _end_grade(run, "k", 1, graded={"start": False, "commit": "a" * 40, "merges": 4})
+    with pytest.raises(owners.Refused) as refused:
+        owners.link_ready(run, chain, 2)
+    said = str(refused.value)
+    assert ("k, link 2 is given only on what link 1 was graded on: the grade of link 1"
+            " names 4 merged pull requests of k, and the Action Log holds 1") in said
+    assert "`grade --project k --wave 1` again, and then give this link" in said
+    assert "-3" not in said and "merged after" not in said
+    owner, panel = an_owner(run, suite)
+    with pytest.raises(owners.Refused, match="the Action Log holds 1"):
+        owner.order("k", 2)
+    assert not panel.sessions, "nothing was started for the refused link"
+
+
 def test_a_link_graded_before_the_one_before_it_gets_only_the_trees_that_were_graded(
         squad, suite, tmp_path, capsys):
     run, branch = squad

@@ -157,8 +157,9 @@ def link_ready(run, project, number: int) -> None:
     two grades apart. The grade has to be of what the link left: one made
     before the owner's last merge of the project is refused too, by the
     number of merges the grade names (a grade that names none is not held to
-    it). A project that is no chain is not held to this: its waves are
-    ordered as they always were.
+    it; one that names more than the Action Log holds is not of this log, and
+    is refused in those words). A project that is no chain is not held to
+    this: its waves are ordered as they always were.
     """
     if not getattr(project, "chain", False) or number <= 1:
         return
@@ -174,8 +175,19 @@ def link_ready(run, project, number: int) -> None:
     # merged when it read the tree. One merged since is in what this link
     # would start from and not in what was graded.
     seen = (grade.get("graded") or {}).get("merges")
-    since = (actions.merges(actions.read(run.actions), project.key) - seen
-             if isinstance(seen, int) and not isinstance(seen, bool) else 0)
+    if not isinstance(seen, int) or isinstance(seen, bool):
+        return
+    held = actions.merges(actions.read(run.actions), project.key)
+    if held < seen:
+        # `grade` counts from this log, so it never writes such a grade.
+        raise Refused(
+            f"{project.key}, link {number} is given only on what link"
+            f" {number - 1} was graded on: the grade of link {number - 1} names"
+            f" {seen} merged pull request{'' if seen == 1 else 's'} of"
+            f" {project.key}, and the Action Log holds {held}, so the grade was"
+            f" not made from this run's log as it stands. Run {again} again, and"
+            f" then give this link")
+    since = held - seen
     if since:
         raise Refused(
             f"{project.key}, link {number} is given only on what link"
