@@ -486,6 +486,32 @@ def test_the_test_worker_of_a_requeued_task_reads_what_the_proof_run_refused():
         task, PLAN, later, later["workers"][0], previous_execution=said)
 
 
+def test_the_note_on_what_the_proof_run_refused_is_true_of_every_refusal_under_it():
+    """The proof run refuses a retired test that did not fail, unchanged, on the
+    finished implementation — and a removed test that failed on the base
+    commit already, however it ended there: its failing proves nothing, and
+    such a test is never removed. The note above the sentences says both, so
+    that it is true of each sentence it stands above."""
+    from agentctl import matrix
+    note = briefing.PREVIOUS_EXECUTION_NOTE
+    for said in ("the proof run refused it", "did not fail, unchanged, on the finished"
+                 " implementation", "already failed before the Task was removed",
+                 "never done", "do with each test what its sentence says"):
+        assert said in note, said
+    removed = {"test": "tests.test_readme::test_k6_vertrag_unveraendert",
+               "how": "removed", "base": "failure", "end": "assertion",
+               "stubbed": False}
+    passing = {"test": "tests.test_geld::test_k1_summe_bleibt", "how": "changed",
+               "base": "passed", "end": "passed", "stubbed": False}
+    said = matrix.proof_problems([removed, passing], {}, quote=False)
+    assert len(said) == 2
+    stage = PLAN["stages"][0]
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0], previous_execution=said)
+    section = text[text.index(briefing.PREVIOUS_EXECUTION_HEADING):]
+    assert section.index(note) < min(section.index(f"- {sentence}") for sentence in said)
+
+
 def _refused(count: int) -> list:
     return [f"tests.test_geld::test_k{number}_eine_regel_die_bleibt still passes"
             f" unchanged on the new implementation — keep it as it was"

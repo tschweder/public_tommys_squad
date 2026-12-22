@@ -245,7 +245,10 @@ PROOF_RUN_NOTE = (
 
 # What the test Workers of a Task are told when the execution before this one
 # was refused by the proof run: the gate's own sentences, each naming a test
-# that was retired without need. They are the Scheduler's sentences about
+# that was retired without need — or removed although it failed on the base
+# commit already, which the run refuses however it ended there, because a
+# test that was red before the Task proves nothing by failing and is never
+# removed. They are the Scheduler's sentences about
 # that execution; none quotes what a run printed or what a Worker noted —
 # where the Failure Report quotes a collection error, these say that it
 # stands there. The full form carries so many of them, the compact form as
@@ -257,8 +260,9 @@ PREVIOUS_EXECUTION_HEADING = "## The execution before this one"
 PREVIOUS_EXECUTION_NOTE = (
     "This Task was built once before, and the proof run refused it: a test "
     "that was changed or removed there did not fail, unchanged, on the "
-    "finished implementation. These are the Scheduler's facts, test by test; "
-    "do with each test what its sentence says.")
+    "finished implementation, or a test that already failed before the Task "
+    "was removed, which is never done. These are the Scheduler's facts, test "
+    "by test; do with each test what its sentence says.")
 
 # What a test Worker is told about how to change a file that is there, beside
 # the note above and apart from it: a Worker that writes a whole test file back
