@@ -63,7 +63,9 @@ The tools:
   documentation and into the architecture model, and its Project Outline and
   Acceptance convention when the deployment holds them. A deployment that
   holds neither reports each as ``not available yet`` rather than
-  leaving it out of the answer.
+  leaving it out of the answer. Called from a Planner session, it names that
+  session's own project first and says which it is; the others follow in slug
+  order.
 - ``get_task``  — one Task's whole history, read from the queue: its
   title, state, body, acceptance, the plan Stage by Stage with each Worker's
   profile and paths, the Tasks that block it with their states, every attempt
@@ -4614,6 +4616,16 @@ def _project_entry(row, outline, acceptance, now, *, holds_acceptance=True,
     }
 
 
+def _session_project(conn, session) -> int | None:
+    """The project a Planner session belongs to, by its id; ``None`` for a
+    call with no session, or one whose session the queue does not hold."""
+    if session is None or not owner_words._is_session(session):
+        return None
+    row = conn.execute("SELECT project_id FROM planner_sessions WHERE id = %s::uuid",
+                       (str(session),)).fetchone()
+    return None if row is None else row[0]
+
+
 def tool_list_projects(args: dict, conn, *, ctx: ToolContext) -> dict:
     """Every project on the board, with what the Planner needs to plan into one.
 
@@ -4625,8 +4637,15 @@ def tool_list_projects(args: dict, conn, *, ctx: ToolContext) -> dict:
     the Acceptance convention each project declares, or :data:`NO_CONVENTION`
     when it declares none.
 
-    It reads ``projects``, ``project_outlines`` when it is there, and nothing
-    else, and it writes nothing.
+    Called from a Planner session, the session's own project stands first and
+    the answer names it at its top (``session_project``); the others follow in
+    slug order. A board that holds an older project of a similar name lists it
+    before the session's own by its slug, and a Planner has planned into the
+    older one. A call with no session — the board's MCP door — a session the
+    queue does not hold and one of a retired project keep the plain slug order.
+
+    It reads ``projects``, ``project_outlines`` when it is there, the session's
+    own row, and nothing else, and it writes nothing.
     """
     acceptance_column = "acceptance" if "acceptance" in _available_columns(
         conn, "projects") else None
@@ -4642,7 +4661,11 @@ def tool_list_projects(args: dict, conn, *, ctx: ToolContext) -> dict:
     rows = conn.execute(
         f"SELECT {columns} FROM projects WHERE retired_at IS NULL"
         " ORDER BY slug").fetchall()
+    own = _session_project(conn, ctx.session)
     conn.commit()
+    # The session's own project first; a stable sort keeps the rest by slug.
+    rows = sorted(rows, key=lambda row: row[0] != own)
+    mine = next((row[1] for row in rows if row[0] == own), None)
 
     now = datetime.now(timezone.utc)
     projects = [_project_entry(row, outlines.get(row[0]), row[-1], now,
@@ -4651,9 +4674,14 @@ def tool_list_projects(args: dict, conn, *, ctx: ToolContext) -> dict:
                 for row in rows]
 
     debuglog.emit(COMPONENT, "mcp.projects_listed", projects=len(projects),
-                  outlines=bool(outlines), acceptance=acceptance_column is not None)
-    return _text(json.dumps({"projects": projects, "count": len(projects)},
-                            indent=2, default=str))
+                  outlines=bool(outlines), acceptance=acceptance_column is not None,
+                  own_first=mine is not None)
+    answer = {"projects": projects, "count": len(projects)}
+    if mine is not None:
+        # At the top of the answer, where a reader that gets only its
+        # beginning still finds it.
+        answer = {"session_project": mine, **answer}
+    return _text(json.dumps(answer, indent=2, default=str))
 
 
 # The Project Outline the builder renders for every new default-branch

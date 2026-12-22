@@ -599,6 +599,14 @@ move their files out of the deployment's `projects/` folder and run
 Their repositories and Tasks stay; moving a file back and running `bootstrap`
 again takes the retirement back.
 
+The product has its own answer to the same finding, for every deployment and
+not only for a benchmark: called from a Planner session, the Planner's
+`list_projects` names that session's own project first and says at the top of
+its answer which project it is (`session_project`); the other projects follow
+in slug order. In slug order alone, an older project of a similar name stood
+before the session's own, and the Planner planned into it. The refusal above
+stays: a board without such projects is still the cleaner run.
+
 **Grade every fresh project once, right after its seed.** It is the first
 step of every run and it is free: it exercises the clone, the Sandbox and
 the checkers without a model. The seeds must give 0 points for `zins`,

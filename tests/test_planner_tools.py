@@ -543,6 +543,69 @@ def test_list_projects_names_every_project_in_slug_order_with_its_flags(conn):
         assert entry["acceptance"] == "none", entry
 
 
+def _session_of(conn, project_id: int) -> str:
+    """One Planner session of a project, written as the owner (a fixture)."""
+    session = str(conn.execute(
+        "INSERT INTO planner_sessions (project_id, title) VALUES (%s, 'a plan')"
+        " RETURNING id", (project_id,)).fetchone()[0])
+    conn.commit()
+    return session
+
+
+def _list_as(conn, session) -> dict:
+    """``list_projects`` as a Planner session calls it, under the Planner's role."""
+    as_planner(conn)
+    result = planner_tools.TOOLS["list_projects"].fn(
+        {}, conn, ctx=planner_tools.ToolContext("planner", session=session))
+    return json.loads(planner_tools._tool_result_text(result))
+
+
+def test_list_projects_names_the_sessions_own_project_first(conn):
+    """A deployment that holds an older project of a similar name lists it
+    before the session's own, in slug order, and the Planner has worked in the
+    older one. The session's own project stands first and is named as such;
+    the others follow in slug order."""
+    make_project(conn, "bd-zins")
+    make_project(conn, "c2-zins", docs=True)
+    own = make_project(conn, "c3-zins")
+    make_project(conn, "zebra")
+    session = _session_of(conn, own)
+
+    answer = _list_as(conn, session)
+
+    assert list(answer)[0] == "session_project", "it stands at the top of the answer"
+    assert answer["session_project"] == "c3-zins"
+    assert [entry["slug"] for entry in answer["projects"]] == [
+        "c3-zins", "bd-zins", "c2-zins", "zebra"]
+    assert answer["count"] == 4
+    # Each entry is the one it was: only the order differs.
+    as_owner(conn)
+    plain = answer_of(conn, "list_projects")
+    assert sorted(answer["projects"], key=lambda entry: entry["slug"]) == [
+        entry for entry in plain["projects"]]
+
+
+def test_list_projects_keeps_slug_order_where_there_is_no_session_to_go_by(conn):
+    """The board's MCP door calls with no session, and so does a call whose
+    session is unknown, is no session id at all, or belongs to a project that
+    was retired: the list is then in slug order and names no project as the
+    session's own."""
+    make_project(conn, "trivia-game")
+    retired = make_project(conn, "old-game")
+    make_project(conn, "sketchpad")
+    session = _session_of(conn, retired)
+    conn.execute("UPDATE projects SET retired_at = now() WHERE id = %s", (retired,))
+    conn.commit()
+    expected = ["sketchpad", "trivia-game"]
+
+    for given in (None, "00000000-0000-4000-8000-00000000abcd", "not-a-session",
+                  session):
+        answer = _list_as(conn, given)
+        assert [entry["slug"] for entry in answer["projects"]] == expected, given
+        assert "session_project" not in answer, given
+        as_owner(conn)
+
+
 def test_get_task_returns_the_plan_stage_by_stage_with_its_workers(conn):
     """The Task's own facts, its plan, its acceptance and its pull request."""
     project_id = make_project(conn, "trivia-game")
