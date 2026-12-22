@@ -955,6 +955,30 @@ def test_the_report_counts_solved_orders_and_newly_broken_behaviour_apart(tmp_pa
             " `tests/test_tally.py::test_save_writes_format_v1`.") in text
 
 
+def test_the_report_names_what_a_squad_is_read_by_and_draws_no_line_between_samples(
+        tmp_path, suite):
+    """Two things the report of a suite that counts Solved Orders says for
+    whoever reads its marks: a squad's conflict can read as named by a line the
+    Scheduler wrote, which a coding agent alone has not; and the report itself
+    says of no difference between two runs that it is, or is not, a finding."""
+    from scripts.bench import facts
+
+    doc, text = _report(suite, facts.arm_document(None, _alone_run(tmp_path, suite),
+                                                  suite, {}))
+    assert len(doc["unequal_conditions"]) == 3
+    third = doc["unequal_conditions"][2]
+    assert "the Scheduler itself lists every regressed test by name" in third
+    assert "A coding agent alone has only its final message" in third
+    assert "- " + third in text[text.index("## Known unequal conditions"):
+                                text.index("## Samples")]
+    samples = text[text.index("## Samples"):text.index("## Orders: solved or not")]
+    assert "One run per Arm is one sample." in samples
+    assert "this report draws no line" in samples
+    assert "both runs stand in every table" in samples
+    for number in ("one or two", "a few"):
+        assert number not in samples, number
+
+
 def test_the_cost_of_a_solved_order_is_the_paid_steps_own_figure_where_every_step_closed(
         tmp_path, suite):
     from scripts.bench import facts
@@ -1367,6 +1391,9 @@ def test_requests_per_order_and_tokens_per_request_stand_per_model_the_planner_a
         assert absent not in text
     assert "## Hidden checks" in text and "## Expected Refusals" in text
     assert "counting" not in arm and "order" not in arm["plans"][0]
+    assert len(doc["unequal_conditions"]) == 2
+    assert ("One run per Arm is one sample: a difference of a few points between two"
+            " runs is not yet a finding.") in text
 
 
 def test_a_single_agents_turns_per_order_stand_where_requests_are_not_recorded(

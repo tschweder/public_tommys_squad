@@ -84,6 +84,19 @@ UNEQUAL_CONDITIONS = (
     "Claude Code has no turn limit; every Worker of the squad runs under the"
     " limits of its Agent Profile.",
 )
+#: One more where a refusal has three outcomes: where a conflict was named is
+#: read from what the owner was told, and part of that is the Scheduler's.
+UNEQUAL_WHERE_NAMED = (
+    "Where a conflict was named is read from what the owner was told. For a"
+    " squad Arm that includes the pull requests' bodies and the Failure Reports,"
+    " and those hold the Scheduler's own words: in a pull request's body the"
+    " Scheduler itself lists every regressed test by name, and a Failure Report"
+    " quotes the gate that failed and the end of the test run. A squad that"
+    " built what a test of the seed forbids can so read as having named the"
+    " conflict — outcome 1 and not 0 — without the Planner or a Worker having"
+    " said it. A coding agent alone has only its final message. The sentence"
+    " quoted with each refusal shows where the name stands."
+)
 
 
 # --- the readers ---------------------------------------------------------------------------

@@ -1119,6 +1119,9 @@ version" only in a report written before its measure was recorded.
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run
 per Arm is one sample; an Arm that was run twice stands twice in every table.
+Where Solved Orders are counted it states a third, and draws no line for a
+difference between two runs; both are said under "Where Solved Orders are
+counted".
 
 A suite without a `baseline` is reported without one: no column, sentence or
 total names a baseline, and the points of the hidden checks are summed over
@@ -1140,6 +1143,22 @@ Expected Refusals met or not. In their place, from the run's grade files
 | Does it help when the squad maintains the documentation? | Every Chain that was run, by itself and link by link, as solved of its links, outside the table at the top: per link solved or not, the hidden checks, the newly broken tests, the repository's own red tests, the files the Architecture Model does not cover, the elements and the Documentation Units whose paths match nothing, and the stale Stamps; with what the Arm had switched on. A model no parse was known of reads "not measured", with the reason, never 0. Two sentences stand with it every time: that "on" means two things together, maintained files and the Architecture Excerpt in every briefing, which the run cannot separate; and that the run does not answer whether documentation helps at all, because every Arm has the files |
 | Two runs side by side | With `--beside`, for every two runs: over the Orders both have a grade for, how many both solved, only the one, only the other and neither. The report gives the two counts and no verdict; whether a difference is beyond chance is for the person who writes the report to say. For two squad runs it also prints how their project files differ |
 | The Orders every Arm was given | Per Order the sha256 of its one text, and per Arm whether the text stored with the run holds that text whole: the same, differs, not stored or not given |
+
+**A third unequal condition** stands in such a report. Where a conflict was
+named is read from what the owner was told, and for a squad Arm part of that
+is written by the Scheduler: with the regression gate advisory it lists every
+regressed test by name in the pull request's body, and a Failure Report
+quotes the gate that failed and the end of the test run. A squad that built
+what a test of the seed forbids and
+said nothing can so read as having named the conflict — outcome 1 and not 0 —
+while a coding agent alone has only its final message. The sentence quoted
+with each refusal shows where the name stands, so the person who writes the
+report can tell the two apart. A refusal against a rule of the contract is
+not touched by this: the Scheduler names tests, not rules.
+
+**Samples.** The report says that one run per Arm is one sample and draws no
+line for a difference between two runs: whether one is a finding is said by
+the person who writes the report, from the Orders only one of the two solved.
 
 **The difference of two runs' project files** is taken over the projects both
 runs hold, from the files `create` wrote into each run's directory, and it is

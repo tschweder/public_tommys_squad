@@ -387,7 +387,8 @@ def _wave_entry(suite, project, wave) -> dict:
 
 def run_document(suite, arms, *, generated_at: str, review: dict | None = None) -> dict:
     """The report of one or more arms of an order-driven suite, as JSON."""
-    from scripts.bench.facts import UNEQUAL_CONDITIONS as unequal_conditions
+    from scripts.bench.facts import (UNEQUAL_CONDITIONS as unequal_conditions,
+                                     UNEQUAL_WHERE_NAMED)
 
     labels = _labels(arms)
     doc = {"suite": suite.name, "description": suite.description,
@@ -400,6 +401,7 @@ def run_document(suite, arms, *, generated_at: str, review: dict | None = None) 
            "per_order": _per_order(arms, labels)}
     if suite.counting == "solved":
         doc.update(counting="solved", pairs=_pairs(arms, labels))
+        doc["unequal_conditions"].append(UNEQUAL_WHERE_NAMED)
     return doc
 
 
@@ -1540,10 +1542,13 @@ def run_markdown(doc: dict) -> str:
     lines += ["", "## Known unequal conditions", ""]
     lines += [f"- {condition}" for condition in doc["unequal_conditions"]]
     lines += ["", "## Samples", "",
-              "One run per Arm is one sample: a difference of "
-              + ("one or two Orders" if solved else "a few points")
-              + " between two runs is not yet a finding. Where an Arm was run"
-              " twice, both runs stand in every table.", ""]
+              ("One run per Arm is one sample. Whether a difference between two"
+               " runs is a finding is for the person who writes the report to"
+               " say, from the Orders only one of the two solved; this report"
+               " draws no line." if solved else
+               "One run per Arm is one sample: a difference of a few points"
+               " between two runs is not yet a finding.")
+              + " Where an Arm was run twice, both runs stand in every table.", ""]
     # Where Solved Orders are counted, the Orders stand in place of the points
     # beside a baseline, and the refusals' outcomes in place of met or not.
     first = ((_orders_section, _broken_section, _own_tests_section,
