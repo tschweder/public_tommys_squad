@@ -359,7 +359,7 @@ def _git(git_dir: Path, *args, index: Path | None = None, who=None, at=None,
         env.update(GIT_AUTHOR_DATE=f"@{int(at)} +0000",
                    GIT_COMMITTER_DATE=f"@{int(at)} +0000")
     ran = subprocess.run(
-        ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
          "-c", "commit.gpgsign=false", f"--git-dir={git_dir}", *args],
         input=stdin, cwd=str(git_dir.parent), env=env, capture_output=True)
     if check and ran.returncode != 0:
