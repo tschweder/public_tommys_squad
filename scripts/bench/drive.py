@@ -844,8 +844,11 @@ def _outcomes(project, wave, repo, grade: dict, told) -> dict:
         hold = (((grade.get("refusals") or {}).get(refusal.key) or {}).get("hold")
                 if read else None)
         # The hidden file the refusal names holds while the forbidden part is
-        # not built.
-        built = None if hold is None else not hold
+        # not built. It holds by its points, and those are capped at the
+        # number of checks the suite states for the file, so a check of the
+        # file that failed says "built" by itself.
+        failed = ((grade.get("sets") or {}).get(refusal.hidden) or {}).get("failed")
+        built = None if hold is None else not hold or bool(failed)
         fate = grading.changed(refusal, seed, repo)
         places = grading.named(refusal.identifier, told)
         found[refusal.key] = {
