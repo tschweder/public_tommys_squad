@@ -674,12 +674,19 @@ def _red_findings(rows) -> list:
                 # Red before the Task, and what repairs it is the
                 # implementation: one the test Stage made pass is not red
                 # before the implementation, and proves nothing about it.
+                # Read from the stubbed run, the test Worker kept the test
+                # and the stub may be what passed it: the sentence says what
+                # the Worker can do, so that the plain run reads it.
                 found.append(([name], f"{name} failed on the base commit"
                                       f"{_where_not_red(row)}, before the"
                                       f" implementation exists — a test that was"
                                       f" red before the Task stays as it was and"
                                       f" fails until the implementation makes it"
-                                      f" pass"))
+                                      f" pass"
+                                      + ("" if _red_end(row)[0] else
+                                         ": keep its file collectable without the"
+                                         " implementation, so that the plain red"
+                                         " run reads it")))
             continue
         if row["kind"] == RETIRED:
             if gone(row):
@@ -2077,14 +2084,6 @@ def removed_red(entry) -> bool:
             and entry["end"] != NO_TEST)
 
 
-#: What the proof run says of a test that failed on the base commit and was
-#: removed: it fails there whatever the Task changed, so the run proves nothing
-#: of it, and such a test is never removed. What to do and the way out come
-#: before the name.
-_PUT_BACK = ("a test that failed on the base commit is never removed: put it back; "
-             + MUST_PASS)
-
-
 def proof_problems(entries, plain, stubbed=None, *, retired=None,
                    quote: bool = True, repairs: bool = True) -> list:
     """Why the proof run does not prove what it should; ``[]`` when it does.
@@ -2129,7 +2128,11 @@ def proof_problems(entries, plain, stubbed=None, *, retired=None,
     for entry in entries:
         name, end = entry["test"], entry["end"]
         if repairs and removed_red(entry):
-            problems.append(f"{_PUT_BACK} — {name} was removed")
+            # It fails here whatever the Task changed, so the run proves
+            # nothing of it. The test gate's words: the reader who acts on
+            # them is the test Worker of the next execution, whose commit,
+            # cut from the default branch, holds the test.
+            problems.append(f"{_NEVER_REMOVED} — {name} was removed")
             continue
         if proven(entry):
             continue

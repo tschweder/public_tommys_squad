@@ -82,12 +82,12 @@ NEW = "tests.test_dauer::test_k1_lang_dauert_45"
 WAY_OUT = "its file is left out of the Acceptance Command"
 MUST_PASS = "it must pass after the implementation, or " + WAY_OUT
 NEVER_REMOVED = "a test that failed on the base commit is never removed: " + MUST_PASS
-PUT_BACK = ("a test that failed on the base commit is never removed: put it back; "
-            + MUST_PASS)
 # What the test gate and the proof run say of such a test that was removed:
-# what to do and the way out first, then the test.
+# what to do and the way out first, then the test. The same words in both: the
+# proof run's reaches the test Worker of the next execution, which starts from
+# the default branch, where the test is there.
 REMOVED_AT_RED = f"{NEVER_REMOVED} — {VERTRAG} is not in the red run"
-REMOVED_AT_PROOF = f"{PUT_BACK} — {VERTRAG} was removed"
+REMOVED_AT_PROOF = f"{NEVER_REMOVED} — {VERTRAG} was removed"
 # What `verify` says of a package that names the rule in one place only.
 MIXED_MARKS = ("the test results and the proof run do not name the same rule for a"
                " test that failed on the base commit: `tests.repaired` and the proof"
@@ -244,7 +244,9 @@ def test_a_test_red_before_only_the_stubbed_run_held_is_read_by_it():
     """Where the plain red run did not collect the test's file — the test
     Stage's change to it names a name the implementation has not written yet —
     the stubbed run is the only one that held it, and it is read by that run;
-    the sentence says which run it was."""
+    the sentence says which run it was, and what the test Worker can do: keep
+    the file collectable without the implementation, so that the plain run
+    reads the test."""
     base = {EXPORT: NO_NAME, KURZ: PASS}
     # The new test stands in the same file, which no longer imports without
     # the implementation: the plain run holds the file's pseudo-test only.
@@ -258,7 +260,8 @@ def test_a_test_red_before_only_the_stubbed_run_held_is_read_by_it():
             f"{EXPORT} failed on the base commit, was not collected by the plain red"
             f" run and {how} in the stubbed one, before the implementation exists —"
             f" a test that was red before the Task stays as it was and fails until"
-            f" the implementation makes it pass"]
+            f" the implementation makes it pass: keep its file collectable without"
+            f" the implementation, so that the plain red run reads it"]
     stubbed = {EXPORT: NO_NAME, added: FAIL, KURZ: PASS}
     rows = _rows(base, red, {EXPORT: PASS, added: PASS, KURZ: PASS}, stubbed=stubbed)
     assert matrix.red_problems(rows) == [] and matrix.repaired(rows) == [EXPORT]
@@ -355,7 +358,10 @@ def test_a_removed_test_that_failed_before_is_not_retired_on_the_proof_run_alone
     sentence = REMOVED_AT_PROOF
     assert matrix.proof_problems(entries, plain, retired=retired) == [sentence]
     # What a later briefing carries is the same sentence: it quotes no run.
+    # Its reader is the test Worker of the next execution, whose commit holds
+    # the test: it is told the rule, not to put back what is there.
     assert matrix.proof_problems(entries, plain, retired=retired, quote=False) == [sentence]
+    assert "put it back" not in sentence
     assert matrix.proof_problems(entries, plain, retired=retired, repairs=False) == []
 
 

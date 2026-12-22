@@ -243,7 +243,9 @@ the implementation. The red run that reads it is the plain one, the test
 commit as the test Stage left it: the stubbed run is made for the Task's new
 tests and stubs every name the implementation has yet to write, which an
 owner's test may ask for, so it reads such a test only where the plain run
-could not collect its file. The matrix accepts such a test in every Task it
+could not collect its file; one that passed or was skipped there is refused
+with what the test Worker can do: keep the file collectable without the
+implementation, so that the plain red run reads it. The matrix accepts such a test in every Task it
 reads: the Evidence Package lists the repaired tests (`tests.repaired`), and
 the pull request names them at its top. A Task of type `refactor` or
 `protected` is still refused by the gate `suite`, which asks for a whole suite
@@ -494,10 +496,11 @@ each value of `gates.matrix.mode`:
 that a retired test does not pass on the new implementation; a test that was
 already failing on the base commit does not pass there whatever the Task
 changed. So the run proves nothing of such a test, and does not retire it
-alone: one that was removed is refused, however it ended —
-`a test that failed on the base commit is never removed: put it back; it must
-pass after the implementation, or its file is left out of the Acceptance
-Command — <test> was removed` — and one
+alone: one that was removed is refused, however it ended, in the test gate's
+words — `a test that failed on the base commit is never removed: it must pass
+after the implementation, or its file is left out of the Acceptance Command —
+<test> was removed`; the test Worker of the next execution, which reads them,
+starts from the default branch, where the test is there — and one
 that was changed is held by its new form, red before the implementation and
 green after it; where its text as it was passes on the new implementation,
 the Task repaired it, and it is asked back as it was like any other. The
