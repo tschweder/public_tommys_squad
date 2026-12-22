@@ -438,6 +438,8 @@ def test_a_section_without_a_quotation_holds_none():
     assert found.quotations == () and not found.holds
     refusal = owner_words.refusal(found, words("the order"))
     assert "holds no quotation of the owner" in refusal
+    assert "It looked in the owner's 1 message or answer in this session" in refusal
+    assert refusal.endswith(owner_words.WAY_OUT)
 
 
 def test_the_refusal_says_what_was_not_found_where_it_looked_and_what_to_do():
@@ -465,7 +467,8 @@ def test_the_refusal_names_the_files_only_the_owner_changes_when_none_was_read()
 
     refusal = owner_words.refusal(found, the_words)
 
-    assert "this session read none of the files only the owner changes" in refusal
+    assert "Of the files only the owner changes (" in refusal
+    assert "this session read none: `read_file` reads one" in refusal
     assert "docs/BRIEF.md, docs/AENDERUNG-2.md" in refusal
     assert "`read_file`" in refusal
 
@@ -592,7 +595,8 @@ def test_the_owners_file_counts_only_when_this_session_read_it(conn):
                                   session))
 
     assert "“Im Zinsplan wird nur am Ende gerundet”" in problems
-    assert "this session read none of the files only the owner changes" in problems
+    assert "Of the files only the owner changes (" in problems
+    assert "this session read none" in problems
     assert "docs/AENDERUNG-2.md" in problems
 
 

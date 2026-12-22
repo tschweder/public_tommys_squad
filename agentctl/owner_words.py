@@ -387,30 +387,31 @@ def _listed(items) -> str:
 
 
 def where_looked(owner: OwnerWords) -> str:
-    """The sentence that says where the owner's words were looked for."""
+    """The two sentences that say where the owner's words were looked for: the
+    session's messages and answers, and the files only the owner changes."""
     count = len(owner.said)
     if count == 0:
-        said = ("It found no message or answer of the owner in this session — a"
-                " message the system wrote, such as a re-plan, and your own questions"
-                " do not count —")
+        said = ("This session holds no message or answer of the owner: a message the"
+                " system wrote, such as a re-plan's, and your own questions do not"
+                " count.")
     else:
         what = ("message or answer" if count == 1 else "messages and answers")
-        said = (f"It looked in the owner's {count} {what} in this session — not in a"
-                f" message the system wrote, such as a re-plan, nor in your own"
-                f" questions —")
+        said = (f"It looked in the owner's {count} {what} in this session, not in a"
+                f" message the system wrote, such as a re-plan's, nor in your own"
+                f" questions.")
     paths = sorted({path for path, _text in owner.files})
     if paths:
-        files = (f" and in {_listed(paths)}, which only the owner changes and this"
-                 f" session read with `read_file`.")
+        files = (f"It also looked in {_listed(paths)}, which only the owner changes and"
+                 f" this session read with `read_file`.")
     elif owner.owner_only:
         shown = list(owner.owner_only[:PATHS_SHOWN])
         more = len(owner.owner_only) - len(shown)
         named = ", ".join(shown) + (f" and {more} more" if more > 0 else "")
-        files = (f" and this session read none of the files only the owner changes"
-                 f" ({named}): `read_file` reads one.")
+        files = (f"Of the files only the owner changes ({named}), this session read"
+                 f" none: `read_file` reads one.")
     else:
-        files = " and this project names no file that only the owner changes."
-    return said + files
+        files = "This project names no file that only the owner changes."
+    return f"{said} {files}"
 
 
 #: What the Planner can do, said at the end of every refusal of a quotation.
@@ -429,10 +430,8 @@ def refusal(found: Verdict, owner: OwnerWords) -> str | None:
     looked = where_looked(owner)
     if not found.quotations:
         return ("`goal`: the section `## Rule it replaces` holds no quotation of the"
-                " owner. Where the owner said so is quoted word for word: a whole"
-                " message or answer of the owner, or at least three words of one, from"
-                " this session or from a file only the owner changes that this session"
-                f" read. {looked} {WAY_OUT}")
+                " owner, so it does not show where the owner said that the rule is"
+                f" replaced. {looked} {WAY_OUT}")
     sentences = []
     if found.missing:
         sentences.append(
