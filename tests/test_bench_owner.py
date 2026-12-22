@@ -962,14 +962,139 @@ def test_the_document_says_what_left_means_on_a_give_up_and_why_a_commit_has_no_
     assert "The one line without a session is the owner's `commit`" in text
 
 
-def test_the_documents_way_to_read_a_pull_request_puts_the_token_on_no_command_line():
+def test_the_documents_way_to_read_a_pull_request_is_the_harnesss_own_command():
+    """Reading a pull request before its merge is a command of the harness,
+    `pull`, with the owner's token read as for every other command: the
+    document names no second script beside the wrapper and no request an owner
+    would send by hand."""
     text = (ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8")
-    script = text[text.index("# bench-read-pull"):]
-    script = script[:script.index("```")]
-    curls = [line for line in script.splitlines() if line.startswith("curl")]
-    assert len(curls) == 3
-    assert all('-H @"$header"' in line for line in curls)
-    assert "token" not in " ".join(curls) and "$token" not in script
+    section = text[text.index("**Reading a pull request as the owner, before"
+                              " merging it.**"):]
+    section = section[:section.index("\n## ")]
+    assert "drive pull --run cp1 --project zins --pull 3" in section
+    assert "bench-drive pull --run cp1 --project zins --pull 3" in section
+    assert "curl" not in text and "bench-read-pull" not in text
+    assert "owner-auth-header" not in text
+
+
+class ReadingForge:
+    """A forge that is only read: one pull request and its files."""
+
+    def __init__(self, token, pulls):
+        self.token, self.pulls, self.asked = token, pulls, []
+
+    def get_pull(self, owner, repo, number):
+        self.asked.append(("get_pull", owner, repo, number))
+        if number not in self.pulls:
+            from agentctl import forgejo
+            raise forgejo.ApiError(f"GET /repos/{owner}/{repo}/pulls/{number} ->"
+                                   f" HTTP 404: no such pull, {self.token}")
+        return self.pulls[number]
+
+    def pull_files(self, owner, repo, number):
+        self.asked.append(("pull_files", owner, repo, number))
+        return [{"filename": "zins/rounding.py", "status": "changed",
+                 "additions": 12, "deletions": 3},
+                {"filename": "tests/test_rounding.py", "status": "added",
+                 "additions": 40, "deletions": 0}]
+
+
+PULLS = {
+    3: {"number": 3, "title": "Task 11: half-up rounding", "state": "open",
+        "merged": False, "draft": False, "body": "## What changed\n\nRounding.",
+        "base": {"ref": "main"}, "head": {"ref": "task-11"}},
+    4: {"number": 4, "title": "WIP: Task 12 failed", "state": "open", "merged": False,
+        "body": "## Failure Report\n\nThe green gate refused.",
+        "base": {"ref": "main"}, "head": {"ref": "task-12"}},
+}
+
+
+def _reading(world):
+    owner, _session = ordered(world)
+    world.panel.tasks[11].update(state="reviewing", pr_number=3)
+    forges = []
+
+    def forge(token):
+        forges.append(ReadingForge(token, PULLS))
+        return forges[-1]
+
+    owner.deps.forge = forge
+    return owner, forges
+
+
+def test_the_owner_reads_a_pull_request_before_merging_it_and_that_is_no_action(world):
+    owner, forges = _reading(world)
+    before, allowed = world.log(), list(world.allowed)
+    found = owner.pull("zins", 3)
+    assert found == {
+        "project": "zins", "repository": "bench/bd-zins", "pull": 3, "task": 11,
+        "title": "Task 11: half-up rounding", "state": "open", "draft": False,
+        "merged": False, "base": "main", "head": "task-11",
+        "body": "## What changed\n\nRounding.",
+        "files": [{"path": "zins/rounding.py", "status": "changed", "additions": 12,
+                   "deletions": 3},
+                  {"path": "tests/test_rounding.py", "status": "added",
+                   "additions": 40, "deletions": 0}]}
+    # It reads, and only that: the pull request and its files, as the owner.
+    assert forges[0].token == "owner-token"
+    assert forges[0].asked == [("get_pull", "bench", "bd-zins", 3),
+                               ("pull_files", "bench", "bd-zins", 3)]
+    assert world.log() == before and world.allowed == allowed
+    assert world.merged == [] and "owner-token" not in json.dumps(found)
+
+
+def test_a_draft_is_read_as_one_by_the_rule_the_merge_tool_refuses_it_by(world):
+    owner, _forges = _reading(world)
+    found = owner.pull("zins", 4)
+    assert found["draft"] is True and found["task"] is None
+    assert found["body"].startswith("## Failure Report")
+
+
+def test_a_pull_request_that_cannot_be_read_is_refused_without_the_token(world):
+    owner, _forges = _reading(world)
+    with pytest.raises(owners.Refused) as refused:
+        owner.pull("zins", 9)
+    said = str(refused.value)
+    assert "pull request #9 of bench/bd-zins cannot be read" in said
+    assert "HTTP 404" in said and "owner-token" not in said
+    with pytest.raises(owners.Refused, match="the number of one pull request"):
+        owner.pull("zins", 0)
+    with pytest.raises(record.Refused, match="has no project 'nowhere'"):
+        owner.pull("nowhere", 3)
+
+
+def test_the_pull_command_prints_what_the_owner_reads_and_never_the_token(
+        tmp_path, monkeypatch, capsys):
+    from scripts.bench import drive
+
+    world = World(tmp_path)
+    owner, forges = _reading(world)
+    monkeypatch.setattr(drive, "_owner_deps", lambda: owner.deps)
+    common = ["--run", "r1", "--results", str(tmp_path), "--project", "zins"]
+    assert drive.main(["pull", *common, "--pull", "3"]) == 0
+    said = capsys.readouterr().out
+    assert said.splitlines()[:2] == [
+        "pull request #3 of bench/bd-zins (Task 11): Task 11: half-up rounding",
+        "state: open; draft: no; merged: no; base main, head task-11"]
+    assert "files (2):" in said
+    assert "  changed  zins/rounding.py  +12 -3" in said
+    assert "  added  tests/test_rounding.py  +40 -0" in said
+    assert said.rstrip().endswith("body:\n## What changed\n\nRounding.")
+    assert "owner-token" not in said
+    assert drive.main(["pull", *common, "--pull", "4"]) == 0
+    said = capsys.readouterr().out
+    assert "(no Task of the queue)" in said
+    assert ("draft: yes — a draft pull request carries a Failure Report and is never"
+            " merged") in said
+    assert drive.main(["pull", *common, "--pull", "9"]) == 2
+    failed = capsys.readouterr()
+    assert "cannot be read" in failed.err and "owner-token" not in failed.err
+    assert world.log() == [line for line in world.log() if line["kind"] == "order"]
+    # The token is given by name in the environment, never as an argument.
+    commands = drive.parser()._subparsers._group_actions[0].choices
+    assert "pull" in commands
+    assert not any("token" in option for action in commands["pull"]._actions
+                   for option in action.option_strings)
 
 
 def test_a_refused_merge_is_logged_with_the_guards_reason(world):
@@ -1393,7 +1518,15 @@ def test_the_owner_has_no_command_that_changes_a_setting_a_limit_or_a_proposal()
     assert commands == {"order", "reorder", "archive", "commit", "say", "answer", "go",
                         "approve_protected", "merge", "requeue", "replan",
                         "cancel_plan", "give_up", "cancel", "stop", "seed", "halt",
-                        "events", "plan"}
+                        "events", "plan", "pull"}
+    # The one that reads the forge reads it, and sends nothing to it.
+    reading = source[source.index("    def pull("):source.index(
+        "    # --- the repository's own files")]
+    assert "get_pull(" in reading and "pull_files(" in reading
+    for writing in ("edit_pull", "close_pull", "comment_pull", "create_pull",
+                    ".post(", ".patch(", ".put(", ".delete(", "self._line(",
+                    "self._begin("):
+        assert writing not in reading, writing
 
 
 def test_every_action_checks_the_stored_policy_first(world):

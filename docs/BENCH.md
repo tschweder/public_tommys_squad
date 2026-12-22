@@ -483,26 +483,27 @@ An owner then runs `bench-drive merge --run cp1 --project zins --wave 1 --pull 3
 and never sees the token.
 
 **Reading a pull request as the owner, before merging it.** Owner Policy
-rule 4 asks the owner to read each pull request before its merge. The harness
-has no command for that: the owner reads it through the forge's API, with
-the owner's own token, read from its file in the same way — for example in a
-second script beside the wrapper (placeholders again):
+rule 4 asks the owner to read each pull request before its merge. That is a
+command of the harness, through the same wrapper as every other one:
 
 ```bash
-#!/usr/bin/env bash
-# bench-read-pull <repository> <number> — what the owner reads before a merge.
-# <the directory of your values>/owner-auth-header holds one line, mode 600:
-#   Authorization: token <the owner's token>
-# curl reads the header from that file itself, so the token is on no command line.
-set -euo pipefail
-header=<the directory of your values>/owner-auth-header
-api=<the forge's address>/api/v1/repos/<the projects' owner>/$1/pulls/$2
-curl -fsS -H @"$header" "$api"          # title, body, draft, base and head
-curl -fsS -H @"$header" "$api/files"    # the files it changes
-curl -fsS -H @"$header" "$api.diff"     # the change itself
+drive pull --run cp1 --project zins --pull 3
+bench-drive pull --run cp1 --project zins --pull 3    # the same, through the wrapper
 ```
 
-A draft pull request carries a Failure Report and is never merged (rule 4).
+It prints the pull request's title and the Task it belongs to, its state,
+whether it is a draft and whether it was merged, its base and head, the files
+it changes with the lines added and removed in each, and its body, whole. It
+reads the forge as the owner, with the owner's token from the environment,
+which is on no command line and in nothing the command prints or refuses
+with. It only reads: nothing is merged, changed or logged, and the Money Guard
+is not asked. There is no second script beside the wrapper any more, and an
+owner agent needs no permission but the wrapper's.
+
+A draft pull request carries a Failure Report and is never merged (rule 4);
+`pull` says so where it reads one, by the rule the merge tool refuses a draft
+by: the forge's own field, or the title prefix of a Failure Report's pull
+request.
 
 ## A run, step by step
 
@@ -636,6 +637,7 @@ drive yes    --run cp1 --project zins --wave 1 --text "…"
 drive continue --run cp1 --project zins --wave 1    # sends "continue"; --text sends your own words
 drive approve-protected --run cp1 --project zins --wave 1 --task 11 --path pyproject.toml --path conftest.py
 drive go     --run cp1 --project zins --wave 1
+drive pull   --run cp1 --project zins --pull 3      # read it, before its merge
 drive merge  --run cp1 --project zins --wave 1 --pull 3
 drive requeue --run cp1 --project zins --wave 1 --task 12
 drive replan  --run cp1 --project zins --wave 1 --task 12

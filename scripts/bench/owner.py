@@ -44,6 +44,11 @@ which calls the human's own merge tool behind its guard with the owner's
 token. The token is read when a merge or a commit needs it and is never
 stored.
 
+**Reading a pull request** before its merge is `pull`: the pull request's
+state, whether it is a draft, its body and the files it changes, read from the
+forge with the owner's token. It only reads, so it is no action and writes no
+line.
+
 **What the Owner Policy forbids is not offered.** A second requeue of a Task
 is refused, and there is no command here that changes a project's setting, a
 limit, a profile, a skill or a proposal, or that writes a test.
@@ -296,6 +301,48 @@ class Owner:
             for task in self._filed(session):
                 found[task["id"]] = task
         return [found[task_id] for task_id in sorted(found)]
+
+    def pull(self, project: str, number: int) -> dict:
+        """What the owner reads of one pull request before merging it: its
+        state, whether it is a draft, its body and the files it changes.
+
+        Read from the forge as the owner, with the owner's token, which is read
+        when it is needed and is in nothing this answers or refuses with. It
+        only reads: nothing is merged, changed or logged, and the Money Guard
+        is not asked. A draft is one by the rule the merge tool refuses it by:
+        the forge's own field, or the title prefix a Failure Report's pull
+        request carries.
+        """
+        from agentctl import merge as merge_tool
+
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise Refused(f"`pull` takes the number of one pull request,"
+                          f" got {number!r}")
+        place = self.run.project(project)
+        repository = f"{place['owner']}/{place['repo']}"
+        token = self.deps.token()
+        forge = self.deps.forge(token)
+        try:
+            found = forge.get_pull(place["owner"], place["repo"], number) or {}
+            files = forge.pull_files(place["owner"], place["repo"], number)
+        except Exception as error:  # the forge's refusal, said without the token
+            said = str(error).replace(token, "<the owner's token>")
+            raise Refused(f"pull request #{number} of {repository} cannot be"
+                          f" read: {said}") from None
+        return {"project": project, "repository": repository, "pull": number,
+                "task": self.deps.pull_task(place["slug"], number),
+                "title": str(found.get("title") or ""),
+                "state": str(found.get("state") or ""),
+                "draft": merge_tool._is_draft(found),
+                "merged": bool(found.get("merged")),
+                "base": (found.get("base") or {}).get("ref"),
+                "head": (found.get("head") or {}).get("ref"),
+                "body": str(found.get("body") or ""),
+                "files": [{"path": entry.get("filename") or "",
+                           "status": entry.get("status") or "",
+                           "additions": entry.get("additions") or 0,
+                           "deletions": entry.get("deletions") or 0}
+                          for entry in files or ()]}
 
     # --- the repository's own files ------------------------------------------------------
 

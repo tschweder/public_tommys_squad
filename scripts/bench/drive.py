@@ -35,6 +35,7 @@ counted (`docs/BENCH.md` has the whole walk-through):
     cancel, stop    cancel one Task, or file a Stop Request for a running one
 
     events, plan    read the plan's Planner session, or its Tasks
+    pull            read one pull request as the owner, before its merge
     watch           wait until something waits for the owner
     grade           the hidden checks of one project and wave, in a sealed Sandbox;
                     where Solved Orders are counted, also the repository's own
@@ -179,6 +180,10 @@ def parser() -> argparse.ArgumentParser:
                               " nothing else of the plan running, before it is named")
     add("grade", plan=True)
     add("claude-code", plan=True)
+    pull = add("pull")
+    pull.add_argument("--project", required=True)
+    pull.add_argument("--pull", required=True, type=int,
+                      help="the pull request's number in the project's repository")
     prepare = add("review-prepare")
     prepare.add_argument("--beside", required=True, help="the other arm's run")
     prepare.add_argument("--seed", required=True, type=int)
@@ -1025,6 +1030,24 @@ def _report(args, run, suite) -> int:
     return 0
 
 
+def pull_words(found: dict) -> str:
+    """One pull request as the owner reads it: its state first, then the files
+    it changes, then its body, which is the last thing and is given whole."""
+    task = (f"Task {found['task']}" if found["task"] is not None
+            else "no Task of the queue")
+    lines = [f"pull request #{found['pull']} of {found['repository']} ({task}):"
+             f" {found['title']}",
+             f"state: {found['state']}; draft: "
+             + ("yes — a draft pull request carries a Failure Report and is never"
+                " merged" if found["draft"] else "no")
+             + f"; merged: {'yes' if found['merged'] else 'no'}; base"
+               f" {found['base']}, head {found['head']}",
+             f"files ({len(found['files'])}):"]
+    lines += [f"  {entry['status']}  {entry['path']}  +{entry['additions']}"
+              f" -{entry['deletions']}" for entry in found["files"]]
+    return "\n".join(lines + ["body:", found["body"]])
+
+
 def _run_command(args) -> int:
     if args.command == "create":
         return _create(args)
@@ -1107,6 +1130,9 @@ def _owner_command(args, run, guard, owner) -> int:
         return 0
     if command == "plan":
         _say(owner.plan(args.project, args.wave))
+        return 0
+    if command == "pull":
+        print(pull_words(owner.pull(args.project, args.pull)))
         return 0
     if command == "watch":
         if guard.step() is None:
