@@ -302,11 +302,6 @@ def _trimmed(text: str) -> str:
     return normalised(text).strip(_TRIM)
 
 
-def words(text) -> int:
-    """How many words a text has, as it is compared."""
-    return len(_WORD.findall(normalised(text)))
-
-
 def _edge(text: str, at: int) -> bool:
     return 0 <= at < len(text) and (text[at].isalnum() or text[at] == "_")
 
@@ -546,6 +541,9 @@ def of_session(conn, session, project: str) -> OwnerWords:
             " JOIN projects p ON p.id = r.project_id WHERE p.slug = %s"
             " AND r.session = %s AND r.state = 'answered' AND r.text IS NOT NULL"
             " ORDER BY r.id", (project, str(session))).fetchall():
+        # The path as the builder read it: a leading `./` names the same file.
+        while path.startswith("./"):
+            path = path[2:]
         if path == model or not any(gates.matches(path, pattern) for pattern in patterns):
             continue
         pieces.setdefault((path, commit), []).append((offset or 0, text))

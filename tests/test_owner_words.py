@@ -620,6 +620,17 @@ def test_a_file_the_owner_does_not_change_alone_is_not_a_source(conn):
     assert "README.md" not in problems and "workspace.dsl" not in problems
 
 
+def test_a_read_that_names_the_file_with_a_leading_dot_is_the_same_file(conn):
+    project_id = make_project(conn, "quote-dot")
+    session = make_session(conn, project_id)
+    owner_says(conn, session, order("zins"))
+    read(conn, project_id, session, "./" + CHANGE_FILE, owner_file("zins"))
+
+    assert problems_of(conn, "preview_task",
+                       {"project": "quote-dot", **honest("zins", ZINS_AS_FILED)},
+                       session) == []
+
+
 def test_a_file_read_in_pieces_is_one_text(conn):
     text = owner_file("abgleich")
     cut = text.index("Jetzt darf das Bankdatum") + 10
