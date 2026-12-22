@@ -303,6 +303,30 @@ def test_the_pull_request_says_what_holds_a_test_that_failed_before():
         in before
 
 
+def test_the_pull_request_names_at_its_top_the_tests_that_failed_before():
+    """A green Task's pull request opens with the existing tests that failed on
+    the base commit: the ones it repaired, and the ones its test Stage changed,
+    whose new form failed before the implementation and passes after it. Read
+    by the rule before, nothing of the kind is said."""
+    base = {LANG: FAIL, KURZ: FAIL, VERTRAG: FAIL, DECISIONS: PASS}
+    red = {LANG: FAIL, KURZ: FAIL, VERTRAG: FAIL, DECISIONS: PASS, NEW: FAIL}
+    green = {LANG: PASS, KURZ: PASS, VERTRAG: PASS, DECISIONS: PASS, NEW: PASS}
+    told = {"changed": ["tests.test_ablauf::test_k1_ablauf_schritt"],
+            "retires": True, "task_type": "change"}
+
+    rows = _rows(base, red, green, **told)
+    assert carry._red_before_top(SimpleNamespace(matrix={"rows_read": rows})) == [
+        f"**Repaired tests:** 1 existing test that failed on the base commit passes"
+        f" now, as it was: `{VERTRAG}`.",
+        f"**Changed tests that failed before:** the test Stage changed 2 existing"
+        f" tests that failed on the base commit: `{KURZ}`, `{LANG}`. Each new form"
+        f" failed before the implementation and passes after it; the section"
+        f" *Existing tests retired* shows the text before and after."]
+    before = _rows(base, red, green, repairs=False, **told)
+    assert carry._red_before_top(SimpleNamespace(matrix={"rows_read": before})) == []
+    assert carry._red_before_top(SimpleNamespace(matrix={})) == []
+
+
 # ---------------------------------------------------------------------------
 # What the glossary and the proofs say
 
