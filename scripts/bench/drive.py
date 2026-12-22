@@ -1153,11 +1153,11 @@ def _review_send(reviewer: dict):
     value = money._key(name, reviewer.get("env_file", ""), os.environ)
     client = model.ModelClient(None, timeout=review.REQUEST_TIMEOUT)
 
-    def send(messages, endpoint):
+    def post(messages, endpoint):
         os.environ[name] = value
         return client.chat(messages, [], endpoint=endpoint)
 
-    return send
+    return post
 
 
 def _review_prepare(args, run, suite) -> int:
@@ -1357,8 +1357,8 @@ def _run_command(args) -> int:
         return 0
     if command == "review-ask":
         reviewer = review.load_reviewer(args.reviewer)
-        _say(review.ask(run.chain_review, args.number, reviewer, guard=guard,
-                        send=_review_send(reviewer), max_tokens=args.max_tokens,
+        _say(review.ask_pass(run.chain_review, args.number, reviewer, guard=guard,
+                        post=_review_send(reviewer), max_tokens=args.max_tokens,
                         again=args.again))
         return 0
     if command == "review-session":

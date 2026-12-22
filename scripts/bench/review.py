@@ -29,7 +29,7 @@ own client:
   and the Architecture Model — under labels `E1`, `E2`, … in an order drawn
   from a seed number. The second pass shows the End States in the reverse
   order of the first. The key is written beside the prompts and in none.
-- **ask** counts the prompt's size before the call and refuses a prompt above
+- **ask_pass** counts the prompt's size before the call and refuses a prompt above
   the size it is given; it is guarded by the Money Guard, which must have a
   cap that reads the key's own usage with room for the reviewer's `max_usd`,
   stores the request and the answer as it came, and asks each pass once.
@@ -524,7 +524,7 @@ def _spent(status) -> dict:
     return dict((status or {}).get("spent") or {})
 
 
-def ask(out: Path, number: int, reviewer: dict, *, guard, send, max_tokens: int,
+def ask_pass(out: Path, number: int, reviewer: dict, *, guard, post, max_tokens: int,
         again: str = "", clock=time.time) -> dict:
     """Send one pass's prompt to the reviewer, once; its stored record.
 
@@ -592,7 +592,7 @@ def ask(out: Path, number: int, reviewer: dict, *, guard, send, max_tokens: int,
          "messages": messages}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     before = _spent(guard.check("before-review"))
     try:
-        reply = send(messages, endpoint)
+        reply = post(messages, endpoint)
     except (model.EndpointRefused, model.InfraError, model.ModelError) as error:
         record.update(error=f"{type(error).__name__}: {error}"[:2000],
                       status=getattr(error, "status", None))

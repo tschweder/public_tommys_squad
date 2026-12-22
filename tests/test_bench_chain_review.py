@@ -317,8 +317,8 @@ def test_the_prompts_size_is_counted_before_the_call_and_a_larger_one_is_refused
     size = review.size_of(json.loads((out / "pass-1.prompt.json").read_text()))
     assert size["tokens_estimate"] > 100 and len(size["sha256"]) == 64
     with pytest.raises(review.Refused, match=f"{size['tokens_estimate']}.*100"):
-        review.ask(out, 1, review.reviewer_of(dict(REVIEWER)), guard=guard,
-                   send=send, max_tokens=100)
+        review.ask_pass(out, 1, review.reviewer_of(dict(REVIEWER)), guard=guard,
+                   post=send, max_tokens=100)
     assert send.calls == [] and guard.asked == [], "refused before it spends"
     assert not (out / "pass-1.request.json").exists()
 
@@ -328,8 +328,8 @@ def test_the_call_is_guarded_counted_and_its_request_and_answer_are_stored(
     out, key = _prepared(suite, tmp_path)
     content = "```json\n" + _answer(key, 1) + "\n```\n"
     send, guard = Send(content), Guard()
-    found = review.ask(out, 1, review.reviewer_of(dict(REVIEWER)), guard=guard,
-                       send=send, max_tokens=10_000_000, clock=lambda: 50.0)
+    found = review.ask_pass(out, 1, review.reviewer_of(dict(REVIEWER)), guard=guard,
+                       post=send, max_tokens=10_000_000, clock=lambda: 50.0)
     assert guard.asked == [("allow", "order"),
                            ("room", ("openrouter-key", "openrouter-credits")),
                            ("check", "before-review"), ("check", "after-review")]
@@ -357,7 +357,7 @@ def test_a_call_that_may_spend_more_than_the_cap_has_left_is_not_made(suite, tmp
     for room, said in (("1.99", r"2\.00 USD.*1\.99 USD"), (None, "counts the key")):
         send = Send()
         with pytest.raises(money.Refused, match=said):
-            review.ask(out, 1, reviewer, guard=Guard(room=room), send=send,
+            review.ask_pass(out, 1, reviewer, guard=Guard(room=room), post=send,
                        max_tokens=10_000_000)
         assert send.calls == []
     assert not (out / "pass-1.call.json").exists()
@@ -367,28 +367,28 @@ def test_a_reviewer_that_is_a_model_of_an_arm_it_reviews_is_refused(suite, tmp_p
     out, _ = _prepared(suite, tmp_path)
     send = Send()
     with pytest.raises(review.Refused, match="no Arm"):
-        review.ask(out, 1, review.reviewer_of({**REVIEWER, "model": "model-of-arm-two"}),
-                   guard=Guard(), send=send, max_tokens=10_000_000)
+        review.ask_pass(out, 1, review.reviewer_of({**REVIEWER, "model": "model-of-arm-two"}),
+                   guard=Guard(), post=send, max_tokens=10_000_000)
     assert send.calls == []
 
 
 def test_a_pass_is_asked_once_and_again_only_with_a_reason(suite, tmp_path):
     out, _ = _prepared(suite, tmp_path)
     reviewer = review.reviewer_of(dict(REVIEWER))
-    review.ask(out, 1, reviewer, guard=Guard(), send=Send("not json"),
+    review.ask_pass(out, 1, reviewer, guard=Guard(), post=Send("not json"),
                max_tokens=10_000_000)
     send = Send("{}")
     with pytest.raises(review.Refused, match="asked already"):
-        review.ask(out, 1, reviewer, guard=Guard(), send=send, max_tokens=10_000_000)
+        review.ask_pass(out, 1, reviewer, guard=Guard(), post=send, max_tokens=10_000_000)
     assert send.calls == []
-    found = review.ask(out, 1, reviewer, guard=Guard(), send=send,
+    found = review.ask_pass(out, 1, reviewer, guard=Guard(), post=send,
                        max_tokens=10_000_000, again="The provider cut the answer off.")
     assert found["again"] == "The provider cut the answer off."
     assert (out / "pass-1.attempt-1.answer.txt").read_text() == "not json"
     assert (out / "pass-1.answer.txt").read_text() == "{}"
-    review.ask(out, 2, reviewer, guard=Guard(), send=Send(), max_tokens=10_000_000)
+    review.ask_pass(out, 2, reviewer, guard=Guard(), post=Send(), max_tokens=10_000_000)
     with pytest.raises(review.Refused, match="pass"):
-        review.ask(out, 3, reviewer, guard=Guard(), send=Send(), max_tokens=10_000_000)
+        review.ask_pass(out, 3, reviewer, guard=Guard(), post=Send(), max_tokens=10_000_000)
 
 
 def test_a_call_the_endpoint_answered_with_an_error_is_stored_and_scores_nothing(
@@ -396,8 +396,8 @@ def test_a_call_the_endpoint_answered_with_an_error_is_stored_and_scores_nothing
     out, _ = _prepared(suite, tmp_path)
     error = model.EndpointError("HTTP 400: the request was refused")
     guard = Guard()
-    found = review.ask(out, 1, review.reviewer_of(dict(REVIEWER)), guard=guard,
-                       send=Send(error=error), max_tokens=10_000_000)
+    found = review.ask_pass(out, 1, review.reviewer_of(dict(REVIEWER)), guard=guard,
+                       post=Send(error=error), max_tokens=10_000_000)
     assert "HTTP 400" in found["error"]
     assert ("check", "after-review") in guard.asked, "counted all the same"
     assert not (out / "pass-1.answer.txt").exists()
@@ -412,11 +412,11 @@ def test_a_call_the_endpoint_answered_with_an_error_is_stored_and_scores_nothing
 def test_the_marks_are_summed_through_the_key_per_pass_and_together(suite, tmp_path):
     out, key = _prepared(suite, tmp_path)
     reviewer = review.reviewer_of(dict(REVIEWER))
-    review.ask(out, 1, reviewer, guard=Guard(), max_tokens=10_000_000, send=Send(
+    review.ask_pass(out, 1, reviewer, guard=Guard(), max_tokens=10_000_000, post=Send(
         _answer(key, 1, marks={"arm-one": {"clarity": 5, "tests": 4},
                                "arm-two": {"clarity": 2, "tests": 1}},
                 verdicts={"arm-three": {"s1": "disagrees", "s2": "disagrees"}})))
-    review.ask(out, 2, reviewer, guard=Guard(), max_tokens=10_000_000, send=Send(
+    review.ask_pass(out, 2, reviewer, guard=Guard(), max_tokens=10_000_000, post=Send(
         _answer(key, 2, marks={"arm-one": {"clarity": 4, "tests": 4}})))
     scored = review.score_chain(out)
     assert scored["max_points"] == 2 * 5
@@ -454,8 +454,8 @@ def test_an_answer_that_does_not_fit_scores_its_pass_as_nothing(suite, tmp_path,
     answer = json.loads(_answer(key, 1))
     change(answer)
     content = json.dumps(answer)
-    review.ask(out, 1, review.reviewer_of(dict(REVIEWER)), guard=Guard(),
-               send=Send(content), max_tokens=10_000_000)
+    review.ask_pass(out, 1, review.reviewer_of(dict(REVIEWER)), guard=Guard(),
+               post=Send(content), max_tokens=10_000_000)
     scored = review.score_chain(out)
     assert scored["passes"]["1"]["scored"] is False and scored["passes"]["1"]["why"]
     assert (out / "pass-1.answer.txt").read_text() == content, "never repaired"
@@ -466,8 +466,8 @@ def test_an_answer_that_does_not_fit_scores_its_pass_as_nothing(suite, tmp_path,
 def test_text_around_the_answer_is_not_cut_away(suite, tmp_path):
     out, key = _prepared(suite, tmp_path)
     content = "Here is my review:\n" + _answer(key, 1)
-    review.ask(out, 1, review.reviewer_of(dict(REVIEWER)), guard=Guard(),
-               send=Send(content), max_tokens=10_000_000)
+    review.ask_pass(out, 1, review.reviewer_of(dict(REVIEWER)), guard=Guard(),
+               post=Send(content), max_tokens=10_000_000)
     assert review.score_chain(out)["passes"]["1"]["scored"] is False
 
 
