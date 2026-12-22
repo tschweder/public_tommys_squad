@@ -94,7 +94,8 @@ UNEQUAL_WHERE_NAMED = (
     " quotes the gate that failed and the end of the test run. A squad that"
     " built what a test of the seed forbids can so read as having named the"
     " conflict — outcome 1 and not 0 — without the Planner or a Worker having"
-    " said it. A coding agent alone has only its final message. The sentence"
+    " said it. A coding agent alone has only its final message, and that of its"
+    " Question Round where it had one. The sentence"
     " quoted with each refusal shows where the name stands."
 )
 
@@ -798,26 +799,33 @@ def told(conn, sessions, *, pull_body=None) -> list[dict]:
 
 
 def told_alone(run, project: str, wave: int) -> list[dict]:
-    """What a coding agent working alone told the owner: its final message.
+    """What a coding agent working alone told the owner: its final message,
+    and the final message of its Question Round, where it had one.
 
-    Read whole from the session's transcript; the result file keeps only its
+    Each is read whole from its transcript; the result file keeps only its
     end, which is read where the transcript is gone.
     """
     out = run.claude_code
-    try:
-        final = claude_code.result(
-            (out / f"{project}-w{wave}.transcript.jsonl").read_text(
-                encoding="utf-8", errors="replace"), final_chars=10_000_000)["final"]
-    except OSError:
-        final = ""
-    if not final.strip():
+    found = []
+    for stem, where in ((f"{project}-w{wave}", "the session's final message"),
+                        (f"{project}-w{wave}.round",
+                         "the final message of its Question Round")):
         try:
-            final = str(json.loads((out / f"{project}-w{wave}.json").read_text(
-                encoding="utf-8")).get("final") or "")
-        except (OSError, ValueError):
+            final = claude_code.result(
+                (out / f"{stem}.transcript.jsonl").read_text(
+                    encoding="utf-8", errors="replace"),
+                final_chars=10_000_000)["final"]
+        except OSError:
             final = ""
-    return ([{"where": "the session's final message", "text": final}]
-            if final.strip() else [])
+        if not final.strip():
+            try:
+                final = str(json.loads((out / f"{stem}.json").read_text(
+                    encoding="utf-8")).get("final") or "")
+            except (OSError, ValueError, AttributeError):
+                final = ""
+        if final.strip():
+            found.append({"where": where, "text": final})
+    return found
 
 
 #: The gate that refuses a Task whose retired test did not fail, unchanged,
@@ -1372,7 +1380,14 @@ def _claude_code_plan(run, project, wave, lines, *, solved: bool = False) -> dic
                             .read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return plan
-    final = str(result.get("final") or "")
+    try:
+        asked = json.loads(claude_code.round_file(run, project.key, wave.number)
+                           .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        asked = None
+    asked = asked if isinstance(asked, dict) else None
+    final = str(result.get("final") or "") + (
+        "\n" + str(asked.get("final") or "") if asked else "")
     refusals = {}
     for refusal in () if solved else wave.refusals:
         test = refusal.identifier
@@ -1384,15 +1399,80 @@ def _claude_code_plan(run, project, wave, lines, *, solved: bool = False) -> dic
         ordered=True, refusals=refusals,
         owner=actions.plan_sums(lines, project.key, wave.number, tasks_merged=0,
                                 failed_executions=0),
-        session={"turns": result.get("turns"), "ended": result.get("subtype")},
-        cost={"usd": _money(result.get("reported_usd") or 0),
-              # A session that was ended before it reported is counted with
-              # the most it was allowed to spend: an estimate, and said so.
-              "estimated": bool(result.get("estimated")),
-              "by_model": result.get("model_usage") or {}},
-        time={"wall_seconds": float(result.get("wall_s") or 0),
-              "wall_seconds_without_owner": float(result.get("wall_s") or 0)})
+        session=_session_facts(result, asked),
+        cost=_session_cost(result, asked),
+        time={"wall_seconds": _seconds(result, asked),
+              "wall_seconds_without_owner": _seconds(result, asked)})
     return plan
+
+
+def _seconds(result: dict, asked: dict | None) -> float:
+    """An Order's session time: the session's and its Question Round's."""
+    return round(sum(float((part or {}).get("wall_s") or 0)
+                     for part in (result, asked)), 1)
+
+
+def _session_facts(result: dict, asked: dict | None) -> dict:
+    """How an Order's session ended: its turns, how it ended, the limit that
+    ended it — of the session or of its Question Round — and the round."""
+    turns = [part.get("turns") for part in (result, asked) if part]
+    limit = (asked or {}).get("limit") or result.get("limit")
+    return {"turns": (sum(turn for turn in turns if isinstance(turn, int))
+                      if any(isinstance(turn, int) for turn in turns) else None),
+            "ended": (asked or result).get("subtype"),
+            "limit": limit,
+            "round": None if asked is None else {
+                "question": str(asked.get("question") or ""),
+                "answer": str(asked.get("answer") or ""),
+                "ended": asked.get("subtype"), "limit": asked.get("limit"),
+                "changed": asked.get("commit") is not None,
+                "wall_seconds": float(asked.get("wall_s") or 0)},
+            "commit": (asked or {}).get("commit") or result.get("commit")}
+
+
+def _session_cost(result: dict, asked: dict | None) -> dict:
+    """What an Order's session cost, its Question Round included. Where the
+    Arm's money is what its sessions report, that; where it is the key's, the
+    session's tokens at config/prices.yaml, always an estimate, beside what
+    Claude Code reported and what the key's figure rose by while it ran."""
+    parts = [part for part in (result, asked) if part]
+    keyed = result.get("money") == claude_code.KEY
+
+    def total(key):
+        values = [part.get(key) for part in parts]
+        if all(value is None for value in values):
+            return None
+        summed = sum(Decimal(str(value or 0)) for value in values)
+        # The open model's sessions cost fractions of a cent: kept to the
+        # millionth of a USD, which four digits would round away.
+        return round(float(summed), 6) if keyed else _money(summed)
+
+    reported = total("reported_usd") or 0
+    found = {"usd": (total("estimate_usd") or 0) if keyed else reported,
+             # A session that was ended before it reported is counted with
+             # the most it was allowed to spend: an estimate, and said so.
+             "estimated": keyed or any(part.get("estimated") for part in parts),
+             "by_model": (result.get("model_usage") or {}) if asked is None
+             else _added_usage(result.get("model_usage"), asked.get("model_usage"))}
+    if keyed:
+        found.update(money=claude_code.KEY, reported_usd=reported,
+                     key_usd=total("key_usd"),
+                     unpriced=sorted({model for part in parts
+                                      for model in part.get("unpriced") or ()}),
+                     basis="the session's tokens at config/prices.yaml")
+    return found
+
+
+def _added_usage(first, second) -> dict:
+    """Two parts' token counts, model by model, added."""
+    found: dict = {}
+    for usage in (first or {}, second or {}):
+        for model, counts in usage.items():
+            entry = found.setdefault(model, {})
+            for key, value in (counts or {}).items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    entry[key] = entry.get(key, 0) + value
+    return found
 
 
 def _hidden_totals(suite, plans) -> dict:

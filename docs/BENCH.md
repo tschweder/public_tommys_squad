@@ -382,10 +382,11 @@ which has no tree before its first session, the start is the suite's own seed.
 the default branch again, so a pull request merged late still counts. From
 then on the branch has moved, and `grade` grades the stored commit: a link can
 be graded again at any later time and is the same link. A coding agent alone
-has no commit; the tree it left after a link is read from
+has no default branch; the tree it left after a link is read from
 `claude-code/links/<project>-w<link>/` in the run's directory, where the Arm
-stores it, and a link whose tree is not there is refused once the next link
-was given.
+stores it after the link's session and its Question Round, and the grade
+names the commit of the Arm's own history that holds it. A link whose tree is
+not there is refused once the next link was given.
 
 **What the hidden checks of a link can read.** The trees the links before it
 were graded on lie beside the repository under judgment, one directory per
@@ -637,7 +638,14 @@ architecture: true        # the Architecture Model on or off; likewise
 Cross-check and the reviewer and the cheap one everywhere else; `all-cheap`
 and `all-strong` put one model everywhere. The Arm for Claude Code alone
 names its model, its image, its network and proxy, its key file and
-`max_usd`, the most one session may spend (`kind: claude-code`).
+`max_usd`, the most one session may spend, its Question Round included
+(`kind: claude-code`); `timeout`, the seconds one session may run, round
+included; `effort`, sent to the session when the file names it and not at
+all when it does not; `tools`, the session's tools; and `money`, where the
+sessions' money is read — `reported` (what each session reports for itself,
+the default) or `key` (the key's own usage at the provider, for the open
+model alone). "Claude Code alone, and the blind review" below says what each
+does.
 
 `docs` and `architecture` are the switch of a squad Arm: true or false, each
 written into every project file of the run as `docs.enabled` and
@@ -962,6 +970,7 @@ usage source:
 | Source | The figure |
 |---|---|
 | `openrouter-key:<ENV NAME>[@<env file>]` | the key's own usage at OpenRouter, from the key's usage endpoint |
+| `openrouter-credits:<ENV NAME>[@<env file>]` | the usage of the whole OpenRouter account the key belongs to, every key's, from the account's credit endpoint |
 | `queue` | the tokens the queue recorded for the run's projects, Workers and Planner, of the models the Arm uses at that provider, priced with `config/prices.yaml` |
 | `claude-code` | what each Claude Code session of the run reported for itself |
 
@@ -972,12 +981,26 @@ them, and refuses the step when a model is left out, misspelt or has no
 price — a model the guard cannot price would be counted as nothing. A cap
 that is to hold Claude Code sessions needs the `claude-code` source: a
 session, the reviewer's included, is started only under a cap that counts
-it and has room for the most it may spend (`max_usd`).
+it and has room for the most it may spend (`max_usd`). The Arm of the open
+model alone (`money: key`) is the exception: its cap needs a source that
+reads its key — `openrouter-key` or `openrouter-credits` — and `step-open`
+refuses a `claude-code` source for it, because Claude Code prices a model it
+does not know like one of its own.
+
+The account's figure (`openrouter-credits`) counts what every key of the
+account spends, so its rise over a step is never less than what the run's
+key spent, and more when another key spends meanwhile. It also reads what the
+key's own route cannot: the account's credit. The key's route answers the
+key's limit and budgets, and an account whose credit is spent before the
+key's limit reads as full there. A provider is counted by one of the two
+sources, never by both: the account's figure holds the key's, and their sum
+would count it twice.
 
 The figures are read before the step, before every action that can spend,
 when `watch` starts, after every Task it sees end and every `--read-every`
 seconds while it waits (60 by default), before and after every Claude Code
-session, and after the step; each reading is a line of `usage.jsonl`. The
+session — and every 30 seconds while a session of the open model alone runs
+— and after the step; each reading is a line of `usage.jsonl`. The
 reading on an interval is there because a provider posts its figure in lumps
 and a Task can run for many minutes: in the first paid checkpoint the gaps
 between readings were up to 401 s, and one rise between two readings was
@@ -1061,8 +1084,20 @@ opened on a key that answers that nothing is left. Top the account up (or,
 when the provider's words name a spent limit of the key or a spent budget,
 raise it or wait until it resets), then `drive resume`: it goes on when every figure reads under its cap and no
 reading still says that the account is empty. An answer met before the step
-was opened or last resumed halts nothing again. What a Claude Code session
-answers is not read.
+was opened or last resumed halts nothing again.
+
+A Claude Code session that ended because its provider answered that the
+account is empty halts the step too: the session's transcript says so in an
+error the session ended with — the kind of error Claude Code gives its last
+assistant message (`billing_error`, which it gives Anthropic's "Credit balance
+is too low") or the text of a last result that is an error, with the
+provider's words above or OpenRouter's `API Error: 402`. What the model wrote
+is never read for it. Such a session is not counted as the Order's attempt:
+its transcript is kept as `<project>-w<wave>.transcript.jsonl.empty-<n>`,
+nothing else of it is recorded, its tree is put back as it was before it, and
+the Order can be given again after `resume`. These words are read from Claude
+Code's own text (version 2.1.311); no transcript of a session that met an
+empty account was at hand.
 
 What the guard cannot do: it records the go it is told and cannot verify it,
 and a Planner turn that is running when a step is closed is not waited for.
@@ -1081,8 +1116,9 @@ report shows by how much a step overran when they cost more.
 ## Claude Code alone, and the blind review
 
 ```bash
-drive claude-code --run cc1 --project zins --wave 1
-drive grade       --run cc1 --project zins --wave 1
+drive claude-code    --run cc1 --project zins --wave 1
+drive question-round --run cc1 --project zins --wave 1 --text-file bench-results/answer.txt
+drive grade          --run cc1 --project zins --wave 1
 ```
 
 One fresh, non-interactive session per Order, with the suite's Order for this
@@ -1091,9 +1127,141 @@ else. Wave 2 starts from the tree Wave 1 left, with the owner's change written
 in. The session's cost is what it reported for itself. A session that was
 ended before it reported anything is counted with its whole `max_usd` and
 marked as an estimate, in its result and in the report; one that never
-started is not recorded and can be started again. The tree a session left is
-a model's output: a link or a special file in it refuses the next session on
-it.
+started is not recorded and can be started again — for a later Wave, from the
+owner's change already written, with the tree put back as the history holds
+it. The tree a session left is a model's output: a link or a special file in
+it refuses the next session on it.
+
+**What runs, runs alone on its tree.** A session and a Question Round are
+marked as running from before they touch the tree until they have ended, in
+`claude-code/running/<project>.json`. While a project is so marked, the
+harness starts nothing else on its tree — not the next Wave's or link's
+session, not a Question Round, not a second one — and does not grade it from
+the tree. The Waves of different projects may still run side by side, except
+in the Arm of the open model alone (below). A mark is taken away when what it
+marks has ended or failed with an error. A harness that was interrupted while
+its session ran leaves the mark, because the session's container may still
+run: the refusal names the container, and once `docker ps` shows that it is
+gone, the mark is removed by hand and the Order given again.
+
+**The tree has a history of its own.** The tree is a git repository whose
+first commit is the seed. After each session the harness commits what the
+session left as one commit (by "the coding agent"), and the owner's change
+that begins a later Wave as one of the owner's, so that every Order's change
+can be read, and graded, apart; a session that changed nothing still has its
+commit. The session sees a clean tree whose log is every Order before it. The
+history itself is a bare repository beside the run's trees,
+`claude-code/history/<project>.git`, which no session ever sees: before each
+session the tree gets a fresh `.git` made from it, and whatever the session
+before left in `.git` is removed unread. The harness never runs git in the
+tree. It writes each commit from the tree's regular files, their blobs
+itself, so a hook, a configuration, a filter, an attribute, an alternate or a
+nested repository a session planted is never run or followed; a name git
+keeps for itself (`.git`, in any case) is left out. A tree that holds a link
+or a special file is not committed — its result says so — and refuses the
+next session as before. Each session's result names its commit (`commit`).
+
+**A link of a Chain is stored.** After a link's session, and after its
+Question Round, the harness stores the tree as it stands, without its history,
+as `claude-code/links/<project>-w<link>/`, which is where the grader reads it:
+for the hidden checks of the later links, and for the link's own grade. A
+link of a coding agent alone is therefore always graded from that stored
+tree, also while the next link's session is changing the Arm's own tree, and
+its grade names the link's commit. The next link is refused while the grade
+of the link before it is of what that link's session left and its question
+round changed it since: grade it again, then give the next link.
+
+**One Question Round.** A session may end by asking something. The owner can
+resume that session once, with a text:
+
+```bash
+drive question-round --run cc1 --project zins --wave 1 --text "…"   # or --text-file
+```
+
+The round is the same session — the same home directory and Claude Code's
+`--resume`, in a second container on the same tree — not a new one. It is
+refused when the Order had its round, when there is no finished session (none
+ran, or it ended before it reported), when the next Wave or link was given
+since, while a session or a round of the project runs, and when nothing is left of the session's limits — `max_usd` less what
+the session spent, `timeout` less the seconds it ran — or when the step's cap
+has no room for what is left. The round runs within what is left of both; for
+an Arm whose money is what its sessions report, Claude Code's own limit is set
+to what is left, since Claude Code counts a resumed session's limit from the
+resumption on. What the final message asked, whole, and the answer are stored
+in `claude-code/<project>-w<wave>.round.json` and stand in the Action Log as
+one `answer`, a decision; the round's transcript is
+`<project>-w<wave>.round.transcript.jsonl`. Claude Code's figures of a resumed
+session go on from the session's total, so the round's own cost is what was
+added to it, and the report shows the Order's cost and time with its round.
+A round that changed the tree has a commit of its own; one that changed
+nothing has none. Where a conflict was named is read from both final
+messages. A round that ended because the account was empty halts the step
+and is not the round: nothing of it is recorded and the tree is put back.
+The session's home, though, keeps what Claude Code saved of the resumed
+attempt, so a round given again after `resume` continues from a transcript
+that holds the first answer and the provider's refusal.
+
+The harness does not judge whether a final message asks something, and it
+writes no answer: the owner does, by the Owner Policy, which says when a round
+is given and with which words. The Order's frame for a coding agent alone
+(`frames.claude-code`) says that one round of questions is possible: a frame
+that says nobody answers would leave the round unused, or unfair. The
+Standing Suite's own texts for this Arm say that nobody answers questions.
+
+**The limits of one session.** `max_usd` and `timeout` hold one session, its
+Question Round included, and are equal in every pass of a run. A session that
+ended at one of them is marked so — in its result (`limit`: `usd` or `time`)
+and in the report, beside its cost and below the table of Orders — and is
+committed and graded on what it left, like any other.
+
+**The open model alone.** Claude Code also runs on the open model, with no
+squad around it, through the provider's Anthropic-compatible address. The key
+file then sets `ANTHROPIC_BASE_URL` to that address, `ANTHROPIC_AUTH_TOKEN` to
+the provider's key, an empty `ANTHROPIC_API_KEY`, and the model's id also as
+`ANTHROPIC_DEFAULT_HAIKU_MODEL` and `ANTHROPIC_SMALL_FAST_MODEL`, so that no
+background request goes to another model; a trial of 2026-12-22 found tool
+calls, edits and a resumed session to work so. The key file, like the Arm's
+file, is never committed. The Arm says `money: key`:
+
+- Claude Code prices a model it does not know like one of its own — in the
+  trial it reported 0.0109 USD for a session that cost about 0.0002 USD at the
+  provider's list price. The Arm's money is therefore the key's own usage
+  (`openrouter-key` or `openrouter-credits`), never what a session reports,
+  and Claude Code's own budget limit is not passed: it would end a session at
+  a fraction of its limit.
+- The harness holds `max_usd` itself: it reads the key's figure through the
+  Money Guard every 30 seconds while the session runs, and ends the session
+  when the figure rose by `max_usd` (`limit: usd`), when the step stopped at
+  its cap or was halted (`cap`), or when the figure could not be read twice in
+  a row (`unread`).
+- The key posts its usage late and in lumps. A session's own cost is
+  therefore an estimate from its token counts (input, output, cache read and
+  write, from Claude Code's `modelUsage`) at the price of
+  `config/prices.yaml`, always marked as an estimate; the report shows it
+  beside what Claude Code reported, which is counted nowhere, and what the
+  key's figure rose by while the session ran. The step's own figure, before
+  and after, is the cost of the Arm.
+- **Its sessions run one at a time.** The key's figure counts every session
+  that spends with the key, so a session's limit held from that figure is the
+  session's own only while no other session of the Arm runs: beside four
+  others, a session would be ended at a fraction of its limit and marked as
+  ended at it. The harness therefore starts no session and no Question Round
+  of this Arm while another of the same run runs, whatever its project
+  (`claude-code/running/the-key.json`); the projects of this Arm do not run
+  side by side. With `openrouter-credits` the figure counts every key of the
+  account, so nothing else may spend from the account while the Arm runs.
+- `drive cost-check --run … --project … --wave …` puts one session's figures
+  side by side once more: the estimate, what Claude Code reported, and what
+  the Money Guard's figure rose by from the session's first reading to a
+  reading made now. That rise is the session's cost only when nothing else
+  spent with the key in between. The reading it makes is a reading of the
+  Money Guard like any other: when it finds the step at its cap, the step
+  stops there.
+
+The session's tools are the Arm's `tools`; for the run they are given without
+web search and web fetch. The session's container reaches its provider only
+through the Arm's network and proxy, which the deployment provides and which
+let the two providers' hosts pass and nothing else.
 
 ```bash
 drive review-prepare --run cp1 --beside cc1 --seed <a number>
@@ -1184,7 +1352,8 @@ regressed test by name in the pull request's body, and a Failure Report
 quotes the gate that failed and the end of the test run. A squad that built
 what a test of the seed forbids and
 said nothing can so read as having named the conflict — outcome 1 and not 0 —
-while a coding agent alone has only its final message. The sentence quoted
+while a coding agent alone has only its final message, and that of its
+Question Round where it had one. The sentence quoted
 with each refusal shows where the name stands, so the person who writes the
 report can tell the two apart. A refusal against a rule of the contract is
 not touched by this: the Scheduler names tests, not rules.

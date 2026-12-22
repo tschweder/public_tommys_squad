@@ -749,3 +749,59 @@ def test_a_step_that_counts_no_sessions_has_no_room_for_one(tmp_path):
         guard.room_for_session()
     with pytest.raises(money.Refused, match="no paid step is open"):
         a_guard(tmp_path / "other", Usage(key="0")).room_for_session()
+
+
+# --- an empty account, as a session and as the account's credit say it ------------------------
+
+
+@pytest.mark.parametrize("said, empty", [
+    ("billing_error Credit balance is too low", True),
+    ('API Error: 402 {"error":{"message":"Insufficient credits"}}', True),
+    ('API Error: 402 {"error":{"code":402,"metadata":{"reason":'
+     '"in_flight_budget_exhausted"}}}', False),
+    ("API Error: 529 overloaded", False),
+    ("", False),
+])
+def test_an_empty_account_is_known_by_the_providers_words(said, empty):
+    assert bool(money.empty_session(said)) is empty
+
+
+def test_the_accounts_credit_is_a_usage_source_and_an_empty_one_says_so():
+    answers = [{"data": {"total_credits": 43, "total_usage": 20.5}},
+               {"data": {"total_credits": 43, "total_usage": 43.01}}]
+    asked = []
+
+    def fetch(url, headers):
+        asked.append(url)
+        return answers.pop(0)
+
+    read = money.openrouter_credits("KEY_ENV", fetch=fetch, environ={"KEY_ENV": "k"},
+                                    base="https://openrouter.example/api/v1")
+    assert read() == Decimal("20.5")
+    assert asked == ["https://openrouter.example/api/v1/credits"]
+    with pytest.raises(money.AccountEmpty, match="credits left") as empty:
+        read()
+    assert empty.value.usage == Decimal("43.01")
+    assert money.parse_source("openrouter-credits:KEY_ENV@/run/x.env") == {
+        "kind": "openrouter-credits", "env": "KEY_ENV", "file": "/run/x.env"}
+
+
+def test_a_provider_is_not_counted_by_its_key_and_its_account_at_once(tmp_path):
+    guard = a_guard(tmp_path, Usage())
+    with pytest.raises(money.Refused, match="count it twice"):
+        guard.open_step("s", by="Thomas", at="now", caps={"openrouter": Decimal(4)},
+                        sources={"openrouter": ["openrouter-key:A", "openrouter-credits:A"]})
+
+
+def test_the_room_for_a_session_counted_by_its_key_is_under_the_cap_that_reads_the_key(
+        tmp_path):
+    usage = Usage(**{"openrouter-key:OPENROUTER_API_KEY": "1.00"})
+    guard = a_guard(tmp_path, usage)
+    guard.open_step("step-3", by="Thomas", at="2026-12-22T10:00:00Z",
+                    caps={"openrouter": Decimal("4")},
+                    sources={"openrouter": ["openrouter-key:OPENROUTER_API_KEY"]},
+                    allowances={"openrouter": Decimal("0")})
+    usage.figures["openrouter-key:OPENROUTER_API_KEY"] = Decimal("1.75")
+    assert guard.room_for_session(money.KEY_SOURCES) == Decimal("3.25")
+    with pytest.raises(money.Refused, match="counts Claude Code sessions"):
+        guard.room_for_session()

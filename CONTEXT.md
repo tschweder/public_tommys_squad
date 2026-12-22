@@ -373,15 +373,19 @@ The benchmark suite every change to the product is measured with: the five proje
 _Avoid_: regression suite, test suite, the benchmark (on its own)
 
 **Arm**:
-One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone. A squad Arm also switches documentation and the Architecture Model on or off for every project of the run; Claude Code alone has no switch. It is given at run time as data of the run and is never committed.
+One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone — on a strong model, or on the open model with no squad around it, whose money is then read from its key's own usage and never from what Claude Code reports. A squad Arm also switches documentation and the Architecture Model on or off for every project of the run; Claude Code alone has no switch. It is given at run time as data of the run and is never committed.
 _Avoid_: variant, setup, Candidate Configuration (that is Replay's)
+
+**Question Round**:
+The one time the owner of a benchmark run answers a coding agent working alone: the Order's finished session is resumed once, as the same session, with the owner's text, within what is left of the session's limits in USD and in seconds. What the final message asked and the answer are stored with the run and stand in the Action Log as an answer; the harness neither judges whether the message asks something nor writes the answer.
+_Avoid_: follow-up session, second Order, retry (it is no new attempt), round (on its own: a Wave is no round)
 
 **Owner Policy**:
 The written rules the agent that plays the owner of a benchmark run follows, stored with the run before it starts and named in its report by hash: it answers the Planner only from the Order, the contract and the examples, gives go to a plan as proposed, merges each Pull Request by itself, and weakens no gate, writes no test and raises no limit.
 _Avoid_: playbook, prompt, instructions
 
 **Action Log**:
-The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer, go, one merge, a requeue, re-plan, the go on a replacement, cancelling a plan, the owner's own commit — or as overhead, which is everything else.
+The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer (to the Planner, or the answer of a Question Round), go, one merge, a requeue, re-plan, the go on a replacement, cancelling a plan, the owner's own commit — or as overhead, which is everything else.
 _Avoid_: audit log, intervention log, transcript
 
 **Money Guard**:

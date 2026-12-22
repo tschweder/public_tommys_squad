@@ -23,7 +23,13 @@ Where the file names neither, the suite's settings decide.
 
 The other kind of arm is **Claude Code alone**: one fresh session per order
 (claude_code.py). Its model, image, network and key file are given in the
-same way.
+same way. It runs on a strong model, or on the open model with no squad
+around it: Claude Code then reaches the open model through its provider's
+Anthropic-compatible address, which the key file sets, and the Arm says
+`money: key` — its money is the key's own usage at the provider, never what
+Claude Code reports, which prices a model it does not know like one of its
+own. Claude Code's own budget limit is then not passed, and the harness holds
+`max_usd` itself from the key's figure while a session runs.
 
     name: all-cheap
     kind: squad
@@ -42,9 +48,12 @@ same way.
     network: <a Docker network that reaches the provider through a proxy>
     proxy: <the proxy's address>
     env_file: <a file in the checkout's bench-results/ that holds this key alone>
-    effort: high
-    max_usd: "3.00"           # required: the most one session may spend
-    timeout: 1800
+    effort: high              # left out: no effort is sent
+    max_usd: "3.00"           # required: the most one session may spend, its
+                              # Question Round included
+    timeout: 3600             # the seconds one session may run, its round included
+    tools: Bash,Read,Edit,Write,Glob,Grep
+    money: reported           # or `key`: where the sessions' money is read
 
 A value in an arm file is what `PUT /api/endpoints/<profile>` takes: a
 provider's name, a model id, the *name* of a key variable — never a key.
@@ -77,7 +86,11 @@ ENDPOINT_KEYS = ("provider", "model", "base_url", "api_key_env", "temperature",
                  "reasoning", "context_window", "locality", "max_output",
                  "request_timeout", "briefing")
 CLAUDE_CODE_KEYS = ("model", "image", "network", "proxy", "env_file", "effort",
-                    "max_usd", "timeout", "tools", "user", "bare")
+                    "max_usd", "timeout", "tools", "user", "bare", "money")
+#: Where the money of a Claude Code Arm is read: what each session reports for
+#: itself (the `claude-code` source of the Money Guard), or the key's own usage
+#: at the provider, for a model Claude Code does not know and misprices.
+MONEY = ("reported", "key")
 #: The keys a squad Arm's file may hold.
 SQUAD_KEYS = ("name", "kind", "shape", "strong", "cheap", "endpoints", "holdout",
               "docs", "architecture")
@@ -154,6 +167,11 @@ def validate(arm) -> dict:
             raise ArmError("a claude-code arm names `max_usd`, the most one"
                            " session may spend: a session is read by the money"
                            " guard only when it has ended")
+        if arm.get("money", MONEY[0]) not in MONEY:
+            raise ArmError(
+                f"`money` is {' or '.join(MONEY)}: what each session reports for"
+                f" itself, or the key's own usage at the provider — got"
+                f" {arm.get('money')!r}")
         checked = {"name": arm["name"].strip(), "kind": kind}
         for key in CLAUDE_CODE_KEYS:
             if arm.get(key) is not None:
