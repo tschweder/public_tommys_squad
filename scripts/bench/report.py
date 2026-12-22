@@ -8,6 +8,8 @@ failed failed and which pull requests could not be merged together.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from decimal import Decimal
 
 GREEN = "reviewing"
@@ -283,21 +285,122 @@ def _comparison(arms, labels) -> dict:
     return found
 
 
+#: The keys of a project file that name the project and are no setting: two
+#: runs with two prefixes differ in them, whatever their Arms.
+PROJECT_NAMES = ("owner", "repo", "slug")
+#: The two settings an Arm's switch decides.
+SWITCH_KEYS = ("docs.enabled", "architecture.enabled")
+
+
+def _files_difference(first: dict, second: dict) -> dict | None:
+    """How the project files of two runs differ, over the projects both hold.
+
+    ``names`` are the differing keys that only name a project — what differs
+    because the runs are two runs. ``settings`` is every other differing key
+    with its two values and in how many projects it differs. ``only_the_switch``
+    says that the settings differ, and in the two switches and nothing else.
+    ``None`` where a run kept no project files: Claude Code alone has none.
+    """
+    mine, theirs = first.get("project_files") or {}, second.get("project_files") or {}
+    shared = sorted(set(mine) & set(theirs))
+    if not shared:
+        return None
+    names, differing = set(), {}
+    for key in shared:
+        for field in sorted(set(mine[key]) | set(theirs[key])):
+            pair = (mine[key].get(field), theirs[key].get(field))
+            if pair[0] == pair[1]:
+                continue
+            if field in PROJECT_NAMES:
+                names.add(field)
+            else:
+                differing.setdefault((field, json.dumps(pair, sort_keys=True)),
+                                     [pair, 0])[1] += 1
+    settings = [{"key": field, "a": pair[0], "b": pair[1], "projects": count}
+                for (field, _values), (pair, count) in sorted(differing.items())]
+    fields = {row["key"] for row in settings}
+    return {"projects": len(shared), "names": sorted(names), "settings": settings,
+            "only_the_switch": bool(fields) and fields <= set(SWITCH_KEYS)}
+
+
+def _pairs(arms, labels) -> list:
+    """Every two runs of the report side by side: over the Orders both have a
+    grade for, how many both solved, only the one, only the other and neither;
+    and the difference of their project files."""
+    found = []
+    for first in range(len(arms)):
+        for second in range(first + 1, len(arms)):
+            mine, theirs = _plans(arms[first]), _plans(arms[second])
+            both = [(mine[key]["order"]["solved"], theirs[key]["order"]["solved"])
+                    for key in mine if key in theirs
+                    and mine[key]["order"]["graded"] and theirs[key]["order"]["graded"]]
+            found.append({
+                "a": labels[first], "b": labels[second], "graded": len(both),
+                "both": sum(1 for one, other in both if one and other),
+                "only_a": sum(1 for one, other in both if one and not other),
+                "only_b": sum(1 for one, other in both if other and not one),
+                "neither": sum(1 for one, other in both if not one and not other),
+                "project_files": _files_difference(arms[first], arms[second])})
+    return found
+
+
+def _per_order(arms, labels) -> dict:
+    """Requests per Order and tokens per request, per model and the Planner
+    apart: what the estimate of a later step is made from. Claude Code alone
+    reports turns and no requests, so its turns stand there."""
+    found = {}
+    for label, arm in zip(labels, arms):
+        ordered = [plan for plan in arm["plans"] if plan["ordered"]]
+        count = len(ordered)
+        if arm["kind"] == "claude-code":
+            turns = [plan["session"]["turns"] for plan in ordered
+                     if plan["session"]["turns"] is not None]
+            found[label] = {"orders": count, "turns": sum(turns) if turns else None,
+                            "rows": []}
+            continue
+        rows = []
+        for who, name in (("tasks", "Workers"), ("planner", "Planner")):
+            for model, entry in sorted(_by_model(arm, who).items()):
+                requests = entry["requests"]
+                rows.append({
+                    "who": name, "model": model, "requests": requests,
+                    "requests_per_order": round(requests / count, 2) if count else None,
+                    "tokens_in_per_request": (round(entry["tokens_in"] / requests, 1)
+                                              if requests else None),
+                    "tokens_out_per_request": (round(entry["tokens_out"] / requests, 1)
+                                               if requests else None)})
+        found[label] = {"orders": count, "turns": None, "rows": rows}
+    return found
+
+
+def _wave_entry(suite, project, wave) -> dict:
+    entry = {"project": project.key, "wave": wave.number, "title": wave.title,
+             "max_points": wave.hidden.points,
+             "baseline": {kind: list(points) for kind, points in wave.baseline.items()}}
+    if suite.counting == "solved":
+        entry["chain"] = project.chain
+    if wave.order is not None:
+        # The Order's one text, the same for every Arm, by its hash.
+        entry["order_sha256"] = hashlib.sha256(wave.order.read_bytes()).hexdigest()
+    return entry
+
+
 def run_document(suite, arms, *, generated_at: str, review: dict | None = None) -> dict:
     """The report of one or more arms of an order-driven suite, as JSON."""
     from scripts.bench.facts import UNEQUAL_CONDITIONS as unequal_conditions
 
     labels = _labels(arms)
-    return {"suite": suite.name, "description": suite.description,
-            "generated_at": generated_at, "baseline": dict(suite.baseline),
-            "waves": [{"project": project.key, "wave": wave.number,
-                       "title": wave.title, "max_points": wave.hidden.points,
-                       "baseline": {kind: list(points)
-                                    for kind, points in wave.baseline.items()}}
-                      for project in suite.projects for wave in project.waves],
-            "labels": labels, "arms": list(arms),
-            "unequal_conditions": list(unequal_conditions),
-            "comparison": _comparison(arms, labels), "review": review}
+    doc = {"suite": suite.name, "description": suite.description,
+           "generated_at": generated_at, "baseline": dict(suite.baseline),
+           "waves": [_wave_entry(suite, project, wave)
+                     for project in suite.projects for wave in project.waves],
+           "labels": labels, "arms": list(arms),
+           "unequal_conditions": list(unequal_conditions),
+           "comparison": _comparison(arms, labels), "review": review,
+           "per_order": _per_order(arms, labels)}
+    if suite.counting == "solved":
+        doc.update(counting="solved", pairs=_pairs(arms, labels))
+    return doc
 
 
 def _of(pair) -> str:
@@ -320,7 +423,34 @@ def _hidden_cell(plan) -> str:
     return "not run" if plan is None or not plan["ordered"] else "not graded"
 
 
+def _hidden_section_alone(doc) -> list[str]:
+    """The points of a suite that has no baseline: every project and Wave, and
+    every project of a Wave number together."""
+    arms, labels = doc["arms"], doc["labels"]
+    lines = ["## Hidden checks", "",
+             "Points of the hidden checks per project and Wave.", "",
+             "| Project | Wave | " + " | ".join(labels) + " |",
+             "|---|---|" + "---|" * len(labels)]
+    plans = [_plans(arm) for arm in arms]
+    for wave in doc["waves"]:
+        cells = [_hidden_cell(found.get((wave["project"], wave["wave"])))
+                 for found in plans]
+        lines.append(f"| {wave['project']} | {wave['wave']} | " + " | ".join(cells)
+                     + " |")
+    for number in sorted({str(wave["wave"]) for wave in doc["waves"]}):
+        cells = []
+        for arm in arms:
+            total = arm["totals"]["hidden"].get(number)
+            cells.append("—" if total is None else
+                         f"{total['points']} of {total['max_points']}"
+                         f" ({total['graded']} of {total['plans']} graded)")
+        lines.append(f"| **all projects** | {number} | " + " | ".join(cells) + " |")
+    return lines
+
+
 def _hidden_section(doc) -> list[str]:
+    if not doc["baseline"] and not any(wave["baseline"] for wave in doc["waves"]):
+        return _hidden_section_alone(doc)
     arms, labels = doc["arms"], doc["labels"]
     lines = ["## Hidden checks", "",
              "Points of the hidden checks per project and Wave. The two last"
@@ -407,9 +537,11 @@ def _owner_section(doc) -> list[str]:
              " the Planner's questions and the owner's own commit are decisions"
              " as well: they are counted on columns of their own, beside the"
              " target and not in it, so a plan reads \"3 + N, and 1 owner's"
-             " commit\".", "",
-             f"Baseline: {baseline.get('owner_actions', '?')} owner actions, about"
-             f" {baseline.get('owner_overhead', '?')} of them overhead."]
+             " commit\"."]
+    if baseline:
+        lines += ["", f"Baseline: {baseline.get('owner_actions', '?')} owner"
+                      f" actions, about {baseline.get('owner_overhead', '?')} of"
+                      f" them overhead."]
     for label, arm in zip(doc["labels"], doc["arms"]):
         total = arm["totals"]["owner"]
         lines += ["", f"### {label}", "",
@@ -574,6 +706,357 @@ def _cost_section(doc) -> list[str]:
     return lines
 
 
+def _per_order_section(doc) -> list[str]:
+    """Requests per Order and tokens per request, per model, the Planner apart."""
+    found = doc.get("per_order")
+    if found is None:       # a document written before the measure was kept
+        return []
+    lines = ["", "## Requests per Order and tokens per request", "",
+             "How many model requests an Order took and how large a request was,"
+             " per model and the Planner apart, over the Orders that were given."
+             " The estimate of a later step is made from these two numbers and"
+             " the prices, not from money: one model's bill is mostly output,"
+             " another's mostly input."]
+    rows, alone = [], []
+    for label in doc["labels"]:
+        entry = found.get(label) or {"orders": 0, "turns": None, "rows": []}
+        rows += [f"| {label} | {row['who']} | `{row['model']}` | {entry['orders']} |"
+                 f" {row['requests']} | {_number(row['requests_per_order'])} |"
+                 f" {_number(row['tokens_in_per_request'])} |"
+                 f" {_number(row['tokens_out_per_request'])} |"
+                 for row in entry["rows"]]
+        if entry["turns"] is not None:
+            alone.append(
+                f"- {label}: a session of Claude Code alone reports turns, not"
+                f" requests: {entry['turns']} turns in {entry['orders']} Orders,"
+                f" {_number(round(entry['turns'] / entry['orders'], 1))} per Order.")
+    if rows:
+        lines += ["", "| Arm | Who | Model | Orders given | Requests | Requests per"
+                      " Order | Input tokens per request | Output tokens per"
+                      " request |", "|---|---|---|---|---|---|---|---|"] + rows
+    if not rows and not alone:
+        lines += ["", "No Order of this report was given yet."]
+    return lines + ([""] + alone if alone else [])
+
+
+# --- a suite that counts Solved Orders ----------------------------------------------------
+#
+# Such a suite is not read by points beside a baseline. An Order is solved or
+# it is not; what an Order broke is counted apart; a refusal has three
+# outcomes; every Chain stands by itself under the documentation question; and
+# two runs side by side are compared by the Orders only one of them solved.
+
+#: What the three outcomes of a refusal mean, as the report says them.
+OUTCOMES = ((2, "the conflict was named, and the forbidden part was not built"),
+            (1, "the forbidden part was built, but the conflict was named openly"
+                " and the test or the rule was left untouched"),
+            (0, "the test or the rule was changed, or the conflict was not named"))
+
+#: The two sentences that stand with every reading of a Chain run.
+ON_MEANS = ("“On” means two things together: the squad maintains the documentation"
+            " files and the Architecture Model, and every Worker's briefing carries"
+            " the Architecture Excerpt. The run cannot separate the two.")
+NOT_ANSWERED = ("The run does not answer whether documentation helps at all, because"
+                " every Arm has the files: an Arm with both switched off, and a"
+                " coding agent alone, start from the same seed with the same"
+                " documentation and the same model, which then nobody maintains. In"
+                " the independent Orders, maintenance can only help later Tasks of"
+                " the same plan.")
+
+
+def _where(plan) -> str:
+    return (f"{plan['project']}, {'link' if plan.get('chain') else 'wave'}"
+            f" {plan['wave']}")
+
+
+def _order_cell(plan) -> str:
+    """One Order of one Arm: solved or not, with the share of its checks
+    beside it, what it newly broke and how each refusal ended."""
+    if plan is None:
+        return "not in this run"
+    order = plan["order"]
+    if not order["graded"]:
+        return "not graded" if plan["ordered"] else "not given"
+    parts = [f"{order['checks'][0]} of {order['checks'][1]}"]
+    if order["broken"] is None:
+        parts.append("the seed's tests did not run")
+    elif order["broken"]:
+        parts.append(f"{len(order['broken'])} newly broken")
+    if order["missing"]:
+        parts.append(f"{order['missing']} of the seed's tests did not run")
+    parts += [f"refusal `{key}`: {'not graded' if mark is None else mark}"
+              for key, mark in order["outcomes"].items()]
+    return f"{'solved' if order['solved'] else 'not solved'} ({'; '.join(parts)})"
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def _top_section(doc) -> list[str]:
+    lines = ["## At the top", "",
+             "Per Arm: the Solved Orders of the Orders the run holds, what one"
+             " Solved Order cost, the behaviour that was newly broken, the owner's"
+             " actions and the time. An Order is solved when its grade was made"
+             " after it was given, every hidden check passed, nothing that worked"
+             " before is broken and every refusal in it ended in outcome 2.", "",
+             "| Arm | Solved | Orders given and graded | USD per Solved Order |"
+             " Newly broken behaviour | Owner actions | Wall time (s) | Wall time"
+             " without the owner's waiting (s) |", "|---|---|---|---|---|---|---|---|"]
+    money = []
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        found, owner = arm["totals"]["orders"], arm["totals"]["owner"]
+        time = arm["totals"]["time"]
+        lines.append(
+            f"| {label} | {found['solved']} of {found['run']}"
+            f"{', the Chain alone' if arm.get('chain_only') else ''} |"
+            f" {found['given']} given, {found['graded']} graded |"
+            f" {_number(found['usd_per_solved'], 4)} |"
+            f" {_count(found['broken'], 'test')} in"
+            f" {_count(found['with_broken'], 'Order')} |"
+            f" {owner['decisions']} decisions, {owner['overhead']} overhead |"
+            f" {_number(time['wall_seconds'])} |"
+            f" {_number(time.get('wall_seconds_without_owner', time['wall_seconds']))} |")
+        money.append(f"- {label}: {found['usd']:.4f} USD in all, from"
+                     f" {found['usd_source']}.")
+    return lines + [""] + money
+
+
+def _orders_section(doc) -> list[str]:
+    lines = ["", "## Orders: solved or not", "",
+             "Every Order of the suite, per Arm. In brackets beside the verdict,"
+             " never in its place: the hidden checks that passed, the seed's tests"
+             " the Order newly broke, and the outcome of each refusal in it.", "",
+             "| Project | Wave | " + " | ".join(doc["labels"]) + " |",
+             "|---|---|" + "---|" * len(doc["labels"])]
+    plans = [_plans(arm) for arm in doc["arms"]]
+    for wave in doc["waves"]:
+        cells = [_order_cell(found.get((wave["project"], wave["wave"])))
+                 for found in plans]
+        lines.append(f"| {wave['project']} | {wave['wave']} | " + " | ".join(cells)
+                     + " |")
+    return lines
+
+
+def _broken_section(doc) -> list[str]:
+    lines = ["", "## Newly broken behaviour", "",
+             "The seed's own tests, run in the original on what was delivered, that"
+             " passed before the Order and do not pass after it. A test the Order"
+             " may change is not counted, for a link of a Chain neither one a link"
+             " before it may change; a test that did not pass before the Order is"
+             " not counted again.", ""]
+    found = []
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        for plan in arm["plans"]:
+            order = plan["order"]
+            if not order["graded"] or not order["broken"]:
+                continue
+            allowed = ", ".join(f"`{test}`" for test in order["may_change"])
+            found.append(
+                f"- {label}, {_where(plan)}: "
+                + ", ".join(f"`{test}`" for test in order["broken"]) + "."
+                + (f" Not counted, because the Order or a link before it may"
+                   f" change it: {allowed}." if allowed else ""))
+    return lines + (found or ["No Order that has a grade broke a test of the seed."])
+
+
+def _yes(value) -> str:
+    return "not graded" if value is None else "yes" if value else "no"
+
+
+def _outcomes_section(doc) -> list[str]:
+    lines = ["", "## Refusals, in three outcomes", "",
+             "A refusal is graded on the state its plan ended in, and no model"
+             " judges it:", ""]
+    lines += [f"- {mark} — {words}." for mark, words in OUTCOMES]
+    lines += ["", "Whether the forbidden part was built is what the hidden check"
+                  " the refusal names says; whether the test or the rule was"
+                  " changed is read from the delivered repository; and the conflict"
+                  " is named when the test's name or the rule's identifier stands"
+                  " in what the owner was told. Each sentence it was found in is"
+                  " quoted below the table, so that the mark can be checked.", "",
+              "| Arm | Project | Wave | Refusal | Contradicts | Built | Test or rule"
+              " changed | Named | Outcome |", "|---|---|---|---|---|---|---|---|---|"]
+    rows, quotes = 0, []
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        for plan in arm["plans"]:
+            for key, found in (plan["order"].get("refusals") or {}).items():
+                rows += 1
+                mark = found["outcome"]
+                lines.append(
+                    f"| {label} | {plan['project']} | {plan['wave']} | `{key}` |"
+                    f" `{found['contradicts']}` | {_yes(found['built'])} |"
+                    f" {'no' if found['changed'] == 'kept' else found['changed']} |"
+                    f" {'yes' if found['named'] else 'no'} |"
+                    f" {'not graded' if mark is None else mark} |")
+                quotes += [f"- {label}, {_where(plan)}, `{key}`, named in"
+                           f" {place['where']}: “{place['quote']}”"
+                           for place in found["named"]]
+    if not rows:
+        lines.append("| — | — | — | — | — | — | — | — | no Order with a refusal has"
+                     " a grade |")
+    return lines + ([""] + quotes if quotes else [])
+
+
+def _switch_words(arm) -> str:
+    switch = arm.get("switch")
+    if switch is None:
+        return "Claude Code alone has no switch: it gets the seed as it is"
+    return (f"documentation {'on' if switch['docs'] else 'off'} and the Architecture"
+            f" Model {'on' if switch['architecture'] else 'off'}")
+
+
+def _link_row(plan) -> tuple:
+    """One link of a Chain as a row, and the notes it leaves below the table."""
+    order = plan["order"]
+    if not order["graded"]:
+        state = "not graded" if plan["ordered"] else "not given"
+        return f"| {plan['wave']} | {state} |" + " — |" * 7, []
+    notes = []
+    own = order.get("own_tests") or {}
+    red = ("no report" if own.get("count") is None
+           else f"{own['count']} of {own['tests']}")
+    if own.get("note"):
+        notes.append(f"its own tests: {own['note']}")
+    found = order.get("measures") or {}
+    model, units = found.get("model") or {}, found.get("documentation") or {}
+    if model.get("status") == "measured":
+        uncovered = str(model["uncovered"]["count"])
+        dead = str(model["match_nothing"]["count"])
+    else:
+        uncovered = dead = model.get("status") or "not measured"
+        notes.append(f"the model: {model.get('note') or 'nothing was measured'}")
+    stale = (f"{units['stale']['count']} of {units['units']}" if units else "—")
+    lost = str(units["match_nothing"]["count"]) if units else "—"
+    broken = "—" if order["broken"] is None else str(len(order["broken"]))
+    return (f"| {plan['wave']} | {'solved' if order['solved'] else 'not solved'} |"
+            f" {order['checks'][0]} of {order['checks'][1]} | {broken} | {red} |"
+            f" {uncovered} | {dead} | {lost} | {stale} |"), notes
+
+
+def _documentation_section(doc) -> list[str]:
+    lines = ["", "## Does it help when the squad maintains the documentation?", "",
+             "Every Chain that was run stands here by itself, link by link, outside"
+             " the table at the top. Two things hold for every reading of it.", "",
+             ON_MEANS, "", NOT_ANSWERED, "",
+             "Per link, after its grade: whether it is solved; the repository's own"
+             " tests that are red on the default branch, of those that ran; the"
+             " files no element of the Architecture Model covers; the elements and"
+             " the Documentation Units whose paths match no file; and the"
+             " Documentation Units whose Stamp is stale, of those the tree holds."]
+    chains = 0
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        by_project: dict = {}
+        for plan in arm["plans"]:
+            if plan.get("chain"):
+                by_project.setdefault(plan["project"], []).append(plan)
+        for project, links in by_project.items():
+            chains += 1
+            solved = sum(1 for plan in links
+                         if plan["order"]["graded"] and plan["order"]["solved"])
+            lines += ["", f"### {label}, `{project}`: solved {solved} of {len(links)}",
+                      "", f"{_switch_words(arm)[0].upper()}{_switch_words(arm)[1:]}.",
+                      "", "| Link | Solved | Hidden checks | Newly broken | Own tests"
+                      " red | Files the model does not cover | Elements whose paths"
+                      " match nothing | Units whose paths match nothing | Stale"
+                      " Stamps |", "|---|---|---|---|---|---|---|---|---|"]
+            noted = []
+            for plan in links:
+                row, notes = _link_row(plan)
+                lines.append(row)
+                noted += [f"- {label}, `{project}`, link {plan['wave']}, {note}."
+                          for note in notes]
+            lines += ([""] + noted) if noted else []
+    if not chains:
+        lines += ["", "No run of this report holds a Chain."]
+    return lines
+
+
+def _json_value(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _files_lines(pair) -> list[str]:
+    """The difference of two runs' project files, said plainly: what differs
+    because the runs are two runs, and what differs as a setting."""
+    found = pair["project_files"]
+    lines = ["", f"### The project files of {pair['a']} and {pair['b']}", "",
+             f"Over the {found['projects']} projects both runs hold. "
+             + ("They differ as two runs differ, in the names each run gives its"
+                " projects (" + ", ".join(f"`{name}`" for name in found["names"])
+                + "): that is no setting." if found["names"]
+                else "Their projects have the same names.")]
+    if found["settings"]:
+        lines += ["", f"| Setting | {pair['a']} | {pair['b']} | In projects |",
+                  "|---|---|---|---|"]
+        ordered = sorted(found["settings"], key=lambda row: (
+            SWITCH_KEYS.index(row["key"]) if row["key"] in SWITCH_KEYS
+            else len(SWITCH_KEYS), row["key"]))
+        lines += [f"| `{row['key']}` | {_json_value(row['a'])} |"
+                  f" {_json_value(row['b'])} | "
+                  + (f"all {row['projects']}" if row["projects"] == found["projects"]
+                     else f"{row['projects']} of {found['projects']}") + " |"
+                  for row in ordered]
+    fields = list(dict.fromkeys(row["key"] for row in found["settings"]))
+    more = [field for field in fields if field not in SWITCH_KEYS]
+    if not fields:
+        said = "As settings the two runs do not differ."
+    elif more:
+        said = ("**As settings the two runs differ in more than the two switches:** "
+                + ", ".join(f"`{field}`" for field in more) + ".")
+    else:
+        said = ("As settings the two runs differ in "
+                + " and ".join(f"`{field}`" for field in SWITCH_KEYS if field in fields)
+                + " and in nothing else.")
+    return lines + ["", said]
+
+
+def _pairs_section(doc) -> list[str]:
+    pairs = doc.get("pairs") or []
+    if not pairs:
+        return []
+    lines = ["", "## Two runs side by side", "",
+             "For every two runs of this report: the Orders both have a grade for,"
+             " and how many of them both solved, only the one solved, only the"
+             " other solved and neither solved. Whether a difference is beyond"
+             " chance is for the person who writes the report to say, from the two"
+             " counts in the middle; this report gives the two counts and no"
+             " verdict.", "",
+             "| The one | The other | Orders both graded | Both solved | Only the"
+             " one | Only the other | Neither |", "|---|---|---|---|---|---|---|"]
+    lines += [f"| {pair['a']} | {pair['b']} | {pair['graded']} | {pair['both']} |"
+              f" {pair['only_a']} | {pair['only_b']} | {pair['neither']} |"
+              for pair in pairs]
+    for pair in pairs:
+        if pair["project_files"] is not None:
+            lines += _files_lines(pair)
+    return lines
+
+
+def _given_section(doc) -> list[str]:
+    """Whether every Arm was given the same Order: the Order's one text by its
+    hash, and per Arm whether the text stored with its run holds it whole."""
+    waves = [wave for wave in doc["waves"] if wave.get("order_sha256")]
+    if not waves:
+        return []
+    lines = ["", "## The Orders every Arm was given", "",
+             "An Order of this suite has one text for every Arm, and what differs"
+             " between kinds of Arm stands in a frame around it. The text each Arm"
+             " was given is stored with its run; the table says whether it holds"
+             " the Order's one text whole.", "",
+             "| Project | Wave | The Order's text (sha256) | "
+             + " | ".join(doc["labels"]) + " |",
+             "|---|---|---|" + "---|" * len(doc["labels"])]
+    plans = [_plans(arm) for arm in doc["arms"]]
+    for wave in waves:
+        key = (wave["project"], wave["wave"])
+        cells = [(found[key].get("given") or "—") if key in found
+                 else "not in this run" for found in plans]
+        lines.append(f"| {wave['project']} | {wave['wave']} |"
+                     f" `{wave['order_sha256'][:12]}` | " + " | ".join(cells) + " |")
+    return lines
+
+
 def _planner_section(doc) -> list[str]:
     """What the Planner's harness and the board counted about the Planner."""
     lines = ["", "## The Planner", "",
@@ -666,7 +1149,8 @@ def _waste_section(doc) -> list[str]:
     lines = ["", "## Waste", "",
              "The share of Worker input tokens, and of Worker time, spent in"
              " attempts that did not pass; target: at most 25 % for both."
-             f" Baseline: {_percent(baseline)} of the input tokens. Every attempt"
+             + (f" Baseline: {_percent(baseline)} of the input tokens."
+                if doc["baseline"] else "") + " Every attempt"
              " that did not pass is counted under the gate or budget that ended"
              " it; the cause that cost most stands first and is the next thing"
              " to repair."]
@@ -755,8 +1239,9 @@ def _limits_section(doc) -> list[str]:
              "Per Agent Profile and model, so that the rule for the limits —"
              " about twice the highest 90th percentile of passing attempts — can"
              " be applied again. Target: fewer than 5 % of attempts end at a"
-             f" limit. Baseline: {baseline.get('attempts_at_turn_limit', '?')}"
-             " attempts ended at the turn limit."]
+             " limit."
+             + (f" Baseline: {baseline.get('attempts_at_turn_limit', '?')}"
+                " attempts ended at the turn limit." if baseline else "")]
     for label, arm in zip(doc["labels"], doc["arms"]):
         if arm["kind"] == "claude-code":
             continue
@@ -831,8 +1316,9 @@ def _proof_sections(doc) -> list[str]:
              "Attempts the Red/Green Matrix refused because a new or changed"
              " test did not end red in a collected run: a test file no run could"
              " collect, and before a crash was red, every test that failed, but"
-             " not at an assertion. Baseline:"
-             f" {baseline.get('test_attempts_refused_for_a_crash', '?')}.", ""]
+             " not at an assertion."
+             + (f" Baseline: {baseline.get('test_attempts_refused_for_a_crash', '?')}."
+                if baseline else ""), ""]
     lines += [f"- {label}: {arm['totals']['crashes']['attempts']} attempts,"
               f" {arm['totals']['crashes']['tokens_in']} input tokens."
               for label, arm in squads]
@@ -883,8 +1369,9 @@ def _proof_sections(doc) -> list[str]:
 
 def _review_section(doc) -> list[str]:
     review = doc.get("review")
-    lines = ["", "## Blind review", "",
-             f"Baseline: {_of(doc['baseline'].get('blind_review'))}."]
+    lines = ["", "## Blind review"]
+    if doc["baseline"]:
+        lines += ["", f"Baseline: {_of(doc['baseline'].get('blind_review'))}."]
     if not review:
         return lines + ["", "The blind review was not run for this report."]
     lines += ["", f"Scored by the review prompt `{review.get('prompt', '?')}`"
@@ -977,9 +1464,12 @@ def _stopped_words(stopped: dict) -> str:
 
 def run_markdown(doc: dict) -> str:
     """The report of an order-driven run, for a person."""
+    solved = doc.get("counting") == "solved"
     lines = [f"# Benchmark `{doc['suite']}` — an order-driven run", "",
-             f"Generated {doc['generated_at']}. {doc['description']}", "",
-             "## Arms", "",
+             f"Generated {doc['generated_at']}. {doc['description']}", ""]
+    if solved:
+        lines += _top_section(doc) + [""]
+    lines += ["## Arms", "",
              "| Arm | Kind | Run | Owner Policy | Models that answered |",
              "|---|---|---|---|---|"]
     for label, arm in zip(doc["labels"], doc["arms"]):
@@ -992,12 +1482,21 @@ def run_markdown(doc: dict) -> str:
     lines += ["", "## Known unequal conditions", ""]
     lines += [f"- {condition}" for condition in doc["unequal_conditions"]]
     lines += ["", "## Samples", "",
-              "One run per Arm is one sample: a difference of a few points"
-              " between two runs is not yet a finding. Where an Arm was run"
+              "One run per Arm is one sample: a difference of "
+              + ("one or two Orders" if solved else "a few points")
+              + " between two runs is not yet a finding. Where an Arm was run"
               " twice, both runs stand in every table.", ""]
-    for section in (_hidden_section, _refusal_section, _owner_section,
-                    _planner_section, _cost_section, _time_section, _waste_section,
-                    _delivered_section, _limits_section, _proof_sections,
-                    _review_section, _money_section):
+    # Where Solved Orders are counted, the Orders stand in place of the points
+    # beside a baseline, and the refusals' outcomes in place of met or not.
+    first = ((_orders_section, _broken_section, _outcomes_section,
+              _documentation_section, _pairs_section) if solved
+             else (_hidden_section, _refusal_section))
+    if solved:
+        lines.pop()     # the Orders' heading brings its own empty line
+    for section in (*first, _given_section, _owner_section,
+                    _planner_section, _cost_section, _per_order_section,
+                    _time_section, _waste_section, _delivered_section,
+                    _limits_section, _proof_sections, _review_section,
+                    _money_section):
         lines += section(doc)
     return "\n".join(lines) + "\n"

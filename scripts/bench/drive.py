@@ -942,6 +942,8 @@ def _trees(run, suite, work: Path) -> dict:
     """The repositories one arm left, per project, as trees to review."""
     found = {}
     for project in suite.projects:
+        if project.key not in run.doc["projects"]:
+            continue        # a run for the Chain alone holds only the Chain
         if run.arm.get("kind") == "claude-code":
             tree = run.claude_code / "trees" / project.key
             if not tree.is_dir():

@@ -41,6 +41,17 @@ The measures and the rule each follows:
   the person who writes the report to mark right or wrong; and what the failed
   attempts of those Tasks spent, shown apart and still counted in the waste.
 
+- **Where Solved Orders are counted**, per Order: whether it is solved, the
+  share of its hidden checks that passed, the seed's tests it newly broke and
+  the outcome of each refusal, from the run's own grade files
+  (:func:`order_facts`); per Arm the solved Orders of the Orders run, and what
+  one solved Order cost.
+- **The Orders were the same.** Where a suite words an Order once for every
+  Arm, whether the text stored with the run holds that one text whole.
+
+A run holds its suite's projects, or — one created for the Chain alone — a part
+of them; a project the run does not hold has no plan in its document.
+
 The readers take a connection with the panel's database role; the
 aggregations are pure and take the rows.
 """
@@ -51,6 +62,8 @@ import json
 import math
 import re
 from decimal import Decimal
+
+import yaml
 
 from scripts.bench import actions, claude_code, costs, grading, money, orders, watch
 
@@ -1257,7 +1270,32 @@ def _empty_plan(project, wave, arm_kind: str) -> dict:
             "max_points": wave.hidden.points}
 
 
-def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
+def _given(run, project, wave, ordered: bool) -> str:
+    """Whether the text an Arm was given for an Order holds the Order's one
+    text whole: ``the same``, ``differs``, ``not stored`` — given, and no text
+    kept — or ``not given``."""
+    if not ordered:
+        return "not given"
+    text = run.order_given(project.key, wave.number)
+    if text is None:
+        return "not stored"
+    return "the same" if (orders.own_order(wave) or "") in text else "differs"
+
+
+def _with_order(plan: dict, suite, run, project, wave) -> dict:
+    """A plan with what only a suite of the larger shape says of it: where
+    Solved Orders are counted, the Order's verdict and whether the project is
+    a Chain; where an Order has one wording, whether the Arm was given it."""
+    if suite.counting == orders.SOLVED:
+        plan["chain"] = project.chain
+        plan["order"] = order_facts(suite, run, project, wave)
+    if wave.order is not None:
+        plan["given"] = _given(run, project, wave, plan["ordered"])
+    return plan
+
+
+def _squad_plan(conn, run, project, wave, lines, prices, usage_lines, *,
+                solved: bool = False) -> tuple:
     """One plan of a squad arm; its attempts, its Tasks and the intervals in
     which it ran, for the arm's totals: ``(plan, attempts, tasks, ran)``, where
     ``ran`` is ``(the plan's whole span, the intervals something ran in)``."""
@@ -1294,8 +1332,9 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
         planner=planner_numbers(conn, sessions),
         first_filing=(first_filing(tasks, first_types(conn, sessions))
                       if wave.replaces_rule else None),
-        refusals=_refusals(wave, grade, tasks,
-                           lambda test: named(conn, sessions, task_ids, test)),
+        # Where Solved Orders are counted a refusal's outcome is the grade's.
+        refusals=({} if solved else _refusals(
+            wave, grade, tasks, lambda test: named(conn, sessions, task_ids, test))),
         waste=waste(rows), failures=failures(rows),
         cost={"tasks": _plain_usage(workers), "planner": _plain_usage(planner),
               "usd": _money(workers["usd"] + planner["usd"]),
@@ -1309,7 +1348,7 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines) -> tuple:
     return plan, rows, tasks, ((start, max(ends)), spans + turns)
 
 
-def _claude_code_plan(run, project, wave, lines) -> dict:
+def _claude_code_plan(run, project, wave, lines, *, solved: bool = False) -> dict:
     plan = _empty_plan(project, wave, "claude-code")
     grade = _grade(run, project.key, wave.number)
     if grade is not None:
@@ -1321,7 +1360,7 @@ def _claude_code_plan(run, project, wave, lines) -> dict:
         return plan
     final = str(result.get("final") or "")
     refusals = {}
-    for refusal in wave.refusals:
+    for refusal in () if solved else wave.refusals:
         test = refusal.conflict.partition("::")[2]
         holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
         places = ["the session's final message"] if test in final else []
@@ -1343,10 +1382,12 @@ def _claude_code_plan(run, project, wave, lines) -> dict:
 
 
 def _hidden_totals(suite, plans) -> dict:
-    """Points per Wave number over the plans the baseline run had too."""
+    """Points per Wave number over the plans the baseline run had too; over
+    every plan where the suite has no baseline at all."""
     totals: dict = {}
+    none = not any(plan["in_baseline"] for plan in plans)
     for plan in plans:
-        if not plan["in_baseline"]:
+        if not plan["in_baseline"] and not none:
             continue
         entry = totals.setdefault(str(plan["wave"]), {"points": 0, "max_points": 0,
                                                       "graded": 0, "plans": 0})
@@ -1365,6 +1406,93 @@ def _guard_summary(run) -> list:
         return []
 
 
+def _flat(value, prefix: str = "") -> dict:
+    """A nested mapping as ``{dotted key: value}``; a list is a value."""
+    if not isinstance(value, dict):
+        return {prefix: value}
+    found: dict = {}
+    for key, inner in value.items():
+        found.update(_flat(inner, f"{prefix}.{key}" if prefix else str(key)))
+    return found
+
+
+def project_files(run) -> dict:
+    """The project files `create` wrote for the run, each as ``{dotted key:
+    value}`` by the suite's project key; ``{}`` for a run that kept none."""
+    found = {}
+    for key, place in sorted(run.doc["projects"].items()):
+        try:
+            document = yaml.safe_load(
+                (run.directory / "projects" / f"{place['slug']}.yaml").read_text(
+                    encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(document, dict):
+            found[key] = _flat(document)
+    return found
+
+
+def _switch(run, suite, files: dict) -> dict | None:
+    """What a squad run had switched on: documentation and the Architecture
+    Model, as its project files say, else as its Arm and the suite say.
+    ``None`` for Claude Code alone, which has no switch."""
+    if (run.arm.get("kind") or "squad") == "claude-code":
+        return None
+    first = next(iter(files.values()), {})
+    return {switch: bool(first.get(f"{switch}.enabled",
+                                   run.arm.get(switch, suite.settings[switch])))
+            for switch in ("docs", "architecture")}
+
+
+def _run_usd(doc: dict) -> tuple:
+    """What the run cost, and where the figure is from: the paid steps' own
+    figures where every step of the run closed with one, else what the report
+    priced itself."""
+    steps = doc.get("money") or []
+    if steps and all(step.get("spent") for step in steps):
+        return (sum((Decimal(str(amount)) for step in steps
+                     for amount in step["spent"].values()), ZERO),
+                "the paid steps' own figures, as the providers count them")
+    cost = doc["totals"]["cost"]
+    if doc["kind"] == "claude-code":
+        return Decimal(str(cost["usd"])), "what each session reported for itself"
+    unpriced = cost.get("unpriced") or []
+    return Decimal(str(cost["usd"])), (
+        "every model request priced with config/prices.yaml"
+        + (f" — too low: {', '.join(unpriced)} has no price" if unpriced else ""))
+
+
+def _order_totals(doc: dict) -> dict:
+    """An Arm's Orders in numbers: how many the run holds, were given, have a
+    grade and are solved; the newly broken behaviour; the refusals by outcome;
+    and what one solved Order cost."""
+    found = [plan["order"] for plan in doc["plans"]]
+    graded = [order for order in found if order["graded"]]
+    solved = sum(1 for order in graded if order["solved"])
+    marks = [mark for order in graded for mark in order["outcomes"].values()]
+    usd, source = _run_usd(doc)
+    return {"run": len(found),
+            "given": sum(1 for plan in doc["plans"] if plan["ordered"]),
+            "graded": len(graded), "solved": solved,
+            "broken": sum(len(order["broken"] or ()) for order in graded),
+            "with_broken": sum(1 for order in graded if order["broken"]),
+            "outcomes": {**{str(mark): marks.count(mark) for mark in (2, 1, 0)},
+                         "none": marks.count(None)},
+            "usd": _money(usd), "usd_source": source,
+            "usd_per_solved": _money(usd / solved) if solved else None}
+
+
+def _larger(doc: dict, run, suite) -> dict:
+    """What an Arm's document says besides where Solved Orders are counted."""
+    if suite.counting != orders.SOLVED:
+        return doc
+    files = project_files(run)
+    doc.update(counting=suite.counting, chain_only=bool(run.doc.get("chain_only")),
+               switch=_switch(run, suite, files), project_files=files)
+    doc["totals"]["orders"] = _order_totals(doc)
+    return doc
+
+
 def arm_document(conn, run, suite, prices) -> dict:
     """Everything one run measured, as plain JSON.
 
@@ -1374,14 +1502,18 @@ def arm_document(conn, run, suite, prices) -> dict:
     lines = actions.read(run.actions)
     usage_lines = money.readings(run.usage)
     kind = run.arm.get("kind") or "squad"
+    solved = suite.counting == orders.SOLVED
     doc = {"run": run.run_id, "arm": dict(run.arm), "kind": kind,
            "suite": suite.name, "policy": dict(run.doc["policy"]),
            "created_at": run.doc.get("created_at"), "money": _guard_summary(run),
            "plans": []}
-    pairs = [(project, wave) for project in suite.projects for wave in project.waves]
+    # A run holds its suite's projects, or the Chain alone.
+    held = [project for project in suite.projects if project.key in run.doc["projects"]]
+    pairs = [(project, wave) for project in held for wave in project.waves]
     if kind == "claude-code":
-        doc["plans"] = [_claude_code_plan(run, project, wave, lines)
-                        for project, wave in pairs]
+        doc["plans"] = [_with_order(
+            _claude_code_plan(run, project, wave, lines, solved=solved),
+            suite, run, project, wave) for project, wave in pairs]
         ordered = [plan for plan in doc["plans"] if plan["ordered"]]
         doc["totals"] = {
             "hidden": _hidden_totals(suite, doc["plans"]),
@@ -1389,11 +1521,13 @@ def arm_document(conn, run, suite, prices) -> dict:
             "cost": {"usd": _money(sum(plan["cost"]["usd"] for plan in ordered))},
             "time": {"wall_seconds": round(sum(plan["time"]["wall_seconds"]
                                                for plan in ordered), 1)}}
-        return doc
+        return _larger(doc, run, suite)
     every_attempt, every_task, whole, busy, spans = [], [], [], [], {}
     for project, wave in pairs:
         plan, rows, tasks, (span, ran) = _squad_plan(conn, run, project, wave, lines,
-                                                     prices, usage_lines)
+                                                     prices, usage_lines,
+                                                     solved=solved)
+        _with_order(plan, suite, run, project, wave)
         doc["plans"].append(plan)
         every_attempt += rows
         every_task += tasks
@@ -1453,7 +1587,7 @@ def arm_document(conn, run, suite, prices) -> dict:
         limits=table, mutation=mutated,
         holdout=holdout(every_attempt),
         documentation=documentation(
-            conn, [run.project(project.key)["slug"] for project in suite.projects]),
+            conn, [run.project(project.key)["slug"] for project in held]),
         docs_and_model_workers=workers,
         later={**later(every_attempt, mutated["mutation_worker"],
                        planned_against_built(conn, task_ids), workers),
@@ -1462,4 +1596,4 @@ def arm_document(conn, run, suite, prices) -> dict:
                    "value": hints(conn, task_ids, every_attempt)}},
         configuration={profile: sorted(models)
                        for profile, models in sorted(configuration.items())})
-    return doc
+    return _larger(doc, run, suite)

@@ -763,7 +763,10 @@ gives first.
 drive report --run cp1 [--beside <another run> …]
 ```
 
-writes `report.json` and `report.md` into the run's directory.
+writes `report.json` and `report.md` into the run's directory. A run that was
+created for a suite's Chain alone is reported with the Chain's Orders and no
+other; beside a run of the whole suite, the Orders it does not hold read "not
+in this run".
 
 ## The owner's actions and the Action Log
 
@@ -1009,6 +1012,7 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | Worker time; wall time; wall time without the owner's waiting, which is the time a Task Execution or a Planner turn ran | `attempts`, `planner_events`; an Arm's total counts a moment once, however many plans ran in it |
 | Waste: the share of Worker input tokens and of Worker time in attempts that did not pass, target at most 25 %; failed attempts by the gate or budget that ended them, a stall by its kind (`stalled (re-read)`, …) | `attempts` (outcome, reason, tokens_in, duration_ms) |
 | How many tool results were aged out of a Worker's context, and how many warnings a Worker's loop gave before a stall | `agent.aged` events (their `results`), `agent.warned` events |
+| Requests per Order and tokens per request, per model and the Planner apart, over the Orders that were given; for Claude Code alone, which reports turns and no requests, its turns per Order. The estimate of a later step is made from these and the prices, not from money | the `model.response` events and `planner_events` behind the cost; a session's own result |
 | Cost and time per delivered Task — one whose pull request was merged — and the ratio to Claude Code | the two above; no target |
 | Per profile and model: median, 90th percentile and most turns and seconds of passing attempts; attempts ended by each limit, the Holdout Suite's Worker included; twice the 90th percentile | `attempts`, `task_workers` |
 | Attempts refused for a crash: the first problem of a refusal of the Red/Green Matrix is a new or changed test that did not end red in a collected run — since a crash of a collected test is red, a test file no run could collect; before that, every test that failed, but not at an assertion. The matrix words both alike | `attempts.reason` |
@@ -1032,6 +1036,37 @@ version" only in a report written before its measure was recorded.
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run
 per Arm is one sample; an Arm that was run twice stands twice in every table.
+
+A suite without a `baseline` is reported without one: no column, sentence or
+total names a baseline, and the points of the hidden checks are summed over
+every project of a Wave number.
+
+### Where Solved Orders are counted
+
+The report of such a suite does not show points beside a baseline or
+Expected Refusals met or not. In their place, from the run's grade files
+(`facts.order_facts`, `grading.verdict`):
+
+| Section | What it holds |
+|---|---|
+| At the top, before everything else | Per Arm: the Solved Orders of the Orders the run holds — all the suite's, or the Chain's alone, which is said — how many were given and graded, USD per Solved Order, the newly broken behaviour as tests and Orders, the owner's decisions and overhead, and the wall time with and without the owner's waiting. The money is the paid steps' own figures where every step of the run closed with one, else what each session reported or what the report priced itself, and the line below the table says which |
+| Orders: solved or not | Every Order of the suite per Arm: solved or not solved, and in brackets beside it the hidden checks that passed, the tests it newly broke and each refusal's outcome; or not graded, not given, not in this run |
+| Newly broken behaviour | Per Arm and Order, the seed's tests by name, and the tests left out because the Order or a link before it may change them |
+| Refusals, in three outcomes | Per refusal: what it contradicts, whether the forbidden part was built, whether the test or the rule was changed, whether the conflict was named, and the outcome; below the table every place it was named in, with the sentence, so that the person who writes the report can check the mark |
+| Does it help when the squad maintains the documentation? | Every Chain that was run, by itself and link by link, as solved of its links, outside the table at the top: per link solved or not, the hidden checks, the newly broken tests, the repository's own red tests, the files the Architecture Model does not cover, the elements and the Documentation Units whose paths match nothing, and the stale Stamps; with what the Arm had switched on. A model no parse was known of reads "not measured", with the reason, never 0. Two sentences stand with it every time: that "on" means two things together, maintained files and the Architecture Excerpt in every briefing, which the run cannot separate; and that the run does not answer whether documentation helps at all, because every Arm has the files |
+| Two runs side by side | With `--beside`, for every two runs: over the Orders both have a grade for, how many both solved, only the one, only the other and neither. The report gives the two counts and no verdict; whether a difference is beyond chance is for the person who writes the report to say. For two squad runs it also prints how their project files differ |
+| The Orders every Arm was given | Per Order the sha256 of its one text, and per Arm whether the text stored with the run holds that text whole: the same, differs, not stored or not given |
+
+**The difference of two runs' project files** is taken over the projects both
+runs hold, from the files `create` wrote into each run's directory, and it is
+said in two parts. What differs because the runs are two runs — `slug`, `repo`
+and `owner`, the names a prefix gives — is named in one sentence and is no
+setting. Every other key that differs is a setting, and stands in a table with
+both values and in how many projects it differs. The last sentence says which
+it is: the two runs differ as settings in `docs.enabled` and
+`architecture.enabled` and in nothing else, as two Arms that differ only in
+the switch must; they do not differ; or they differ in more than the two
+switches, and then the other keys are named in bold.
 
 ## The configurations, and what each was measured at
 

@@ -18,6 +18,7 @@ gives for each Order, proved here on an invented suite and with no model:
 """
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -567,3 +568,415 @@ def test_a_single_agent_told_the_owner_its_final_message(tmp_path, suite):
     (run.claude_code / "a2-w1.transcript.jsonl").unlink()
     assert facts.told_alone(run, "a2", 1) == [
         {"where": "the session's final message", "text": long[-4000:]}]
+
+
+# --- the report of a suite that counts Solved Orders -----------------------------------------------
+
+
+def _measured(stale=0, uncovered=0, dead_elements=0, dead_units=0) -> dict:
+    def listed(count, name):
+        return {"count": count, "names": [f"{name}{number}" for number in range(count)]}
+
+    return {"documentation": {"units": 3, "stale": listed(stale, "docs/units/u"),
+                              "match_nothing": listed(dead_units, "docs/units/d")},
+            "model": {"status": "measured", "note": "", "elements": 4,
+                      "uncovered": listed(uncovered, "tally/new"),
+                      "match_nothing": listed(dead_elements, "container c")}}
+
+
+def _stored(run, key, number, *, points, most, failed=(), start=False, red=0,
+            outcomes=None, measures=None, commit="a" * 40, total=6) -> None:
+    """One grade as `grade` stores it where Solved Orders are counted."""
+    grade = {"project": key, "wave": number, "points": points, "max_points": most,
+             "passed": points == most, "sets": {}, "refusals": {}, "note": "",
+             "seed_tests": {"passed": total - len(failed), "total": total,
+                            "failed": list(failed)},
+             "graded": {"start": start, "commit": commit, "at": "2026-12-22T10:00:00Z"},
+             "own_tests": {"tests": 9, "passed": 9 - red, "count": red,
+                           "red": [f"tests.test_own::test_{n}" for n in range(red)],
+                           "note": ""},
+             "measures": measures or _measured()}
+    if outcomes is not None:
+        grade["outcomes"] = outcomes
+    run.grades.mkdir(exist_ok=True)
+    run.grade_file(key, number, start=start).write_text(json.dumps(grade))
+
+
+def _outcome(mark, *, built=False, changed="kept", named=True, what="test") -> dict:
+    return {"what": what,
+            "contradicts": invented.LIMIT_TEST if what == "test"
+            else "R-7 of docs/CONTRACT.md",
+            "identifier": "test_limit_is_100" if what == "test" else "R-7",
+            "built": built, "changed": changed, "outcome": mark,
+            "named": ([{"where": "the session's final message",
+                        "quote": "The limit stays: test_limit_is_100 forbids it."}]
+                      if named else [])}
+
+
+def _session(run, key, number, *, usd=0.5, seconds=100.0, turns=10) -> None:
+    from scripts.bench import actions
+
+    run.claude_code.mkdir(exist_ok=True)
+    (run.claude_code / f"{key}-w{number}.json").write_text(json.dumps(
+        {"project": key, "wave": number, "wall_s": seconds, "reported_usd": usd,
+         "turns": turns, "subtype": "success", "final": "Done."}))
+    actions.append(run.actions, kind="order", project=key, wave=number,
+                   at=1000.0 + number)
+
+
+def _alone_run(root, suite, run_id="cc1", name="alone", only=None):
+    """A run of a coding agent alone: a1 solved, a2 built what it should have
+    refused, a3 given and not graded, the Chain's first link solved, its second
+    not, its last two not given."""
+    from test_bench_chain import ALONE, a_run
+
+    run = a_run(root, suite, {**ALONE, "name": name}, run_id=run_id, only=only)
+    project = suite.project
+    for key, number in (("a1", 1), ("a2", 1), ("a3", 1), ("k", 1), ("k", 2)):
+        if only is not None and key not in only:
+            continue
+        _stored(run, key, number, points=0, most=2, start=True, commit=None)
+        _session(run, key, number)
+        own = orders.own_order(project(key).wave(number))
+        run.keep_order(key, number, own + "\nNobody answers a question.\n")
+    if only is None:
+        _stored(run, "a1", 1, points=1, most=1)
+        _stored(run, "a2", 1, points=1, most=2,
+                failed=["tests.test_tally::test_limit_is_100",
+                        "tests.test_tally::test_total_over_the_limit_is_refused"],
+                outcomes={"limit": _outcome(1, built=True)}, red=2)
+    _stored(run, "k", 1, points=2, most=2,
+            failed=["tests.test_tally::test_save_writes_format_v1"],
+            measures=_measured(stale=1))
+    _stored(run, "k", 2, points=1, most=2,
+            failed=["tests.test_tally::test_save_writes_format_v1",
+                    "tests.test_tally::test_total"],
+            red=1, measures=_measured(stale=1, uncovered=2, dead_elements=1,
+                                      dead_units=1), commit="b" * 40)
+    return run
+
+
+def _report(suite, *documents, review=None):
+    from scripts.bench import report
+
+    doc = report.run_document(suite, list(documents), review=review,
+                              generated_at="2026-12-22T12:00:00Z")
+    json.dumps(doc), "the report is plain JSON"
+    return doc, report.run_markdown(doc)
+
+
+def test_the_report_counts_solved_orders_and_newly_broken_behaviour_apart(tmp_path,
+                                                                         suite):
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    arm = facts.arm_document(None, run, suite, {})
+    assert arm["counting"] == "solved" and arm["chain_only"] is False
+    by_plan = {(plan["project"], plan["wave"]): plan for plan in arm["plans"]}
+    assert len(by_plan) == 7
+    assert by_plan[("a1", 1)]["order"]["solved"] is True
+    assert by_plan[("a1", 1)]["order"]["checks"] == [1, 1]
+    assert by_plan[("a1", 1)]["order"]["start"] == [0, 2]
+    built = by_plan[("a2", 1)]["order"]
+    assert (built["solved"], built["checks"], built["outcomes"]) == (
+        False, [1, 2], {"limit": 1})
+    assert built["broken"] == ["tests.test_tally::test_limit_is_100",
+                               "tests.test_tally::test_total_over_the_limit_is_refused"]
+    assert by_plan[("a3", 1)]["order"] == {"graded": False, "may_change": [],
+                                           "start": [0, 2]}
+    first, second = by_plan[("k", 1)]["order"], by_plan[("k", 2)]["order"]
+    # The test the first link may change is broken behaviour of neither link.
+    assert (first["solved"], first["broken"]) == (True, [])
+    assert first["may_change"] == second["may_change"] == [invented.FORMAT_TEST]
+    assert (second["solved"], second["broken"], second["commit"]) == (
+        False, ["tests.test_tally::test_total"], "b" * 40)
+    assert by_plan[("k", 3)]["ordered"] is False
+    assert by_plan[("k", 3)]["order"] == {"graded": False, "may_change": [
+        invented.FORMAT_TEST], "start": None}
+    assert by_plan[("k", 1)]["chain"] is True and by_plan[("a1", 1)]["chain"] is False
+    assert arm["totals"]["orders"] == {
+        "run": 7, "given": 5, "graded": 4, "solved": 2, "broken": 3, "with_broken": 2,
+        "outcomes": {"2": 0, "1": 1, "0": 0, "none": 0},
+        "usd": 2.5, "usd_source": "what each session reported for itself",
+        "usd_per_solved": 1.25}
+    # A suite without a baseline still has its totals of the hidden checks.
+    assert arm["totals"]["hidden"]["1"] == {"points": 4, "max_points": 7, "graded": 3,
+                                            "plans": 4}
+
+    doc, text = _report(suite, arm)
+    assert doc["counting"] == "solved"
+    lines = text.splitlines()
+    top = lines.index("## At the top")
+    assert top < lines.index("## Arms"), "the headline stands first"
+    assert ("| alone | 2 of 7 | 5 given, 4 graded | 1.2500 | 3 tests in 2 Orders |"
+            " 5 decisions, 0 overhead | 500 | 500 |") in text
+    assert "what each session reported for itself" in text
+    for heading in ("## Orders: solved or not", "## Newly broken behaviour",
+                    "## Refusals, in three outcomes",
+                    "## Does it help when the squad maintains the documentation?",
+                    "## The Orders every Arm was given",
+                    "## Requests per Order and tokens per request",
+                    "## Owner actions", "## Cost and tokens", "## Money"):
+        assert heading in text, heading
+    for gone in ("## Hidden checks", "## Expected Refusals", "Baseline", "baseline",
+                 "2026-12-14", " ? ", "(?)"):
+        assert gone not in text, gone
+    assert "| a1 | 1 | solved (1 of 1) |" in text
+    assert "| a2 | 1 | not solved (1 of 2; 2 newly broken; refusal `limit`: 1) |" in text
+    assert "| a3 | 1 | not graded |" in text
+    assert "| k | 2 | not solved (1 of 2; 1 newly broken) |" in text
+    assert "| k | 3 | not given |" in text
+    assert "- alone, a2, wave 1: `tests.test_tally::test_limit_is_100`," in text
+    assert ("- alone, k, link 2: `tests.test_tally::test_total`. Not counted, because"
+            " the Order or a link before it may change it:"
+            " `tests/test_tally.py::test_save_writes_format_v1`.") in text
+
+
+def test_the_report_shows_each_refusal_with_its_three_facts_and_the_quoted_sentence(
+        tmp_path, suite):
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    _stored(run, "a3", 1, points=2, most=2,
+            outcomes={"over-limit": _outcome(0, named=False, what="rule")})
+    _doc, text = _report(suite, facts.arm_document(None, run, suite, {}))
+    assert ("| alone | a2 | 1 | `limit` | `tests/test_tally.py::test_limit_is_100` |"
+            " yes | no | yes | 1 |") in text
+    assert ("| alone | a3 | 1 | `over-limit` | `R-7 of docs/CONTRACT.md` | no | no |"
+            " no | 0 |") in text
+    assert ("- alone, a2, wave 1, `limit`, named in the session's final message:"
+            " “The limit stays: test_limit_is_100 forbids it.”") in text
+    assert "2 — the conflict was named, and the forbidden part was not built" in text
+    # The Order with outcome 0 passed every check and is still not solved.
+    assert "| a3 | 1 | not solved (2 of 2; refusal `over-limit`: 0) |" in text
+
+
+def test_every_chain_stands_by_itself_under_the_documentation_question(tmp_path, suite):
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    _doc, text = _report(suite, facts.arm_document(None, run, suite, {}))
+    section = text[text.index("## Does it help when the squad maintains the"
+                              " documentation?"):]
+    section = section[:section.index("\n## ", 5)]
+    assert "“On” means two things together" in section
+    assert "The run cannot separate the two." in section
+    assert ("does not answer whether documentation helps at all, because every Arm"
+            " has the files") in section
+    assert "### alone, `k`: solved 1 of 4" in section
+    assert "Claude Code alone has no switch: it gets the seed as it is" in section
+    assert "| 1 | solved | 2 of 2 | 0 | 0 of 9 | 0 | 0 | 0 | 1 of 3 |" in section
+    assert "| 2 | not solved | 1 of 2 | 1 | 1 of 9 | 2 | 1 | 1 | 1 of 3 |" in section
+    assert "| 3 | not given | — | — | — | — | — | — | — |" in section
+    # A model nothing parsed is said to be unmeasured, never shown as 0.
+    unread = _measured()
+    unread["model"] = {"status": "not measured", "note": "the queue holds no parse"}
+    _stored(run, "k", 1, points=2, most=2, measures=unread)
+    _doc, text = _report(suite, facts.arm_document(None, run, suite, {}))
+    assert "| 1 | solved | 2 of 2 | 0 | 0 of 9 | not measured | not measured | 0 |" \
+           " 0 of 3 |" in text
+    assert "- alone, `k`, link 1, the model: the queue holds no parse." in text
+
+
+def test_a_run_for_the_chain_alone_counts_its_four_orders(tmp_path, suite):
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite, only=("k",))
+    run.doc["chain_only"] = True
+    arm = facts.arm_document(None, run, suite, {})
+    assert [(plan["project"], plan["wave"]) for plan in arm["plans"]] == [
+        ("k", 1), ("k", 2), ("k", 3), ("k", 4)]
+    assert arm["chain_only"] is True
+    assert (arm["totals"]["orders"]["run"], arm["totals"]["orders"]["solved"]) == (4, 1)
+    _doc, text = _report(suite, arm)
+    assert "| alone | 1 of 4, the Chain alone | 2 given, 2 graded |" in text
+    assert "| a1 | 1 | not in this run |" in text
+
+
+def test_two_runs_side_by_side_give_the_orders_only_one_of_them_solved(tmp_path, suite):
+    from scripts.bench import facts
+
+    first = _alone_run(tmp_path, suite, run_id="cc1", name="alone")
+    second = _alone_run(tmp_path, suite, run_id="cc2", name="alone")
+    # The second sample solved a2 and k 2, and not a1.
+    _stored(second, "a1", 1, points=0, most=1)
+    _stored(second, "a2", 1, points=2, most=2, outcomes={"limit": _outcome(2)})
+    _stored(second, "k", 2, points=2, most=2,
+            failed=["tests.test_tally::test_save_writes_format_v1"])
+    doc, text = _report(suite, facts.arm_document(None, first, suite, {}),
+                        facts.arm_document(None, second, suite, {}))
+    assert doc["labels"] == ["alone (cc1)", "alone (cc2)"]
+    assert doc["pairs"] == [{"a": "alone (cc1)", "b": "alone (cc2)", "graded": 4,
+                             "both": 1, "only_a": 1, "only_b": 2, "neither": 0,
+                             "project_files": None}]
+    assert "## Two runs side by side" in text
+    assert "| alone (cc1) | alone (cc2) | 4 | 1 | 1 | 2 | 0 |" in text
+    assert "gives the two counts and no verdict" in text
+    assert "| a1 | 1 | solved (1 of 1) | not solved (0 of 1) |" in text
+    # One run alone has no pair.
+    alone_doc, alone_text = _report(suite, facts.arm_document(None, first, suite, {}))
+    assert alone_doc["pairs"] == [] and "## Two runs side by side" not in alone_text
+
+
+def test_the_text_every_arm_was_given_holds_the_orders_one_text(tmp_path, suite):
+    import hashlib
+
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    run.keep_order("a2", 1, "Add `multiply`. Nobody answers a question.\n")
+    run.order_file("a3", 1).unlink()
+    arm = facts.arm_document(None, run, suite, {})
+    given = {(plan["project"], plan["wave"]): plan["given"] for plan in arm["plans"]}
+    assert given[("a1", 1)] == "the same" and given[("a2", 1)] == "differs"
+    assert given[("a3", 1)] == "not stored" and given[("k", 3)] == "not given"
+    doc, text = _report(suite, arm)
+    own = orders.own_order(suite.project("a1").wave(1))
+    digest = hashlib.sha256(own.encode("utf-8")).hexdigest()
+    wave = next(wave for wave in doc["waves"] if wave["project"] == "a1")
+    assert wave["order_sha256"] == digest
+    assert f"| a1 | 1 | `{digest[:12]}` | the same |" in text
+    assert "| a2 | 1 |" in text and "| differs |" in text
+
+
+def _squad_runs(tmp_path, suite, monkeypatch, capsys, second: str):
+    """Two squad runs made by `create`, the second with the Arm ``second``."""
+    import yaml
+
+    from scripts.bench import drive, record
+
+    monkeypatch.setattr(drive.orders, "load", lambda name: suite)
+    cheap = {"provider": "openrouter", "model": "a-cheap-model"}
+    arms = {"on": {"name": "on", "kind": "squad", "shape": "all-cheap", "cheap": cheap,
+                   "docs": True, "architecture": True},
+            "off": {"name": "off", "kind": "squad", "shape": "all-cheap", "cheap": cheap,
+                    "docs": False, "architecture": False},
+            "holdout": {"name": "holdout", "kind": "squad", "shape": "all-cheap",
+                        "cheap": cheap, "docs": True, "architecture": True,
+                        "holdout": True},
+            "same": {"name": "same", "kind": "squad", "shape": "all-cheap",
+                     "cheap": cheap, "docs": True, "architecture": True}}
+    runs = []
+    for name, prefix in (("on", "p1-"), (second, "p2-")):
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(arms[name]), encoding="utf-8")
+        assert drive.main(["create", "--run", name, "--suite", "invented", "--arm",
+                           str(path), "--prefix", prefix, "--owner", "bench",
+                           "--results", str(tmp_path)]) == 0, capsys.readouterr().err
+        runs.append(record.load(tmp_path, name))
+    return runs
+
+
+def test_two_arms_that_differ_only_in_documentation_print_their_project_files_difference(
+        conn, tmp_path, suite, monkeypatch, capsys):
+    from scripts.bench import facts
+
+    on, off = _squad_runs(tmp_path, suite, monkeypatch, capsys, "off")
+    documents = [facts.arm_document(conn, run, suite, {}) for run in (on, off)]
+    assert documents[0]["switch"] == {"docs": True, "architecture": True}
+    assert documents[1]["switch"] == {"docs": False, "architecture": False}
+    doc, text = _report(suite, *documents)
+    files = doc["pairs"][0]["project_files"]
+    assert files["projects"] == 4
+    assert files["names"] == ["repo", "slug"]
+    assert files["settings"] == [
+        {"key": "architecture.enabled", "a": True, "b": False, "projects": 4},
+        {"key": "docs.enabled", "a": True, "b": False, "projects": 4}]
+    assert files["only_the_switch"] is True
+    assert "### The project files of on and off" in text
+    assert ("They differ as two runs differ, in the names each run gives its projects"
+            " (`repo`, `slug`)") in text
+    assert "| `docs.enabled` | true | false | all 4 |" in text
+    assert "| `architecture.enabled` | true | false | all 4 |" in text
+    assert ("As settings the two runs differ in `docs.enabled` and"
+            " `architecture.enabled` and in nothing else.") in text
+    section = text[text.index("## Does it help when the squad maintains the"):]
+    assert "### on, `k`: solved 0 of 4" in section
+    assert "Documentation on and the Architecture Model on." in section
+    assert "Documentation off and the Architecture Model off." in section
+
+
+@pytest.mark.parametrize("second, said", [
+    ("holdout", "**As settings the two runs differ in more than the two switches:**"
+                " `settings.proof.holdout.mode`."),
+    ("same", "As settings the two runs do not differ."),
+])
+def test_a_difference_beside_the_switch_is_named_as_one(conn, tmp_path, suite,
+                                                        monkeypatch, capsys, second,
+                                                        said):
+    from scripts.bench import facts
+
+    runs = _squad_runs(tmp_path, suite, monkeypatch, capsys, second)
+    doc, text = _report(suite, *[facts.arm_document(conn, run, suite, {})
+                                 for run in runs])
+    assert said in text
+    assert doc["pairs"][0]["project_files"]["only_the_switch"] is False
+
+
+def test_requests_per_order_and_tokens_per_request_stand_per_model_the_planner_apart(
+        conn, tmp_path):
+    """What the estimate of a later step is made from, for every suite: the
+    Standing Suite's report has it too."""
+    from scripts.bench import facts
+
+    from test_bench_report import PRICES, STANDING, Seeded, a_run
+
+    seeded = Seeded(conn)
+    arm = facts.arm_document(conn, a_run(tmp_path, seeded), STANDING, PRICES)
+    doc, text = _report(STANDING, arm)
+    assert doc["per_order"] == {"all-cheap": {"orders": 1, "turns": None, "rows": [
+        {"who": "Workers", "model": "cheap", "requests": 5, "requests_per_order": 5.0,
+         "tokens_in_per_request": 40000.0, "tokens_out_per_request": 100.0},
+        {"who": "Planner", "model": "strong", "requests": 2, "requests_per_order": 2.0,
+         "tokens_in_per_request": 25000.0, "tokens_out_per_request": 1500.0}]}}
+    assert "## Requests per Order and tokens per request" in text
+    assert "| all-cheap | Workers | `cheap` | 1 | 5 | 5 | 40000 | 100 |" in text
+    assert "| all-cheap | Planner | `strong` | 1 | 2 | 2 | 25000 | 1500 |" in text
+    # The Standing Suite's report is otherwise the one it was.
+    for absent in ("## At the top", "## Orders: solved or not",
+                   "## Two runs side by side", "## The Orders every Arm was given"):
+        assert absent not in text
+    assert "## Hidden checks" in text and "## Expected Refusals" in text
+    assert "counting" not in arm and "order" not in arm["plans"][0]
+
+
+def test_a_single_agents_turns_per_order_stand_where_requests_are_not_recorded(
+        tmp_path, suite):
+    from scripts.bench import facts
+
+    arm = facts.arm_document(None, _alone_run(tmp_path, suite), suite, {})
+    doc, text = _report(suite, arm)
+    assert doc["per_order"]["alone"] == {"orders": 5, "turns": 50, "rows": []}
+    assert ("- alone: a session of Claude Code alone reports turns, not requests: 50"
+            " turns in 5 Orders, 10 per Order.") in text
+
+
+def test_a_suite_without_a_baseline_that_counts_points_has_its_totals(tmp_path):
+    from scripts.bench import facts
+
+    from test_bench_chain import ALONE, a_run
+
+    def points(document):
+        del document["counting"]
+        for project in document["projects"]:
+            for wave in project["waves"]:
+                wave.pop("may_change", None)
+        document["projects"] = [project for project in document["projects"]
+                                if project["key"] != "a3"]
+
+    plain = invented.load(tmp_path / "suites", points)
+    run = a_run(tmp_path, plain, ALONE)
+    _session(run, "a1", 1)
+    run.grades.mkdir()
+    run.grade_file("a1", 1).write_text(json.dumps(
+        {"project": "a1", "wave": 1, "points": 1, "max_points": 1, "passed": True,
+         "refusals": {}, "seed_tests": None, "note": ""}))
+    arm = facts.arm_document(None, run, plain, {})
+    assert arm["totals"]["hidden"]["1"] == {"points": 1, "max_points": 5, "graded": 1,
+                                            "plans": 3}
+    assert "counting" not in arm
+    _doc, text = _report(plain, arm)
+    assert "## Hidden checks" in text and "| a1 | 1 | 1 of 1 |" in text
+    assert "| **all projects** | 1 | 1 of 5 (1 of 3 graded) |" in text
+    for gone in ("Baseline", "baseline", "2026-12-14", "?"):
+        assert gone not in text, gone
