@@ -23,8 +23,9 @@ because their acceptance ran test files that already existed
 What the matrix knows now: each test is new, retired or existing against the
 base commit, by its definition, and a parametrized test case by case. A new
 test, and a retired test in its new form, must be red; an existing one must be
-green before and after, and stay — only a Task of type ``change`` retires a
-test, and in every other Task one that was changed, or that the red run no
+green after — and before, unless it failed on the base commit — and stay: only
+a Task of type ``change`` retires a test, and in every other Task one that was
+changed, or that the red run no
 longer holds, is refused at the test gate by name. No list of the
 Specification permits it; a package sealed while one did is still read by that
 rule. The base run stands in an empty file for a test file the Task adds. And
@@ -2233,8 +2234,11 @@ def test_task_116_as_filed_its_base_run_reads_the_file_that_was_there(
         conn, forge_root, tmp_path, image):
     """Attempts 329 and 330 were refused with "passed before the implementation
     exists" for tests that were there, because the base run collected nothing.
-    Now the base run holds them, and the refusal names what is true: the test
-    the repair is for was not green before the Task."""
+    Now the base run holds them. The case the repair is for failed on the base
+    commit and still fails in the red run: the test gate lets it through, as a
+    test the implementation may repair. What refuses the Task is what is true:
+    its implementation rewrote the test file it is held to, so every case of
+    the test it changed was never red as it now stands."""
     world = _run(conn, forge_root, tmp_path,
                  seed={"waehrung.py": WAEHRUNG, WAEHRUNG_TESTS_PATH: WAEHRUNG_TESTS},
                  body=BODY_116, acceptance=ACCEPTANCE_116,
@@ -2245,9 +2249,13 @@ def test_task_116_as_filed_its_base_run_reads_the_file_that_was_there(
                          "report": REPORT})
 
     assert world.outcome == "failed"
-    reason = world.attempts[0]["reason"]
-    assert reason == ("matrix: tests.test_waehrung::test_k1_waehrung_mit_und_ohne_praefix"
-                      "[ebi] was not green before the Task (failure on the base commit)")
+    assert [(row["stage"], row["outcome"]) for row in world.attempts] == [
+        ("test", "pass"), ("implementation", "fail"), ("implementation", "fail")]
+    reason = world.attempts[-1]["reason"]
+    case = "tests.test_waehrung::test_k1_waehrung_mit_und_ohne_praefix"
+    assert reason == "matrix: " + "; ".join(
+        f"{case}[{name}] was changed after its red run — a test changes in the test"
+        f" Stage, where it must fail first" for name in ("eb", "ebi", "keiner"))
     assert "passed before the implementation exists" not in reason
     base = (world.package / evidence.FILES / "junit" / "base.xml").read_bytes()
     assert sorted(evidence_cases(base)) == [

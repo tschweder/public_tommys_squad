@@ -337,6 +337,15 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
         told["task_type"] = previous.get("spec_type")
     else:
         told["removable"] = matrix.removable(previous.get("spec_body") or "")
+    # The rule for a test that failed on the base commit, by the same token: a
+    # package that names the tests its Task repaired (`tests.repaired`, be
+    # they none) is read by the rule that counts such a test, kept and passing
+    # after the implementation, as repaired and never retires it on the proof
+    # run alone; one that names none was proven when every existing test had to
+    # be green first, and is read by that rule. The renewed package says the
+    # rule it was read by.
+    repairs = per_case and "repaired" in earlier
+    told["repairs"] = repairs
     retired = proof_run = None
     # Whether the Task was held to the proof run when it was built: it is of
     # type `change`, or the package this one renews holds a proof run. A Task
@@ -542,7 +551,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             "before": measured, "after": proofs.score_after(measured, len(killed)),
             "killed": killed, "left": left, "stopped": stopped,
             "repeats": strengthen_repeats, "controls": kept_controls}
-    held = None
+    held = repaired = None
     if mode != "off" and red is not None:
         # What changed after the red run is read up to the last commit that
         # touched a test file: the one the tests were appended in, where there
@@ -555,6 +564,7 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                             now if strengthened else details(green_run), stubbed=stubbed,
                             pattern=pattern, altered=altered, **told)
         judged.problems("matrix", matrix.green_problems(rows), mode)
+        repaired = matrix.repaired(rows)
         held = {"rows": list(rows), "summary": matrix.summary(rows),
                 "assertion": pattern, "crash_is_red": True, "mode": mode,
                 "stub_paths": stub_paths,
@@ -603,7 +613,8 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
             again, proof_paths = details(stub_run), paths
             entries = matrix.proof_entries(retired, plain, again, base=base,
                                            pattern=pattern)
-        problems = matrix.proof_problems(entries, plain, again, retired=retired)
+        problems = matrix.proof_problems(entries, plain, again, retired=retired,
+                                         repairs=repairs)
         proof_run = {"attempt": None, "commit": implementation, "base": start,
                  "files": files, "assertion": pattern,
                  "report": reports.get("proof-run"),
@@ -612,7 +623,9 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                  "base_report": reports.get("base"), "tests": entries,
                  "problems": problems,
                  "told": matrix.proof_problems(entries, plain, again, retired=retired,
-                                               quote=False)}
+                                               quote=False, repairs=repairs),
+                 # The rule it was read by, as the package it renews was.
+                 **({"repairs": True} if repairs else {})}
         judged.problems(matrix.PROOF_GATE, problems, "required",
                         detail=f"{len(entries)} retired tests, each fails unchanged"
                                f" on the new implementation")
@@ -663,6 +676,10 @@ def _run_gates(recorder, checkout, previous: dict, mapping: dict, resolved, *,
                       # case by case holds, like the Scheduler's own.
                       # with the proof run that holds them.
                       **({"retired": retired, "proof_run": proof_run} if per_case else {}),
+                      # The tests the Task repaired, read again from the
+                      # replayed rows — a key only a package read by the rule
+                      # that counts them holds, like the one it renews.
+                      **({"repaired": repaired} if repairs else {}),
                       "repeats": repeats, "criteria": traced,
                       "coverage": None, "mutation": None, "holdout": None,
                       # What the cross-check added is what it added: the

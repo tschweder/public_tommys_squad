@@ -1,0 +1,742 @@
+"""tests/test_matrix_repaired.py — a test that was red before the Task.
+
+An owner's commit can turn existing tests red before any Task begins: in the
+benchmark runs of 2026-12-20 the commit that started a Wave replaced the
+examples a data-driven test of the Wave before reads (``termine``,
+``tests/test_ablauf.py``), and the matrix refused every attempt of the Task
+that was to build the new rule, because an existing test "was not green before
+the Task" — whatever the Task was about. In another run a test pinned one of
+the owner's files by its hash (``tests/test_readme.py``): changed by the owner,
+the file can never match again, and no implementation can make that test pass.
+
+What the matrix asks now:
+
+- an existing test that failed on the base commit, keeps its text, still fails
+  before the implementation and passes after it is **repaired**: it counts for
+  the Task, the Evidence Package lists it (``tests.repaired``) and the pull
+  request names it at its top;
+- one that still fails after the implementation is refused at the green gate,
+  and the refusal says which tests and names the way out: leave their file out
+  of the Acceptance Command;
+- such a test is never removed — not at the test gate, and not on the proof
+  run alone, which proves nothing of a test that failed before; changed, it is
+  held like every changed test, red before the implementation and green after;
+- a package sealed before this rule names no repaired tests, and ``verify`` and
+  the merge queue read it by the rule it was judged by.
+
+The first half needs nothing but the repository. The real Task Executions are
+skipped unless ``TOMSQUAD_DOCKER == "1"``, which the check service sets.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from agentctl import (carry, evidence, matrix, projects, queue,  # noqa: E402
+                      replan, settings, verify)
+from agentctl.testing.fake_model import FakeModel  # noqa: E402
+from _support import (  # noqa: E402,F401
+    _claim,
+    _git,
+    _project_row,
+    _release_debug_sink,
+    events,
+    image,
+    requires_docker,
+)
+from test_carry import (  # noqa: E402,F401
+    FakeForgejo,
+    OWNER,
+    REPO_NAME,
+    _attempts,
+    _deps,
+    _project,
+    forge_root,
+)
+
+PASS = {"outcome": "passed", "type": "", "message": ""}
+SKIP = {"outcome": "skipped", "type": "", "message": ""}
+FAIL = {"outcome": "failure", "type": "AssertionError", "message": "assert 30 == 45"}
+CRASH = {"outcome": "error", "type": "", "message": "KeyError: 'lang'"}
+
+# The two real shapes. A data-driven test of the Wave before, one case per
+# example: the owner's commit changed the example "lang".
+LANG = "tests.test_ablauf::test_k1_ablauf_schritt[lang]"
+KURZ = "tests.test_ablauf::test_k1_ablauf_schritt[kurz]"
+# A test that pins one of the owner's files by its hash, and one that pins a
+# file the owner left alone.
+VERTRAG = "tests.test_readme::test_k6_vertrag_unveraendert"
+DECISIONS = "tests.test_readme::test_k6_decisions_unveraendert"
+# The test this Task adds for its own rule.
+NEW = "tests.test_dauer::test_k1_lang_dauert_45"
+
+WAY_OUT = "its file is left out of the Acceptance Command"
+MUST_PASS = "it must pass after the implementation, or " + WAY_OUT
+NEVER_REMOVED = ("a test that was red before the Task is never removed: leave it as"
+                 " it was; " + MUST_PASS)
+
+
+def _rows(base, red, green=None, **told):
+    return matrix.build(base, red, green, **told)
+
+
+# ---------------------------------------------------------------------------
+# The matrix — no Docker, no database
+
+
+@pytest.mark.parametrize("task_type", ["feature", "change"])
+@pytest.mark.parametrize("before", [FAIL, CRASH])
+def test_a_test_red_before_kept_and_green_after_counts_as_repaired(task_type, before):
+    """The termine case: the owner's commit made one case of a data-driven test
+    red; the Task builds the rule the new example asks for, and the case passes.
+    It needs no green before the Task, whatever the Task's type."""
+    base = {LANG: before, KURZ: PASS}
+    red = {LANG: before, KURZ: PASS, NEW: FAIL}
+    green = {LANG: PASS, KURZ: PASS, NEW: PASS}
+    told = {"retires": task_type == "change", "task_type": task_type}
+
+    assert matrix.red_problems(_rows(base, red, **told)) == []
+    rows = _rows(base, red, green, **told)
+    assert matrix.red_problems(rows) == [] and matrix.green_problems(rows) == []
+    held = {row["test"]: row for row in rows}
+    assert (held[LANG]["kind"], held[LANG]["base"], held[LANG]["green"]) == (
+        "existing", before["outcome"], "passed")
+    assert matrix.repaired(rows) == [LANG]
+    counted = matrix.summary(rows)
+    assert (counted["existing"], counted["problems"]) == (2, 0)
+
+
+def test_read_by_the_rule_before_a_test_red_before_is_refused_at_red():
+    """A package sealed before this rule was judged by the one before it: an
+    existing test had to be green before the Task. Read by that rule, the same
+    rows say so."""
+    base, red = {LANG: FAIL, KURZ: PASS}, {LANG: FAIL, KURZ: PASS, NEW: FAIL}
+    rows = _rows(base, red, {LANG: PASS, KURZ: PASS, NEW: PASS}, repairs=False)
+
+    assert matrix.red_problems(rows) == [
+        f"{LANG} was not green before the Task (failure on the base commit)"]
+    assert list(rows) == list(_rows(base, red, {LANG: PASS, KURZ: PASS, NEW: PASS}))
+    # A package read per function knew no repaired test either.
+    assert matrix.red_problems(_rows(base, red, per_case=False)) == [
+        f"{LANG} was not green before the Task (failure on the base commit)"]
+
+
+def test_a_test_red_before_that_stays_red_is_refused_at_green_with_the_way_out():
+    """The hash case: the owner changed the file, the test can never pass
+    again. The green verdict refuses the run, and the refusal says which of its
+    failing tests failed on the base commit already and how to get past them;
+    a test the matrix reads as not green — skipped, gone — is refused in the
+    same words."""
+    base = {VERTRAG: FAIL, DECISIONS: PASS}
+    red = {VERTRAG: FAIL, DECISIONS: PASS, NEW: FAIL}
+    rows = _rows(base, red, {VERTRAG: FAIL, DECISIONS: PASS, NEW: PASS})
+
+    assert matrix.red_problems(rows) == [] and matrix.repaired(rows) == []
+    assert matrix.red_before(rows) == [VERTRAG]
+    assert matrix.red_before_sentence(matrix.red_before(rows)) == (
+        f"1 test that failed on the base commit still fails: {MUST_PASS} —"
+        f" `tests/test_readme.py` (`test_k6_vertrag_unveraendert`)")
+    assert matrix.green_problems(rows) == [
+        f"{VERTRAG} failed on the base commit and is failure in the green run:"
+        f" {MUST_PASS} (`tests/test_readme.py`)"]
+    skipped = _rows(base, red, {VERTRAG: SKIP, DECISIONS: PASS, NEW: PASS})
+    assert matrix.red_before(skipped) == []
+    assert matrix.green_problems(skipped) == [
+        f"{VERTRAG} failed on the base commit and is skipped in the green run:"
+        f" {MUST_PASS} (`tests/test_readme.py`)"]
+    # Read by the rule before, the sentence is the one it always was.
+    assert matrix.green_problems(_rows(base, red, {VERTRAG: SKIP, DECISIONS: PASS,
+                                                   NEW: PASS}, repairs=False)) == [
+        f"{VERTRAG} is skipped in the green run"]
+
+
+def test_the_way_out_names_each_file_once_with_its_tests():
+    """Several such tests: each file once, with its tests by their short names,
+    the first three of a file and how many more; a test whose name leads to no
+    Python file is named whole."""
+    names = [f"tests.test_ablauf::test_k1_ablauf_schritt[{case}]"
+             for case in ("a", "b", "c", "d")] + [VERTRAG, "Suite price::gives a discount"]
+
+    assert matrix.red_before_sentence(names) == (
+        f"6 tests that failed on the base commit still fail: each must pass after"
+        f" the implementation, or {WAY_OUT} —"
+        " `tests/test_ablauf.py` (`test_k1_ablauf_schritt[a]`,"
+        " `test_k1_ablauf_schritt[b]`, `test_k1_ablauf_schritt[c]` and 1 more),"
+        " `tests/test_readme.py` (`test_k6_vertrag_unveraendert`),"
+        " `Suite price::gives a discount`")
+    assert matrix.red_before_sentence([]) == ""
+
+
+def test_a_test_red_before_that_passes_before_the_implementation_is_refused_at_red():
+    """What repairs it is the implementation: one the test Stage made pass —
+    through a data file, a helper module beside it — or that it skipped is not
+    red before the implementation, and proves nothing about it."""
+    base = {LANG: FAIL, KURZ: PASS}
+
+    for red, how in (({LANG: PASS, KURZ: PASS, NEW: FAIL}, "passed"),
+                     ({LANG: SKIP, KURZ: PASS, NEW: FAIL}, "was skipped")):
+        assert matrix.red_problems(_rows(base, red)) == [
+            f"{LANG} failed on the base commit and {how} in the red run, before the"
+            f" implementation exists — a test that was red before the Task stays as"
+            f" it was and fails until the implementation makes it pass"]
+
+
+@pytest.mark.parametrize("task_type", ["feature", "change"])
+def test_a_test_red_before_that_is_removed_is_refused_at_the_test_gate(task_type):
+    """Deleting such a test is refused, in a Task of type `change` too: the
+    proof run would only show it failing, which it did before."""
+    base = {VERTRAG: FAIL, DECISIONS: PASS}
+    red = {DECISIONS: PASS, NEW: FAIL}
+    told = {"retires": task_type == "change", "task_type": task_type}
+
+    assert matrix.red_problems(_rows(base, red, **told)) == [
+        f"{VERTRAG} failed on the base commit and is not in the red run —"
+        f" {NEVER_REMOVED}"]
+    # By the rule before a Task of type `change` could, and was held to the
+    # proof run alone.
+    assert matrix.red_problems(_rows(base, red, repairs=False, **told)) == (
+        [] if task_type == "change" else
+        [f"{VERTRAG} was in the suite before the Task and is not in the red run —"
+         f" an existing test stays as it is in this Task; a Task that replaces a"
+         f" rule is filed with `type: \"change\"`"])
+
+
+def test_a_test_red_before_that_is_changed_is_held_like_every_changed_test():
+    """A Task of type `change` may change it: its new form must fail before the
+    implementation and pass after it. A `feature` may not change it."""
+    base = {LANG: FAIL, KURZ: PASS}
+    told = {"changed": ["tests.test_ablauf::test_k1_ablauf_schritt"],
+            "retires": True, "task_type": "change"}
+    rows = _rows(base, {LANG: FAIL, KURZ: FAIL}, {LANG: PASS, KURZ: PASS}, **told)
+
+    assert [row["kind"] for row in rows] == ["retired", "retired"]
+    assert matrix.red_problems(rows) == [] and matrix.green_problems(rows) == []
+    assert matrix.changed_red(rows) == [LANG]
+    assert matrix.repaired(rows) == []
+    assert matrix.red_problems(_rows(base, {LANG: PASS, KURZ: FAIL}, **told)) == [
+        f"{LANG} was changed and passed before the implementation exists"]
+    assert matrix.red_problems(_rows(
+        base, {LANG: FAIL, KURZ: FAIL}, **{**told, "retires": False,
+                                            "task_type": "feature"})) == [
+        f"{name} is an existing test and was changed — an existing test stays as it"
+        f" is in this Task; a Task that replaces a rule is filed with"
+        f" `type: \"change\"`" for name in (KURZ, LANG)]
+
+
+# ---------------------------------------------------------------------------
+# The proof run proves nothing of a test that failed before the Task
+
+
+def _retired(*tests):
+    return {"base": "b" * 40, "commit": "c" * 40,
+            "tests": [{"test": name, "how": how, "definition": matrix.definition(name)}
+                      for name, how in tests],
+            "definitions": {}}
+
+
+def test_a_removed_test_that_failed_before_is_not_retired_on_the_proof_run_alone():
+    """It fails unchanged on the new implementation, as it failed before: that
+    is no proof, and the test is never removed. By the rule before it was."""
+    retired = _retired((VERTRAG, "removed"))
+    plain = {VERTRAG: FAIL, DECISIONS: PASS}
+    entries = matrix.proof_entries(retired, plain, base={VERTRAG: FAIL, DECISIONS: PASS})
+
+    assert [(entry["base"], entry["end"]) for entry in entries] == [("failure", "assertion")]
+    sentence = (f"{VERTRAG} failed on the base commit already and was removed — the"
+                f" proof run proves nothing of a test that was red before the Task,"
+                f" and such a test is never removed: put it back as it was;"
+                f" {MUST_PASS}")
+    assert matrix.proof_problems(entries, plain, retired=retired) == [sentence]
+    # What a later briefing carries is the same sentence: it quotes no run.
+    assert matrix.proof_problems(entries, plain, retired=retired, quote=False) == [sentence]
+    assert matrix.proof_problems(entries, plain, retired=retired, repairs=False) == []
+
+
+def test_a_changed_test_that_failed_before_is_held_by_its_new_form():
+    """Its failing in the proof run proves nothing, and asks for nothing: what
+    holds it is its new form, red and then green. One whose old text passes on
+    the new implementation was repaired, and is asked back as it was."""
+    retired = _retired((LANG, "changed"))
+    base = {LANG: FAIL, KURZ: PASS}
+
+    failing = matrix.proof_entries(retired, {LANG: FAIL}, base=base)
+    assert matrix.proof_problems(failing, {LANG: FAIL}, retired=retired) == []
+    passing = matrix.proof_entries(retired, {LANG: PASS}, base=base)
+    assert matrix.proof_problems(passing, {LANG: PASS}, retired=retired) == [
+        f"{LANG} still passes unchanged on the new implementation — keep it as it was"]
+
+
+def test_the_pull_request_says_what_holds_a_test_that_failed_before():
+    """The section on the tests that were there: a removed one that failed
+    before is why the Task was refused; the paragraph on tests that did not
+    pass on the base commit says what holds a changed one. A proof run read by
+    the rule before reads as it always did."""
+    retired = _retired((VERTRAG, "removed"), (LANG, "changed"))
+    proof = {"repairs": True,
+             "tests": [{"test": VERTRAG, "how": "removed", "base": "failure",
+                        "end": "assertion", "stubbed": False},
+                       {"test": LANG, "how": "changed", "base": "failure",
+                        "end": "assertion", "stubbed": False}],
+             "problems": ["the sentence of the gate"]}
+
+    text = matrix.old_tests_section(retired, proof)
+    assert ("**1 that failed on the base commit already was removed**, so the Task"
+            " was refused. What the gate found, test by test:") in text
+    assert "\n- the sentence of the gate\n" in text
+    assert (f"2 of them did not pass on the base commit either (`{VERTRAG}`, `{LANG}`):"
+            f" that such a test fails in the proof run says nothing about the change."
+            f" What holds a changed one is its new form, which failed before the"
+            f" implementation and passes after it, and none of them is removed.") in text
+
+    before = matrix.old_tests_section(retired, {**proof, "repairs": False, "problems": []})
+    assert "was removed**" not in before and "What holds a changed one" not in before
+    assert "that such a test fails in the proof run says nothing about the change.\n" \
+        in before
+
+
+# ---------------------------------------------------------------------------
+# What the glossary and the proofs say
+
+
+def test_the_glossary_and_the_proofs_name_the_repaired_test():
+    context = (ROOT / "CONTEXT.md").read_text(encoding="utf-8")
+    proofs = (ROOT / "docs" / "PROOFS.md").read_text(encoding="utf-8")
+    entry = context[context.index("**Repaired Test**:"):].split("\n\n", 1)[0]
+    for said in ("failed on the base commit", "kept its text", "passes after",
+                 "left out of the Acceptance Command", "never removed",
+                 "_Avoid_:"):
+        assert said in entry, said
+    assert "Repaired Test" in context[context.index("**Red/Green Matrix**:"):
+                                      context.index("**Retired Test**:")]
+    section = proofs[proofs.index("**A test that was red before the Task.**"):]
+    section = " ".join(section.split("\n\n**", 1)[0].split())
+    for said in ("repaired", "left out of the Acceptance Command", "never removed",
+                 "proves nothing", "`tests.repaired`", "rule before"):
+        assert said in section, said
+
+
+# ---------------------------------------------------------------------------
+# The real Task Executions: an appointment book and its tests
+
+CODE_PATH, NEW_PATH = "termine.py", "tests/test_dauer.py"
+ABLAUF_PATH, README_PATH = "tests/test_ablauf.py", "tests/test_readme.py"
+CODE = '''DAUER = {"kurz": 15, "lang": 30}
+
+
+def dauer(art):
+    """Minutes an appointment of this kind takes."""
+    return DAUER[art]
+'''
+CODE_NEW = CODE.replace('"lang": 30', '"lang": 45')
+# The examples the owner's commit replaced: a long appointment takes 45 minutes.
+BEISPIELE = json.dumps([{"name": "kurz", "art": "kurz", "minuten": 15},
+                        {"name": "lang", "art": "lang", "minuten": 45}], indent=1) + "\n"
+ABLAUF = '''import json
+from pathlib import Path
+
+import pytest
+
+from termine import dauer
+
+BEISPIELE = json.loads(
+    (Path(__file__).resolve().parent.parent / "beispiele" / "ablauf.json")
+    .read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("beispiel", BEISPIELE, ids=[b["name"] for b in BEISPIELE])
+def test_k1_ablauf_schritt(beispiel):
+    assert dauer(beispiel["art"]) == beispiel["minuten"]
+'''
+NEW_TEST = '''from termine import dauer
+
+
+def test_k1_lang_dauert_45():
+    assert dauer("lang") == 45
+'''
+# The owner's contract as the Wave before pinned it, and as his commit left it.
+VERTRAG_BEFORE = "# Vertrag\n\nEin langer Termin dauert 30 Minuten.\n"
+VERTRAG_NOW = "# Vertrag\n\nEin langer Termin dauert 45 Minuten.\n"
+ENTSCHEIDUNGEN = "# Entscheidungen\n"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+README_TESTS = f'''import hashlib
+from pathlib import Path
+
+WURZEL = Path(__file__).resolve().parent.parent
+
+
+def _hash(datei):
+    return hashlib.sha256((WURZEL / datei).read_bytes()).hexdigest()
+
+
+def test_k6_vertrag_unveraendert():
+    assert _hash("docs/VERTRAG.md") == "{_sha(VERTRAG_BEFORE)}"
+
+
+def test_k6_decisions_unveraendert():
+    assert _hash("DECISIONS.md") == "{_sha(ENTSCHEIDUNGEN)}"
+'''
+VERTRAG_TEST = f'''
+
+def test_k6_vertrag_unveraendert():
+    assert _hash("docs/VERTRAG.md") == "{_sha(VERTRAG_BEFORE)}"
+'''
+# The test file with the pinned contract's test taken out.
+README_WITHOUT = README_TESTS.replace(VERTRAG_TEST, "")
+assert VERTRAG_TEST in README_TESTS and "vertrag" not in README_WITHOUT
+
+PYTEST = "python3 -m pytest -q -p no:cacheprovider --junitxml=$TOMSQUAD_JUNIT"
+BODY = ("## Goal\n\nA long appointment takes 45 minutes now, as the examples say.\n\n"
+        "## Acceptance criteria\n\n- K1: a long appointment takes 45 minutes.\n")
+NOTE = "Done.\n"
+SEED_ABLAUF = {CODE_PATH: CODE, "beispiele/ablauf.json": BEISPIELE, ABLAUF_PATH: ABLAUF}
+SEED_README = {CODE_PATH: CODE, "docs/VERTRAG.md": VERTRAG_NOW,
+               "DECISIONS.md": ENTSCHEIDUNGEN, README_PATH: README_TESTS}
+
+
+def _stage(messages):
+    for message in messages:
+        text = message.get("content") or "" if message.get("role") == "user" else ""
+        if "Your tests must fail now" in text:
+            return "test"
+        if "Make the tests pass without changing them" in text:
+            return "implementation"
+        if ".tomsquad/facts.md" in text:
+            return "report"
+    return None
+
+
+def _worker(script):
+    """``script[stage]``: rounds of ``("read", path)`` / ``("write", path, text)``."""
+    def respond(request):
+        messages = request.get("messages") or []
+        rounds = script.get(_stage(messages)) or []
+        done = sum(1 for message in messages
+                   if message.get("role") == "assistant" and message.get("tool_calls"))
+        if done >= len(rounds):
+            return {"content": "done"}
+        return {"tool_calls": [
+            {"name": "read_file", "arguments": {"path": call[1]}} if call[0] == "read"
+            else {"name": "write_file", "arguments": {"path": call[1], "content": call[2]}}
+            for call in rounds[done]]}
+    return respond
+
+
+def _script(*tests) -> dict:
+    """The test Stage writes ``tests`` — ``(path, text)`` pairs, a file that is
+    there read first — and the implementation builds the new rule."""
+    there = [("read", path) for path, _text in tests if path != NEW_PATH]
+    return {"test": ([there] if there else [])
+            + [[("write", path, text) for path, text in tests]],
+            "implementation": [[("read", CODE_PATH)], [("write", CODE_PATH, CODE_NEW)]],
+            "report": [[("write", ".tomsquad/note.md", NOTE)]]}
+
+
+def _seed(forge_root, tmp_path, files) -> None:
+    """The base commit: the default branch as the owner's commit left it."""
+    clone = tmp_path / "seeding"
+    _git("clone", str(forge_root / OWNER / f"{REPO_NAME}.git"), str(clone))
+    for path, text in files.items():
+        (clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (clone / path).write_text(text, encoding="utf-8")
+    _git("add", "-A", cwd=clone)
+    _git("-c", "user.email=owner@localhost", "-c", "user.name=owner",
+         "commit", "-m", "the owner's commit", cwd=clone)
+    _git("push", "origin", "HEAD:main", cwd=clone)
+
+
+def _plan(test_paths):
+    return [{"type": "test", "workers": [{"profile": "testwriter", "paths": test_paths}]},
+            {"type": "implementation",
+             "workers": [{"profile": "implementer-small", "paths": [CODE_PATH]}]},
+            {"type": "report", "workers": [{"profile": "reporter", "paths": []}]}]
+
+
+def _run(conn, forge_root, tmp_path, *, seed, acceptance, test_paths, script,
+         task_type=None):
+    _seed(forge_root, tmp_path, seed)
+    project_id = _project(conn)
+    task_id = conn.execute(
+        "SELECT tomsquad_create_parked_task('demo', 'a long appointment takes 45',"
+        " %s, %s, %s::jsonb, 0, 'planner')",
+        (BODY, acceptance, json.dumps(_plan(test_paths)))).fetchone()[0]
+    if task_type is not None:
+        conn.execute("SELECT tomsquad_set_task_type(%s, %s, 'planner')",
+                     (task_id, task_type))
+    queue.approve(conn, task_id, "panel")
+    conn.execute("SELECT tomsquad_release(%s, 'panel')", (task_id,))
+    conn.commit()
+    project = _project_row(conn, project_id)
+    fake = FakeModel(_worker(script))
+    url = fake.start()
+    forge = FakeForgejo()
+    try:
+        claim = _claim(conn, project_id)
+        outcome = carry.carry(conn, claim, project, _deps(forge_root, tmp_path, url, forge))
+    finally:
+        fake.stop()
+    return SimpleNamespace(
+        outcome=outcome, task=task_id, epoch=claim.epoch, forge=forge,
+        project=project_id,
+        package=evidence.package_dir(project_id, task_id, claim.epoch),
+        attempts=_attempts(conn, task_id, claim.epoch),
+        remote=forge_root / OWNER / f"{REPO_NAME}.git")
+
+
+def _repaired_world(conn, forge_root, tmp_path):
+    """The termine case: the examples changed, the data-driven test of the
+    Wave before fails on the base commit, and the Task builds the new rule."""
+    return _run(conn, forge_root, tmp_path, seed=SEED_ABLAUF,
+                acceptance=f"{PYTEST} {ABLAUF_PATH} {NEW_PATH}", test_paths=[NEW_PATH],
+                script=_script((NEW_PATH, NEW_TEST)), task_type="change")
+
+
+def _readme_world(conn, forge_root, tmp_path, tests, *, task_type=None):
+    """The hash case: the owner changed the contract a test pins by its hash."""
+    return _run(conn, forge_root, tmp_path, seed=SEED_README,
+                acceptance=f"{PYTEST} {README_PATH} {NEW_PATH}",
+                test_paths=[README_PATH, NEW_PATH], script=_script(*tests),
+                task_type=task_type)
+
+
+def _stages(world):
+    return [(row["stage"], row["attempt_no"], row["outcome"]) for row in world.attempts]
+
+
+def _points(package, remote, **told):
+    return {point.name: point for point in verify.verify(package, repo=remote, **told)}
+
+
+def _confirmed(package, remote, **told):
+    told.setdefault("root", evidence.read_manifest(package)["chain"]["root"])
+    points = _points(package, remote, **told)
+    assert verify.overall(points.values()) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points.values()
+        if point.verdict != verify.CONFIRMED]
+    return points
+
+
+def _prove_again(conn, fresh_db, forge_root, tmp_path, world):
+    """The merge queue's proof of the reviewing Task on a default branch that
+    moved on; the queue's answer."""
+    import psycopg
+
+    from agentctl import reprove
+    clone = tmp_path / "elsewhere"
+    _git("clone", str(world.remote), str(clone))
+    (clone / "CHANGES.md").write_text("another change\n", encoding="utf-8")
+    _git("add", "-A", cwd=clone)
+    _git("-c", "user.email=owner@localhost", "-c", "user.name=owner",
+         "commit", "-m", "another change", cwd=clone)
+    _git("push", "origin", "HEAD:main", cwd=clone)
+    assert queue.request_proof(conn, world.task, "panel") is not None
+    prover = reprove.Prover(lambda: psycopg.connect(fresh_db),
+                            _deps(forge_root, tmp_path / "prover", "http://unused",
+                                  world.forge))
+    assert prover.run_once() == 1
+    return queue.proofs(conn, world.task)[-1]
+
+
+@requires_docker
+def test_a_test_the_owners_commit_turned_red_is_repaired_by_the_task(
+        conn, fresh_db, forge_root, tmp_path, image):
+    """Red on the base commit, unchanged, green after: the Task is green, the
+    package lists the repaired test, the pull request names it at its top, and
+    `verify` and the merge queue read it by the rule it was judged by."""
+    from test_evidence_carry import _reseal
+
+    world = _repaired_world(conn, forge_root, tmp_path)
+
+    assert world.outcome == "reviewing", world.attempts
+    assert _stages(world) == [("test", 1, "pass"), ("implementation", 1, "pass"),
+                              ("report", 1, "pass")]
+    manifest = evidence.read_manifest(world.package)
+    tests = manifest["tests"]
+    rows = {row["test"]: row for row in tests["matrix"]["rows"]}
+    assert rows[LANG] == {"test": LANG, "kind": "existing", "base": "failure",
+                          "red": "assertion", "stubbed": None, "green": "passed"}
+    assert rows[KURZ]["base"] == "passed"
+    assert tests["repaired"] == [LANG]
+    assert tests["retired"] is None and tests["proof_run"] is None
+
+    # At the top of the pull request, above the Success Report's heading.
+    body = world.forge.created[0]["body"]
+    top = body[:body.index(f"# Task {world.task} — ")]
+    assert (f"**Repaired tests:** 1 existing test that failed on the base commit"
+            f" passes now, as it was: `{LANG}`.") in top
+
+    points = _confirmed(world.package, world.remote)
+    assert points["matrix"].verdict == verify.CONFIRMED
+
+    answer = _prove_again(conn, fresh_db, forge_root, tmp_path, world)
+    assert (answer["state"], answer["result"]) == ("done", "proven"), answer
+    again = evidence.package_dir(world.project, world.task, world.epoch, 1)
+    renewed = evidence.read_manifest(again)["tests"]
+    assert renewed["repaired"] == [LANG]
+    assert renewed["matrix"]["rows"] == tests["matrix"]["rows"]
+    _confirmed(again, world.remote)
+
+    # The same package, claiming the rule before — it names no repaired test:
+    # read by that rule, an existing test was not green before the Task, and
+    # a package recorded as green under `required` with that is refuted.
+    before = json.loads(json.dumps(manifest))
+    del before["tests"]["repaired"]
+    _reseal(world.package, before)
+    found = _points(world.package, world.remote, rerun=False)
+    assert found["matrix"].verdict == verify.REFUTED
+    assert found["matrix"].detail == (
+        f"recorded as green, but: {LANG} was not green before the Task (failure on"
+        f" the base commit)")
+    # And one that names other repaired tests than its matrix gives.
+    forged = json.loads(json.dumps(manifest))
+    forged["tests"]["repaired"] = []
+    _reseal(world.package, forged)
+    found = _points(world.package, world.remote, rerun=False)
+    assert found["matrix"].verdict == verify.REFUTED
+    assert found["matrix"].detail == ("the repaired tests the package names are not"
+                                      " the ones its matrix gives")
+
+
+@requires_docker
+def test_a_test_red_before_that_no_implementation_can_mend_names_the_way_out(
+        conn, forge_root, tmp_path, image):
+    """The hash case: the test Stage leaves the pinned contract's test as it
+    was, which the test gate accepts; the implementation cannot make it pass,
+    and the green gate refuses each attempt in words that name the test and the
+    way out. The words reach the Failure Report, the draft pull request and the
+    message a re-plan hands the Planner."""
+    world = _readme_world(conn, forge_root, tmp_path, [(NEW_PATH, NEW_TEST)])
+
+    assert world.outcome == "failed", world.attempts
+    assert _stages(world) == [("test", 1, "pass"), ("implementation", 1, "fail"),
+                              ("implementation", 2, "fail")]
+    said = (f"1 test that failed on the base commit still fails: {MUST_PASS} —"
+            f" `tests/test_readme.py` (`test_k6_vertrag_unveraendert`)")
+    for refused in world.attempts[1:]:
+        assert refused["reason"] == f"green: exit code 1; {said}"
+        assert f"detail: exit code 1; {said}" in refused["failure_report"]
+    body = world.forge.created[0]["body"]
+    assert said in body
+    # A re-plan quotes each failed attempt's reason, bounded: the way out and
+    # the file stand within the bound, before the names of the tests.
+    message = replan.message(replan.facts(conn, world.task))
+    assert f"{WAY_OUT} — `tests/test_readme.py`" in replan.span(
+        world.attempts[-1]["reason"], replan.REASON_CHARS)
+    assert f"{WAY_OUT} — `tests/test_readme.py`" in message
+
+
+@requires_docker
+def test_a_test_red_before_that_the_test_stage_removes_is_refused_at_the_test_gate(
+        conn, forge_root, tmp_path, image):
+    """Removed by a Task of type `change`: refused by name before any
+    implementation runs, with what to do instead."""
+    world = _readme_world(conn, forge_root, tmp_path,
+                          [(README_PATH, README_WITHOUT), (NEW_PATH, NEW_TEST)],
+                          task_type="change")
+
+    assert world.outcome == "failed", world.attempts
+    assert {row["stage"] for row in world.attempts} == {"test"}, [
+        (row["stage"], row["outcome"], row["reason"]) for row in world.attempts]
+    assert world.attempts[0]["reason"] == (
+        f"matrix: {VERTRAG} failed on the base commit and is not in the red run —"
+        f" {NEVER_REMOVED}")
+
+
+@requires_docker
+def test_while_the_matrix_only_reports_the_proof_run_refuses_the_removal(
+        conn, forge_root, tmp_path, image, monkeypatch):
+    """Where the matrix's sentences refuse nothing, the proof run, which
+    follows no setting, still does not retire such a test: the refusal is final
+    for the execution."""
+    resolved = settings.resolve({"gates.matrix.mode": "advisory"})
+    monkeypatch.setattr(projects, "settings_for",
+                        lambda slug, directory=None, *, deployment=None:
+                        (resolved, {"found": True, "refused": ""}))
+    world = _readme_world(conn, forge_root, tmp_path,
+                          [(README_PATH, README_WITHOUT), (NEW_PATH, NEW_TEST)],
+                          task_type="change")
+
+    assert world.outcome == "failed", world.attempts
+    assert _stages(world) == [("test", 1, "pass"), ("implementation", 1, "fail")]
+    assert world.attempts[-1]["reason"] == (
+        f"proof-run: {VERTRAG} failed on the base commit already and was removed —"
+        f" the proof run proves nothing of a test that was red before the Task, and"
+        f" such a test is never removed: put it back as it was; {MUST_PASS}")
+    proof = evidence.read_manifest(world.package)["tests"]["proof_run"]
+    assert proof["repairs"] is True
+    assert [(entry["test"], entry["how"], entry["base"], entry["end"])
+            for entry in proof["tests"]] == [(VERTRAG, "removed", "failure", "assertion")]
+    body = world.forge.created[0]["body"]
+    assert ("**1 that failed on the base commit already was removed**, so the Task"
+            " was refused.") in body
+    points = _points(world.package, world.remote, rerun=False)
+    assert points["proof-run"].verdict == verify.CONFIRMED, points["proof-run"].detail
+
+
+def _by_the_rule_before(patch) -> None:
+    """The Scheduler as it judged before this rule: a test red on the base
+    commit was refused at the test gate unless a Task of type `change` retired
+    it, and the proof run alone held what it retired."""
+    build, problems = matrix.build, matrix.proof_problems
+    patch.setattr(matrix, "build",
+                  lambda *args, **told: build(*args, **{**told, "repairs": False}))
+    patch.setattr(matrix, "proof_problems",
+                  lambda *args, **told: problems(*args, **{**told, "repairs": False}))
+
+
+@requires_docker
+def test_a_package_sealed_by_the_rule_before_is_read_by_it(
+        conn, fresh_db, forge_root, tmp_path, image, monkeypatch):
+    """A Task of type `change` that removed a test red on the base commit was
+    green by the rule before: the proof run showed it failing. Its package
+    names no repaired tests and no rule of its proof run, and `verify` and the
+    merge queue read it by that rule; the renewed package says the same rule.
+    The same package claiming the rule now is refuted where it differs."""
+    from test_evidence_carry import _reseal
+
+    with monkeypatch.context() as patch:
+        _by_the_rule_before(patch)
+        world = _readme_world(conn, forge_root, tmp_path,
+                              [(README_PATH, README_WITHOUT), (NEW_PATH, NEW_TEST)],
+                              task_type="change")
+    assert world.outcome == "reviewing", world.attempts
+    manifest = evidence.read_manifest(world.package)
+    assert [entry["end"] for entry in manifest["tests"]["proof_run"]["tests"]] == [
+        "assertion"]
+
+    # Sealed by the Scheduler of this day, it says the rule now, which it was
+    # not judged by.
+    found = _points(world.package, world.remote, rerun=False)
+    assert found["matrix"].verdict == verify.REFUTED
+    assert found["matrix"].detail == (
+        f"recorded as green, but: {VERTRAG} failed on the base commit and is not in"
+        f" the red run — {NEVER_REMOVED}")
+    assert found["proof-run"].verdict == verify.REFUTED
+
+    # As the Scheduler before this rule sealed it.
+    before = json.loads(json.dumps(manifest))
+    del before["tests"]["repaired"]
+    del before["tests"]["proof_run"]["repairs"]
+    _reseal(world.package, before)
+    _confirmed(world.package, world.remote)
+
+    answer = _prove_again(conn, fresh_db, forge_root, tmp_path, world)
+    assert (answer["state"], answer["result"]) == ("done", "proven"), answer
+    again = evidence.package_dir(world.project, world.task, world.epoch, 1)
+    renewed = evidence.read_manifest(again)["tests"]
+    assert "repaired" not in renewed and "repairs" not in renewed["proof_run"]
+    assert renewed["proof_run"]["problems"] == []
+    _confirmed(again, world.remote)
