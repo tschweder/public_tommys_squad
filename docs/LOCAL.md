@@ -51,7 +51,7 @@ reviewer               report              575     246    6357     1449
 testwriter             test                369     458    6627     1719
 testwriter-security    test                550     458    6807     1899
 testwriter-small       test                369     458    6627     1719
-planner                -                  1927    7943    9933     9933
+planner                -                  1928    7951    9942     9942
 ```
 
 Add the answer's room (`max_output`, or 2,048 tokens) and the conversation

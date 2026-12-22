@@ -76,6 +76,7 @@ and `planner_panel/auth.py`, which `register_all` does not call, so they are out
 | `agentctl.metrics` | `agentctl/metrics.py` | per-Task metrics, read from the queue's own columns, and the failed Tasks by group: model, infrastructure, no failed attempt, and the hint "possible Specification problem" beside them |
 | `agentctl.outline` | `agentctl/outline.py` | the Project Outline |
 | `agentctl.outline_refresh` | `agentctl/outline_refresh.py` | the builder keeps the outline current, and the record of the Documentation Units with it |
+| `agentctl.owner_words` | `agentctl/owner_words.py` | the owner's words a `change` Task quotes: what the owner said or wrote in a Planner session, the quotation of the section `## Rule it replaces` checked word for word against it with no model, and a re-cut that becomes a `change` only on the owner's word after the re-plan |
 | `agentctl.pdocs` | `agentctl/pdocs.py` | documentation units and stamps |
 | `agentctl.planner_hints` | `agentctl/planner_hints.py` | the Filing Hints the Planner's filing tools answer with, computed with no model |
 | `agentctl.planner_requests` | `agentctl/planner_requests.py` | the Planner asks, the builder answers |

@@ -103,6 +103,38 @@ def _finished(fresh_db, session, kinds_tail) -> bool:
     return kinds[-len(kinds_tail):] == list(kinds_tail)
 
 
+def _replied(fresh_db, session, replies: int) -> bool:
+    """Whether the session's last event is the Planner's ``replies``-th reply
+    to the owner: the `tool_result` marked delivered, which only the step that
+    ends a turn with `reply` writes."""
+    rows = _events(fresh_db, session)
+    delivered = [row for row in rows if row["kind"] == "tool_result"
+                 and row["payload"].get("delivered") is True]
+    return (len(delivered) == replies and rows[-1] is delivered[-1]
+            and [row["kind"] for row in rows[-len(REPLIED):]] == REPLIED)
+
+
+def _turn_ended(server, fresh_db, session, *, replies: int, what: str,
+                timeout: float = 15) -> None:
+    """Wait for the true end of a turn: its reply, the session's
+    ``replies``-th, is delivered, and TPH no longer counts the turn as running.
+
+    The kinds of the last events do not say it: a step that runs a tool, such
+    as a filing the tool refuses, ends with the same three kinds as the step
+    that replies. Nor does the reply's event alone: the turn's thread writes
+    it, returns, closes its connection and only then frees the session, so a
+    message sent at once can still be refused 409. The message route refuses
+    while TPH's running flag of the session is set; the stop route reads the
+    same flag and answers 409 exactly when it is free. It is asked only once
+    the reply is delivered, when the turn reads its stop flag no more, so the
+    asking changes nothing."""
+    wait_until(lambda: _replied(fresh_db, session, replies), what=what,
+               timeout=timeout)
+    wait_until(lambda: server.request("POST", f"/sessions/{session}/stop",
+                                      body=b"{}")[0] == 409,
+               what=f"TPH to free the session after {what}", timeout=timeout)
+
+
 def test_tph_starts_one_turn_whose_first_message_the_system_wrote(
         conn, fresh_db, planner_conn_factory, tph_servers, fake_model):
     project = make_project(conn)
@@ -133,17 +165,17 @@ def test_tph_starts_one_turn_whose_first_message_the_system_wrote(
 def test_the_turn_may_end_with_parked_drafts_that_name_the_task_they_replace(
         conn, fresh_db, planner_conn_factory, tph_servers, fake_model):
     """The Planner files the re-cut in the same turn, with no yes asked first,
-    and the drafts wait for the owner's go: nothing else moved."""
+    and the drafts wait for the owner's go: nothing else moved. The re-cut is
+    of the type the failed Task had: only the owner says that a rule is
+    replaced (the test below)."""
     project = make_project(conn)
     session = make_session(conn, project)
     task_id = failed_task(conn, project, session)
     intent = {"project": "replanproj", "title": "Round the net to cents",
-              "goal": ("Round the net to cents.\n\n## Rule it replaces\n\n"
-                       "- As it is: the net is not rounded.\n- As it shall be:"
-                       " to cents.\n- Where the owner said so: the re-plan."),
+              "goal": "Round the net to cents.",
               "acceptance_criteria": ["K1 cents"],
               "test_paths": ["tests/test_net.py"], "impl_paths": ["src/net.py"],
-              "acceptance": ACCEPTANCE, "replaces": task_id, "type": "change"}
+              "acceptance": ACCEPTANCE, "replaces": task_id, "type": "feature"}
     script, base_url = fake_model(
         {"content": None, "tool_calls": [{"name": "create_task", "arguments": intent}]},
         _done("Filed Task as a draft that replaces the failed one; give go when ready."))
@@ -153,8 +185,7 @@ def test_the_turn_may_end_with_parked_drafts_that_name_the_task_they_replace(
     status, _answer = _replan(server, task_id)
 
     assert status == 200
-    wait_until(lambda: _finished(fresh_db, session, REPLIED), what="the turn",
-               timeout=15)
+    _turn_ended(server, fresh_db, session, replies=1, what="the turn")
     kinds = [row["kind"] for row in _events(fresh_db, session)]
     assert "question" not in kinds
     drafts = conn.execute(
@@ -169,6 +200,50 @@ def test_the_turn_may_end_with_parked_drafts_that_name_the_task_they_replace(
     assert state == ("failed",)
 
 
+def test_in_the_re_plan_turn_a_re_cut_becomes_a_change_only_on_the_owners_word(
+        conn, fresh_db, planner_conn_factory, tph_servers, fake_model):
+    """The failed Task is a `feature`. The re-plan turn's re-cut as a `change`
+    is refused — the system wrote the turn's message, and no word of the owner
+    stands after it — and nothing is filed. Once the owner answered, the same
+    re-cut, quoting that answer, is filed."""
+    project = make_project(conn)
+    session = make_session(conn, project)
+    task_id = failed_task(conn, project, session)
+    answer = "Ja, das Netto wird ab jetzt auf Cent gerundet."
+    intent = {"project": "replanproj", "title": "Round the net to cents",
+              "goal": ("Round the net to cents.\n\n## Rule it replaces\n\n"
+                       "- As it is: the net is not rounded.\n- As it shall be:"
+                       " to cents.\n- Where the owner said so: the owner answered"
+                       f" \"{answer}\""),
+              "acceptance_criteria": ["K1 cents"],
+              "test_paths": ["tests/test_net.py"], "impl_paths": ["src/net.py"],
+              "acceptance": ACCEPTANCE, "replaces": task_id, "type": "change"}
+    filing = {"content": None, "tool_calls": [{"name": "create_task", "arguments": intent}]}
+    script, base_url = fake_model(filing, _done("May the rule change?"),
+                                  filing, _done("Filed the re-cut as a change."))
+    server = tph_servers(conn_factory=planner_conn_factory,
+                         endpoint_for=lambda: _endpoint(base_url))
+
+    assert _replan(server, task_id)[0] == 200
+    _turn_ended(server, fresh_db, session, replies=1, what="the re-plan turn")
+    results = [row["payload"]["content"] for row in _events(fresh_db, session)
+               if row["kind"] == "tool_result"]
+    assert f"Task {task_id} failed as a `feature`" in results[0]
+    assert "only on the owner's word" in results[0]
+    assert conn.execute("SELECT count(*) FROM tasks WHERE replaces = %s",
+                        (task_id,)).fetchone() == (0,)
+    conn.commit()
+
+    assert server.request("POST", f"/sessions/{session}/messages",
+                          body=json.dumps({"content": answer}).encode())[0] == 200
+    _turn_ended(server, fresh_db, session, replies=2, what="the owner's turn")
+    assert len(script.requests) == 4
+    drafts = conn.execute("SELECT state, task_type FROM tasks WHERE replaces = %s",
+                          (task_id,)).fetchall()
+    conn.commit()
+    assert drafts == [("parked", "change")]
+
+
 def test_a_re_plan_turn_offers_the_planner_the_tools_of_any_other_turn(
         conn, fresh_db, planner_conn_factory, tph_servers, fake_model):
     project = make_project(conn)
@@ -179,11 +254,11 @@ def test_a_re_plan_turn_offers_the_planner_the_tools_of_any_other_turn(
                          endpoint_for=lambda: _endpoint(base_url))
 
     assert _replan(server, task_id)[0] == 200
-    wait_until(lambda: _finished(fresh_db, session, REPLIED), what="the re-plan turn")
+    _turn_ended(server, fresh_db, session, replies=1, what="the re-plan turn")
     assert server.request("POST", f"/sessions/{session}/messages",
                           body=json.dumps({"content": "and now?"}).encode())[0] == 200
-    wait_until(lambda: len(script.requests) == 2
-               and _finished(fresh_db, session, REPLIED), what="the plain turn")
+    _turn_ended(server, fresh_db, session, replies=2, what="the plain turn")
+    assert len(script.requests) == 2
 
     def names(request):
         return sorted(tool["function"]["name"] for tool in request.get("tools") or [])

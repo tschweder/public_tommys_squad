@@ -270,6 +270,9 @@ CONNECTION_CALLS = {
     "conflicts.for_task": "read",
     # The Filing Hints, read with no model before a filing tool writes.
     "planner_hints.for_task": "read",
+    # What the owner said or wrote in the session, read before a `change` is
+    # filed to check its quotation.
+    "owner_words.of_session": "read",
     "status.stalled": "read",
     # Whether a section waits for the project's starter pull request.
     "starter.waiting_for": "read",

@@ -185,6 +185,7 @@ from . import (architecture, board_messages, codegraph, codegraph_store, config,
 from . import criteria as criteria_ids
 from . import starter
 from . import matrix
+from . import owner_words
 from . import planner_hints
 from . import endpoints as endpoints_module
 from . import profiles as profiles_module
@@ -1133,6 +1134,12 @@ def _replaces(conn, args: dict, problems: list, *, project, known: bool = True,
     return value
 
 
+def _replaced_by(conn, task_id: int):
+    """The Task a parked Task already names as the one it replaces, or ``None``."""
+    row = conn.execute("SELECT replaces FROM tasks WHERE id = %s", (task_id,)).fetchone()
+    return row[0] if row else None
+
+
 def _write_replaces(conn, task_id: int, replaced, actor: str) -> None:
     """The Task a parked Task replaces, in the caller's transaction, through the
     Planner's own function — the one thing its role may do with it."""
@@ -1386,7 +1393,8 @@ def _task_arguments(profiles_by_stage: dict[str, list[str]]) -> dict:
             "description": "\"feature\": tests first; existing tests stay as"
                            " they are. \"change\": a feature that replaces a"
                            " rule, so it may change or remove existing tests;"
-                           " its goal carries `## Rule it replaces`."
+                           " its goal carries `## Rule it replaces`, quoting the"
+                           " owner word for word."
                            " \"refactor\": behaviour stays — no `test_paths`,"
                            " `acceptance` runs the whole suite. \"protected\":"
                            " `impl_paths` names a Protected Path the owner must"
@@ -2547,7 +2555,7 @@ def tool_create_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     data = _collected(problems, lambda: _code_task(
         args, project=project,
         convention=_convention_when_needed(conn, project, args) if known else None,
-        conn=conn, known=known))
+        conn=conn, known=known, session=ctx.session))
     if problems:
         conn.rollback()
         raise FilingRefused(problems)
@@ -2587,9 +2595,11 @@ REMOVALS_WARNING = (f"the section \"{matrix.REMOVALS}\" has no effect: no Task"
 
 def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[dict]:
     """What a code Task is warned of when it is previewed or filed — warnings
-    only: the open Tasks its ``impl_paths`` overlap, and a section of its body
-    that nothing reads. The hints ``agentctl.planner_hints`` computes stand
-    beside them, read by each caller before it writes (:func:`_hints`).
+    only: the open Tasks its ``impl_paths`` overlap, a section of its body
+    that nothing reads, and a quotation of the owner nothing could check (a
+    ``change`` filed through the board's MCP door). The hints
+    ``agentctl.planner_hints`` computes stand beside them, read by each caller
+    before it writes (:func:`_hints`).
 
     ``conflicts.for_paths`` over the plan the server built, so what is compared
     is what the path gate will be given. It refuses nothing and changes
@@ -2600,6 +2610,8 @@ def _conflicts(conn, project_id, data: dict, *, slug: str, exclude=()) -> list[d
         return []
     unread = ([{"message": REMOVALS_WARNING}]
               if matrix.names_removals(data.get("body")) else [])
+    if data.get("unchecked"):
+        unread.append({"message": owner_words.UNCHECKED})
     found = conflicts.for_paths(conn, project_id,
                                 conflicts.impl_paths(data.get("plan")),
                                 exclude=exclude)
@@ -2785,8 +2797,8 @@ RULE_HEADING = stages.RULE_HEADING
 RULE_REFUSAL = (
     f"`goal`: a Task of type `change` carries a section `{RULE_HEADING}` in its"
     f" goal that says three things, each on a line of its own: the rule as it is,"
-    f" the rule as it shall be, and where the owner said so — in the owner's"
-    f" words where possible")
+    f" the rule as it shall be, and where the owner said so — in a quotation of"
+    f" the owner's own words")
 
 
 def _rule_problem(task_type, body) -> list[str]:
@@ -2796,8 +2808,61 @@ def _rule_problem(task_type, body) -> list[str]:
     return []
 
 
+def _owner_problems(conn, *, task_type, text, project, replaced, session,
+                    quote: bool = True, recut: bool = True) -> tuple[list[str], bool]:
+    """``(problems, unchecked)``: what the owner's words refuse of a ``change``
+    Task, and whether its quotation went unchecked (``agentctl.owner_words``).
+
+    From a Planner session, two things are read from what the owner said or
+    wrote there: the section ``## Rule it replaces`` of ``text`` quotes the
+    owner word for word (``quote``), and a Task that replaces ``replaced``, a
+    failed Task of another type, is a ``change`` only when a message or an
+    answer of the owner stands after the re-plan (``recut``). A call with no
+    session — the board's MCP door — has no owner's words to read: it keeps
+    the rule :func:`_rule_problem` holds it to, and ``unchecked`` is true so
+    its answer warns that the quotation was not checked. A section that rule
+    refuses is not read for a quotation: the refusal already says what it must
+    hold. Nothing here writes, and the caller's transaction stays open.
+    """
+    if task_type != "change" or conn is None or project is None:
+        return [], False
+    states = stages.states_rule(text)
+    if session is None:
+        unchecked = quote and states
+        if unchecked:
+            debuglog.emit(COMPONENT, "mcp.quote_unchecked", slug=project)
+        return [], unchecked
+    owner = owner_words.of_session(conn, session, project)
+    problems: list[str] = []
+    found = None
+    if quote and states:
+        found = owner_words.verdict(owner_words.rule_section(text), owner)
+        said = owner_words.refusal(found, owner)
+        if said:
+            problems.append(said)
+    was = None
+    if recut and replaced is not None:
+        row = conn.execute("SELECT state, task_type FROM tasks WHERE id = %s",
+                           (replaced,)).fetchone()
+        if row is not None and row[0] == "failed" and (row[1] or "feature") != "change":
+            was = row[1] or "feature"
+            again = owner_words.replan_refusal(replaced, was, owner)
+            if again:
+                problems.append(again)
+    debuglog.emit(COMPONENT, "mcp.quote_checked", slug=project, session=str(session),
+                  quotations=len(found.quotations) if found else None,
+                  missing=len(found.missing) if found else None,
+                  short=len(found.short) if found else None,
+                  owner_said=len(owner.said),
+                  files=sorted({path for path, _text in owner.files}),
+                  replaces=replaced, replaced_type=was,
+                  spoke_after_replan=owner.spoke_after_replan,
+                  refused=len(problems))
+    return problems, False
+
+
 def _code_task(args: dict, *, project, convention=None, conn=None,
-               known: bool = True) -> dict:
+               known: bool = True, session=None) -> dict:
     """One code Task, validated and built from its intent.
 
     The one place a code Task's arguments become a plan, an Acceptance Command
@@ -2839,7 +2904,17 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
         _collected(problems, _eligible, conn, project, chosen, CODE_STAGE_TYPES)
     priority = _collected(problems, _priority, args)
     planner_key = _collected(problems, _optional_string, args, "planner_key")
+    before_replaces = len(problems)
     replaced = _replaces(conn, args, problems, project=project, known=known)
+    # The owner's words, read from the session the call came from: the section's
+    # quotation, and a re-cut of a failed Task of another type that is filed as
+    # a `change` (a `replaces` that names no such Task is refused above).
+    authority, unchecked = ([], False) if not known or goal is None else \
+        _owner_problems(conn, task_type=stages.intent_type(args), text=goal,
+                        project=project, session=session,
+                        replaced=(replaced if len(problems) == before_replaces
+                                  else None))
+    problems.extend(authority)
     new_units = _new_doc_units(conn, args, problems, project=project, known=known)
     intended = _intended_architecture(conn, args, problems, project=project,
                                       known=known)
@@ -2891,6 +2966,9 @@ def _code_task(args: dict, *, project, convention=None, conn=None,
         "planner_key": planner_key,
         "skills": chosen,
         "replaces": replaced,
+        # A `change` filed with no Planner session: its answer says that the
+        # quotation was not checked (:func:`_conflicts`).
+        "unchecked": unchecked,
     }
 
 
@@ -3105,7 +3183,7 @@ def tool_preview_task(args: dict, conn, *, ctx: ToolContext) -> dict:
                     args, project=project,
                     convention=(_convention_when_needed(conn, project, args)
                                 if known else None),
-                    conn=conn, known=known))
+                    conn=conn, known=known, session=ctx.session))
     except (stages.StagesError, ToolError) as error:
         problems.extend(_problems_of(error))
     warnings = ([] if data is None or problems
@@ -3250,7 +3328,7 @@ def tool_create_plan(args: dict, conn, *, ctx: ToolContext) -> dict:
                 entry, project=project,
                 convention=(_convention_when_needed(conn, project, entry)
                             if known else None),
-                conn=conn, known=known)))
+                conn=conn, known=known, session=ctx.session)))
         problems.extend(f"{label}: {problem}" for problem in own)
         if data is not None and ref is not None:
             built[ref] = data
@@ -3616,7 +3694,10 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     priority = (current["priority"] if args.get("priority") is None
                 else _collected(problems, _priority, args))
     body = _collected(problems, _body_for_update, args, current["body"])
+    before_replaces = len(problems)
     replaced = _replaces(conn, args, problems, project=current["slug"], own=task)
+    replaces_refused = len(problems) != before_replaces
+    unchecked = False
     if body is not None:
         # In the order a create writes them: the intended architecture, then
         # the new units, so an update that changes neither leaves the body as
@@ -3624,6 +3705,21 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
         body = _intended_for_update(conn, args, problems, current, body)
         body = _units_for_update(conn, args, problems, current, body)
         problems.extend(_rule_problem(stages.intent_type(intent), body))
+        # The owner's words, for what this call changes: a section it rewrites
+        # or a type it makes `change` is quoted from them, and a re-cut it makes
+        # a `change` waits for the owner's word after the re-plan. A path fixed
+        # from another session leaves what the filing session checked.
+        retyped = stages.intent_type(intent) != current["type"]
+        authority, unchecked = _owner_problems(
+            conn, task_type=stages.intent_type(intent), text=body,
+            project=current["slug"], session=ctx.session,
+            replaced=(None if replaces_refused
+                      else replaced if args.get("replaces") is not None
+                      else _replaced_by(conn, task)),
+            quote=retyped or (owner_words.rule_section(body)
+                              != owner_words.rule_section(current["body"])),
+            recut=retyped or args.get("replaces") is not None)
+        problems.extend(authority)
     if problems:
         problems.extend(_profile_hints(pinned, current["slug"], conn))
         problems.extend(_close_paths(conn, current["slug"], intent))
@@ -3651,6 +3747,8 @@ def tool_update_parked_task(args: dict, conn, *, ctx: ToolContext) -> dict:
     # ones a Blocking Relation orders it with are not compared.
     warnings = conflicts.for_task(conn, task) if "impl_paths" in named else []
     warnings += hints
+    if unchecked:
+        warnings.append({"message": owner_words.UNCHECKED})
     conn.commit()
 
     debuglog.emit(COMPONENT, "mcp.task_updated", project=current["project_id"],
