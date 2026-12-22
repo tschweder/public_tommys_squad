@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agentctl import owner_words, planner_tools, stages  # noqa: E402
+from agentctl import debuglog, owner_words, planner_tools, stages  # noqa: E402
 from agentctl.tph import sessions  # noqa: E402
 from test_planner_tools import as_owner, as_planner, body_of, filed  # noqa: E402
 
@@ -419,6 +419,20 @@ def test_omission_marks_split_a_quotation_into_parts_each_found_on_its_own():
     assert not invented.holds and invented.missing
 
 
+def test_the_refusal_names_what_was_not_found_and_what_is_too_short_at_once():
+    the_words = words("Ja, rundet am Ende.", files=((CHANGE_FILE, AENDERUNG),))
+    found = owner_words.verdict(section("- Where: „the owner allowed it“ and „Ja“."),
+                                the_words)
+
+    refusal = owner_words.refusal(found, the_words)
+
+    assert found.missing == ("the owner allowed it",) and found.short == ("Ja",)
+    assert ("quotes words that were not found, word for word, in what the owner said"
+            " or wrote: “the owner allowed it”.") in refusal
+    assert ("And it quotes “Ja”, under three words and no whole message or answer of"
+            " the owner") in refusal
+
+
 def test_every_quotation_of_the_section_must_be_found():
     """One real quotation does not carry an invented one beside it."""
     found = owner_words.verdict(
@@ -645,6 +659,29 @@ def test_a_file_read_in_pieces_is_one_text(conn):
                         **honest("abgleich", ABGLEICH_UNDER_THE_RULE)}, session) == []
 
 
+def test_a_gap_between_two_pieces_of_a_file_is_not_read_across(conn):
+    """Two pieces the session read with text between them it did not read:
+    each counts, and a quotation across the unread text is not found."""
+    text = owner_file("abgleich")
+    cut = text.index("Jetzt darf das Bankdatum") + len("Jetzt darf")
+    resume = cut + len(" das Bankdatum")
+    project_id = make_project(conn, "quote-gap")
+    session = make_session(conn, project_id)
+    owner_says(conn, session, order("abgleich"))
+    read(conn, project_id, session, CHANGE_FILE, text[:cut])
+    read(conn, project_id, session, CHANGE_FILE, text[resume:], offset=resume)
+
+    def problems(quoted):
+        return joined(problems_of(conn, "preview_task", {"project": "quote-gap", **honest(
+            "abgleich", section("- As it is: a.", "- As it shall be: b.",
+                                f"- Where the owner said so: „{quoted}“"))}, session))
+
+    assert problems("Stufe 1 erlaubt eine Toleranz") == ""
+    assert problems("bei mehreren Kandidaten gewinnt der mit dem kleinsten Abstand") == ""
+    assert "“Jetzt darf das Bankdatum bis zu drei Tage”" in problems(
+        "Jetzt darf das Bankdatum bis zu drei Tage")
+
+
 def test_the_owners_answer_and_pasted_text_count_and_the_planners_question_does_not(conn):
     project_id = make_project(conn, "quote-answers", protected=[])
     session = make_session(conn, project_id)
@@ -760,6 +797,37 @@ def test_a_call_without_a_session_still_needs_the_three_lines(conn):
     assert planner_tools.RULE_REFUSAL in problems_of(conn, "preview_task", args, None)
 
 
+def test_a_checked_and_an_unchecked_quotation_are_recorded(conn, monkeypatch):
+    """What the check read and decided is in the event log: from a session,
+    `mcp.quote_checked` with its counts; through the MCP door,
+    `mcp.quote_unchecked`."""
+    recorded = []
+    monkeypatch.setattr(debuglog, "emit", lambda component, kind, **fields: (
+        recorded.append((component, kind, fields))))
+    project_id = make_project(conn, "quote-events",
+                              protected=["docs/BRIEF.md", CHANGE_FILE])
+    session = make_session(conn, project_id)
+    task_67 = failed_task(conn, project_id)
+    replan(conn, session, task_67)
+
+    problems_of(conn, "create_task", {"project": "quote-events", **TASK_69,
+                                      "replaces": task_67}, session)
+    warnings_of(conn, "preview_task", {"project": "quote-events", **TASK_69}, None)
+
+    checked = [fields for component, kind, fields in recorded
+               if (component, kind) == (planner_tools.COMPONENT, "mcp.quote_checked")]
+    unchecked = [fields for component, kind, fields in recorded
+                 if (component, kind) == (planner_tools.COMPONENT, "mcp.quote_unchecked")]
+    assert len(checked) == 1
+    assert {key: checked[0][key] for key in (
+        "slug", "session", "quotations", "missing", "short", "owner_said", "files",
+        "replaces", "replaced_type", "spoke_after_replan", "refused")} == {
+        "slug": "quote-events", "session": session, "quotations": 1, "missing": 1,
+        "short": 0, "owner_said": 0, "files": [], "replaces": task_67,
+        "replaced_type": "feature", "spoke_after_replan": False, "refused": 2}
+    assert unchecked == [{"slug": "quote-events"}]
+
+
 def test_a_feature_is_neither_checked_nor_warned(conn):
     project_id = make_project(conn, "quote-feature", protected=[])
     session = make_session(conn, project_id)
@@ -846,6 +914,48 @@ def test_an_update_that_makes_a_re_cut_a_change_waits_for_the_owners_word(conn):
                                   {"task": draft, "type": "change"}, session))
 
     assert f"Task {task} failed as a `feature`" in problems
+
+
+def test_an_update_that_names_the_task_it_replaces_waits_for_the_owners_word(conn):
+    """A `change` filed in the re-plan turn without `replaces` is held to its
+    quotation alone; naming the failed `feature` afterwards makes it a re-cut,
+    and a re-cut is a `change` only on the owner's word after the re-plan."""
+    project_id = make_project(conn, "quote-update-replaces", protected=[])
+    session = make_session(conn, project_id)
+    owner_says(conn, session, "Ja, die letzten Teile bekommen den Rest.")
+    task = failed_task(conn, project_id)
+    replan(conn, session, task)
+    unnamed = recut("quote-update-replaces", task)
+    del unnamed["replaces"]
+    draft = filed(call(conn, "create_task", unnamed, session))
+
+    refused = joined(problems_of(conn, "update_parked_task",
+                                 {"task": draft, "replaces": task}, session))
+
+    assert f"Task {task} failed as a `feature`" in refused
+    assert "only on the owner's word" in refused
+    assert conn.execute("SELECT replaces FROM tasks WHERE id = %s",
+                        (draft,)).fetchone() == (None,)
+    conn.commit()
+
+    said(conn, session, "answer", {"id": "call_2_0", "content": "Ja, ersetzt sie."})
+
+    assert problems_of(conn, "update_parked_task", {"task": draft, "replaces": task},
+                       session) == []
+    assert conn.execute("SELECT replaces FROM tasks WHERE id = %s",
+                        (draft,)).fetchone() == (task,)
+    conn.commit()
+
+
+def test_an_update_through_the_mcp_door_that_makes_a_task_a_change_is_warned(conn):
+    make_project(conn, "quote-door-type", protected=[])
+    task = filed(call(conn, "create_task", {"project": "quote-door-type", **TASK_69,
+                                            "type": "feature"}, None))
+
+    said_here = warnings_of(conn, "update_parked_task", {"task": task, "type": "change"},
+                            None)
+
+    assert owner_words.UNCHECKED in said_here
 
 
 def test_an_update_is_told_everything_it_lacks_at_once(conn):
