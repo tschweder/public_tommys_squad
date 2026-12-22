@@ -211,6 +211,9 @@ EXISTING_TESTS_NOTE = ("A test already in a file you change stays as it is: it "
 # replaces, and nothing else about the tests that were there. The note points
 # at the section of the goal that states that rule (`stages.RULE_HEADING`),
 # which every `change` Task carries: the Planner's tools refuse one without it.
+# A test that already fails before the Task is no test of the old rule: the
+# proof run would only show it failing, so the gate refuses its removal, and
+# the Worker is told so before it starts.
 EXISTING_TESTS_NOTE_CHANGE = (
     "This Task replaces a rule — its goal's section \"Rule it replaces\" says "
     "the rule as it is and as it shall be — so you may retire an existing test "
@@ -222,7 +225,9 @@ EXISTING_TESTS_NOTE_CHANGE = (
     "rule changes, each in its place, and put a new entry at the end; where "
     "the list is built otherwise you cannot change one case of it. "
     "A helper, fixture or constant that existing tests use is left as it is: a "
-    "test that needs it differently gets its own.")
+    "test that needs it differently gets its own. A test that already fails "
+    "before this Task is never removed: leave it as it is, or change it so that "
+    "it fails now and passes after the implementation.")
 
 # What a test Worker is told, up front, about the proof run — in every Task
 # that may retire a test: a Task of type `change`, and any Task while the

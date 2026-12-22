@@ -405,6 +405,20 @@ def test_the_test_worker_of_a_change_task_is_told_it_may_retire_a_test():
         assert briefing.EXISTING_TESTS_NOTE in plain and note not in plain
 
 
+def test_the_test_worker_of_a_change_task_is_told_a_test_red_before_is_never_removed():
+    """A test that already fails before the Task — an owner's commit can turn
+    one red — is no test of the old rule: the gate refuses its removal, and the
+    Worker is told so before it starts, with what it may do instead."""
+    stage = PLAN["stages"][0]
+    text = briefing.worker_briefing({**TASK, "task_type": "change"}, PLAN, stage,
+                                    stage["workers"][0])
+    said = ("A test that already fails before this Task is never removed: leave it as"
+            " it is, or change it so that it fails now and passes after the"
+            " implementation.")
+    assert said in briefing.EXISTING_TESTS_NOTE_CHANGE and said in text
+    assert "may remove" not in briefing.EXISTING_TESTS_NOTE_CHANGE
+
+
 def test_a_test_worker_that_may_retire_a_test_is_told_of_the_proof_run_up_front():
     """Every test briefing of a Task that may retire tests says, before the
     Worker starts, that a test it changes or removes is run unchanged against
