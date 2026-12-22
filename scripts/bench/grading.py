@@ -609,10 +609,12 @@ def measures(repo: Path, *, graph_of=None, docs_dir: str = DOCS_DIR,
 
     ``documentation``: the Documentation Units the tree holds, those whose
     Stamp is stale, and those whose ``covers`` match no file. ``model``: the
-    files no element covers — files under the docs directory are documentation
-    themselves, as for the product's own check of a Task's added files, and
-    the model's own file is not counted — and the elements whose path globs
-    match no file. Units and Stamps are read by `agentctl.pdocs`, paths are
+    files no element covers, and the elements whose path globs match no file.
+    Files under the docs directory are not held to the model, nor is the
+    model's own file: they are documentation, and where documentation is
+    switched on the Scheduler writes a Changelog Fragment there for every
+    Task, which would count against exactly the Arm that maintains its
+    documentation. Units and Stamps are read by `agentctl.pdocs`, paths are
     matched by `agentctl.gates.matches`, and the model is the graph
     `agentctl.architecture` normalises.
 

@@ -288,6 +288,20 @@ def test_a_model_no_parse_is_known_of_is_said_to_be_unmeasured(suite, tmp_path):
         "note": "the tree holds no docs/architecture/workspace.dsl"}
 
 
+def test_the_measures_look_where_a_runs_project_files_put_documentation_and_the_model(
+        suite):
+    """The grader reads a tree, not a project file: where it looks for the
+    Documentation Units and the Architecture Model is where `create` tells
+    every project of a run to keep them."""
+    import yaml
+
+    written = yaml.safe_load(orders.project_file(
+        suite, suite.project("a1"), slug="x-a1", owner="bench"))
+    assert written["docs"]["directory"] == grading.DOCS_DIR
+    assert written["architecture"]["path"] == grading.MODEL_PATH
+    assert invented.MODEL == grading.MODEL_PATH
+
+
 def test_the_measures_read_a_copy_without_links(suite, tmp_path):
     tree = _seed(suite, tmp_path / "tree")
     (tree / "docs" / "units" / "linked.md").symlink_to("/etc/passwd")
