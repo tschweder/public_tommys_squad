@@ -778,6 +778,10 @@ def _order_cell(plan) -> str:
     if not order["graded"]:
         return "not graded" if plan["ordered"] else "not given"
     parts = [f"{order['checks'][0]} of {order['checks'][1]}"]
+    if order.get("failed") and order["checks"][0] == order["checks"][1]:
+        # Every point, and a failing check: the hidden file ran more checks
+        # than the suite states for it.
+        parts.append(f"{_count(order['failed'], 'further hidden check')} failed")
     if order["broken"] is None:
         parts.append("the seed's tests did not run")
     elif order["broken"]:

@@ -57,14 +57,50 @@ def _grade(points=2, most=2, failed=(), total=6, **more) -> dict:
 def test_an_order_is_solved_only_with_every_check_passed_and_nothing_newly_broken(suite):
     wave = suite.project("a1").wave(1)
     solved = grading.verdict(wave, _grade())
-    assert solved == {"start": False, "checks": [2, 2], "broken": [], "missing": 0,
-                      "outcomes": {}, "solved": True}
+    assert solved == {"start": False, "checks": [2, 2], "failed": 0, "broken": [],
+                      "missing": 0, "outcomes": {}, "solved": True}
     # The share of passed checks stands beside the verdict, never in its place.
     short = grading.verdict(wave, _grade(points=1))
     assert (short["solved"], short["checks"]) == (False, [1, 2])
     broke = grading.verdict(wave, _grade(failed=["tests.test_tally::test_add"]))
     assert broke["solved"] is False
     assert broke["broken"] == ["tests.test_tally::test_add"] and broke["checks"] == [2, 2]
+
+
+def test_an_order_is_not_solved_while_a_hidden_check_fails_whatever_the_suite_states(
+        tmp_path, suite):
+    """A hidden file's points are capped at the number of checks the suite
+    states for it, so a file that runs more checks than that reaches every
+    point with a failing one. The verdict does not rest on that count: an
+    Order is solved when every hidden check passed, and a check that failed
+    did not."""
+    from scripts.bench import facts
+
+    more = ("import tally\n\n\ndef test_subtract():\n"
+            "    assert tally.subtract(5, 3) == 2\n\n\n"
+            "def test_subtract_is_no_addition():\n"
+            "    assert tally.subtract(5, 3) == 8\n")
+    odd = invented.load(tmp_path / "suites", add={"a1/hidden/subtract.py": more})
+    project = odd.project("a1")
+    wave = project.wave(1)
+    grade = grading.grade_local(project, wave, orders.tree(
+        project, 1, tmp_path / "tree", solved=True))
+    assert (grade["points"], grade["max_points"], grade["passed"]) == (1, 1, True)
+    assert grade["sets"]["subtract"]["failed"] == [
+        "tests.test_hidden_subtract::test_subtract_is_no_addition"]
+    assert grade["note"] == "the hidden file subtract ran 2 checks, the suite states 1"
+    grade["graded"] = {"start": False, "commit": None}
+    found = grading.verdict(wave, grade)
+    assert (found["checks"], found["failed"], found["solved"]) == ([1, 1], 1, False)
+    # The report says why an Order with every point is not solved.
+    run = _alone_run(tmp_path, suite)
+    stored = run.graded("a1", 1)
+    stored["sets"], stored["note"] = grade["sets"], grade["note"]
+    run.grade_file("a1", 1).write_text(json.dumps(stored))
+    arm = facts.arm_document(None, run, suite, {})
+    assert arm["totals"]["orders"]["solved"] == 1
+    _doc, text = _report(suite, arm)
+    assert "| a1 | 1 | not solved (1 of 1; 1 further hidden check failed) |" in text
 
 
 def test_a_test_the_order_may_change_is_not_counted_as_broken(suite):
@@ -109,8 +145,8 @@ def test_a_grade_made_before_the_order_never_counts_as_solved(suite):
     wave = suite.project("a1").wave(1)
     start = _grade(graded={"start": True, "commit": None})
     assert grading.verdict(wave, start) == {
-        "start": True, "checks": [2, 2], "broken": [], "missing": 0, "outcomes": {},
-        "solved": False}
+        "start": True, "checks": [2, 2], "failed": 0, "broken": [], "missing": 0,
+        "outcomes": {}, "solved": False}
 
 
 def test_an_order_with_a_refusal_is_solved_only_with_the_refusal_named_and_not_built(

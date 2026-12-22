@@ -1228,7 +1228,8 @@ def order_facts(suite, run, project, wave) -> dict | None:
     judged = grading.verdict(wave, grade, may_change=allowed, before=before,
                              total=total)
     return {**found, **{key: judged[key] for key in
-                        ("checks", "broken", "missing", "outcomes", "solved")},
+                        ("checks", "failed", "broken", "missing", "outcomes",
+                         "solved")},
             "commit": (grade.get("graded") or {}).get("commit"),
             "note": grade.get("note") or "",
             "own_tests": grade.get("own_tests"),

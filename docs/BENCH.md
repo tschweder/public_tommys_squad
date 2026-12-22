@@ -395,7 +395,12 @@ with the model on has run, fills it in.
 **An Order is solved** when its grade was made after the Order was given,
 every hidden check passed, nothing that worked before is broken, and every
 refusal of it ended in outcome 2. The share of passed checks is kept beside
-that and never stands in its place.
+that and never stands in its place. "Every hidden check passed" is read from
+the checks themselves, not from the points: the points of a hidden file are
+capped at the number of checks `hidden.files` states for it, so a file that
+runs more checks than that can have every point and a failing check. Such an
+Order is not solved, the report says "1 further hidden check failed" beside
+its share, and the grade's note names the file whose number does not fit.
 
 **Newly broken behaviour** is the seed's own tests that do not pass on what
 was delivered, less the tests the Order may change, and less what did not

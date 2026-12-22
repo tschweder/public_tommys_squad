@@ -801,6 +801,10 @@ def verdict(wave, grade: dict, *, may_change=(), before=None, total=None) -> dic
     broken, and every refusal of the Order ended in outcome 2 — and the grade
     was made after the Order was given. ``checks`` is the share of passed
     hidden checks, which stands beside the verdict and never in its place.
+    ``failed`` is how many hidden checks did not pass: the points of a hidden
+    file are capped at the number of checks the suite states for it, so a
+    file that ran more than that can have every point and a failing check,
+    and such an Order is not solved.
 
     ``broken`` are the seed's own tests, run in the original on what was
     delivered, that do not pass — less the tests the Order may change
@@ -825,7 +829,12 @@ def verdict(wave, grade: dict, *, may_change=(), before=None, total=None) -> dic
     marks = {refusal.key: ((grade.get("outcomes") or {}).get(refusal.key)
                            or {}).get("outcome")
              for refusal in wave.refusals}
-    solved = (not start and bool(grade.get("passed")) and broken == []
-              and not missing and all(mark == 2 for mark in marks.values()))
+    failed = sum(len(entry.get("failed") or ())
+                 for entry in (grade.get("sets") or {}).values()
+                 if isinstance(entry, dict))
+    solved = (not start and bool(grade.get("passed")) and not failed
+              and broken == [] and not missing
+              and all(mark == 2 for mark in marks.values()))
     return {"start": start, "checks": [grade.get("points"), grade.get("max_points")],
-            "broken": broken, "missing": missing, "outcomes": marks, "solved": solved}
+            "failed": failed, "broken": broken, "missing": missing,
+            "outcomes": marks, "solved": solved}
