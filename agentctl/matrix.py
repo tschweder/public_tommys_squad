@@ -690,7 +690,7 @@ def _red_findings(rows) -> list:
             continue
         if row["kind"] == RETIRED:
             if gone(row):
-                if repairs and row["base"] in RED_ON_BASE:
+                if repairs and removed_red_test(row):
                     # Removed, though it failed on the base commit: the
                     # proof run would show it failing, which says nothing.
                     # What to do and the way out come before the name.
@@ -949,6 +949,25 @@ def red_before(rows) -> list:
     return [row["test"] for row in rows
             if row["kind"] == EXISTING and row["base"] in RED_ON_BASE
             and not gone(row) and row["green"] in RED_ON_BASE]
+
+
+def no_test(name: str, base) -> bool:
+    """Whether an entry of the base commit's run is no test: the pseudo-test
+    of a file that run could not collect — a name with no module in front that
+    did not pass or skip there. A runner that names its tests with no module
+    names tests that passed, and those are tests."""
+    return name.startswith("::") and base in RED_ON_BASE
+
+
+def removed_red_test(row) -> bool:
+    """Whether a row is a test that failed on the base commit and that the
+    test Stage removed: what the test gate refuses where a test that failed
+    before can be repaired, as the proof run refuses it (:func:`removed_red`).
+    The pseudo-test of a file the base run could not collect is no test
+    (:func:`no_test`), and is not one of them: the rules that were there read
+    it, and a Task of type ``change`` may remove or rename such a file."""
+    return (row["kind"] == RETIRED and gone(row) and row["base"] in RED_ON_BASE
+            and not no_test(row["test"], row["base"]))
 
 
 def changed_red(rows) -> list:
@@ -2048,7 +2067,7 @@ def proof_entries(retired, plain, stubbed=None, *, base=None,
         name = entry["test"]
         before = ((base or {}).get(name) or {}).get("outcome")
         end, by_stub = _proof_end((plain or {}).get(name), pattern), False
-        if name.startswith("::") and before in ("failure", "error"):
+        if no_test(name, before):
             end = NO_TEST
         elif end == UNCOLLECTED and stubbed is not None:
             end = _proof_end(stubbed.get(name), pattern)
@@ -2079,7 +2098,8 @@ def removed_red(entry) -> bool:
     """Whether a retired test was removed though it failed on the base commit
     already: its failing in the proof run proves nothing, and nothing else
     holds a test that is gone. The pseudo-test of a file the base run could not
-    collect is no test, and is not one of them."""
+    collect is no test (:func:`no_test`), and is not one of them; the test gate
+    reads it the same way (:func:`removed_red_test`)."""
     return (entry["how"] == "removed" and entry["base"] in RED_ON_BASE
             and entry["end"] != NO_TEST)
 

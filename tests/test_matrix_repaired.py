@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agentctl import (carry, evidence, matrix, projects, queue,  # noqa: E402
-                      replan, settings, verify)
+                      replan, settings, spec_hint, verify)
 from agentctl.testing.fake_model import FakeModel  # noqa: E402
 from _support import (  # noqa: E402,F401
     _claim,
@@ -365,6 +365,56 @@ def test_a_test_red_before_that_is_removed_is_refused_at_the_test_gate(task_type
          f" rule is filed with `type: \"change\"`"])
 
 
+# What pytest reports of a test file it could not collect: one pseudo-test with
+# the file's module and no test in front, which fails.
+ALT = "::tests.test_alt"
+NOT_COLLECTED = {"outcome": "error", "type": "", "message": "collection failure"}
+STAYS_IN_A_FEATURE = (f"{ALT} was in the suite before the Task and is not in the red"
+                      f" run — an existing test stays as it is in this Task; a Task"
+                      f" that replaces a rule is filed with `type: \"change\"`")
+
+
+@pytest.mark.parametrize("task_type", ["feature", "change"])
+def test_the_pseudo_test_of_a_file_the_base_run_could_not_collect_is_no_removed_test(
+        task_type):
+    """A test file the base commit's run could not collect is one pseudo-test
+    there, and no test: the proof run reads it as none. The test gate agrees.
+    Where the test Stage removes the file, or renames it, the rules that were
+    there read it: a Task of type `change` may, and its proof run has nothing
+    to prove of it; a `feature` is refused as before, with the type a Task that
+    replaces a rule is filed with, and the hint says that type. A test that
+    failed on the base commit and was removed beside it is still refused."""
+    change = task_type == "change"
+    base = {ALT: NOT_COLLECTED, DECISIONS: PASS}
+    told = {"retires": change, "task_type": task_type}
+    removed = {DECISIONS: PASS, NEW: FAIL}
+    renamed = {**removed, "tests.test_alt_neu::test_k3_alt": FAIL}
+
+    for red in (removed, renamed):
+        rows = _rows(base, red, **told)
+        assert [row["kind"] for row in rows if row["test"] == ALT] == ["retired"]
+        assert matrix.red_problems(rows) == ([] if change else [STAYS_IN_A_FEATURE])
+        assert matrix.red_problems(rows) == matrix.red_problems(
+            _rows(base, red, repairs=False, **told))
+        assert spec_hint.retired_fact(rows, task_type) == (
+            None if change else {"pattern": spec_hint.RETIRED, "tests": [ALT]})
+
+        # The proof run of what the test gate let through says the same.
+        retired = _retired(*[(entry["test"], entry["how"])
+                             for entry in matrix.retired(rows)])
+        plain = {ALT: NOT_COLLECTED, DECISIONS: PASS}
+        entries = matrix.proof_entries(retired, plain, base=base)
+        assert [(entry["test"], entry["how"], entry["end"]) for entry in entries] == [
+            (ALT, "removed", "no test")]
+        assert not matrix.removed_red(entries[0])
+        assert matrix.proof_problems(entries, plain, retired=retired) == []
+
+    # Beside it, a test that failed on the base commit and was removed.
+    both = _rows({**base, VERTRAG: FAIL}, removed, **told)
+    assert matrix.red_problems(both) == (
+        [REMOVED_AT_RED] if change else [STAYS_IN_A_FEATURE, REMOVED_AT_RED])
+
+
 def test_a_test_red_before_that_is_changed_is_held_like_every_changed_test():
     """A Task of type `change` may change it: its new form must fail before the
     implementation and pass after it. A `feature` may not change it."""
@@ -580,7 +630,9 @@ def test_the_glossary_and_the_proofs_say_where_a_repaired_test_counts():
     for said in ("whose proof run says `repairs` while its test results do not name"
                  " their repaired tests, or the other way round",
                  "A package that retired no test holds no proof run",
-                 "whose matrix is `off` reads no matrix and makes no proof run"):
+                 "whose matrix is `off` reads no matrix and makes no proof run",
+                 "A file the base run could not collect is no such test",
+                 "a Task of type `change` may remove or rename such a file"):
         assert said in section, said
 
 

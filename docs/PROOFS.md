@@ -278,7 +278,11 @@ refusals say what to do and the way out before the test's name: `a test that fai
 pass after the implementation, or its file is left out of the Acceptance
 Command — <test> is not in the red run`. A `feature` that removed such a test
 gets no hint that it may belong to type `change`: that type may not remove it
-either. A Task of type `change` may change it: its new form must
+either. A file the base run could not collect is no such test: its one
+pseudo-test there, `::<module>`, is no test, the proof run reads it as none,
+and so does the test gate — a Task of type `change` may remove or rename such
+a file, and a `feature` that does is refused as before, with the hint. A Task
+of type `change` may change a test that failed on the base commit: its new form must
 fail before the implementation and pass after it, as every changed test, and
 the pull request names it at its top beside the repaired ones.
 
