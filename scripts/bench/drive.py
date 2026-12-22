@@ -404,7 +404,8 @@ def _create(args) -> int:
 
 def _halt_once(owner, run, guard, reason: str) -> None:
     """Pause the run's projects the first time the step is seen stopped at a
-    cap, or halted for a figure that could not be read."""
+    cap, or halted for a figure that could not be read or for a provider's
+    answer that the account has no money left."""
     step = guard.step() or {}
     since = step.get("stopped") or step.get("halted")
     if not since:

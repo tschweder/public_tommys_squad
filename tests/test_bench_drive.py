@@ -1858,6 +1858,77 @@ def test_an_empty_account_halts_the_step_pauses_the_run_and_resume_is_the_way_ba
     assert step()["halted"]["cause"] == money.EMPTY_CAUSE
 
 
+#: A step whose figure is the OpenRouter key's own answer.
+KEY_STEP = ["--go-by", "Thomas", "--go-at", "2026-12-17T09:00:00Z", "--cap",
+            "openrouter=5", "--source", "openrouter=openrouter-key:OPENROUTER_API_KEY"]
+#: The key as read before the first step of 2026-12-20 (a weekly limit of 50 USD,
+#: 24.56 left), and the same key 0.50 USD later with nothing left of its limit:
+#: under the step's cap, so it is the empty account that halts and no cap.
+KEY_READ = {"data": {"usage": 25.438944419, "usage_weekly": 25.4377, "limit": 50,
+                     "limit_remaining": 24.56, "limit_reset": "weekly"}}
+KEY_SPENT = {"data": {"usage": 25.938944419, "usage_weekly": 50.0, "limit": 50,
+                      "limit_remaining": 0, "limit_reset": "weekly"}}
+
+
+def _key_answers(monkeypatch) -> list:
+    """The key's own answers, as a test sets them: the last one is read. The
+    reading is the real one; only the address it fetches is a fake."""
+    real = money.openrouter_key
+    answers = [KEY_READ]
+    monkeypatch.setattr(money, "openrouter_key", lambda env, path="": real(
+        env, path, fetch=lambda url, headers: answers[-1], environ={env: "k-secret"},
+        base="https://provider.example/api/v1"))
+    return answers
+
+
+def _pauses(panel) -> list:
+    return [call for call in panel.calls
+            if call[1].endswith("/control") and call[2] == {"desired": "paused"}]
+
+
+def test_the_guard_command_halts_the_step_and_pauses_the_run_once_on_an_empty_account(
+        tmp_path, monkeypatch, capsys):
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    answers = _key_answers(monkeypatch)
+    assert drive.main(["step-open", *common, "--step", "s1", *KEY_STEP]) == 0
+    assert drive.main(["guard", *common]) == 0
+    assert _pauses(panel) == []
+    answers.append(KEY_SPENT)
+    capsys.readouterr()
+    assert drive.main(["guard", *common]) == 3
+    said = capsys.readouterr().out
+    assert "0 USD left of its limit" in said and "k-secret" not in said
+    assert set(panel.control.values()) == {"paused"} and len(_pauses(panel)) == 5
+    step = json.loads(run.money.read_text())["steps"][0]
+    assert step["halted"]["cause"] == money.EMPTY_CAUSE and step["stopped"] is None
+    # The next reading meets the same answer: exit code 3 again, and the run is
+    # not paused a second time.
+    assert drive.main(["guard", *common]) == 3
+    assert len(_pauses(panel)) == 5
+    assert [line["kind"] for line in actions.read(run.actions)] == ["halt"]
+
+
+def test_the_watch_command_halts_the_step_when_its_reading_meets_an_empty_account(
+        tmp_path, monkeypatch, capsys):
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    plan = [*common, "--project", "zins", "--wave", "1"]
+    answers = _key_answers(monkeypatch)
+    assert drive.main(["step-open", *common, "--step", "s1", *KEY_STEP]) == 0
+    assert drive.main(["order", *plan]) == 0
+    answers.append(KEY_SPENT)
+    capsys.readouterr()
+    assert drive.main(["watch", *plan, "--max-seconds", "0"]) == 3
+    assert "0 USD left of its limit" in capsys.readouterr().out
+    assert set(panel.control.values()) == {"paused"} and len(_pauses(panel)) == 5
+    step = json.loads(run.money.read_text())["steps"][0]
+    assert step["halted"]["cause"] == money.EMPTY_CAUSE and step["stopped"] is None
+    assert [line["kind"] for line in actions.read(run.actions)] == ["order", "halt"]
+    # Nothing that can spend starts while the key says so.
+    assert drive.main(["yes", *plan, "--text", "Ja."]) == 3
+    assert drive.main(["resume", *common]) == 2
+    assert "0 USD left of its limit" in capsys.readouterr().err
+
+
 def test_a_halted_step_can_be_closed_though_its_tasks_never_end(tmp_path, monkeypatch,
                                                               capsys):
     panel, run, common = _driven(tmp_path, monkeypatch)
