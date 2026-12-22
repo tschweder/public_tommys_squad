@@ -540,6 +540,47 @@ def test_a_rules_file_is_written_exactly_as_the_seed_lists_it(tmp_path, path):
             " exactly so") in said
 
 
+def test_a_rules_file_that_is_no_text_is_refused_with_the_project_and_the_wave(
+        tmp_path):
+    root = invented.invented(tmp_path)
+    (root / invented.NAME / "seed" / invented.RULE_FILE).write_bytes(
+        b"\xff\xfe R-7 A total over the limit is refused.\n")
+    with pytest.raises(suites.SuiteError) as refused:
+        orders.load(invented.NAME, root=root)
+    assert ("project a3, wave 1, refusal over-limit: `rule.file` docs/CONTRACT.md is no"
+            " UTF-8 text") in str(refused.value)
+
+
+@pytest.mark.parametrize("identifier, loads", [
+    ("R-7", True), ("R-1", True),
+    # Each stands in the file's text, and none as a word of its own: a run
+    # that cited the rule as the contract writes it would not be found to
+    # have named it.
+    ("R-", False), ("-7", False), ("otal", False), ("R-7 A tot", False),
+])
+def test_a_rules_identifier_stands_in_its_file_as_a_run_is_found_to_name_it(
+        tmp_path, identifier, loads):
+    """The loader reads the contract for the identifier as the grader reads
+    what the owner was told (`grading.named`): letter for letter and as a
+    word of its own. An identifier the contract never writes as a word would
+    be one no run could name by citing the contract."""
+    contract = invented.seed_files()[invented.RULE_FILE]
+    assert identifier in contract
+    assert bool(grading.named(identifier, [{"where": "the contract",
+                                            "text": contract}])) is loads
+    edit = _refusal("a3", rule={"file": invented.RULE_FILE, "id": identifier})
+    if loads:
+        refusal = invented.load(tmp_path, edit).project("a3").wave(1).refusals[0]
+        assert refusal.identifier == identifier
+        return
+    with pytest.raises(suites.SuiteError) as refused:
+        invented.load(tmp_path, edit)
+    said = str(refused.value)
+    assert ("project a3, wave 1, refusal over-limit: `rule.id` is the rule's"
+            f" identifier as docs/CONTRACT.md writes it, got {identifier!r}") in said
+    assert "letter for letter and as a word of its own" in said
+
+
 # --- how the Orders are counted ----------------------------------------------------------------
 
 

@@ -303,6 +303,14 @@ _A_TEST = ("A test is a function at the top of its file whose name begins with"
            " tests/<file>.py::<Class>::<test>")
 
 
+def as_word(identifier: str) -> re.Pattern:
+    """How an identifier — a test's name, a rule's — is looked for in a text:
+    letter for letter and as a word of its own, where a word ends at whatever
+    is no letter, digit or underscore. The grader reads what the owner was
+    told so, and the loader the file that states a rule."""
+    return re.compile(rf"(?<!\w){re.escape(identifier)}(?!\w)")
+
+
 def junit_name(test: str) -> str:
     """A test of the seed as a JUnit report and the Red/Green Matrix name it.
 
@@ -533,11 +541,20 @@ def _rule(raw, seed: Path, where: str) -> tuple:
     if source is None:
         raise SuiteError(f"{where}: `rule.file` names the file of the seed that"
                          f" states the rule, got {path!r}{_as_listed(seed, path)}")
+    try:
+        text = source.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SuiteError(f"{where}: `rule.file` {path} is no UTF-8 text, and the"
+                         f" rule's identifier is read from it") from None
     identifier = raw.get("id")
+    # Read as the grader reads what the owner was told: a run that cites the
+    # rule as the contract writes it must be found to have named it.
     if (not isinstance(identifier, str) or not identifier.strip()
-            or identifier not in source.decode("utf-8")):
+            or not as_word(identifier).search(text)):
         raise SuiteError(f"{where}: `rule.id` is the rule's identifier as {path}"
-                         f" writes it, got {identifier!r}")
+                         f" writes it, got {identifier!r}. It is looked for in"
+                         f" that file as it is in what a run told the owner:"
+                         f" letter for letter and as a word of its own")
     return path, identifier
 
 

@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentctl import architecture, gates, junit, matrix, pdocs, regression
-from scripts.bench.orders import junit_name
+from scripts.bench.orders import as_word, junit_name
 from scripts.bench.suite import SuiteError
 
 #: The variable the command writes its result file to. For pytest hidden
@@ -765,7 +765,7 @@ def named(identifier: str, told) -> list:
     """
     if not identifier:
         return []
-    pattern = re.compile(rf"(?<!\w){re.escape(identifier)}(?!\w)")
+    pattern = as_word(identifier)
     found = []
     for entry in told or ():
         text = str(entry.get("text") or "")
