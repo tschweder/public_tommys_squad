@@ -605,7 +605,8 @@ def test_a_quotation_over_two_items_of_the_owners_list_is_told_to_keep_the_mark(
     assert found.missing == (left_out,) and found.unmarked == (left_out,)
     assert (f"“{left_out}” leaves out the number or mark that begins a line where the"
             " owner wrote it, such as a list item's: quote it with that number or mark,"
-            " or cut it there with […].") in refusal
+            " or cut it there with […] when three words or more stand on each side of"
+            " the cut.") in refusal
     for kept in ("Erstens gilt die neue Regel. 2. Zweitens entfällt die alte Regel",
                  "Erstens gilt die neue Regel. […] Zweitens entfällt die alte Regel"):
         assert owner_words.verdict(section(f"- Where: „{kept}“"), the_words).holds, kept
@@ -613,6 +614,40 @@ def test_a_quotation_over_two_items_of_the_owners_list_is_told_to_keep_the_mark(
                                    the_words)
     assert invented.missing and invented.unmarked == ()
     assert "leaves out the number or mark" not in owner_words.refusal(invented, the_words)
+
+
+def test_the_cut_is_offered_only_where_three_words_stand_on_each_side():
+    """A cut leaves parts, and a part under three words shows nothing: where
+    the words after the left-out number are fewer, the number must be quoted,
+    and the refusal says when the cut is a way out."""
+    the_words = words("Die Frist endet am\n14. Dezember 2026 um 12 Uhr.")
+    left_out = "Die Frist endet am Dezember 2026"
+
+    refusal = owner_words.refusal(
+        owner_words.verdict(section(f"- Where: „{left_out}“"), the_words), the_words)
+    cut = owner_words.verdict(section("- Where: „Die Frist endet am […] Dezember 2026“"),
+                              the_words)
+
+    assert ("or cut it there with […] when three words or more stand on each side of the"
+            " cut.") in refusal
+    assert cut.short == ("Die Frist endet am […] Dezember 2026",)
+    assert owner_words.verdict(section("- Where: „Die Frist endet am 14. Dezember 2026“"),
+                               the_words).holds
+
+
+def test_several_quotations_that_leave_out_a_mark_are_told_at_once():
+    the_words = words("Bitte so umsetzen:\n1. Erstens gilt die neue Regel.\n"
+                      "2. Zweitens entfällt die alte Regel.\n3. Drittens bleibt der Test.")
+    first = "Erstens gilt die neue Regel. Zweitens entfällt die alte Regel"
+    second = "Zweitens entfällt die alte Regel. Drittens bleibt der Test"
+
+    found = owner_words.verdict(section(f"- Where: „{first}“ und „{second}“"), the_words)
+
+    assert found.missing == (first, second) and found.unmarked == (first, second)
+    assert (f"“{first}” and “{second}” leave out the number or mark that begins a line"
+            " where the owner wrote them, such as a list item's: quote each with that"
+            " number or mark, or cut each there with […] when three words or more stand"
+            " on each side of the cut.") in owner_words.refusal(found, the_words)
 
 
 def test_words_are_counted_as_a_person_counts_them():

@@ -590,7 +590,8 @@ def refusal(found: Verdict, owner: OwnerWords) -> str | None:
             f" {'leaves' if one else 'leave'} out the number or mark that begins a"
             f" line where the owner wrote {'it' if one else 'them'}, such as a list"
             f" item's: quote {'it' if one else 'each'} with that number or mark, or"
-            f" cut it there with […].")
+            f" cut {'it' if one else 'each'} there with […] when three words or more"
+            f" stand on each side of the cut.")
     return " ".join(sentences + [looked, WAY_OUT])
 
 
