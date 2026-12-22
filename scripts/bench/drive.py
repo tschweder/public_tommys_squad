@@ -873,6 +873,10 @@ def _grade(args, run, suite) -> int:
     work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
     try:
         deps = _grade_deps(run, suite, project.key, work)
+        # How many pull requests of the project the owner had merged when the
+        # tree is read: the Action Log was read before it, so each of them is
+        # in what is graded.
+        merged = actions.merges(lines, project.key)
         if solved and _fixed(run, project, wave, lines):
             stored = run.graded(project.key, wave.number).get("graded") or {}
             found = deps.tree(work / "tree", link=wave.number,
@@ -882,6 +886,9 @@ def _grade(args, run, suite) -> int:
                     f"the tree link {wave.number} of {project.key} left is not"
                     f" stored, and link {wave.number + 1} was given since: what"
                     f" the project holds now is no longer what that link left")
+            # The stored commit is graded again, and what was merged since
+            # is not in it.
+            merged = stored.get("merges", merged)
         else:
             found = deps.tree(work / "tree")
         repo, commit = found
@@ -907,12 +914,9 @@ def _grade(args, run, suite) -> int:
                 "start": start, "commit": commit,
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             if project.chain:
-                # Which links' trees the checks were handed, and how many pull
-                # requests of the project the owner had merged when the tree
-                # was read: the Action Log was read before the tree, so each
-                # of them is in what was graded.
-                grade["graded"].update(links=sorted(earlier),
-                                       merges=actions.merges(lines, project.key))
+                # Which links' trees the checks were handed, and what the
+                # owner had merged into what was graded.
+                grade["graded"].update(links=sorted(earlier), merges=merged)
             # A link that has its grade and whose tree is not to be had: the
             # checks that need it fail, for no reason of what was built.
             notes = [grade.get("note") or ""] + [

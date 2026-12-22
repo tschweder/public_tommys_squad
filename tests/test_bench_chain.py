@@ -531,11 +531,15 @@ def test_the_commit_a_link_was_graded_at_is_stored_and_graded_again_once_the_nex
     # The next link is ordered and the branch moves on: link 1 stays where it was graded.
     _ordered(run, "k", 2)
     branch.push("3", links[2])
+    actions.append(run.actions, kind="merge", project="k", wave=2, task=5, pull=2,
+                   at=1500.0)
     branch.exported.clear()
     assert _drive(run, "grade", "k", 1) == 0
     assert branch.exported == [(1, "2" * 40)]
     assert run.graded("k", 1)["graded"]["commit"] == "2" * 40
     assert run.graded("k", 1)["passed"] is True
+    # What was merged for the next link is not in the commit that is graded again.
+    assert run.graded("k", 1)["graded"]["merges"] == 0
     # Link 2 is graded at the head, with the tree link 1 was graded on handed to it.
     branch.exported.clear()
     assert _drive(run, "grade", "k", 2) == 0, capsys.readouterr().err
@@ -545,6 +549,7 @@ def test_the_commit_a_link_was_graded_at_is_stored_and_graded_again_once_the_nex
     assert "k, link 2: solved" in capsys.readouterr().out
     # The grade says which links' trees its checks were handed.
     assert second["graded"]["links"] == [1] and second["note"] == ""
+    assert second["graded"]["merges"] == 1
     assert run.graded("k", 1)["graded"]["links"] == []
 
 
