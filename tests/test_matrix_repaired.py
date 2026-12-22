@@ -476,6 +476,58 @@ def test_a_refused_removal_carries_the_way_out_within_what_a_re_plan_quotes():
         assert quoted.index(WAY_OUT) < quoted.index(VERTRAG)
 
 
+# The Failure Report's `attempt:` line of a final refusal of the proof run.
+FROZEN = ("1 — no further attempt was made: the test files are frozen, and no"
+          " implementation can ")
+NEEDLESS = "mend a test that was retired without need"
+PUT_BACK = "put back a removed test that failed on the base commit"
+
+
+def test_the_failure_report_says_what_no_implementation_can_mend_after_a_refused_proof_run():
+    """The proof run's refusal is final: no implementation can mend a test
+    that was retired without need, nor put back a removed test that failed on
+    the base commit, which was not retired without need — the run proved
+    nothing of it. The `attempt:` line says which of the two it refused, or
+    both; a proof run read by the rule before refused no removed test of that
+    kind."""
+    def line(*entries, repairs=True):
+        run = SimpleNamespace(
+            budget="model", gate=matrix.PROOF_GATE, final=True, attempt_no=1, counts={},
+            proof_run={"tests": list(entries), **({"repairs": True} if repairs else {})})
+        return carry._budget_status(run)
+
+    still = {"test": KURZ, "how": "removed", "base": "passed", "end": "passed",
+             "stubbed": False}
+    unread = {"test": KURZ, "how": "changed", "base": "passed", "end": "uncollected",
+              "stubbed": False}
+    removed = {"test": VERTRAG, "how": "removed", "base": "failure", "end": "assertion",
+               "stubbed": False}
+    proven = {"test": LANG, "how": "changed", "base": "passed", "end": "assertion",
+              "stubbed": False}
+
+    assert line(still, proven) == FROZEN + NEEDLESS
+    assert line(unread) == FROZEN + NEEDLESS
+    assert line(removed, proven) == FROZEN + PUT_BACK
+    assert line(still, removed) == FROZEN + f"{NEEDLESS} or {PUT_BACK}"
+    assert line(still, removed, repairs=False) == FROZEN + NEEDLESS
+    # A run with no record of its tests says what it always said.
+    run = SimpleNamespace(budget="model", gate=matrix.PROOF_GATE, final=True,
+                          attempt_no=1, counts={}, proof_run=None)
+    assert carry._budget_status(run) == FROZEN + NEEDLESS
+
+
+def test_the_proofs_say_what_no_implementation_can_mend_after_a_refused_proof_run():
+    """`docs/PROOFS.md` describes a refused proof run in the words of the
+    Failure Report: a removed test that failed on the base commit was not
+    retired without need, and the draft shows it beside the tests that did not
+    fail."""
+    proofs = " ".join((ROOT / "docs" / "PROOFS.md").read_text(encoding="utf-8").split())
+    assert ("no implementation can mend a test that was retired without need or put"
+            " back a removed test that failed on the base commit") in proofs
+    assert ("carries the same section, with the tests that did not fail and the"
+            " removed ones that failed on the base commit") in proofs
+
+
 def test_a_changed_test_that_failed_before_is_held_by_its_new_form():
     """Its failing in the proof run proves nothing, and asks for nothing: what
     holds it is its new form, red and then green. One whose old text passes on
@@ -990,6 +1042,10 @@ def test_while_the_matrix_only_reports_the_proof_run_refuses_the_removal(
     assert world.outcome == "failed", world.attempts
     assert _stages(world) == [("test", 1, "pass"), ("implementation", 1, "fail")]
     assert world.attempts[-1]["reason"] == f"proof-run: {REMOVED_AT_PROOF}"
+    # Why no further attempt follows: not a test retired without need.
+    report = world.attempts[-1]["failure_report"]
+    assert f"attempt: {FROZEN}{PUT_BACK}\n" in report
+    assert "retired without need" not in report
     proof = evidence.read_manifest(world.package)["tests"]["proof_run"]
     assert proof["repairs"] is True
     assert [(entry["test"], entry["how"], entry["base"], entry["end"])
@@ -997,6 +1053,8 @@ def test_while_the_matrix_only_reports_the_proof_run_refuses_the_removal(
     body = world.forge.created[0]["body"]
     assert ("**1 that failed on the base commit already was removed**, so the Task"
             " was refused.") in body
+    assert f"Attempt: {FROZEN}{PUT_BACK}" in body
+    assert "retired without need" not in body
     # Further down, the same draft says the rule, and not that none was removed.
     assert "none of them may be removed." in body
     assert "none of them is removed" not in body

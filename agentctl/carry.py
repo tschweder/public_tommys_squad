@@ -3357,10 +3357,12 @@ def _matrix_green(facts: _Facts, run: _Run, checkout, acceptance) -> None:
 # test files put over it, the Acceptance Command in a fresh Sandbox, the JUnit
 # report read (``matrix.proof_entries``). A retired test that fails there,
 # unchanged, is contradicted by the change. One that still passes was retired
-# without need, and the refusal is final for the execution: the test files are
-# frozen, so no implementation can mend it, and the human's requeue is the way
-# back to the test Stage. The gate has no mode of its own: whatever the
-# Scheduler knows to be retired is held to it.
+# without need; one that failed on the base commit fails there whatever the
+# Task changed, and removed, it is refused too. The refusal is final for the
+# execution: the test files are frozen, so no implementation can mend the one
+# or put back the other, and the human's requeue is the way back to the test
+# Stage. The gate has no mode of its own: whatever the Scheduler knows to be
+# retired is held to it.
 
 
 def _blob_at(checkout, commit: str, path: str) -> bytes | None:
@@ -3463,8 +3465,8 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
 
 def _refused_before(facts: _Facts):
     """What the proof run said when it refused the execution before this one:
-    its sentences, each naming a test that was retired without need — or
-    ``None``. They are the sentences kept for a briefing (``told``): where the
+    its sentences, each naming a test that was retired without need or a
+    removed test that failed on the base commit — or ``None``. They are the sentences kept for a briefing (``told``): where the
     Failure Report quotes a run's collection error, these say only that the
     error stands there.
 
@@ -6688,7 +6690,8 @@ def _fail(conn, claim, project, deps, checkout, facts, refusal) -> str:
     body += reports.failure_report(failure)
     if run.gate == matrix.PROOF_GATE:
         # The tests the Task retired, each with how it ended in the proof run
-        # that refused it: every test retired without need, by name.
+        # that refused it: every test retired without need, and every removed
+        # test that failed on the base commit, by name.
         body += _old_tests_section(facts, run.proof_run)
     body += _decisions_pull_section(facts)
 
@@ -6927,6 +6930,26 @@ def _skills_fact(run: _Run) -> list:
     return [{"skill": name, "version": version} for name, version, _body in run.skills]
 
 
+#: Why no implementation can change a refusal of the proof run, by what it
+#: refused: a retired test that did not fail there was retired without need; a
+#: removed test that failed on the base commit was not — the run proved nothing
+#: of it — and the frozen test files cannot bring it back.
+_NEEDLESS = "mend a test that was retired without need"
+_PUT_BACK = "put back a removed test that failed on the base commit"
+
+
+def _unmendable(proof) -> str:
+    """What no implementation can do about the proof run that refused this
+    attempt, in the words of what it refused: one of the two, or both. A run
+    with no record of its tests says what it always said."""
+    proof = proof or {}
+    needless, removed = matrix.proof_refused(proof.get("tests"),
+                                             repairs=bool(proof.get("repairs")))
+    if not removed:
+        return _NEEDLESS
+    return f"{_NEEDLESS} or {_PUT_BACK}" if needless else _PUT_BACK
+
+
 def _budget_status(run: _Run) -> str:
     """The statement the Failure Report's ``Attempt`` line carries.
 
@@ -6940,8 +6963,7 @@ def _budget_status(run: _Run) -> str:
         return str(run.attempt_no)
     if run.gate == matrix.PROOF_GATE and run.final:
         return (f"{run.attempt_no} — no further attempt was made: the test files"
-                f" are frozen, and no implementation can mend a test that was"
-                f" retired without need")
+                f" are frozen, and no implementation can {_unmendable(run.proof_run)}")
     counts = run.counts or {}
     if run.budget == "tokens":
         return (f"{run.attempt_no} — the project's token ceiling was reached"

@@ -455,11 +455,13 @@ unreadable, that the list is to stay written out as it was.
 
 The refusal is a gate of its own and **final for the execution**: the test
 files are frozen, no implementation can mend a test that was retired without
-need, and there is no way back to the test Stage inside one execution. So no
-further implementation attempt is made — one implementation is lost, and no
-more. The Task ends `failed` in its draft pull request; the Failure Report
-names every such test, and the pull request's section for the tests that
-were there shows how each
+need or put back a removed test that failed on the base commit (*What a retired
+test's end on the base commit says*, below), and there is no way back to the
+test Stage inside one execution. So no further implementation attempt is
+made — one implementation is lost, and no more. The Task ends `failed` in its
+draft pull request; the Failure Report names every such test, its line
+`attempt:` says which of the two the run refused, and the pull request's
+section for the tests that were there shows how each
 retired test ended, with the gate's sentences, one per test, however many. The
 owner requeues, which is a human action as always, and the test Workers of the
 next execution read those sentences under *The execution before this one*, in
@@ -523,7 +525,8 @@ function's, with its decorators: for one edited case of a parametrized test it
 is the function before and after. A test that was changed only through a
 helper has the text it had, so the section names the helper instead of showing
 the same text twice. The draft pull request of a Task the proof run refused
-carries the same section, with the tests that did not fail.
+carries the same section, with the tests that did not fail and the removed
+ones that failed on the base commit.
 
 **What is kept, and what `verify` does with it.** The proof run's report, and
 the stubbed proof run's where one was made, are stored beside the other JUnit

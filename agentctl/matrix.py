@@ -2104,6 +2104,20 @@ def removed_red(entry) -> bool:
             and entry["end"] != NO_TEST)
 
 
+def proof_refused(entries, *, repairs: bool) -> tuple:
+    """``(needless, removed)`` — the entries the proof run refused, by why:
+    retired tests that did not fail, unchanged, on the new implementation —
+    retired without need, or not collected — and, where the run was read by the
+    rule that a test that failed on the base commit is not retired on it alone
+    (``repairs``), tests that failed there and were removed
+    (:func:`removed_red`). Both empty when the run proves what it should."""
+    entries = list(entries or ())
+    removed = [entry for entry in entries if repairs and removed_red(entry)]
+    needless = [entry for entry in entries
+                if not proven(entry) and not (repairs and removed_red(entry))]
+    return needless, removed
+
+
 def proof_problems(entries, plain, stubbed=None, *, retired=None,
                    quote: bool = True, repairs: bool = True) -> list:
     """Why the proof run does not prove what it should; ``[]`` when it does.
@@ -2283,10 +2297,8 @@ def old_tests_section(retired, proof=None) -> str:
         return ""
     ended = {entry["test"]: entry for entry in (proof or {}).get("tests") or ()}
     repairs = bool((proof or {}).get("repairs"))
-    needless = [entry for entry in ended.values() if not proven(entry)
-                and not (repairs and removed_red(entry))]
-    removed = [entry for entry in ended.values() if repairs and removed_red(entry)]
-    count = f"{len(tests)} existing test{'' if len(tests) == 1 else 's'}"
+    needless, removed = proof_refused(ended.values(), repairs=repairs)
+    count =f"{len(tests)} existing test{'' if len(tests) == 1 else 's'}"
     lines = ["", f"Existing tests retired — {count}, changed or removed by the test"
                  f" Stage. The Scheduler ran each once more as it was on the base"
                  f" commit, against the finished implementation (the proof run): a"
