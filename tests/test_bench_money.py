@@ -704,6 +704,10 @@ def test_a_halt_for_an_answer_met_in_the_queue_names_where_and_what_the_provider
     assert "Task 256" in reason and "credit balance is too low" in reason
     with pytest.raises(money.Halted, match="credit balance is too low"):
         guard.allow("requeue")
+    # No usage source reads that provider's account: `resume` cannot know
+    # whether it was topped up, and goes on when the figures read.
+    assert guard.resume()["step"] == "checkpoint-1"
+    assert guard.summary()[0]["halts"][0]["cause"] == money.EMPTY_CAUSE
 
 
 def test_a_providers_answer_counts_from_the_steps_opening_or_its_last_resume(tmp_path):
