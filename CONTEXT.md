@@ -249,7 +249,7 @@ Three lists, computed with no model from a Task's Intended Architecture and the 
 _Avoid_: plan drift, architecture diff
 
 **Implied Relationship**:
-A relationship the parser of the Architecture Model adds that the model's text does not declare: from a declared relationship that ends inside a system it implies one with the system — `person -> container` gives `person -> system` — unless one is there already, and links it to the declared one. The normalised graph marks it. It is in none of the lists of Planned Against Built, in no Lesson and never among what a Model Worker added, and the Model Worker's gate does not hold it: a relationship the Worker writes above the person's first one changes its description, and that is no alteration. An `architecture-dependency` Finding counts it as the model allowing that use. A graph stored before the mark existed carries none and reads every relationship as declared, so a package sealed then is read as it was, and a snapshot recorded then holds a Model Worker to it as before.
+A relationship the parser of the Architecture Model adds that the model's text does not declare: from a declared relationship that starts or ends inside a system it implies one between what contains its ends — `person -> container` gives `person -> system`, `container -> person` gives `system -> person` — unless one is there already, and links it to the declared one. The normalised graph marks it. It is in none of the lists of Planned Against Built, in no Lesson and never among what a Model Worker added, and the Model Worker's gate does not hold it: a relationship the Worker writes above the person's first one changes its description, and that is no alteration. An `architecture-dependency` Finding counts it as the model allowing that use. A graph stored before the mark existed carries none and reads every relationship as declared, so a package sealed then is read as it was, and a snapshot recorded then holds a Model Worker to it as before.
 _Avoid_: derived relationship, inferred relationship, hidden relationship
 
 **Architecture Excerpt**:
@@ -365,7 +365,7 @@ The benchmark suite every change to the product is measured with: the five proje
 _Avoid_: regression suite, test suite, the benchmark (on its own)
 
 **Arm**:
-One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone. It is given at run time as data of the run and is never committed.
+One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone. A squad Arm also switches documentation and the Architecture Model on or off for every project of the run; Claude Code alone has no switch. It is given at run time as data of the run and is never committed.
 _Avoid_: variant, setup, Candidate Configuration (that is Replay's)
 
 **Owner Policy**:

@@ -1033,19 +1033,21 @@ but not planned and planned but not built are each a Lesson, with the Task, the
 Planner's model and the Worker's model as evidence. They decide nothing.
 
 What was built is what the model's text declares beyond what the text before
-it declared. The parser adds Implied Relationships — for `person -> container`
-it adds `person -> system` too, linked to the declared one — and the
-normalised graph marks each. A marked relationship is in none of the three
-lists and never among what the pull request names as added, so no Lesson names
-it either; the Finding `architecture-dependency` still counts it, as a use the
-model allows. A relationship the Task planned that the model holds only as an
-implied one was not built. A relationship the model before held only as an
-implied one and the Worker now declares was built: the Worker wrote it. A
-graph stored before the mark existed carries none and reads every relationship
-as declared: an Architecture Snapshot recorded then still serves as the model
-before a Task, and `verify` makes the lists of a package sealed then again as
-they were sealed. The merge queue parses both versions anew, so the package it
-renews holds the marks.
+it declared. The parser adds Implied Relationships between what contains
+either end of a declared relationship — `person -> container` gives
+`person -> system`, `container -> person` gives `system -> person` — each
+linked to the declared one, and the normalised graph marks each. A marked
+relationship is in none of the three lists and never among what the pull
+request names as added, so no Lesson names it either; the Finding
+`architecture-dependency` still counts it, as a use the model allows. A
+relationship the Task planned that the model holds only as an implied one was
+not built. A relationship the model before held only as an implied one and the
+Worker now declares was built: the Worker wrote it. A graph stored before the
+mark existed carries none and reads every relationship as declared: an
+Architecture Snapshot recorded then still serves as the model before a Task,
+and `verify` makes the lists of a package sealed then again as they were
+sealed. The merge queue parses both versions anew, so the package it renews
+holds the marks.
 
 The Evidence Package holds what it was given and did (`model`): the files and
 imports, whether the model was updated and why not, what was added, and the

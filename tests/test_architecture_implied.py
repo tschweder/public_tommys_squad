@@ -608,7 +608,24 @@ def test_a_relationship_the_parser_implied_before_and_the_worker_declares_now_wa
     assert lists["planned_not_built"]["relationships"] == []
 
 
-# --- what the documents say of the gate ------------------------------------------------
+@requires_docker
+def test_the_parser_implies_one_between_what_contains_either_end(pinned):
+    """Measured in the pinned container: a relationship that starts inside a
+    system implies one from the system, as one that ends inside a system
+    implies one to it. A relationship declared below with the same two ends and
+    description as one the parser already implied is refused, so an implied
+    relationship never stands beside a declared one equal to it, and
+    ``normalise`` never has to choose between the two."""
+    starts = architecture.parse(KASSE.replace(
+        LAST, LAST + '    journal -> gast "schickt den Beleg"\n'), pinned)
+    assert _ends(starts, implied=True) == [("Gast", "Kasse", "bestellt"),
+                                           ("Kasse", "Gast", "schickt den Beleg")]
+    with pytest.raises(architecture.ArchitectureInvalid, match="already exists"):
+        architecture.parse(KASSE.replace(LAST, LAST + '    gast -> kasse "bestellt"\n'),
+                           pinned)
+
+
+# --- what the documents say ------------------------------------------------------------
 
 ROOT = Path(__file__).resolve().parent.parent
 #: The rule as it stood before the mark: every relationship held, implied ones
@@ -664,3 +681,25 @@ def test_the_glossary_and_the_proofs_say_what_was_built():
             " before it declared") in proofs
     assert ("A relationship the model before held only as an implied one and the"
             " Worker now declares was built: the Worker wrote it") in proofs
+
+
+def test_the_glossary_and_the_proofs_give_the_parser_s_rule_for_either_end():
+    """The parser implies a relationship between what contains either end of a
+    declared one, as the test of the Docker tier above measures; the glossary
+    and the proofs say so, with an example for each end."""
+    context, proofs = _said("CONTEXT.md"), _said("docs/PROOFS.md")
+    entry = context[context.index("**Implied Relationship**:"):].split("_Avoid_:")[0]
+    for text in (entry, proofs):
+        assert "`person -> container` gives `person -> system`" in text
+        assert "`container -> person` gives `system -> person`" in text
+    assert "from a declared relationship that starts or ends inside a system" in entry
+
+
+def test_the_glossary_s_arm_names_the_switch():
+    """An Arm of the squad also switches documentation and the Architecture
+    Model; Claude Code alone has no switch."""
+    context = _said("CONTEXT.md")
+    entry = context[context.index("**Arm**:"):].split("_Avoid_:")[0]
+    assert ("A squad Arm also switches documentation and the Architecture Model on or"
+            " off for every project of the run") in entry
+    assert "Claude Code alone has no switch" in entry

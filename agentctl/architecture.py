@@ -444,7 +444,10 @@ def normalise(document: dict) -> Graph:
     are read from the element that owns them, and any the document lists at the
     top of ``model`` too; duplicates are dropped, first one wins. A
     relationship the parser implied — it links it to the one it was implied
-    from (:data:`LINKED`) — is marked ``implied``.
+    from (:data:`LINKED`) — is marked ``implied``. The parser never gives an
+    implied relationship beside a declared one with the same ends, description
+    and technology: it refuses such a declaration, so no duplicate dropped here
+    takes a mark with it.
     """
     model = (document or {}).get("model") or {}
     elements: list = []
