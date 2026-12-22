@@ -425,9 +425,10 @@ def _shop(*, first=(), store="Reads", web="Uses", declared_shop=False,
 
 
 def test_an_implied_relationship_another_declared_one_changed_is_no_alteration():
-    """The probe's case: the Worker writes the person's relationship to a new
-    container above the person's first one, so the relationship the parser
-    implies with the system takes its description."""
+    """The Worker writes the person's relationship to a new container above
+    the person's first one, so the relationship the parser implies with the
+    system takes its description. Before the mark the gate refused this,
+    though the Worker removed and altered nothing it could write."""
     base = _shop()
     head = _shop(first=[("Cart", "Fills the cart")])
     assert ("User", "Shop", "Fills the cart") in _ends(head, implied=True)
@@ -491,9 +492,10 @@ def test_a_relationship_the_owner_declared_is_held_as_before():
         "the relationship User -> Shop (Uses) is removed or altered"]
 
 
-#: A model of our own invention with the shape the probe's has: a person, a
-#: system, two containers, and the person's first relationship into the system
-#: implying the system's.
+#: A model of our own invention: a person, a system, two containers, and the
+#: person's first relationship into the system implying the system's — the
+#: smallest shape in which the person's new relationship, written above the
+#: first, changes what the parser implies.
 KASSE = '''workspace "kasse" "Die Kasse eines Cafés." {
   model {
     gast = person "Gast" "Bestellt am Tresen und liest das Journal."
@@ -559,6 +561,15 @@ def test_the_model_workers_gate_reads_a_person_s_new_relationship_wherever_it_is
         assert architecture.added(base, head) == {
             "elements": ["Kasse / Bon (container)"],
             "relationships": ["Gast -> Kasse / Bon: nimmt den Bon"]}
+    # The same parse with the mark taken away, as a snapshot stored before the
+    # mark holds it: the gate refuses the relationship written above, as it
+    # did, and passes the one written below.
+    unmarked = Graph(base.elements, tuple(
+        Relationship(item.source, item.destination, item.description, item.technology)
+        for item in base.relationships))
+    assert architecture.missing(unmarked, above) == [
+        "the relationship Gast -> Kasse (bestellt) is removed or altered"]
+    assert architecture.missing(unmarked, below) == []
 
     # The person's relationship with the system declared above the others:
     # the parser implies none, and the one it implied before is gone.
