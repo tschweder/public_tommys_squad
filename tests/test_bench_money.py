@@ -488,8 +488,9 @@ def test_halting_needs_an_open_step(tmp_path):
 # through the product's own handling of an endpoint's answer, so that the words
 # are the ones the queue holds.
 
-#: Anthropic's answer in that run, word for word: the failure of a Worker's
-#: attempt (`zins`, Task 256) and the error that ended a Planner turn
+#: Anthropic's answer in that run, word for word except for the request ids,
+#: which are replaced by invented ones of the same length: the failure of a
+#: Worker's attempt (`zins`, Task 256) and the error that ended a Planner turn
 #: (`termine`, session event 49), as the run's owner agents quoted them.
 ANTHROPIC_TASK = ("infra: EndpointError: HTTP 400: 400 Your credit balance is too low"
                   " to access the Anthropic API. Please go to Plans & Billing to upgrade"
