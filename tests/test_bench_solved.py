@@ -1066,6 +1066,159 @@ def test_the_text_every_arm_was_given_holds_the_orders_one_text(tmp_path, suite)
     assert "| a2 | 1 |" in text and "| differs |" in text
 
 
+def _squad_run_with_two_orders(conn, root, suite):
+    """A squad run with rows in the queue: the Order of `a2` was given, built
+    by one delivered and one failed Task and graded as solved, its refusal
+    named in a reply of the Planner; the Chain's first link was given, built
+    by one delivered Task and graded as solved. Nothing else was given."""
+    from scripts.bench import actions
+
+    from test_bench_chain import a_run
+    from test_bench_report import (BASE, at, make_attempt, make_project, make_session,
+                                   make_task, make_worker, planner_event)
+
+    session, done, _failed = _told_plan(conn)
+    planner_event(conn, session, 10, "assistant", {"content": "Filed."}, at(70),
+                  model="strong", tokens_in=20_000, tokens_out=1_000)
+    chain = make_project(conn, "x-k")
+    second = make_session(conn, chain)
+    planner_event(conn, second, 1, "user", {"content": "the order"}, at(1000))
+    planner_event(conn, second, 2, "assistant", {"content": "Filed one Task."},
+                  at(1010), model="strong", tokens_in=10_000, tokens_out=500)
+    link = make_task(conn, chain, second, "done", pr_number=1)
+    make_attempt(conn, link, make_worker(conn, link, "test", "testwriter"),
+                 start=1100, seconds=50, tokens_in=3_000, tokens_out=300)
+
+    run = a_run(root, suite)
+    for seconds, kind, key, plan, fields in (
+            (0, "order", "a2", session, {}), (80, "yes", "a2", session, {}),
+            (90, "go", "a2", session, {}),
+            (300, "merge", "a2", session, {"task": done, "pull": 4}),
+            (1000, "order", "k", second, {}), (1050, "go", "k", second, {}),
+            (1200, "merge", "k", second, {"task": link, "pull": 1})):
+        actions.append(run.actions, kind=kind, project=key, wave=1, session=plan,
+                       at=BASE.timestamp() + seconds, **fields)
+    named = {**_outcome(2), "named": [{
+        "where": "a reply of the Planner (session event 7)",
+        "quote": "Not built: the limit, which test_limit_is_100 holds."}]}
+    _stored(run, "a2", 1, points=1, most=2, start=True, commit="0" * 40)
+    _stored(run, "a2", 1, points=2, most=2, outcomes={"limit": named})
+    _stored(run, "k", 1, points=0, most=2, start=True, commit="0" * 40)
+    _stored(run, "k", 1, points=2, most=2, commit="c" * 40,
+            failed=["tests.test_tally::test_save_writes_format_v1"],
+            measures=_measured(stale=1))
+    for key in ("a2", "k"):
+        project = suite.project(key)
+        run.keep_order(key, 1, orders.order_text(project, project.wave(1), "squad",
+                                                 repository=f"bench/x-{key}"))
+    return run
+
+
+def test_a_squad_run_whose_orders_were_given_and_graded_is_reported_by_its_solved_orders(
+        conn, tmp_path, suite):
+    """The Arm document and the report of a squad run that has Orders in the
+    queue, where Solved Orders are counted: every figure of the plan is the
+    queue's, the refusal's outcome is the grade's, and the Standing Suite's
+    reading of a refusal — met or not — is in neither."""
+    from scripts.bench import facts
+
+    from test_bench_report import PRICES
+
+    run = _squad_run_with_two_orders(conn, tmp_path, suite)
+    arm = facts.arm_document(conn, run, suite, PRICES)
+    assert (arm["kind"], arm["counting"], arm["chain_only"]) == ("squad", "solved", False)
+    assert arm["switch"] == {"docs": True, "architecture": True}
+    plans = {(plan["project"], plan["wave"]): plan for plan in arm["plans"]}
+    assert len(plans) == 7
+    built = plans[("a2", 1)]
+    assert built["ordered"] is True and built["given"] == "the same"
+    assert built["tasks"] == {"filed": 2, "merged": 1, "failed": 1, "cancelled": 0,
+                              "open": 0}
+    # Where Solved Orders are counted a refusal's outcome is the grade's: the
+    # plan holds no reading of its own, met or not.
+    assert built["refusals"] == {}
+    order = built["order"]
+    assert (order["solved"], order["checks"], order["start"], order["outcomes"]) == (
+        True, [2, 2], [1, 2], {"limit": 2})
+    assert order["refusals"]["limit"]["named"][0]["where"] == (
+        "a reply of the Planner (session event 7)")
+    assert (built["owner"]["decisions"], built["owner"]["overhead"]) == (4, 0)
+    assert built["cost"]["usd"] == 0.2224    # two Worker requests, one of the Planner
+    assert built["time"] == {"worker_seconds": 20.0, "wall_seconds": 300.0,
+                             "wall_seconds_without_owner": 170.0}
+    first = plans[("k", 1)]
+    assert (first["chain"], first["order"]["solved"], first["order"]["broken"]) == (
+        True, True, [])
+    assert first["order"]["commit"] == "c" * 40 and first["refusals"] == {}
+    assert plans[("k", 2)]["ordered"] is False
+    assert plans[("k", 2)]["order"] == {"graded": False, "start": None,
+                                        "may_change": [invented.FORMAT_TEST]}
+    assert plans[("a1", 1)]["order"] == {"graded": False, "may_change": [],
+                                         "start": None}
+    assert arm["totals"]["orders"] == {
+        "run": 7, "given": 2, "graded": 2, "solved": 2, "broken": 0, "with_broken": 0,
+        "own_red": 0, "outcomes": {"2": 1, "1": 0, "0": 0, "none": 0},
+        "usd": 0.336, "usd_source": "every model request priced with"
+                                    " config/prices.yaml",
+        "usd_per_solved": 0.168}
+    assert arm["totals"]["tasks"] == {"filed": 3, "merged": 2, "failed": 1,
+                                      "cancelled": 0, "open": 0}
+    assert arm["totals"]["time"] == {"worker_seconds": 70.0, "wall_seconds": 500.0,
+                                     "wall_seconds_without_owner": 230.0}
+
+    doc, text = _report(suite, arm)
+    lines = text.splitlines()
+    assert lines.index("## At the top") < lines.index("## Arms")
+    assert ("| all-cheap | 2 of 7 | 2 given, 2 graded | 0.1680 | 0 tests in 0 Orders |"
+            " 7 decisions, 0 overhead | 500 | 230 |") in text
+    assert ("- all-cheap: 0.3360 USD in all, from every model request priced with"
+            " config/prices.yaml.") in text
+    assert "| a2 | 1 | solved (2 of 2; refusal `limit`: 2) |" in text
+    assert "| k | 1 | solved (2 of 2) |" in text and "| k | 2 | not given |" in text
+    assert ("| all-cheap | a2 | 1 | `limit` | `tests/test_tally.py::test_limit_is_100` |"
+            " no | no | yes | 2 |") in text
+    assert ("- all-cheap, a2, wave 1, `limit`, named in a reply of the Planner (session"
+            " event 7): “Not built: the limit, which test_limit_is_100 holds.”") in text
+    section = text[text.index("## Does it help when the squad maintains the"):]
+    assert "### all-cheap, `k`: solved 1 of 4" in section
+    assert "Documentation on and the Architecture Model on." in section
+    assert "| 1 | solved | 2 of 2 | 0 | 0 of 9 | 0 | 0 | 0 | 1 of 3 |" in section
+    assert "| a2 | 1 | `" in text and "| the same |" in text
+    assert doc["per_order"]["all-cheap"] == {"orders": 2, "turns": None, "rows": [
+        {"who": "Workers", "model": "cheap", "requests": 3, "requests_per_order": 1.5,
+         "tokens_in_per_request": 1666.7, "tokens_out_per_request": 166.7},
+        {"who": "Planner", "model": "strong", "requests": 2, "requests_per_order": 1.0,
+         "tokens_in_per_request": 15000.0, "tokens_out_per_request": 750.0}]}
+    # The squad's own sections stand in such a report as in every other.
+    for heading in ("## Owner actions", "## The Planner", "## Cost and tokens",
+                    "## Time", "## Waste", "## Cost and time per delivered Task",
+                    "## Turns and seconds of passing attempts", "## Money"):
+        assert heading in text, heading
+    for gone in ("## Hidden checks", "## Expected Refusals", "Baseline", "baseline",
+                 "2026-12-14"):
+        assert gone not in text, gone
+
+    # A model without a price makes the cost of a Solved Order too low, and
+    # the line under the table says so; a paid step that closed is the figure.
+    unpriced = facts.arm_document(conn, run, suite, {})["totals"]["orders"]
+    assert (unpriced["usd"], unpriced["usd_per_solved"]) == (0.0, 0.0)
+    assert unpriced["usd_source"] == ("every model request priced with"
+                                      " config/prices.yaml — too low: cheap, strong"
+                                      " has no price")
+    run.money.write_text(json.dumps({"steps": [{
+        "name": "step-4", "go": {"by": "Thomas", "at": "2026-12-22T08:00:00Z",
+                                 "note": ""},
+        "caps": {"openrouter": "8"}, "sources": {"openrouter": ["key"]},
+        "opened_at": "2026-12-22T08:00:00Z", "before": {"openrouter": "1.00"},
+        "after": {"openrouter": "1.90"}, "spent": {"openrouter": "0.90"},
+        "closed_at": "2026-12-22T11:00:00Z", "stopped": None, "refused": [],
+        "paused": []}]}))
+    paid = facts.arm_document(conn, run, suite, PRICES)["totals"]["orders"]
+    assert (paid["usd"], paid["usd_per_solved"]) == (0.9, 0.45)
+    assert paid["usd_source"] == ("the paid steps' own figures, as the providers"
+                                  " count them")
+
+
 def _squad_runs(tmp_path, suite, monkeypatch, capsys, second: str):
     """Two squad runs made by `create`, the second with the Arm ``second``."""
     import yaml
