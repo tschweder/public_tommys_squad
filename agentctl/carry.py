@@ -3466,9 +3466,9 @@ def _proof_run(facts: _Facts, run: _Run, checkout, gate: dict) -> None:
 def _refused_before(facts: _Facts):
     """What the proof run said when it refused the execution before this one:
     its sentences, each naming a test that was retired without need or a
-    removed test that failed on the base commit — or ``None``. They are the sentences kept for a briefing (``told``): where the
-    Failure Report quotes a run's collection error, these say only that the
-    error stands there.
+    removed test that failed on the base commit — or ``None``. They are the
+    sentences kept for a briefing (``told``): where the Failure Report quotes a
+    run's collection error, these say only that the error stands there.
 
     Read once per execution, from the queue: the last attempt of an earlier
     execution of this Task that the proof run refused. The human requeued the

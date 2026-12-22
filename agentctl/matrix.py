@@ -2300,7 +2300,7 @@ def old_tests_section(retired, proof=None) -> str:
     ended = {entry["test"]: entry for entry in (proof or {}).get("tests") or ()}
     repairs = bool((proof or {}).get("repairs"))
     needless, removed = proof_refused(ended.values(), repairs=repairs)
-    count =f"{len(tests)} existing test{'' if len(tests) == 1 else 's'}"
+    count = f"{len(tests)} existing test{'' if len(tests) == 1 else 's'}"
     lines = ["", f"Existing tests retired — {count}, changed or removed by the test"
                  f" Stage. The Scheduler ran each once more as it was on the base"
                  f" commit, against the finished implementation (the proof run): a"
