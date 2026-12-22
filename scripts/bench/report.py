@@ -845,7 +845,7 @@ def _orders_section(doc) -> list[str]:
     # hidden file that ran another number of checks than the suite states, a
     # link whose checks were not handed an earlier link's tree.
     noted = [f"- {label}, {_where(plan)}, the grader's note:"
-             f" {plan['order']['note'].rstrip('.')}."
+             f" {' '.join(str(plan['order']['note']).split()).rstrip('.')}."
              for label, arm in zip(doc["labels"], doc["arms"])
              for plan in arm["plans"]
              if plan["order"]["graded"] and plan["order"].get("note")]

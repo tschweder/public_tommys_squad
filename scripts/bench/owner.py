@@ -174,8 +174,8 @@ def link_ready(run, project, number: int) -> None:
     # merged when it read the tree. One merged since is in what this link
     # would start from and not in what was graded.
     seen = (grade.get("graded") or {}).get("merges")
-    since = (0 if seen is None
-             else actions.merges(actions.read(run.actions), project.key) - seen)
+    since = (actions.merges(actions.read(run.actions), project.key) - seen
+             if isinstance(seen, int) and not isinstance(seen, bool) else 0)
     if since:
         raise Refused(
             f"{project.key}, link {number} is given only on what link"
