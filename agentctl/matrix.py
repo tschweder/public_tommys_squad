@@ -2251,8 +2251,9 @@ def old_tests_section(retired, proof=None) -> str:
 
     The proof run says by which rule it was read (``repairs``): where a test
     that failed on the base commit is not retired on it alone, a removed one is
-    a reason the Task was refused, and the section says what holds a changed
-    one.
+    a reason the Task was refused, and the section says the rule that holds
+    such tests — a changed one by its new form, none removed — as a rule, not
+    as what each of them did.
     """
     tests = (retired or {}).get("tests") or []
     if not tests:
@@ -2298,9 +2299,13 @@ def old_tests_section(retired, proof=None) -> str:
                       f" either ({', '.join(_code(name) for name in red_before[:5])}"
                       f"{' and more' if len(red_before) > 5 else ''}): that such a"
                       f" test fails in the proof run says nothing about the change."
-                      + (" What holds a changed one is its new form, which failed"
-                         " before the implementation and passes after it, and none"
-                         " of them is removed." if repairs else "")]
+                      # The rule that holds them, not how they ended: the draft
+                      # of a Task refused for removing one shows it here too,
+                      # and where the matrix only reports a new form may not
+                      # have held — its findings say so.
+                      + (" A changed one is held by its new form, which must fail"
+                         " before the implementation and pass after it, and none"
+                         " of them may be removed." if repairs else "")]
     definitions = retired.get("definitions") or {}
     shown = [name for name in dict.fromkeys(entry["definition"] for entry in tests)
              if name in definitions]

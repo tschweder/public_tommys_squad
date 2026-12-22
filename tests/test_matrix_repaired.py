@@ -386,8 +386,11 @@ def test_a_changed_test_that_failed_before_is_held_by_its_new_form():
 def test_the_pull_request_says_what_holds_a_test_that_failed_before():
     """The section on the tests that were there: a removed one that failed
     before is why the Task was refused; the paragraph on tests that did not
-    pass on the base commit says what holds a changed one. A proof run read by
-    the rule before reads as it always did."""
+    pass on the base commit says the rule that holds them — a changed one by
+    its new form, none removed — and claims of no test that it held: the draft
+    of a Task refused for removing one, and a green Task whose matrix only
+    reports, show it beside tests that did not. A proof run read by the rule
+    before reads as it always did."""
     retired = _retired((VERTRAG, "removed"), (LANG, "changed"))
     proof = {"repairs": True,
              "tests": [{"test": VERTRAG, "how": "removed", "base": "failure",
@@ -402,11 +405,16 @@ def test_the_pull_request_says_what_holds_a_test_that_failed_before():
     assert "\n- the sentence of the gate\n" in text
     assert (f"2 of them did not pass on the base commit either (`{VERTRAG}`, `{LANG}`):"
             f" that such a test fails in the proof run says nothing about the change."
-            f" What holds a changed one is its new form, which failed before the"
-            f" implementation and passes after it, and none of them is removed.") in text
+            f" A changed one is held by its new form, which must fail before the"
+            f" implementation and pass after it, and none of them may be"
+            f" removed.") in text
+    # The rule, not a fact: one of them was removed, and nothing here says
+    # how the new form of the changed one ended.
+    assert "none of them is removed" not in text
+    assert "which failed before the implementation and passes after it" not in text
 
     before = matrix.old_tests_section(retired, {**proof, "repairs": False, "problems": []})
-    assert "was removed**" not in before and "What holds a changed one" not in before
+    assert "was removed**" not in before and "A changed one is held" not in before
     assert "that such a test fails in the proof run says nothing about the change.\n" \
         in before
 
@@ -880,6 +888,9 @@ def test_while_the_matrix_only_reports_the_proof_run_refuses_the_removal(
     body = world.forge.created[0]["body"]
     assert ("**1 that failed on the base commit already was removed**, so the Task"
             " was refused.") in body
+    # Further down, the same draft says the rule, and not that none was removed.
+    assert "none of them may be removed." in body
+    assert "none of them is removed" not in body
     points = _points(world.package, world.remote, rerun=False)
     assert points["proof-run"].verdict == verify.CONFIRMED, points["proof-run"].detail
 
