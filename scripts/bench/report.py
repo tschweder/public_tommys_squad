@@ -385,8 +385,12 @@ def _wave_entry(suite, project, wave) -> dict:
     return entry
 
 
-def run_document(suite, arms, *, generated_at: str, review: dict | None = None) -> dict:
-    """The report of one or more arms of an order-driven suite, as JSON."""
+def run_document(suite, arms, *, generated_at: str, review: dict | None = None,
+                 chain_review: dict | None = None) -> dict:
+    """The report of one or more arms of an order-driven suite, as JSON.
+
+    ``review`` is the scored blind review of two Arms' repositories;
+    ``chain_review`` the scored review of the Chain's End States."""
     from scripts.bench.facts import (UNEQUAL_CONDITIONS as unequal_conditions,
                                      UNEQUAL_WHERE_NAMED)
 
@@ -399,6 +403,8 @@ def run_document(suite, arms, *, generated_at: str, review: dict | None = None) 
            "unequal_conditions": list(unequal_conditions),
            "comparison": _comparison(arms, labels), "review": review,
            "per_order": _per_order(arms, labels)}
+    if chain_review is not None:
+        doc["chain_review"] = chain_review
     if suite.counting == "solved":
         doc.update(counting="solved", pairs=_pairs(arms, labels))
         doc["unequal_conditions"].append(UNEQUAL_WHERE_NAMED)
@@ -1566,6 +1572,68 @@ def _review_section(doc) -> list[str]:
     return lines
 
 
+def _chain_review_section(doc) -> list[str]:
+    """The review of the Chain's End States, both passes side by side."""
+    review = doc.get("chain_review")
+    if not review:
+        return []
+    passes = review.get("passes") or {}
+    numbers = sorted(passes)
+    most = review.get("max_points") or 0
+    lines = ["", "## Blind review of the Chain", "",
+             "A model that is no Arm read the End State of the Chain of every Arm"
+             " under a label drawn from a seed: the changes against the seed, the"
+             " seed once, and the documentation as it stood there. It read them"
+             " twice, the second time in the reverse order. Each criterion is"
+             f" marked 1 to 5 ({len(review.get('criteria') or [])} criteria,"
+             f" {most} points a pass); an answer of another shape scores its pass"
+             " as nothing.", ""]
+    for number in numbers:
+        one = passes[number]
+        if one.get("why") == "not asked":
+            lines.append(f"- Pass {number}: not asked.")
+            continue
+        who, told = one.get("reviewer") or {}, one.get("prompt") or {}
+        rise = one.get("key_rise")
+        spent = ("; the key's figure rose by "
+                 + ", ".join(f"{amount} USD at {provider}"
+                             for provider, amount in sorted(rise.items()))
+                 if rise else "; the key's figure was not read after it")
+        lines.append(
+            f"- Pass {number}: asked of `{who.get('model', '?')}` through"
+            f" {who.get('provider', '?')} (reasoning {who.get('reasoning') or 'not set'},"
+            f" at most {who.get('max_output', '?')} output tokens). It was told a"
+            f" prompt of sha256 `{told.get('sha256', '?')}`,"
+            f" {told.get('characters', '?')} characters, about"
+            f" {told.get('tokens_estimate', '?')} tokens; it answered with"
+            f" {one.get('tokens_in', '?')} tokens in and {one.get('tokens_out', '?')}"
+            f" out{spent}."
+            + ("" if one.get("scored") else f" Not scored: {one.get('why')}.")
+            + (f" Asked again because: {one['again']}" if one.get("again") else ""))
+    scored = [number for number in numbers if passes[number].get("scored")]
+    lines += ["", "| Arm | " + " | ".join(f"Pass {number}" for number in numbers)
+              + " | Together |", "|---|" + "---|" * (len(numbers) + 1)]
+    for arm, found in (review.get("arms") or {}).items():
+        cells = [f"{found['points'][number]} of {most}" if number in found["points"]
+                 else "not scored" for number in numbers]
+        lines.append(f"| {arm} | " + " | ".join(cells)
+                     + f" | {found['together']} of {most * len(scored)} |")
+    statements = review.get("statements") or []
+    if scored and statements:
+        names = list(review.get("arms") or {})
+        lines += ["", "Whether the documentation agrees with the code, per Prepared"
+                      " Statement and Arm, pass by pass:", "",
+                  "| Statement | " + " | ".join(names) + " |",
+                  "|---|" + "---|" * len(names)]
+        for statement in statements:
+            cells = [" / ".join(
+                passes[number]["arms"].get(name, {}).get("statements", {})
+                .get(statement, "—") if passes[number].get("scored") else "—"
+                for number in numbers) for name in names]
+            lines.append(f"| {statement} | " + " | ".join(cells) + " |")
+    return lines
+
+
 def _money_section(doc) -> list[str]:
     from scripts.bench import money
 
@@ -1676,6 +1744,6 @@ def run_markdown(doc: dict) -> str:
                     _planner_section, _cost_section, _per_order_section,
                     _time_section, _waste_section, _delivered_section,
                     _limits_section, _proof_sections, _review_section,
-                    _money_section):
+                    _chain_review_section, _money_section):
         lines += section(doc)
     return "\n".join(lines) + "\n"

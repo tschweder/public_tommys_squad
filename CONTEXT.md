@@ -368,6 +368,14 @@ _Avoid_: passed Order, green Order (green is a Task's), score
 A project of an order-driven benchmark suite that counts Solved Orders, whose Waves are links: each starts from what the link before it left on the default branch, with no commit of the owner between, and only once that link is graded. The commit each link was graded at is stored with the run, and the hidden checks of a later link can read the trees the earlier links were graded on.
 _Avoid_: sequence, series, pipeline, multi-wave project (the Standing Suite's projects have Waves and are no Chain)
 
+**End State**:
+What one Arm's run of a Chain left after its last graded link: for a squad the default branch at the commit that link was graded at, for a coding agent alone the tree stored for that link. The blind review of a Chain reads every Arm's End State as its changes against the seed and its documentation as it stands there, under a label that does not name the Arm.
+_Avoid_: final state, result tree, output
+
+**Prepared Statement**:
+A sentence about a project's documentation, written with a benchmark suite's review prompt before a run: for every End State the reviewer says whether the documentation as it stands there agrees with the code as it stands there. It exists because a fresh Stamp says nothing about whether the text is still true.
+_Avoid_: claim, assertion (a test's), fact check
+
 **Standing Suite**:
 The benchmark suite every change to the product is measured with: the five projects of the run of 2026-12-14 with their Waves, their contracts, Orders, hidden checks and Reference Solutions kept as they were frozen for that run, so that each later run compares with that baseline.
 _Avoid_: regression suite, test suite, the benchmark (on its own)
