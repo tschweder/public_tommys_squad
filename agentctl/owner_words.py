@@ -26,27 +26,35 @@ or wrote (``agentctl/planner_tools.py`` calls :func:`of_session`,
   Model Worker adds to, and the Decision Record, whose entries the Planner
   proposes.
 
-**What a quotation is.** Text between a pair of quotation marks on one line —
-``"…"``, ``“…”``, ``„…“``, ``„…”``, ``„…"``, ``«…»``, ``»…«``, ``‚…‘``, ``‘…’``
-and ``'…'`` (a single mark opens only after a space or a bracket and closes only
-before one or a sentence mark, so an apostrophe is not one) — or the lines of a
+**What a quotation is.** Text between a pair of quotation marks — ``"…"``,
+``“…”``, ``„…“``, ``„…”``, ``„…"``, ``«…»``, ``»…«``, ``‚…‘``, ``‘…’`` and
+``'…'`` (a single mark opens only after white space or a bracket and closes
+only before one or a sentence mark, so an apostrophe is not one) — on one line,
+or over the lines of one list item where its line wraps; or the lines of a
 Markdown block quote (``>``). What stands between backticks is a name or code:
 a quotation mark inside it opens nothing, and a quotation keeps the code it
-holds. An omission mark — ``…``, ``...``, ``[…]``, ``(…)`` — cuts a quotation
-into parts, and each part is quoted on its own.
+holds.
 
 **Word for word.** The same words in the same order. Typography does not count:
 both the quotation and the source are read with Unicode's compatibility forms,
 every quotation mark and apostrophe as one mark, every dash and minus as one
 hyphen with no space around it, Markdown's emphasis, code and strike marks
-dropped, a link's text kept and its target dropped, the marks that begin a list
-item, a heading or a block quote dropped, every run of white space — line
-breaks too — as one space, and case folded; the quotation's own leading and
-trailing space and sentence marks are dropped. A quotation is found when it
-stands in one source and begins and ends at a word's edge. One of fewer than
-:data:`MIN_WORDS` words is found only when it is the whole of one message or
-answer of the owner — a bare "Ja" — because a word or two found somewhere in a
-long text shows nothing about where the owner said so.
+dropped, a link's text kept and its target dropped, the marks of a block quote
+dropped where its lines are one, every run of white space — line breaks too —
+as one space, and case folded; the quotation's own leading and trailing space
+and sentence marks are dropped. A number, hyphen, plus, ``>`` or ``#`` that
+begins a line of the source otherwise stays: a sentence that wraps before
+``14. Dezember`` goes on with that number, and a quotation that leaves it out
+is not word for word. A quotation is found when it stands in one source and begins
+and ends at a word's edge. It is looked for whole first. Only when it is not
+found does an omission mark — ``…``, ``...``, ``[…]``, ``(…)`` — cut it into
+parts, which must stand in one source in their order; and only when a block
+quote is not found whole is it judged by the quotations it holds, such as
+beside the name of the file it quotes. A quotation, or a part, of fewer than
+:data:`MIN_WORDS` words — counted as a person counts them, so a path or a date
+is one (:func:`word_count`) — is found only when it is the whole of one
+message or answer of the owner — a bare "Ja" — because a word or two found
+somewhere in a long text shows nothing about where the owner said so.
 
 The section passes when it holds at least one quotation and every quotation in
 it is found.
@@ -114,19 +122,24 @@ DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
 OMISSION = re.compile(r"\[\s*(?:\.\.\.|\u2026)\s*\]|\(\s*(?:\.\.\.|\u2026)\s*\)"
                       r"|\.\.\.|\u2026")
 
-#: What may stand before a single mark that opens a quotation.
-_OPENS_AFTER = " \t([{/\u2014\u2013-:"
+#: What may stand before a single mark that opens a quotation, beside white
+#: space.
+_OPENS_AFTER = "([{/\u2014\u2013-:"
 
-#: What may stand after a single mark that closes one.
-_CLOSES_BEFORE = " \t.,;:!?)]}/\u2014\u2013-\"\u201c\u201d\u00bb\u00ab"
+#: What may stand after a single mark that closes one, beside white space.
+_CLOSES_BEFORE = ".,;:!?)]}/\u2014\u2013-\"\u201c\u201d\u00bb\u00ab"
 
 _CODE = re.compile(r"(`+)(.+?)\1")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _BLOCK = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?>\s?(.*)$")
-_LINE_MARKS = re.compile(r"^\s*(?:(?:#{1,6}|[-*+]|\d+[.)]|>)(?:\s+|$)|>)+")
+#: A line of the section that begins a list item with a bullet, or a
+#: heading: a quotation does not run on into it from the line before. A line
+#: that begins with a number does not end one \u2014 a wrapped date does too.
+_ITEM = re.compile(r"^\s*(?:[-*+]|#{1,6})(?:\s|$)")
+#: The marks of a block quote at a line's start.
+_QUOTE_MARKS = re.compile(r"^\s*(?:>\s?)+")
 _LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _TRIM = " \t.,;:!?\"'"
-_WORD = re.compile(r"\w+")
 
 #: What a filing call through the board's MCP door is warned of, for a
 #: ``change`` Task: no session, so no owner's words to check the quotation with.
@@ -201,37 +214,39 @@ def _in_code(position: int, spans) -> bool:
     return any(start <= position < end for start, end in spans)
 
 
-def _may_open(line: str, at: int) -> bool:
+def _may_open(text: str, at: int) -> bool:
     """Whether the mark at ``at`` may open a quotation: any mark with text after
-    it; a single one only at a word's start, after a space or a bracket."""
-    if at + 1 >= len(line):
+    it; a single one only at a word's start, after white space or a bracket."""
+    if at + 1 >= len(text):
         return False
-    if line[at] in SINGLE:
-        return (at == 0 or line[at - 1] in _OPENS_AFTER) and not line[at + 1].isspace()
+    if text[at] in SINGLE:
+        return (at == 0 or text[at - 1].isspace() or text[at - 1] in _OPENS_AFTER) \
+            and not text[at + 1].isspace()
     return True
 
 
-def _may_close(line: str, at: int) -> bool:
+def _may_close(text: str, at: int) -> bool:
     """Whether the mark at ``at`` may close one: any mark; a single one only at a
-    word's end, before a space, a sentence mark or the line's end."""
-    if line[at] in SINGLE:
-        return (at + 1 == len(line) or line[at + 1] in _CLOSES_BEFORE) \
-            and not line[at - 1].isspace()
+    word's end, before white space, a sentence mark or the text's end."""
+    if text[at] in SINGLE:
+        return (at + 1 == len(text) or text[at + 1].isspace()
+                or text[at + 1] in _CLOSES_BEFORE) and not text[at - 1].isspace()
     return True
 
 
-def _inline(line: str) -> list[str]:
-    """The quotations of one line, left to right."""
-    spans = _code_spans(line)
+def _inline(text: str) -> list[str]:
+    """The quotations of one line, or of one list item whose lines wrap, left
+    to right: a quotation may run on over a line break."""
+    spans = _code_spans(text)
     found, at = [], 0
-    while at < len(line):
-        mark = line[at]
-        if mark in PAIRS and not _in_code(at, spans) and _may_open(line, at):
-            end = next((index for index in range(at + 1, len(line))
-                        if line[index] in PAIRS[mark] and not _in_code(index, spans)
-                        and _may_close(line, index)), None)
-            if end is not None and line[at + 1:end].strip():
-                found.append(line[at + 1:end].strip())
+    while at < len(text):
+        mark = text[at]
+        if mark in PAIRS and not _in_code(at, spans) and _may_open(text, at):
+            end = next((index for index in range(at + 1, len(text))
+                        if text[index] in PAIRS[mark] and not _in_code(index, spans)
+                        and _may_close(text, index)), None)
+            if end is not None and text[at + 1:end].strip():
+                found.append(text[at + 1:end].strip())
                 at = end + 1
                 continue
         at += 1
@@ -247,16 +262,26 @@ def _unwrapped(text: str) -> str:
     return text
 
 
-def quotations(section: str) -> list[str]:
-    """Every quotation of a section, as written, in its order.
+@dataclass(frozen=True)
+class _Quoted:
+    """One quotation of a section as written, and — for a block quote that
+    holds quotations of its own beside other text — those, which are judged
+    when the block is not found whole."""
 
-    A block quote is one quotation — without the quotation marks around it,
-    when it has them — unless it holds quotations of its own beside other text,
-    such as the name of the file it quotes: then those are its quotations.
-    """
-    found: list[str] = []
+    text: str
+    inside: tuple = ()
+
+
+def _quoted(section: str) -> list[_Quoted]:
+    """Every quotation of a section, in its order (:func:`quotations`)."""
+    found: list[_Quoted] = []
     block: list[str] = []
+    item: list[str] = []
     fenced = False
+
+    def close_item():
+        found.extend(_Quoted(text) for text in _inline("\n".join(item)))
+        item.clear()
 
     def close_block():
         text = "\n".join(block).strip()
@@ -265,12 +290,13 @@ def quotations(section: str) -> list[str]:
             return
         whole = _unwrapped(text)
         if whole != text:
-            found.append(whole)
+            found.append(_Quoted(whole))
             return
-        found.extend(_inline(text) or [text])
+        found.append(_Quoted(text, tuple(_inline(text))))
 
     for line in (section or "").splitlines():
         if _FENCE.match(line):
+            close_item()
             close_block()
             fenced = not fenced
             continue
@@ -278,15 +304,46 @@ def quotations(section: str) -> list[str]:
             continue
         quoted = _BLOCK.match(line)
         if quoted:
+            close_item()
             block.append(quoted.group(1))
             continue
         close_block()
-        found.extend(_inline(line))
+        if not line.strip() or _ITEM.match(line):
+            close_item()
+        if line.strip():
+            item.append(line)
+    close_item()
     close_block()
     return found
 
 
+def quotations(section: str) -> list[str]:
+    """Every quotation of a section, as written, in its order.
+
+    Text between a pair of quotation marks, also where a list item's line
+    wraps inside it; and a block quote as one quotation — without the
+    quotation marks around it, when it has them. A block quote that is not
+    found whole and holds quotations of its own beside other text, such as the
+    name of the file it quotes, is judged by those (:func:`verdict`).
+    """
+    return [quoted.text for quoted in _quoted(section)]
+
+
 # --- word for word ---------------------------------------------------------------------
+
+
+def _unquoted(lines: list[str]) -> list[str]:
+    """``lines`` with the marks of a block quote taken off where the lines are
+    one: a line that begins with ``>`` at the text's start, after a blank line
+    or after another such line. A ``>`` that begins a line which goes on from
+    the line before — "Beträge⏎> 100 Euro" — is the owner's, and stays."""
+    kept, block, after_blank = [], False, True
+    for line in lines:
+        marks = _QUOTE_MARKS.match(line)
+        block = bool(marks) and (after_blank or block)
+        kept.append(line[marks.end():] if block else line)
+        after_blank = not line.strip()
+    return kept
 
 
 def normalised(text) -> str:
@@ -294,7 +351,7 @@ def normalised(text) -> str:
     taken out, case folded."""
     text = unicodedata.normalize("NFKC", str(text or ""))
     text = _LINK.sub(r"\1", text)
-    text = " ".join(_LINE_MARKS.sub("", line) for line in text.splitlines())
+    text = " ".join(_unquoted(text.splitlines()))
     text = re.sub(r"[*_`~]", "", text)
     text = text.translate({ord(mark): '"' for mark in QUOTE_MARKS})
     text = text.translate({ord(dash): "-" for dash in DASHES})
@@ -307,28 +364,51 @@ def _trimmed(text: str) -> str:
     return normalised(text).strip(_TRIM)
 
 
+def word_count(text) -> int:
+    """How many words ``text`` has as a person counts them: the runs between
+    white space that hold a letter or a digit — a path, a date or a hyphened
+    name is one word, a dash standing alone is none."""
+    text = _LINK.sub(r"\1", unicodedata.normalize("NFKC", str(text or "")))
+    return sum(1 for run in text.split() if any(char.isalnum() for char in run))
+
+
 def _edge(text: str, at: int) -> bool:
     return 0 <= at < len(text) and (text[at].isalnum() or text[at] == "_")
 
 
-def _stands_in(part: str, source: str) -> bool:
-    """Whether ``part`` (normalised) stands in ``source`` (normalised) and
-    begins and ends at a word's edge there."""
-    start = 0
+def _found_at(part: str, source: str, start: int = 0) -> int | None:
+    """Where ``part`` (normalised) ends in ``source`` (normalised), looked for
+    from ``start``, beginning and ending at a word's edge there; or ``None``."""
     while True:
         at = source.find(part, start)
         if at < 0:
-            return False
+            return None
         end = at + len(part)
         before = not (_edge(part, 0) and _edge(source, at - 1))
         after = not (_edge(part, len(part) - 1) and _edge(source, end))
         if before and after:
-            return True
+            return end
         start = at + 1
 
 
-def _parts(quotation: str) -> list[str]:
-    """The parts an omission mark cuts a quotation into, normalised; a mark
+def _in_order(parts: list[str], texts: list[str]) -> bool:
+    """Whether ``parts`` stand in ``texts`` — the pieces of one source, in
+    their order — one after the other, each inside one piece."""
+    index, start = 0, 0
+    for part in parts:
+        while index < len(texts):
+            end = _found_at(part, texts[index], start)
+            if end is not None:
+                start = end
+                break
+            index, start = index + 1, 0
+        else:
+            return False
+    return True
+
+
+def _cut(quotation: str) -> list[str]:
+    """The parts an omission mark cuts a quotation into, as written; a mark
     inside code — ``zins(...)`` — cuts nothing."""
     spans = _code_spans(quotation)
     parts, at = [], 0
@@ -338,33 +418,55 @@ def _parts(quotation: str) -> list[str]:
         parts.append(quotation[at:mark.start()])
         at = mark.end()
     parts.append(quotation[at:])
-    return [part for part in (_trimmed(part) for part in parts) if part]
+    return [part for part in parts if _trimmed(part)]
 
 
-def _judged(quotation: str, sources: list[str], wholes: set[str]) -> str:
-    """``"found"``, ``"missing"`` or ``"short"`` for one quotation."""
-    parts = _parts(quotation)
-    if not parts:
+def _judged(quotation: str, sources: list[list[str]], wholes: set[str]) -> str:
+    """``"found"``, ``"missing"`` or ``"short"`` for one quotation.
+
+    ``sources`` holds each source as the list of its normalised pieces — one
+    for a message or an answer, one per stretch the session read of a file.
+    The quotation is looked for whole first, so the owner's own ``...`` is
+    quoted as written; only when it is not found do its omission marks cut it
+    into parts, which stand in one source, in their order.
+    """
+    whole = _trimmed(quotation)
+    if not whole:
         return "missing"
-    whole = len(parts) == 1 and parts[0] in wholes
-    short = False
-    for part in parts:
-        if not any(_stands_in(part, source) for source in sources):
-            return "missing"
-        if len(_WORD.findall(part)) < MIN_WORDS and not whole:
-            short = True
-    return "short" if short else "found"
+    if any(_found_at(whole, text) is not None for texts in sources for text in texts):
+        return "found" if word_count(quotation) >= MIN_WORDS or whole in wholes else "short"
+    cut = _cut(quotation)
+    parts = [_trimmed(part) for part in cut]
+    if parts == [whole] or not any(_in_order(parts, texts) for texts in sources):
+        return "missing"
+    if len(parts) == 1 and parts[0] in wholes:
+        return "found"
+    return "short" if any(word_count(part) < MIN_WORDS for part in cut) else "found"
 
 
 def verdict(section: str, owner: OwnerWords) -> Verdict:
-    """Which quotations of ``section`` the owner's words hold, word for word."""
-    quoted = quotations(section)
-    sources = [normalised(text) for text in owner.said]
-    sources += [normalised(text) for _path, text in owner.files]
+    """Which quotations of ``section`` the owner's words hold, word for word.
+
+    A block quote that is not found whole is judged by the quotations it holds,
+    when it holds any.
+    """
+    quoted = _quoted(section)
+    sources = [[normalised(text)] for text in owner.said]
+    pieces: dict = {}
+    for path, text in owner.files:
+        pieces.setdefault(path, []).append(normalised(text))
+    sources += list(pieces.values())
     wholes = {_trimmed(text) for text in owner.said}
-    judged = [(quotation, _judged(quotation, sources, wholes)) for quotation in quoted]
+    judged = []
+    for quotation in quoted:
+        found = _judged(quotation.text, sources, wholes)
+        if found == "missing" and quotation.inside:
+            judged.extend((inner, _judged(inner, sources, wholes))
+                          for inner in quotation.inside)
+        else:
+            judged.append((quotation.text, found))
     return Verdict(
-        quotations=tuple(quoted),
+        quotations=tuple(quotation.text for quotation in quoted),
         missing=tuple(quotation for quotation, found in judged if found == "missing"),
         short=tuple(quotation for quotation, found in judged if found == "short"))
 

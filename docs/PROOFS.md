@@ -88,20 +88,24 @@ questions, also where an answer given in the panel repeats them before the
 owner's choice, and a file only the owner changes that the session read with
 `read_file` — a path of the project's own Protected Paths, and never the
 Architecture Model, which the Model Worker adds to, nor the Decision Record,
-whose entries the Planner proposes. A quotation stands between
-quotation marks of any style or in a Markdown block quote; what stands between
-backticks is a name or code. Word for word means the same words in the same
-order: quotation marks, line breaks and other white space, Markdown emphasis,
-dashes and case do not count, and an omission mark cuts a quotation into parts
-that are each found on their own. A quotation of fewer than three words counts
-only when it is a whole message or answer of the owner, such as a bare "Ja".
-Every quotation of the section must be found, and the section must hold one; if
-not, the filing is refused with what was not found, where it was looked for and
-what the Planner can do — quote the owner, ask the owner, or file the Task as
-the type it is. A Task that replaces a failed Task of another type is a
-`change` only when a message or an answer of the owner stands in the session
-after the re-plan: the re-plan's message is the system's, and only the owner
-says that a rule is replaced. A call through the board's MCP door has no
+whose entries the Planner proposes. A quotation stands between quotation marks
+of any style, also where a list item's line wraps inside it, or in a Markdown
+block quote; what stands between backticks is a name or code. Word for word
+means the same words in the same order: quotation marks, line breaks and other
+white space, Markdown emphasis, dashes and case do not count, but a number or a
+mark that begins a wrapped line of the owner's text does. A quotation is looked
+for whole first; only when it is not found does an omission mark cut it into
+parts, which must stand in one message, answer or file in their order, and only
+then is a block quote judged by the quotations it holds. A quotation of fewer
+than three words — counted as a person counts them, so a path or a date is one
+word — counts only when it is a whole message or answer of the owner, such as a
+bare "Ja". Every quotation of the section must be found, and the section must
+hold one; if not, the filing is refused with what was not found, where it was
+looked for and what the Planner can do — quote the owner, ask the owner, or
+file the Task as the type it is. A Task that replaces a failed Task of another
+type is a `change` only when a message or an answer of the owner stands in the
+session after the re-plan: the re-plan's message is the system's, and only the
+owner says that a rule is replaced. A call through the board's MCP door has no
 session and so no owner's words: it is held to the three lines alone, and its
 answer warns that the quotation was not checked. An update checks what it
 changes: a section it rewrites, a type it makes `change`, a `replaces` it

@@ -363,6 +363,58 @@ def test_a_block_quote_is_one_quotation_and_its_own_marks_are_dropped():
     assert owner_words.quotations(text) == ["Im Zinsplan wird nur\nam Ende gerundet"]
 
 
+def test_a_quotation_the_section_wraps_over_two_lines_is_found():
+    """A goal's line may break inside a quotation; the word between two
+    quotations is no quotation of its own."""
+    text = section(
+        "- As it is: a.", "- As it shall be: b.",
+        "- Where the owner said so: `docs/AENDERUNG-2.md`, „Im Zinsplan wird nur",
+        "  am Ende gerundet“ and „Bisher wurde jede",
+        "  Periode für sich gerundet“.")
+
+    assert owner_words.quotations(text) == [
+        "Im Zinsplan wird nur\n  am Ende gerundet",
+        "Bisher wurde jede\n  Periode für sich gerundet"]
+    assert owner_words.verdict(text, words(files=((CHANGE_FILE, AENDERUNG),))).holds
+
+
+def test_a_quotation_does_not_run_on_into_the_next_list_item():
+    """A mark that closes nothing on its own item — an inch mark — does not
+    pair with the next item's quotation."""
+    text = section('- As it is: 5" Schrauben.', "- As it shall be: 6 Zoll.",
+                   '- Where the owner said so: "Ja, ersetzt sie".')
+
+    assert owner_words.quotations(text) == ["Ja, ersetzt sie"]
+
+
+#: A sentence of the Wave 2 Order of ``zins`` that itself holds a quotation.
+FASSUNG_SENTENCE = ("`docs/VERTRAG.md` liegt jetzt in Fassung 2 im Repository und ist"
+                    " weiter verbindlich; die geänderten Stellen sind mit „(Fassung 2)“"
+                    " markiert.")
+
+
+def test_a_block_quote_is_looked_for_whole_before_the_quotations_inside_it():
+    """The Order's own sentence, quoted as a block, is the owner's words as a
+    whole; a block that is not the owner's whole is judged by the quotations
+    it holds, as a block that names the file it quotes."""
+    the_words = words(order("zins"), files=((CHANGE_FILE, owner_file("zins")),))
+
+    def judged(*block):
+        return owner_words.verdict(section(
+            "- As it is: a.", "- As it shall be: b.", "- Where the owner said so:",
+            *(f"  > {line}" for line in block)), the_words)
+
+    whole = judged(FASSUNG_SENTENCE)
+    names_its_file = judged("In `docs/AENDERUNG-2.md` steht: „Im Zinsplan wird nur am"
+                            " Ende gerundet“.")
+    holds_too_little = judged("Der Eigentümer schreibt: „(Fassung 2)“.")
+
+    assert whole.holds, whole
+    assert whole.quotations == (FASSUNG_SENTENCE,)
+    assert names_its_file.holds, names_its_file
+    assert not holds_too_little.holds and holds_too_little.short == ("(Fassung 2)",)
+
+
 def test_only_the_section_is_read():
     goal = ('Round "once a year" now.\n\n' + section('- x: "a b c"', "- y", "- z")
             + '\n\n## How it is accepted\n\n"d e f"')
@@ -437,6 +489,73 @@ def test_omission_marks_split_a_quotation_into_parts_each_found_on_its_own():
     assert held.holds
     assert not gap.holds and gap.short
     assert not invented.holds and invented.missing
+
+
+def test_a_quotation_is_looked_for_whole_before_its_omission_marks_cut_it():
+    """The owner's own ellipsis is a word-for-word part of what the owner
+    wrote, not a cut."""
+    the_words = words("Ja... macht das so wie besprochen")
+
+    for quoted in ("Ja... macht das so wie besprochen", "Ja… macht das so wie besprochen"):
+        found = owner_words.verdict(section(f"- Where: „{quoted}“"), the_words)
+        assert found.holds, (quoted, found)
+
+
+def test_the_parts_an_omission_mark_cuts_stand_in_one_source_in_their_order():
+    """An omission leaves words out of one text: its parts are not gathered
+    from two texts, nor read backwards."""
+    the_words = words("Die letzten Teile bekommen den Rest.", "Der Test wird geändert.",
+                      files=((CHANGE_FILE, AENDERUNG),))
+
+    def found(quoted):
+        return owner_words.verdict(section(f"- Where: „{quoted}“"), the_words)
+
+    assert found("Im Zinsplan wird nur […] Bisher wurde jede Periode").holds
+    assert found("Die letzten Teile bekommen […] Der Test wird geändert").missing
+    assert found("am Ende gerundet […] Im Zinsplan wird nur").missing
+
+
+@pytest.mark.parametrize("source, honest, dropped", [
+    ("Die Frist endet am\n14. Dezember 2026 um 12 Uhr.",
+     "Die Frist endet am 14. Dezember 2026", "Die Frist endet am Dezember 2026"),
+    ("Die Bank zieht Spesen ab\n- nicht mehr als fünf Cent.",
+     "Die Bank zieht Spesen ab – nicht mehr als fünf Cent",
+     "Die Bank zieht Spesen ab nicht mehr als fünf Cent"),
+    ("Der Aufschlag ist\n+ 3 Prozent auf den Preis.",
+     "Der Aufschlag ist + 3 Prozent", "Der Aufschlag ist 3 Prozent"),
+    ("Geprüft werden Beträge\n> 100 Euro im Monat.",
+     "Geprüft werden Beträge > 100 Euro", "Geprüft werden Beträge 100 Euro"),
+    ("Gemeint ist Ticket\n# 12 im Tracker.",
+     "Gemeint ist Ticket # 12", "Gemeint ist Ticket 12"),
+])
+def test_a_wrapped_line_keeps_the_number_or_mark_it_begins_with(source, honest, dropped):
+    """A sentence wrapped at a number or a mark goes on with it: it is the
+    owner's, and a quotation that leaves it out is not word for word."""
+    the_words = words(source)
+
+    assert owner_words.verdict(section(f"- Where: „{honest}“"), the_words).holds
+    assert owner_words.verdict(section(f"- Where: „{dropped}“"),
+                               the_words).missing == (dropped,)
+
+
+def test_a_block_quote_in_the_owners_text_is_read_without_its_marks():
+    pasted = words("Wie mit der Bank besprochen:\n\n> Im Zinsplan wird nur\n"
+                   "> am Ende gerundet.\n\nDanke.")
+
+    assert owner_words.verdict(section("- Where: „Im Zinsplan wird nur am Ende"
+                                       " gerundet“"), pasted).holds
+
+
+def test_words_are_counted_as_a_person_counts_them():
+    """A path or a date is one word, however many letters and digits it
+    joins; under three such words is a short quotation."""
+    the_words = words(order("zins"), files=((CHANGE_FILE, owner_file("zins")),))
+
+    for one_word in ("docs/AENDERUNG-2.md", "28.02.2025"):
+        found = owner_words.verdict(section(f"- Where: „{one_word}“"), the_words)
+        assert found.short == (one_word,), found
+    assert owner_words.verdict(section("- Where: „vom 28.02.2025 bis 31.03.2025“"),
+                               the_words).holds
 
 
 def test_the_refusal_names_what_was_not_found_and_what_is_too_short_at_once():
