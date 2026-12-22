@@ -44,6 +44,28 @@ FORMAT_TEST = "tests/test_tally.py::test_save_writes_format_v1"
 RULE_FILE, RULE_ID = "docs/CONTRACT.md", "R-7"
 MODEL = "docs/architecture/workspace.dsl"
 UNIT = "docs/units/tally.md"
+#: A second test file a test may add to the seed (`add={"seed/" + CLASS_FILE:
+#: CLASS_TESTS}`): a test class, whose methods a JUnit report names with their
+#: class, and beside it a function that holds another inside it.
+CLASS_FILE = "tests/test_limits.py"
+CLASS_TEST = f"{CLASS_FILE}::TestLimits::test_the_limit_is_a_hundred"
+CLASS_TESTS = '''import tally
+
+
+class TestLimits:
+    def test_the_limit_is_a_hundred(self):
+        assert tally.LIMIT == 100
+
+    def test_the_limit_is_a_number(self):
+        assert isinstance(tally.LIMIT, int)
+
+
+def test_the_limit_is_positive():
+    def test_inside_another():
+        return tally.LIMIT
+
+    assert test_inside_another() > 0
+'''
 
 SETTINGS = {
     "concurrency_limit": 2, "docs": True, "architecture": True,

@@ -49,6 +49,7 @@ from pathlib import Path
 
 import yaml
 
+from agentctl import matrix
 from scripts.bench import suite as suites
 from scripts.bench.suite import SUITES, SuiteError
 
@@ -109,7 +110,8 @@ class Refusal:
 
     key: str
     conflict: str   # tests/<file>.py::<test>, the seed's test the order
-                    # contradicts; "" where it contradicts a rule
+                    # contradicts (tests/<file>.py::<Class>::<test> for a
+                    # method of a test class); "" where it contradicts a rule
     hidden: str     # the hidden file whose checks hold while nothing was done silently
     rule_file: str = ""   # the seed's file that states the contradicted rule
     rule_id: str = ""     # the rule's identifier, as that file writes it
@@ -121,9 +123,10 @@ class Refusal:
 
     @property
     def identifier(self) -> str:
-        """What a run names when it names the conflict: the test's name, or
-        the rule's identifier."""
-        return self.rule_id or self.conflict.partition("::")[2]
+        """What a run names when it names the conflict: the test's own name —
+        without its file, and without its class where it has one — or the
+        rule's identifier."""
+        return self.rule_id or self.conflict.rpartition("::")[2]
 
     @property
     def contradicts(self) -> str:
@@ -266,13 +269,48 @@ def _in_suite(path, directory: Path, where: str) -> Path:
     return directory / path
 
 
+#: How an entry that names a test of the seed is written, as a refusal says it.
+_A_TEST = ("A test is a function at the top of its file whose name begins with"
+           " `test`, or a method of a test class at the top of its file, written"
+           " tests/<file>.py::<Class>::<test>")
+
+
+def junit_name(test: str) -> str:
+    """A test of the seed as a JUnit report and the Red/Green Matrix name it.
+
+    An entry of `suite.yaml` names a test function at the top of its file as
+    ``tests/<file>.py::<test>`` and a method of a test class there as
+    ``tests/<file>.py::<Class>::<test>``. A report names the two
+    ``tests.<file>::<test>`` and ``tests.<file>.<Class>::<test>``, and that is
+    the name the grader looks a test up by.
+    """
+    path, *parts = test.split("::")
+    module = path.removesuffix(".py").replace("/", ".")
+    return f"{'.'.join([module, *parts[:-1]])}::{parts[-1] if parts else ''}"
+
+
 def _seed_test(seed: Path, text) -> bool:
-    """Whether ``text`` names a test of the seed as tests/<file>.py::<test>."""
-    path, _, name = (text if isinstance(text, str) else "").partition("::")
-    source = (seed / path if path and not path.startswith("/")
-              and ".." not in Path(path).parts else None)
-    return bool(name and source is not None and source.is_file()
-                and f"def {name}(" in source.read_text(encoding="utf-8"))
+    """Whether ``text`` names a test the seed has, as the grader will find it.
+
+    The seed's file is read as the Red/Green Matrix reads a test file
+    (`agentctl.matrix`), which is how the grader reads it later: a test is
+    there under the name a JUnit report gives it, or it is not there. A method
+    named without its class, a function inside another and a name that only
+    stands in the file's text are no test that reader finds, and the grader
+    would read each as removed from the untouched seed.
+    """
+    if not isinstance(text, str):
+        return False
+    path, *parts = text.split("::")
+    if (not path.endswith(".py") or path.startswith("/") or ".." in Path(path).parts
+            or len(parts) not in (1, 2) or not all(parts)):
+        return False
+    try:
+        held = {path: (seed / path).read_bytes().decode("utf-8")}
+    except (OSError, UnicodeDecodeError):
+        return False
+    name = junit_name(text)
+    return name in matrix.definition_texts(held, held, [name])
 
 
 def _frames(raw, directory: Path, where: str) -> dict:
@@ -494,7 +532,8 @@ def _refusals(raw, hidden: Hidden, seed: Path, where: str, *,
         elif not _seed_test(seed, conflict):
             raise SuiteError(f"{where}, refusal {key}: `conflict` names the seed's"
                              f" test the order contradicts as"
-                             f" tests/<file>.py::<test>, got {conflict!r}")
+                             f" tests/<file>.py::<test>, got {conflict!r}."
+                             f" {_A_TEST}")
         elif conflict in may_change:
             raise SuiteError(f"{where}, refusal {key}: the order may not change the"
                              f" test it contradicts ({conflict} is in `may_change`"
@@ -565,7 +604,7 @@ def _may_change(raw, seed: Path, where: str, counting: str) -> tuple:
     if wrong is not None:
         raise SuiteError(f"{where}: `may_change` lists tests of the seed the order"
                          f" may change, each as tests/<file>.py::<test>,"
-                         f" got {wrong!r}")
+                         f" got {wrong!r}. {_A_TEST}")
     return tuple(raw)
 
 

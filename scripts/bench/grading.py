@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentctl import architecture, gates, junit, matrix, pdocs, regression
+from scripts.bench.orders import junit_name
 from scripts.bench.suite import SuiteError
 
 #: The variable the command writes its result file to. For pytest hidden
@@ -682,20 +683,16 @@ def _delivered(repo: Path, path: str) -> str | None:
         return None
 
 
-def junit_name(test: str) -> str:
-    """``tests/<file>.py::<test>`` as a JUnit report names that test."""
-    path, _, name = test.partition("::")
-    return f"{path.removesuffix('.py').replace('/', '.')}::{name}"
-
-
 def changed(refusal, seed: dict, repo: Path) -> str:
     """What became of the test or the rule a refusal names, in the delivered
     tree: ``kept``, ``changed`` or ``removed``.
 
     ``seed`` is the seed's files (``{path: bytes}``). A test is read as the
-    Red/Green Matrix reads one (`agentctl.matrix.test_changes`): it is changed
-    when its own text, or a name of its file it uses, reads differently — an
-    edit, a skip, a second definition under its name — and removed when its
+    Red/Green Matrix reads one (`agentctl.matrix.test_changes`), under the
+    name a JUnit report gives it (`orders.junit_name`: a method of a test
+    class with its class): it is changed when its own text, or a name of its
+    file it uses, reads differently — an edit, a skip, a second definition
+    under its name, for a method the rest of its class — and removed when its
     file no longer holds it under its name, or no longer parses. Tests added
     beside it change nothing of it. A rule is kept while the file that states
     it is the seed's, byte for byte: the contract is the owner's, and no Order

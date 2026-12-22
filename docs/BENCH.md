@@ -256,9 +256,23 @@ follows describes the keys and nothing of any suite's content.
 | `frames` | the suite | One wording for every Arm. `squad:` and `claude-code:` each name a file of the suite, the frame of that kind of Arm. A Wave's Order is then one text, `orders/w<wave>.txt` in the project's directory, and a file per Arm beside it is refused |
 | `counting` | the suite | How the report counts an Order: `points` (the Standing Suite, and what a suite that leaves the key out gets) or `solved`. A suite that counts Solved Orders needs no `baseline`, and its hidden checks are pytest files |
 | `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused |
-| `may_change` | a Wave | The seed's tests this Order may change, each as `tests/<file>.py::<test>` and each a test the seed has. Read only where Solved Orders are counted |
+| `may_change` | a Wave | The seed's tests this Order may change, each a test the seed has, named as below. Read only where Solved Orders are counted |
 | `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, and `id`, the rule's identifier as that file writes it. A refusal names `conflict` or `rule`, never both. Read only where Solved Orders are counted |
 | `hidden.seed_tests` | a Wave | May be left out: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside the project's seed |
+
+**How an entry names a test of the seed.** `may_change` and
+`refusals[].conflict` name a test function at the top of its file as
+`tests/<file>.py::<test>`, and a method of a test class at the top of its
+file as `tests/<file>.py::<Class>::<test>`. That is the test as a JUnit report
+and the Red/Green Matrix name it — `tests.<file>::<test>`,
+`tests.<file>.<Class>::<test>` — and the grader looks it up by that name. The
+loader reads the seed's file with the Matrix's own reader
+(`agentctl.matrix`) and refuses an entry that reader does not find under its
+name: a method named without its class, a function inside another, a name
+that only stands in the file's text. The grader would read each of them as
+removed from the untouched seed, and as newly broken although it may change.
+What a run names when it names a conflict is the test's own name, without
+its file and its class.
 
 **One wording for every Arm.** An Order that is written once per Arm can
 differ between the Arms it is to compare. With `frames`, the Order's text is

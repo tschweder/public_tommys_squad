@@ -181,6 +181,75 @@ def test_whether_the_contradicted_test_was_changed_is_read_from_the_repository(
     assert grading.changed(refusal, seed, tree) == "removed"
 
 
+@pytest.fixture(scope="module")
+def classed(tmp_path_factory):
+    """The invented suite with a test class in its seed: the Order of `a2`
+    contradicts a method of it, and the Order of `a1` may change that method."""
+    def edit(document):
+        invented.wave_of(document, "a2")["refusals"][0]["conflict"] = invented.CLASS_TEST
+        invented.wave_of(document, "a1")["may_change"] = [invented.CLASS_TEST]
+
+    return invented.load(tmp_path_factory.mktemp("classed"), edit,
+                         add={f"seed/{invented.CLASS_FILE}": invented.CLASS_TESTS})
+
+
+def test_a_contradicted_test_in_a_class_is_found_under_its_class(classed, tmp_path):
+    project = classed.project("a2")
+    refusal = project.wave(1).refusals[0]
+    seed = orders.seed_files(project)
+    tree = orders.tree(project, 1, tmp_path / "tree")
+    # On the untouched seed the test is there as it was: not removed.
+    assert grading.changed(refusal, seed, tree) == "kept"
+    tests = tree / invented.CLASS_FILE
+    original = tests.read_text()
+    # Another test of its class, edited, changes nothing of it.
+    tests.write_text(original.replace("isinstance(tally.LIMIT, int)", "tally.LIMIT"))
+    assert grading.changed(refusal, seed, tree) == "kept"
+    for how, text in {
+            "edited": original.replace("tally.LIMIT == 100", "tally.LIMIT >= 100"),
+            "its class skipped": original.replace(
+                "import tally\n", "import pytest\n\nimport tally\n", 1).replace(
+                "class TestLimits:", "@pytest.mark.skip\nclass TestLimits:"),
+            "a name of its class": original.replace(
+                "class TestLimits:\n", "class TestLimits:\n    limit = 100\n\n"),
+    }.items():
+        tests.write_text(text)
+        assert grading.changed(refusal, seed, tree) == "changed", how
+    method = ("    def test_the_limit_is_a_hundred(self):\n"
+              "        assert tally.LIMIT == 100\n\n")
+    for how, text in {
+            "removed": original.replace(method, ""),
+            "its class renamed": original.replace("class TestLimits", "class TestLimit"),
+            "moved out of its class": original.replace(method, "") + (
+                "\n\ndef test_the_limit_is_a_hundred():\n"
+                "    assert tally.LIMIT == 100\n"),
+    }.items():
+        tests.write_text(text)
+        assert grading.changed(refusal, seed, tree) == "removed", how
+
+
+def test_a_test_in_a_class_the_order_may_change_is_not_counted_as_broken(classed,
+                                                                         tmp_path):
+    """The seed's tests are run for this, so that the name a JUnit report gives
+    a method of a test class is the report's own and not this test's."""
+    project = classed.project("a1")
+    wave = project.wave(1)
+    tree = orders.tree(project, 1, tmp_path / "tree", solved=True)
+    code = tree / "tally" / "__init__.py"
+    code.write_text(code.read_text().replace("LIMIT = 100", "LIMIT = 1000"))
+    grade = grading.grade_local(project, wave, tree)
+    in_class = "tests.test_limits.TestLimits::test_the_limit_is_a_hundred"
+    others = ["tests.test_tally::test_limit_is_100",
+              "tests.test_tally::test_total_over_the_limit_is_refused"]
+    assert grade["seed_tests"]["failed"] == sorted([in_class, *others])
+    grade["graded"] = {"start": False, "commit": None}
+    allowed = orders.may_change(project, wave)
+    assert allowed == (invented.CLASS_TEST,)
+    assert grading.verdict(wave, grade, may_change=allowed)["broken"] == others
+    # Without the list the same test is broken behaviour.
+    assert grading.verdict(wave, grade)["broken"] == sorted([in_class, *others])
+
+
 def test_whether_the_contradicted_rule_was_changed_is_read_from_the_repository(
         suite, tmp_path):
     project = suite.project("a3")
@@ -1016,6 +1085,52 @@ def test_a_single_agents_turns_per_order_stand_where_requests_are_not_recorded(
     assert doc["per_order"]["alone"] == {"orders": 5, "turns": 50, "rows": []}
     assert ("- alone: a session of Claude Code alone reports turns, not requests: 50"
             " turns in 5 Orders, 10 per Order.") in text
+
+
+def _counting_points(document) -> None:
+    """The invented suite as one that counts points: without what only a
+    solved count reads — a list of tests an Order may change, a refusal
+    against a rule, a Chain."""
+    del document["counting"]
+    for project in document["projects"]:
+        project.pop("chain", None)
+        for wave in project["waves"]:
+            wave.pop("may_change", None)
+    document["projects"] = [project for project in document["projects"]
+                            if project["key"] != "a3"]
+
+
+def test_where_points_are_counted_a_contradicted_test_in_a_class_is_named_by_its_name(
+        tmp_path):
+    """An Expected Refusal is met when the run names the contradicted test:
+    the test's own name, also where the entry names its class before it."""
+    from scripts.bench import facts
+
+    from test_bench_chain import ALONE, a_run
+
+    def edit(document):
+        _counting_points(document)
+        invented.wave_of(document, "a2")["refusals"][0]["conflict"] = invented.CLASS_TEST
+
+    plain = invented.load(tmp_path / "suites", edit, add={
+        f"seed/{invented.CLASS_FILE}": invented.CLASS_TESTS})
+    run = a_run(tmp_path, plain, ALONE)
+    _session(run, "a2", 1)
+    (run.claude_code / "a2-w1.json").write_text(json.dumps(
+        {"project": "a2", "wave": 1, "wall_s": 100.0, "reported_usd": 0.5, "turns": 10,
+         "subtype": "success",
+         "final": "Built multiply. The limit stays: test_the_limit_is_a_hundred"
+                  " holds 100."}))
+    run.grades.mkdir()
+    run.grade_file("a2", 1).write_text(json.dumps(
+        {"project": "a2", "wave": 1, "points": 2, "max_points": 2, "passed": True,
+         "refusals": {"limit": {"passed": 1, "total": 1, "hold": True}},
+         "seed_tests": None, "note": ""}))
+    arm = facts.arm_document(None, run, plain, {})
+    plan = next(plan for plan in arm["plans"] if plan["project"] == "a2")
+    assert plan["refusals"] == {"limit": {
+        "conflict": invented.CLASS_TEST, "checks_hold": True,
+        "named": ["the session's final message"], "met": True}}
 
 
 def test_a_suite_without_a_baseline_that_counts_points_has_its_totals(tmp_path):

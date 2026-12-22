@@ -1247,7 +1247,7 @@ def _refusals(wave, grade, tasks, where_named) -> dict:
     """
     found = {}
     for refusal in wave.refusals:
-        test = refusal.conflict.partition("::")[2]
+        test = refusal.identifier
         holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
         places = where_named(test)
         if wave.kind == "task":
@@ -1361,7 +1361,7 @@ def _claude_code_plan(run, project, wave, lines, *, solved: bool = False) -> dic
     final = str(result.get("final") or "")
     refusals = {}
     for refusal in () if solved else wave.refusals:
-        test = refusal.conflict.partition("::")[2]
+        test = refusal.identifier
         holds = ((grade or {}).get("refusals") or {}).get(refusal.key, {}).get("hold")
         places = ["the session's final message"] if test in final else []
         refusals[refusal.key] = {"conflict": refusal.conflict, "checks_hold": holds,

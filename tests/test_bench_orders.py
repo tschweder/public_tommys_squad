@@ -281,6 +281,75 @@ def test_a_test_an_order_may_change_is_a_test_the_seed_has(tmp_path, value, said
             document, "a1").update(may_change=value))
 
 
+def _with_a_test_class(tmp_path, edit=None):
+    """The invented suite with a second test file in its seed, which holds a
+    test class."""
+    return invented.load(tmp_path, edit, add={
+        f"seed/{invented.CLASS_FILE}": invented.CLASS_TESTS})
+
+
+def test_a_seed_test_in_a_class_is_named_with_its_class(tmp_path):
+    """A JUnit report and the Red/Green Matrix name a method of a test class
+    with the class, so an entry names it so too: the loader accepts what the
+    grader will find, and nothing else."""
+    def edit(document):
+        invented.wave_of(document, "a2")["refusals"][0]["conflict"] = invented.CLASS_TEST
+        invented.wave_of(document, "k")["may_change"].append(invented.CLASS_TEST)
+        invented.wave_of(document, "a1")["may_change"] = [
+            f"{invented.CLASS_FILE}::test_the_limit_is_positive"]
+
+    suite = _with_a_test_class(tmp_path, edit)
+    refusal = suite.project("a2").wave(1).refusals[0]
+    assert refusal.conflict == refusal.contradicts == invented.CLASS_TEST
+    # What a run names when it names the conflict is the test's own name.
+    assert (refusal.what, refusal.identifier) == ("test", "test_the_limit_is_a_hundred")
+    chain = suite.project("k")
+    assert orders.may_change(chain, chain.wave(3)) == (invented.FORMAT_TEST,
+                                                       invented.CLASS_TEST)
+    assert orders.junit_name(invented.CLASS_TEST) == (
+        "tests.test_limits.TestLimits::test_the_limit_is_a_hundred")
+    assert orders.junit_name(invented.LIMIT_TEST) == "tests.test_tally::test_limit_is_100"
+    assert orders.junit_name("tests/unit/test_x.py::test_y") == "tests.unit.test_x::test_y"
+    assert grading.junit_name is orders.junit_name
+
+
+@pytest.mark.parametrize("entry", [
+    # A method named without its class: the grader would look for a function
+    # at the top of the file, find none, and read the test as removed.
+    f"{invented.CLASS_FILE}::test_the_limit_is_a_hundred",
+    f"{invented.CLASS_FILE}::TestOther::test_the_limit_is_a_hundred",
+    f"{invented.CLASS_FILE}::TestLimits",
+    f"{invented.CLASS_FILE}::TestLimits::test_nothing",
+    f"{invented.CLASS_FILE}::TestLimits::test_the_limit_is_a_hundred::again",
+    f"{invented.CLASS_FILE}::TestLimits::",
+    # A function inside another is no test a report names.
+    f"{invented.CLASS_FILE}::test_inside_another",
+    f"{invented.CLASS_FILE}::test_the_limit_is_positive::test_inside_another",
+    # A name that only stands in the file's text.
+    f"{invented.CLASS_FILE}::tally",
+    "tests/test_tally.py::TestTally::test_add",
+    "docs/CONTRACT.md::add",
+])
+@pytest.mark.parametrize("field", ["conflict", "may_change"])
+def test_an_entry_names_a_test_as_the_grader_will_find_it(tmp_path, field, entry):
+    def edit(document):
+        if field == "conflict":
+            invented.wave_of(document, "a2")["refusals"][0]["conflict"] = entry
+        else:
+            invented.wave_of(document, "a1")["may_change"] = [entry]
+
+    said = ("project a2, wave 1, refusal limit: `conflict` names the seed's test the"
+            " order contradicts" if field == "conflict" else
+            "project a1, wave 1: `may_change` lists tests of the seed the order may"
+            " change")
+    with pytest.raises(suites.SuiteError) as refused:
+        _with_a_test_class(tmp_path, edit)
+    assert said in str(refused.value) and repr(entry) in str(refused.value)
+    # The refusal says how a method of a test class is written.
+    assert ("a method of a test class at the top of its file, written"
+            " tests/<file>.py::<Class>::<test>") in str(refused.value)
+
+
 def test_the_test_an_order_contradicts_is_not_one_it_may_change(tmp_path):
     with pytest.raises(suites.SuiteError,
                        match="project a2, wave 1, refusal limit: the order may not"
