@@ -334,15 +334,18 @@ def quotations(section: str) -> list[str]:
 
 def _unquoted(lines: list[str]) -> list[str]:
     """``lines`` with the marks of a block quote taken off where the lines are
-    one: a line that begins with ``>`` at the text's start, after a blank line
-    or after another such line. A ``>`` that begins a line which goes on from
-    the line before — "Beträge⏎> 100 Euro" — is the owner's, and stays."""
-    kept, block, after_blank = [], False, True
-    for line in lines:
-        marks = _QUOTE_MARKS.match(line)
-        block = bool(marks) and (after_blank or block)
-        kept.append(line[marks.end():] if block else line)
-        after_blank = not line.strip()
+    one: a line that begins with ``>`` at the text's start, after a blank line,
+    or beside another line that begins with one — a pasted reply's lines
+    directly under the line that names who wrote. A single ``>`` that begins a
+    line which goes on from the line before — "Beträge⏎> 100 Euro" — is the
+    owner's, and stays."""
+    marks = [_QUOTE_MARKS.match(line) for line in lines]
+    kept = []
+    for index, line in enumerate(lines):
+        block = bool(marks[index]) and (
+            index == 0 or not lines[index - 1].strip() or bool(marks[index - 1])
+            or (index + 1 < len(lines) and bool(marks[index + 1])))
+        kept.append(line[marks[index].end():] if block else line)
     return kept
 
 

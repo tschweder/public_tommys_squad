@@ -546,6 +546,28 @@ def test_a_block_quote_in_the_owners_text_is_read_without_its_marks():
                                        " gerundet“"), pasted).holds
 
 
+def test_a_block_quote_directly_under_a_line_is_read_without_its_marks():
+    """A pasted reply: the line that names who wrote, and under it at once the
+    lines that begin with ``>`` — two or more in a row are a block quote, read
+    as one text. A single line that begins with ``>`` under the line it goes on
+    from keeps its mark: "Beträge⏎> 100 Euro" means more than 100 Euro."""
+    pasted = words("Der Steuerberater schrieb dazu:\n> Im Zinsplan wird nur\n"
+                   "> am Ende gerundet.\nBitte so umsetzen.")
+    one_line = words("Der Steuerberater schrieb dazu:\n> Im Zinsplan wird nur am Ende"
+                     " gerundet.\nBitte so umsetzen.")
+    wrapped = words("Geprüft werden Beträge\n> 100 Euro im Monat.")
+
+    for quoted in (section("- Where: „Im Zinsplan wird nur am Ende gerundet“"),
+                   section("- Where:", "  > Im Zinsplan wird nur", "  > am Ende gerundet")):
+        found = owner_words.verdict(quoted, pasted)
+        assert found.holds, (quoted, found)
+        assert owner_words.verdict(quoted, one_line).holds, quoted
+    assert owner_words.verdict(section("- Where: „Geprüft werden Beträge > 100 Euro“"),
+                               wrapped).holds
+    assert owner_words.verdict(section("- Where: „Geprüft werden Beträge 100 Euro“"),
+                               wrapped).missing == ("Geprüft werden Beträge 100 Euro",)
+
+
 def test_words_are_counted_as_a_person_counts_them():
     """A path or a date is one word, however many letters and digits it
     joins; under three such words is a short quotation."""
