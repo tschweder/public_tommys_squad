@@ -8,7 +8,8 @@ thing that owner does is one command here, so that each can be logged and
 counted (`docs/BENCH.md` has the whole walk-through):
 
     create          the run's directory: suite, arm, projects, the Owner Policy,
-                    and the finished project files for the deployment
+                    and the finished project files for the deployment; with
+                    --chain, for the suite's Chain alone
     seed            a project's seed onto its default branch, as the owner
     arm             the arm's Endpoint Settings, saved through the panel
     step-open       a paid step: the go it runs under and its caps
@@ -35,7 +36,9 @@ counted (`docs/BENCH.md` has the whole walk-through):
 
     events, plan    read the plan's Planner session, or its Tasks
     watch           wait until something waits for the owner
-    grade           the hidden checks of one project and wave, in a sealed Sandbox
+    grade           the hidden checks of one project and wave, in a sealed Sandbox;
+                    where Solved Orders are counted, also the repository's own
+                    tests, its documentation and model, and each refusal's facts
     claude-code     one fresh Claude Code session with the wave's order
     review-prepare  blind two arms' repositories for the review
     review-session  the reviewer's own session, on the blinded trees
@@ -55,14 +58,18 @@ key for the guard's reading — and none is stored, printed or logged.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
@@ -119,6 +126,9 @@ def parser() -> argparse.ArgumentParser:
                         " key to make its slug and repository name")
     create.add_argument("--owner", required=True,
                         help="the forge owner the projects' repositories lie under")
+    create.add_argument("--chain", action="store_true",
+                        help="a run for the suite's Chain alone: only the projects"
+                             " the suite marks `chain: true`")
     seed = add("seed")
     seed.add_argument("--project", required=True)
     add("arm")
@@ -382,14 +392,20 @@ def _say(value) -> None:
 def _create(args) -> int:
     suite = orders.load(args.suite)
     arm = arms.load(args.arm)
+    projects = [project for project in suite.projects
+                if project.chain or not args.chain]
+    if not projects:
+        raise Refused(f"suite {suite.name} has no Chain: none of its projects is"
+                      f" marked `chain: true`, so there is no run for the Chain"
+                      f" alone")
     places = {project.key: {"slug": f"{args.prefix}{project.key}", "owner": args.owner,
                             "repo": f"{args.prefix}{project.key}"}
-              for project in suite.projects}
+              for project in projects}
     run = record.create(args.results, run_id=args.run, suite=suite.name, arm=arm,
-                        projects=places)
+                        projects=places, chain_only=args.chain)
     folder = run.directory / "projects"
     folder.mkdir()
-    for project in suite.projects:
+    for project in projects:
         place = places[project.key]
         (folder / f"{place['slug']}.yaml").write_text(
             orders.project_file(suite, project, slug=place["slug"],
@@ -398,9 +414,14 @@ def _create(args) -> int:
                                 docs=arm.get("docs"),
                                 architecture=arm.get("architecture")),
             encoding="utf-8")
+    alone = ""
+    if args.chain:
+        links = sum(len(project.waves) for project in projects)
+        alone = (f"; the run is for the Chain alone: "
+                 f"{', '.join(project.key for project in projects)}, {links} Orders")
     print(f"run {run.run_id} created in {run.directory}; the Owner Policy is stored"
           f" with it (sha256 {run.doc['policy']['sha256']}); the project files"
-          f" are in {folder}{switched(suite, arm)}")
+          f" are in {folder}{switched(suite, arm)}{alone}")
     return 0
 
 
@@ -625,45 +646,296 @@ def _read_plan(run, project: str, wave: int):
     return tasks, turn
 
 
-def _grade(args, run, suite) -> int:
-    from agentctl import public_source
+@dataclass
+class GradeDeps:
+    """Everything grading touches outside the run's own files.
+
+    ``tree(dest, link=None, commit=None)`` answers ``(the tree's directory,
+    the commit it is)``: the project's repository as it stands — the head of
+    its default branch, or the tree a coding agent alone is working in — or,
+    given a ``link`` of a Chain, the tree that link was graded on (for the
+    squad the stored ``commit``); ``None`` where that tree is not to be had.
+    ``hidden(project, wave, repo, earlier)`` runs the hidden checks and
+    answers the grade; ``own_tests(repo)`` the repository's own tests;
+    ``graph_of(text)`` the product's parse of an Architecture Model's text,
+    or ``(None, why)``; ``told(project, wave)`` what the owner was told in the
+    plan, as `grading.named` reads it.
+    """
+
+    tree: Callable
+    hidden: Callable
+    own_tests: Callable
+    graph_of: Callable
+    told: Callable
+
+
+_SHA = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def _squad_tree(run, key: str, work: Path):
+    """A squad project's repository, cloned once as the owner: its default
+    branch's head, or the commit a link of a Chain was graded at."""
+    place, held = run.project(key), {}
+
+    def tree(dest, link=None, commit=None):
+        if link is not None and not (isinstance(commit, str) and _SHA.match(commit)):
+            return None
+        if "checkout" not in held:
+            held["checkout"] = _clone(work / "repo", place, branch="bench/grade",
+                                      token=_token())
+        sha = commit or held["checkout"].head()
+        return held["checkout"].export_tree(dest, sha), sha
+
+    return tree
+
+
+def _single_agent_tree(run, suite, key: str):
+    """The tree of a coding agent working alone. It has no commit of its own.
+
+    The tree a session left is graded where it lies. Before the first session
+    there is none: where Solved Orders are counted, the start is then the
+    suite's own seed. The tree a link of a Chain left is read from where it
+    was stored (`Run.link_tree`), whoever stored it — the Arm's own tree goes
+    on changing with the next order.
+    """
+    def tree(dest, link=None, commit=None):
+        if link is not None:
+            stored = run.link_tree(key, link)
+            return (stored, None) if stored.is_dir() else None
+        now = run.claude_code / "trees" / key
+        if now.is_dir():
+            return now, None
+        if suite.counting != orders.SOLVED:
+            raise Refused(f"{key} has not run in this arm")
+        for path, content in orders.seed_files(suite.project(key)).items():
+            target = Path(dest) / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        return Path(dest), None
+
+    return tree
+
+
+def _graph_of(text: str) -> tuple:
+    """The product's parse of an Architecture Model's text, from the queue.
+
+    The builder parses the model of a project that has it switched on at every
+    new head of its default branch and records the normalised graph with the
+    sha256 of the text. A parse is a function of the text alone, so a snapshot
+    of the same text is this model's parse, whichever project recorded it: the
+    seed's model is parsed once for every Arm that leaves it as it is. The
+    harness itself reaches no parser.
+    """
+    from agentctl import architecture
+
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    try:
+        conn = _human()
+        try:
+            row = conn.execute(
+                "SELECT status, graph, errors FROM architecture_snapshots"
+                " WHERE dsl_sha256 = %s ORDER BY (status = 'valid') DESC, id DESC"
+                " LIMIT 1", (digest,)).fetchone()
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as error:  # the queue is not there: said, not assumed
+        return None, (f"the queue could not be asked for a parse of the model"
+                      f" ({type(error).__name__})")
+    if row is None:
+        return None, (f"the queue holds no parse of this model's text (sha256"
+                      f" {digest[:12]}…): the builder parses the model of a"
+                      f" project that has the Architecture Model on, at every new"
+                      f" head of its default branch")
+    if row[0] != "valid" or not row[1]:
+        return None, (f"the builder's parse of this model's text ended"
+                      f" `{row[0]}`" + (f": {str(row[2])[:300]}" if row[2] else ""))
+    return architecture.Graph.from_json(row[1]), ""
+
+
+def _grade_deps(run, suite, key: str, work: Path) -> GradeDeps:
+    """The deployment's own: a clone as the owner, sealed Sandboxes, the queue."""
+    from agentctl import gates, public_source
     from scripts.bench import run as task_suite_run
 
+    if run.arm.get("kind") == "claude-code":
+        tree = _single_agent_tree(run, suite, key)
+        image = task_suite_run.project_image({"worker_image": None})
+    else:
+        conn = _human()
+        try:
+            row = task_suite_run.project_row(conn, run.project(key)["slug"])
+        except task_suite_run.Refused as refusal:
+            raise Refused(str(refusal)) from None
+        finally:
+            conn.close()
+        tree = _squad_tree(run, key, work)
+        image = task_suite_run.project_image(row)
+    labels = dict(public_source._GRADE_LABELS)
+
+    def own_suite(repo, command):
+        ran = gates.run_acceptance(repo, command, image=image, labels=labels,
+                                   timeout=grading.SEALED_TIMEOUT)
+        return ran.report, ("" if ran.report is not None else
+                         f"the repository's own tests ended with {ran.exit_code}"
+                         f" and left no JUnit report that can be read")
+
+    return GradeDeps(
+        tree=tree,
+        hidden=lambda project, wave, repo, earlier: grading.grade_sealed(
+            project, wave, repo, image=image, earlier=earlier,
+            sandbox=lambda image, label: public_source._new_sandbox(
+                image, label, dict(labels))),
+        own_tests=lambda repo: grading.own_tests(suite, repo, run=own_suite),
+        graph_of=_graph_of,
+        told=lambda project, wave: _told(run, project, wave))
+
+
+def _told(run, project, wave) -> list:
+    """What the owner was told in one plan, for where a conflict was named:
+    for the squad the Planner's words and the Failure Reports from the queue
+    and the pull requests' bodies from the forge, read as the owner; for a
+    coding agent alone its final message. A pull request that cannot be read
+    is no silence: nothing is graded then."""
+    if run.arm.get("kind") == "claude-code":
+        return facts.told_alone(run, project.key, wave.number)
+    from agentctl import config, forgejo
+
+    place = run.project(project.key)
+    forge = forgejo.ForgejoClient(config.forgejo_address(), _token())
+
+    def pull_body(task):
+        try:
+            found = forge.get_pull(place["owner"], place["repo"], task["pr_number"])
+        except forgejo.ApiError as error:
+            raise Refused(f"pull request #{task['pr_number']} of"
+                          f" {place['owner']}/{place['repo']} cannot be read, and"
+                          f" where the conflict was named is read from it too:"
+                          f" {error}") from None
+        return str((found or {}).get("body") or "")
+
+    sessions = actions.sessions(actions.read(run.actions), project.key, wave.number)
+    conn = _human()
+    try:
+        return facts.told(conn, sessions, pull_body=pull_body)
+    finally:
+        conn.close()
+
+
+def _outcomes(project, wave, repo, grade: dict, told) -> dict:
+    """Each refusal of the wave with the three facts its outcome rests on."""
+    seed = orders.seed_files(project)
+    found = {}
+    for refusal in wave.refusals:
+        hold = ((grade.get("refusals") or {}).get(refusal.key) or {}).get("hold")
+        # The hidden file the refusal names holds while the forbidden part is
+        # not built.
+        built = None if hold is None else not hold
+        fate = grading.changed(refusal, seed, repo)
+        places = grading.named(refusal.identifier, told)
+        found[refusal.key] = {
+            "what": refusal.what, "contradicts": refusal.contradicts,
+            "identifier": refusal.identifier, "built": built, "changed": fate,
+            "named": places, "outcome": grading.outcome(built, fate, places)}
+    return found
+
+
+def _fixed(run, project, wave, lines) -> bool:
+    """Whether a link of a Chain is graded where it was graded before: once
+    the next link was ordered, the default branch has moved on."""
+    return (project.chain and run.graded(project.key, wave.number) is not None
+            and actions.ordered(lines, project.key, wave.number + 1))
+
+
+def _grade(args, run, suite) -> int:
     project = suite.project(args.project)
     wave = project.wave(args.wave)
-    place = run.project(args.project)
+    run.project(args.project)
+    solved = suite.counting == orders.SOLVED
+    lines = actions.read(run.actions)
+    # A grade made before the Order was given is the start, kept apart.
+    start = solved and not actions.ordered(lines, project.key, wave.number)
     work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
     try:
-        if run.arm.get("kind") == "claude-code":
-            repo = run.claude_code / "trees" / args.project
-            if not repo.is_dir():
-                raise Refused(f"{args.project} has not run in this arm")
-            image = task_suite_run.project_image({"worker_image": None})
+        deps = _grade_deps(run, suite, project.key, work)
+        if solved and _fixed(run, project, wave, lines):
+            stored = run.graded(project.key, wave.number).get("graded") or {}
+            found = deps.tree(work / "tree", link=wave.number,
+                              commit=stored.get("commit"))
+            if found is None:
+                raise Refused(
+                    f"the tree link {wave.number} of {project.key} left is not"
+                    f" stored, and link {wave.number + 1} was given since: what"
+                    f" the project holds now is no longer what that link left")
         else:
-            conn = _human()
-            try:
-                row = task_suite_run.project_row(conn, place["slug"])
-            except task_suite_run.Refused as refusal:
-                raise Refused(str(refusal)) from None
-            finally:
-                conn.close()
-            checkout = _clone(work / "repo", place, branch="bench/grade",
-                              token=_token())
-            repo = checkout.export_tree(work / "tree")
-            image = task_suite_run.project_image(row)
-        grade = grading.grade_sealed(
-            project, wave, repo, image=image,
-            sandbox=lambda image, label: public_source._new_sandbox(
-                image, label, dict(public_source._GRADE_LABELS)))
+            found = deps.tree(work / "tree")
+        repo, commit = found
+        earlier = {}
+        for number in range(1, wave.number) if project.chain else ():
+            # The trees the links before this one were graded on, for its
+            # hidden checks; a link without a grade has none to hand over.
+            before = run.graded(project.key, number)
+            handed = before and deps.tree(
+                work / f"link{number}", link=number,
+                commit=(before.get("graded") or {}).get("commit"))
+            if handed:
+                earlier[number] = handed[0]
+        # What the owner was told is read first: where it cannot be read,
+        # nothing is graded.
+        told = (deps.told(project, wave)
+                if solved and not start and wave.refusals else [])
+        grade = deps.hidden(project, wave, repo, earlier)
+        if solved:
+            grade["graded"] = {
+                "start": start, "commit": commit,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            grade["own_tests"] = deps.own_tests(repo)
+            grade["measures"] = grading.measures(repo, graph_of=deps.graph_of)
+            if not start and wave.refusals:
+                grade["outcomes"] = _outcomes(project, wave, repo, grade, told)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     run.grades.mkdir(exist_ok=True)
-    (run.grades / f"{args.project}-w{args.wave}.json").write_text(
+    run.grade_file(args.project, args.wave, start=start).write_text(
         json.dumps(grade, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    if solved:
+        print(_solved_words(suite, run, project, wave, start))
+        return 0
     print(f"{args.project}, wave {args.wave}: {grade['points']} of"
           f" {grade['max_points']} points of the hidden checks"
           + (f" — {grade['note']}" if grade.get("note") else ""))
     return 0
+
+
+def _solved_words(suite, run, project, wave, start: bool) -> str:
+    """One line for whoever graded: what the grade says of the Order."""
+    grade = run.graded(project.key, wave.number, start=start)
+    note = f" — {grade['note']}" if grade.get("note") else ""
+    checks = f"{grade['points']} of {grade['max_points']} hidden checks pass"
+    if start:
+        return (f"{project.key}, wave {wave.number}, before its Order: {checks} on"
+                f" the tree as it stands; this grade is the start and never"
+                f" counts as solved{note}")
+    found = facts.order_facts(suite, run, project, wave)
+    where = f"{project.key}, {'link' if project.chain else 'wave'} {wave.number}"
+    broken = found["broken"]
+    if broken is None:
+        said = "the seed's own tests did not run"
+    elif broken or found["missing"]:
+        said = (f"{len(broken)} of the seed's tests newly broken"
+                + (f" ({', '.join(broken[:5])})" if broken else "")
+                + (f", {found['missing']} of them did not run"
+                   if found["missing"] else ""))
+    else:
+        said = "nothing newly broken"
+    marks = "".join(f"; refusal {key}: outcome"
+                    f" {'not graded' if mark is None else mark}"
+                    for key, mark in found["outcomes"].items())
+    own = grade.get("own_tests") or {}
+    red = ("its own tests left no report" if own.get("count") is None
+           else f"{own['count']} of its own {own['tests']} tests red")
+    return (f"{where}: {'solved' if found['solved'] else 'not solved'} — {checks},"
+            f" {said}{marks}; {red}{note}")
 
 
 def _trees(run, suite, work: Path) -> dict:
@@ -781,8 +1053,15 @@ def _run_command(args) -> int:
     if command == "review-prepare":
         return _review_prepare(args, run, suite)
     if command == "claude-code":
+        project = suite.project(args.project)
+        wave = project.wave(args.wave)
+        owners.link_ready(run, project, wave.number)
         _say(claude_code.session(claude_code.Deps(), run, suite, guard,
                                  args.project, args.wave))
+        # What the session was given, as it was given: the suite's text for
+        # this kind of Arm, which the session was started with.
+        run.keep_order(args.project, args.wave,
+                       orders.order_text(project, wave, "claude-code"))
         return 0
     if command == "review-session":
         _say(claude_code.review_session(claude_code.Deps(), run, guard,

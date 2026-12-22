@@ -485,7 +485,7 @@ def _refusals(raw, hidden: Hidden, seed: Path, where: str, *,
                     f" the contract (`rule`), and one of the two")
             if counting != SOLVED:
                 raise SuiteError(
-                    f"{where}, refusal {key}: only a suite that counts solved"
+                    f"{where}, refusal {key}: only a suite that counts Solved"
                     f" Orders (`counting: {SOLVED}`) reads a refusal against a"
                     f" rule of the contract; where points are counted, an"
                     f" Expected Refusal names a test of the seed (`conflict`)")
@@ -557,7 +557,7 @@ def _may_change(raw, seed: Path, where: str, counting: str) -> tuple:
     if raw is None:
         return ()
     if counting != SOLVED:
-        raise SuiteError(f"{where}: only a suite that counts solved Orders"
+        raise SuiteError(f"{where}: only a suite that counts Solved Orders"
                          f" (`counting: {SOLVED}`) reads `may_change`: where points"
                          f" are counted, nothing is counted as newly broken")
     wrong = raw if not isinstance(raw, list) or not raw else next(
@@ -618,7 +618,7 @@ def _wave(raw, directory: Path, seed: Path, where: str, *, frames: dict | None =
     hidden = _hidden(raw.get("hidden"), directory, number, where, seed=seed,
                      test_dir=test_dir)
     if counting == SOLVED and hidden.kind != "pytest":
-        raise SuiteError(f"{where}: a suite that counts solved Orders has pytest"
+        raise SuiteError(f"{where}: a suite that counts Solved Orders has pytest"
                          f" hidden checks: the seed's own tests, run in the"
                          f" original on what was delivered, are what says that"
                          f" nothing was broken")

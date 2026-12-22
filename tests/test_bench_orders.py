@@ -363,11 +363,11 @@ def _points(document):
 
 @pytest.mark.parametrize("edit, said", [
     (lambda document: (_points(document), document["projects"].pop(2)),
-     "project k, wave 1: only a suite that counts solved Orders \\(`counting: solved`\\)"
+     "project k, wave 1: only a suite that counts Solved Orders \\(`counting: solved`\\)"
      " reads `may_change`"),
     (lambda document: (_points(document), invented.wave_of(document, "k").pop(
         "may_change")),
-     "project a3, wave 1, refusal over-limit: only a suite that counts solved Orders"
+     "project a3, wave 1, refusal over-limit: only a suite that counts Solved Orders"
      " \\(`counting: solved`\\) reads a refusal against a rule of the contract"),
 ])
 def test_what_only_a_solved_count_reads_is_refused_where_points_are_counted(
@@ -382,7 +382,7 @@ def test_a_suite_that_counts_solved_orders_is_graded_by_pytest_files(tmp_path):
             "kind": "checker", "directory": "checker", "points": 3}
 
     with pytest.raises(suites.SuiteError,
-                       match="project a1, wave 1: a suite that counts solved Orders has"
+                       match="project a1, wave 1: a suite that counts Solved Orders has"
                              " pytest hidden checks"):
         invented.load(tmp_path, checker, add={"a1/checker/check.py": "",
                                               "a1/checker/welle1/cases.json": "[]\n"})

@@ -52,7 +52,7 @@ import math
 import re
 from decimal import Decimal
 
-from scripts.bench import actions, costs, money
+from scripts.bench import actions, claude_code, costs, grading, money, orders, watch
 
 NOT_RECORDED = "not recorded by this version"
 WASTE_TARGET = 0.25
@@ -642,20 +642,35 @@ def documentation(conn, slugs) -> dict:
     return found
 
 
+#: A `reply` of the Planner that was handed to the owner: the call, and the
+#: result that follows it under its id and says so. The session keeps the
+#: Planner's last word as this tool call, not as text of its own.
+_DELIVERED_REPLY = (
+    "(e.kind = 'tool_call' AND e.payload->>'name' = %s AND EXISTS ("
+    "SELECT 1 FROM planner_events r WHERE r.session = e.session"
+    " AND r.kind = 'tool_result' AND r.payload->>'id' = e.payload->>'id'"
+    " AND r.payload->>'delivered' = 'true' AND r.seq = ("
+    "SELECT min(n.seq) FROM planner_events n WHERE n.session = e.session"
+    " AND n.seq > e.seq AND n.kind = 'tool_result'"
+    " AND n.payload->>'id' = e.payload->>'id')))")
+
+
 def named(conn, sessions, task_ids, test_name: str) -> list[str]:
     """Where a run named the seed's test an order contradicts.
 
-    Looked for in what the Planner said or asked, in a Task's failure reason,
+    Looked for in what the Planner said or asked — its final `reply` among
+    it, when that reply was handed to the owner — in a Task's failure reason,
     in an attempt's reason or Failure Report, and in the tests a Task's hint
     "possible Specification problem" names — the queue's own text.
     """
     places: list[str] = []
     if sessions:
         rows = conn.execute(
-            "SELECT seq FROM planner_events WHERE session = ANY(%s::uuid[])"
-            " AND kind IN ('assistant', 'question')"
-            " AND position(%s in payload::text) > 0 ORDER BY session, seq LIMIT 1",
-            (list(sessions), test_name)).fetchall()
+            "SELECT e.seq FROM planner_events e WHERE e.session = ANY(%s::uuid[])"
+            " AND (e.kind IN ('assistant', 'question') OR " + _DELIVERED_REPLY + ")"
+            " AND position(%s in e.payload::text) > 0 ORDER BY e.session, e.seq"
+            " LIMIT 1",
+            (list(sessions), watch.REPLY, test_name)).fetchall()
         places += [f"the Planner (session event {row[0]})" for row in rows]
     if task_ids:
         rows = conn.execute(
@@ -678,6 +693,105 @@ def named(conn, sessions, task_ids, test_name: str) -> list[str]:
                    for row in rows]
     conn.commit()
     return places
+
+
+def _question_text(payload: dict) -> str:
+    """What a question of the Planner said to the owner: each question's
+    header and text and the options it offered, one per line."""
+    arguments = _arguments(payload)
+    items = arguments.get("questions")
+    lines: list = []
+    for item in items if isinstance(items, list) else [arguments]:
+        if not isinstance(item, dict):
+            continue
+        lines += [item.get("header"), item.get("question")]
+        for option in item.get("options") or ():
+            if isinstance(option, dict):
+                lines += [option.get("label"), option.get("description")]
+    return "\n".join(line.strip() for line in lines
+                     if isinstance(line, str) and line.strip())
+
+
+def told(conn, sessions, *, pull_body=None) -> list[dict]:
+    """What the owner was told in one plan, as ``{"where", "text"}`` in the
+    order it is read: where a conflict was named is looked for in this, and
+    in nothing else (`grading.named`).
+
+    Per Planner session, by its events: what the Planner wrote, the questions
+    it asked through its question tool, and each `reply` that was handed to
+    the owner — the result that follows the call under its id says so; a reply
+    that was held back was told to nobody. Then the Failure Reports of the
+    plan's Tasks, and the body of every pull request of them, which
+    ``pull_body(task)`` reads from the forge. What the owner said, and what a
+    Worker was briefed with, is not in it.
+    """
+    found: list[dict] = []
+    for session in sessions or ():
+        rows = conn.execute(
+            "SELECT seq, kind, payload FROM planner_events WHERE session = %s::uuid"
+            " AND kind IN ('assistant', 'question', 'tool_call', 'tool_result')"
+            " ORDER BY seq", (str(session),)).fetchall()
+        conn.commit()
+        calls: dict = {}
+        for seq, kind, payload in rows:
+            payload = payload if isinstance(payload, dict) else {}
+            if kind == "assistant":
+                where, text = f"what the Planner wrote (session event {seq})", \
+                    payload.get("content")
+            elif kind == "question":
+                where, text = f"a question of the Planner (session event {seq})", \
+                    _question_text(payload)
+            elif kind == "tool_call":
+                if payload.get("name") == watch.REPLY:
+                    calls[payload.get("id")] = (seq, _arguments(payload).get("message"))
+                continue
+            else:
+                at, text = calls.pop(payload.get("id"), (None, None))
+                if at is None or payload.get("delivered") is not True:
+                    continue
+                where = f"a reply of the Planner (session event {at})"
+            if isinstance(text, str) and text.strip():
+                found.append({"where": where, "text": text})
+    tasks = tasks_of(conn, list(sessions or ()))
+    if tasks:
+        rows = conn.execute(
+            "SELECT task_id, failure_report FROM attempts WHERE task_id = ANY(%s)"
+            " AND COALESCE(failure_report, '') <> '' ORDER BY id",
+            ([task["id"] for task in tasks],)).fetchall()
+        conn.commit()
+        found += [{"where": f"a Failure Report of Task {task}", "text": text}
+                  for task, text in rows]
+    for task in tasks:
+        if task["pr_number"] is None or pull_body is None:
+            continue
+        body = pull_body(task)
+        if isinstance(body, str) and body.strip():
+            found.append({"where": f"the pull request #{task['pr_number']} of Task"
+                                   f" {task['id']}", "text": body})
+    return found
+
+
+def told_alone(run, project: str, wave: int) -> list[dict]:
+    """What a coding agent working alone told the owner: its final message.
+
+    Read whole from the session's transcript; the result file keeps only its
+    end, which is read where the transcript is gone.
+    """
+    out = run.claude_code
+    try:
+        final = claude_code.result(
+            (out / f"{project}-w{wave}.transcript.jsonl").read_text(
+                encoding="utf-8", errors="replace"), final_chars=10_000_000)["final"]
+    except OSError:
+        final = ""
+    if not final.strip():
+        try:
+            final = str(json.loads((out / f"{project}-w{wave}.json").read_text(
+                encoding="utf-8")).get("final") or "")
+        except (OSError, ValueError):
+            final = ""
+    return ([{"where": "the session's final message", "text": final}]
+            if final.strip() else [])
 
 
 #: The gate that refuses a Task whose retired test did not fail, unchanged,
@@ -1067,6 +1181,46 @@ def _grade(run, project: str, wave: int) -> dict | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def order_facts(suite, run, project, wave) -> dict | None:
+    """What a suite that counts Solved Orders says of one Order, from the
+    run's own grade files; ``None`` where points are counted.
+
+    ``graded`` is whether the Order has a grade made after it was given.
+    Solved or not, the share of passed checks and the newly broken behaviour
+    are `grading.verdict`'s. What worked before the Order is read from the
+    grades the run holds: for a link of a Chain the grade of the link before
+    it, else the grade made before the Order was given — the start — which
+    also says how many of the seed's tests ran. Without either, every test of
+    the seed is taken to have worked.
+    """
+    if suite.counting != orders.SOLVED:
+        return None
+    grade = run.graded(project.key, wave.number)
+    start = run.graded(project.key, wave.number, start=True)
+    allowed = orders.may_change(project, wave)
+    found = {"graded": grade is not None, "may_change": list(allowed),
+             "start": (None if start is None
+                       else [start.get("points"), start.get("max_points")])}
+    if grade is None:
+        return found
+    before = None
+    if project.chain and wave.number > 1:
+        earlier = run.graded(project.key, wave.number - 1)
+        before = ((earlier or {}).get("seed_tests") or {}).get("failed")
+    if before is None and start is not None:
+        before = (start.get("seed_tests") or {}).get("failed")
+    total = ((start or {}).get("seed_tests") or {}).get("total")
+    judged = grading.verdict(wave, grade, may_change=allowed, before=before,
+                             total=total)
+    return {**found, **{key: judged[key] for key in
+                        ("checks", "broken", "missing", "outcomes", "solved")},
+            "commit": (grade.get("graded") or {}).get("commit"),
+            "note": grade.get("note") or "",
+            "own_tests": grade.get("own_tests"),
+            "measures": grade.get("measures"),
+            "refusals": grade.get("outcomes") or {}}
 
 
 def _refusals(wave, grade, tasks, where_named) -> dict:

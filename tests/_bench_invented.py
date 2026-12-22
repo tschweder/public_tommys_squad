@@ -288,6 +288,11 @@ def test_the_files_of_both_links_before_are_counted(tmp_path):
 def test_a_file_whose_checksum_does_not_fit_is_refused(tmp_path):
     (tmp_path / "f").write_text("v3\\n2\\n99\\n4\\n5\\n")
     assert run("total", str(tmp_path / "f")).returncode != 0
+
+
+def test_a_file_whose_checksum_fits_is_read(tmp_path):
+    (tmp_path / "f").write_text("v3\\n2\\n9\\n4\\n5\\n")
+    assert run("total", str(tmp_path / "f")).stdout.split() == ["9", "2"]
 ''',
 }
 
@@ -323,7 +328,7 @@ _LINKS = (
      {"tally/store.py": _STORE_3}, []),
     ("`total` prints the number of values after the sum.\n", {"count": 2},
      {"tally/__main__.py": _MAIN_3}, []),
-    ("A file whose sum does not fit its values is refused.\n", {"checksum": 1},
+    ("A file whose sum does not fit its values is refused.\n", {"checksum": 2},
      {"tally/store.py": _STORE_4}, []),
 )
 

@@ -144,6 +144,12 @@ def sessions(lines, project: str, wave: int) -> list[str]:
     return found
 
 
+def ordered(lines, project: str, wave: int) -> bool:
+    """Whether the plan's order was given: a granted `order` line of it."""
+    return any(line["kind"] == "order" and line.get("ok", True)
+               for line in of_plan(lines, project, wave))
+
+
 def sums(lines) -> dict:
     """Both sums of a set of lines, and the count of each kind.
 

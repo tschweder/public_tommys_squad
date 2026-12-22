@@ -34,6 +34,11 @@ name other paths in its `run.json` under `routes`. A go on a plan that holds a
 Replacement — a parked Task naming the Task it replaces — is logged as
 `go-replacement`.
 
+**A link of a chain is given only when the link before it has its grade**
+(:func:`link_ready`): a link starts from what the link before it left, and that
+state is graded, and its commit stored, before anything is built on it. The
+text an order was given as is stored with the run.
+
 **The merge** is one pull request per call, through `merge_step.merge_one`,
 which calls the human's own merge tool behind its guard with the owner's
 token. The token is read when a merge or a commit needs it and is never
@@ -136,6 +141,24 @@ class Deps:
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     say: Callable[[str], None] = field(default=lambda text: print(text, flush=True))
+
+
+def link_ready(run, project, number: int) -> None:
+    """Refuse a link of a chain while the link before it has no grade.
+
+    A grade made before a link's order was given is its start, kept apart, and
+    does not count here. A project that is no chain is not held to this: its
+    waves are ordered as they always were.
+    """
+    if not getattr(project, "chain", False) or number <= 1:
+        return
+    if run.graded(project.key, number - 1) is None:
+        raise Refused(
+            f"{project.key}, link {number} is given only when link {number - 1}"
+            f" has its grade: run `grade --project {project.key} --wave"
+            f" {number - 1}` first. A link starts from what the link before it"
+            f" left, and that state is graded, and its commit stored, before"
+            f" anything is built on it")
 
 
 def _files_of(tree: Path) -> dict:
@@ -357,6 +380,7 @@ class Owner:
                           f" run `commit` before the order")
         if self._granted("order", project, wave):
             raise Refused(f"{project}, wave {wave} was ordered already")
+        link_ready(self.run, found, wave)
         self._begin("order", project, wave)
         panel = self.deps.panel
         status, body = panel.call("POST", "/tph/sessions", {
@@ -384,6 +408,9 @@ class Owner:
         if not _ok(status):
             return self._line("order", project, wave, session=session, ok=False,
                               via=VIA_ORDER, detail={"error": _error(status, body)})
+        # What the Planner was given, as it was given: the report shows from
+        # it that every Arm was given the same order.
+        self.run.keep_order(project, wave, text)
         return self._line("order", project, wave, session=session, via=VIA_ORDER)
 
     def reorder(self, project: str, wave: int) -> dict:
