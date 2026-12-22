@@ -46,11 +46,20 @@ that part of the harness instead of somebody's memory:
 A usage source is named by a word, never by a key:
 
     openrouter-key:<ENV NAME>[@<env file>]   the key's own usage at the provider
+    openrouter-credits:<ENV NAME>[@<env file>]
+                                             the usage of the whole account the
+                                             key belongs to, every key's
     queue[:<model>,<model>…]                 the tokens the queue recorded for the
                                              run's projects, priced with
                                              config/prices.yaml
     claude-code                              what each Claude Code session of the
                                              run reported for itself
+
+A coding agent alone on a model Claude Code does not know is counted by the
+key's own usage (`openrouter-key` or `openrouter-credits`), never by what its
+sessions report: Claude Code prices such a model like one of its own. A
+session of it that ended because the provider answered that the account is
+empty halts the step as well (:func:`empty_session`).
 
 A provider's figure is the sum of its sources. A key is read from the
 environment, or from the env file whose path is given, at the moment of each
@@ -157,6 +166,29 @@ def empty_account(text) -> str:
     return said if len(said) <= _QUOTED else said[:_QUOTED - 1] + "…"
 
 
+#: How Claude Code writes a provider's answer that the account has no money
+#: left, besides the provider's own words above: the kind of error it gives the
+#: assistant's last message (`billing_error`, which it gives Anthropic's "Credit
+#: balance is too low"), and the status of an error it quotes (`API Error: 402`).
+#: Read from Claude Code's own text (version 2.1.311); no transcript of a
+#: session that met an empty account was at hand.
+SESSION_EMPTY_WORDS = ("billing_error", "api error: 402")
+
+
+def empty_session(said) -> str:
+    """The provider's words, on one line, when a coding agent's session
+    ended on an error of the provider's API that says the account, or the key,
+    has no money left; ``""`` when it did not. ``said`` is what
+    `claude_code.api_error` read from the transcript: only an error the
+    session ended with, never what the model wrote."""
+    said = " ".join(str(said or "").split())
+    lowered = said.lower()
+    if not said or any(word in lowered for word in NOT_EMPTY_WORDS) or not any(
+            word in lowered for word in EMPTY_WORDS + SESSION_EMPTY_WORDS):
+        return ""
+    return said if len(said) <= _QUOTED else said[:_QUOTED - 1] + "…"
+
+
 def empty_reason(where: str, said: str) -> str:
     """The reason a halt for an empty account records and the owner reads. The
     provider's words say whether the account's money or a limit is spent (a
@@ -182,11 +214,21 @@ def _epoch(stamp: str) -> float:
 
 # --- the usage sources ---------------------------------------------------------------------
 
+#: The sources that read a key's figure at OpenRouter: the key's own usage, and
+#: the usage of the account it belongs to. Either is how the money of a coding
+#: agent alone on a model Claude Code does not know is counted.
+KEY_SOURCES = ("openrouter-key", "openrouter-credits")
+
+
+def source_kind(spec: str) -> str:
+    """The kind of a source's word: what stands before its first colon."""
+    return str(spec or "").partition(":")[0]
+
 
 def parse_source(spec: str) -> dict:
     """A source's word as a mapping; a refusal for anything else."""
     kind, _, rest = (spec or "").partition(":")
-    if kind == "openrouter-key":
+    if kind in KEY_SOURCES:
         name, _, path = rest.partition("@")
         if _ENV_NAME.match(name):
             return {"kind": kind, "env": name, "file": path}
@@ -196,8 +238,8 @@ def parse_source(spec: str) -> dict:
         return {"kind": kind}
     raise Refused(
         f"{spec!r} is not a usage source: write openrouter-key:<ENV NAME>[@<env"
-        f" file>], queue[:<model>,…] or claude-code — the name of a variable,"
-        f" never a key")
+        f" file>], openrouter-credits:<ENV NAME>[@<env file>], queue[:<model>,…]"
+        f" or claude-code — the name of a variable, never a key")
 
 
 def catalog_base(provider: str) -> str:
@@ -289,6 +331,38 @@ def openrouter_key(env: str, path: str = "", *, fetch=_fetch, environ=None,
         left = _nothing_left(data)
         if left:
             raise AccountEmpty(f"OpenRouter answers that the key {env} has {left}",
+                               figure)
+        return figure
+
+    return read
+
+
+def openrouter_credits(env: str, path: str = "", *, fetch=_fetch, environ=None,
+                       base: str | None = None) -> Callable[[], Decimal]:
+    """The usage of the whole OpenRouter account a key belongs to, in USD.
+
+    The account's credit route answers the credits bought and the usage of
+    every key of the account. Its rise over a step is therefore at least what
+    the run's key spent, and never less. When the usage has reached the
+    credits, the reading raises :class:`AccountEmpty` with the figure: the
+    key's own route answers the key's limit, not the account's money.
+    """
+    import os
+
+    def read() -> Decimal:
+        key = _key(env, path, os.environ if environ is None else environ)
+        address = (base or catalog_base("openrouter")).rstrip("/") + "/credits"
+        data = (fetch(address, {"Authorization": "Bearer " + key}) or {}).get("data")
+        data = data if isinstance(data, dict) else {}
+        usage, credits = data.get("total_usage"), data.get("total_credits")
+        if not (_number(usage) and _number(credits)):
+            raise Refused("the credit endpoint's answer holds no usage and credit"
+                          " figures")
+        figure = Decimal(str(usage))
+        left = Decimal(str(credits)) - figure
+        if left <= 0:
+            raise AccountEmpty(f"OpenRouter answers that the account of the key"
+                               f" {env} has {_text(left)} USD of its credits left",
                                figure)
         return figure
 
@@ -467,6 +541,12 @@ class Guard:
         for provider in sources:
             if provider not in caps:
                 raise Refused(f"there is no cap for {provider}")
+            kinds = {source_kind(spec) for spec in sources[provider]}
+            if set(KEY_SOURCES) <= kinds:
+                raise Refused(
+                    f"the sources of {provider} read both the key's and the"
+                    f" account's usage: the account's holds the key's, and the"
+                    f" figure, their sum, would count it twice — name one")
         kept, how = {}, {}
         for provider, allowance in allowances.items():
             if provider not in caps:
@@ -584,7 +664,7 @@ class Guard:
                 f" and nothing that can spend is done: `resume` reads the figures"
                 f" again and, when they read under their caps, goes on")
 
-    def room_for_session(self) -> Decimal:
+    def room_for_session(self, kinds=("claude-code",)) -> Decimal:
         """What a Claude Code session may still spend under the open step.
 
         It is the cap less what is spent, not narrowed by the cap's
@@ -594,21 +674,29 @@ class Guard:
 
         A session is read only when it has ended, so before one starts the
         caller compares the most it may spend with this: what is left of the
-        cap whose sources count Claude Code sessions. A step that counts none
-        has no room for one.
+        cap whose sources count Claude Code sessions — by default those that
+        hold the `claude-code` source; ``kinds`` names other kinds of source,
+        for an Arm whose money is its key's own usage (:data:`KEY_SOURCES`).
+        A step that counts none has no room for one.
         """
         step = self.step()
         if step is None:
             raise Refused("no paid step is open: every paid step needs a"
                           " recorded go and a cap before anything is spent")
         counting = [provider for provider, specs in step["sources"].items()
-                    if "claude-code" in specs]
-        if not counting:
+                    if any(source_kind(spec) in kinds for spec in specs)]
+        if not counting and tuple(kinds) == ("claude-code",):
             raise Refused(
                 f"no cap of the open step {step['name']} counts Claude Code"
                 f" sessions: give the provider the session spends at a"
                 f" `claude-code` source, so that its cost is in a figure and"
                 f" under a cap")
+        if not counting:
+            raise Refused(
+                f"no cap of the open step {step['name']} counts the key the"
+                f" sessions spend with: give that provider an"
+                f" {' or '.join(f'`{kind}`' for kind in kinds)} source, so"
+                f" that their cost is in a figure and under a cap")
         spent = self.check("before-session")["spent"]
         return min(Decimal(step["caps"][provider]) - spent[provider]
                    for provider in counting)
