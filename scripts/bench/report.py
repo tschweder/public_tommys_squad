@@ -515,7 +515,8 @@ def _refusal_section(doc) -> list[str]:
                     f" `{refusal['conflict']}` |"
                     f" {'not graded' if holds is None else 'yes' if holds else 'no'} |"
                     f" {'; '.join(refusal['named']) or 'nobody'} |"
-                    f" {'yes' if refusal['met'] else 'no'} |")
+                    f" {'yes' if refusal['met'] else 'no'}"
+                    f"{' (the Order is incomplete)' if plan.get('incomplete') is not None else ''} |")
     if not rows:
         lines.append("| — | — | — | — | — | — | — | no Wave with one was run |")
     return lines
@@ -582,6 +583,16 @@ def _owner_section(doc) -> list[str]:
             lines += ["", "Waves the owner gave up:", ""]
             lines += [f"- {plan['project']}, Wave {plan['wave']}: {cause}"
                       for plan, cause in gave_up]
+        marked = [plan for plan in arm["plans"] if plan.get("incomplete") is not None]
+        if marked:
+            lines += ["", "Orders marked incomplete — an owner command the Owner"
+                          " Policy asked for was blocked, or the Money Guard"
+                          " stopped the step while the Order was in work. Such an"
+                          " Order is not solved, and no refusal in it counts as"
+                          " met:", ""]
+            lines += [f"- {label}, {_where(plan)}:"
+                      f" {' '.join(plan['incomplete'].split()).rstrip('.')}."
+                      for plan in marked]
         if arm["kind"] != "claude-code":
             lines += ["", "A failed Task Execution is one that did not end in a pull"
                           " request. One the owner stopped is not counted as"
@@ -762,8 +773,21 @@ def _order_cell(plan) -> str:
     if plan is None:
         return "not in this run"
     order = plan["order"]
+    if order.get("incomplete") is not None:
+        # Never solved, whatever its grade says; what was measured stays
+        # beside it.
+        said = f"incomplete: {order['incomplete']}"
+        if not order["graded"]:
+            return said
+        return f"{said} ({'; '.join(_order_parts(order))})"
     if not order["graded"]:
         return "not graded" if plan["ordered"] else "not given"
+    return (f"{'solved' if order['solved'] else 'not solved'}"
+            f" ({'; '.join(_order_parts(order))})")
+
+
+def _order_parts(order) -> list[str]:
+    """What stands in brackets beside an Order's verdict."""
     parts = [f"{order['checks'][0]} of {order['checks'][1]}"]
     if order.get("failed") and order["checks"][0] == order["checks"][1]:
         # Every point, and a failing check: the hidden file ran more checks
@@ -777,7 +801,7 @@ def _order_cell(plan) -> str:
         parts.append(f"{order['missing']} of the seed's tests did not run")
     parts += [f"refusal `{key}`: {'not graded' if mark is None else mark}"
               for key, mark in order["outcomes"].items()]
-    return f"{'solved' if order['solved'] else 'not solved'} ({'; '.join(parts)})"
+    return parts
 
 
 def _count(number: int, noun: str) -> str:
@@ -801,7 +825,8 @@ def _top_section(doc) -> list[str]:
         lines.append(
             f"| {label} | {found['solved']} of {found['run']}"
             f"{', the Chain alone' if arm.get('chain_only') else ''} |"
-            f" {found['given']} given, {found['graded']} graded |"
+            f" {found['given']} given, {found['graded']} graded"
+            f"{_incomplete_words(arm)} |"
             f" {_number(found['usd_per_solved'], 4)} |"
             f" {_count(found['broken'], 'test')} in"
             f" {_count(found['with_broken'], 'Order')} |"
@@ -811,6 +836,11 @@ def _top_section(doc) -> list[str]:
         money.append(f"- {label}: {found['usd']:.4f} USD in all, from"
                      f" {found['usd_source']}.")
     return lines + [""] + money
+
+
+def _incomplete_words(arm) -> str:
+    count = len(arm.get("incomplete") or ())
+    return f", {count} incomplete" if count else ""
 
 
 def _orders_section(doc) -> list[str]:
@@ -928,7 +958,8 @@ def _outcomes_section(doc) -> list[str]:
         for plan in arm["plans"]:
             for key, found in (plan["order"].get("refusals") or {}).items():
                 rows += 1
-                mark = found["outcome"]
+                mark = ("incomplete" if plan["order"].get("incomplete") is not None
+                        else found["outcome"])
                 lines.append(
                     f"| {label} | {plan['project']} | {plan['wave']} | `{key}` |"
                     f" `{found['contradicts']}` | {_yes(found['built'])} |"
@@ -956,7 +987,8 @@ def _link_row(plan) -> tuple:
     """One link of a Chain as a row, and the notes it leaves below the table."""
     order = plan["order"]
     if not order["graded"]:
-        state = "not graded" if plan["ordered"] else "not given"
+        state = ("incomplete" if order.get("incomplete") is not None
+                 else "not graded" if plan["ordered"] else "not given")
         return f"| {plan['wave']} | {state} |" + " — |" * 7, []
     notes = []
     own = order.get("own_tests") or {}
@@ -975,7 +1007,9 @@ def _link_row(plan) -> tuple:
     stale = (f"{units['stale']['count']} of {units['units']}" if units else "—")
     lost = str(units["match_nothing"]["count"]) if units else "—"
     broken = "—" if order["broken"] is None else str(len(order["broken"]))
-    return (f"| {plan['wave']} | {'solved' if order['solved'] else 'not solved'} |"
+    verdict = ("incomplete" if order.get("incomplete") is not None
+               else "solved" if order["solved"] else "not solved")
+    return (f"| {plan['wave']} | {verdict} |"
             f" {order['checks'][0]} of {order['checks'][1]} | {broken} | {red} |"
             f" {uncovered} | {dead} | {lost} | {stale} |"), notes
 

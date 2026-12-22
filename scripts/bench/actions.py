@@ -26,10 +26,13 @@ replacement). Answers to the Planner's questions are counted and have no
 target, and the owner's own commit is counted as the decision it is, beside
 the target and not in it.
 
-Two more groups exist so that the log is the whole record of what the harness
-did, and neither is an owner action: **setup** (the seed, the arm's Endpoint
-Settings) and **guard** (the money guard halting a step, and a new go resuming
-it).
+Three more groups exist so that the log is the whole record of what the
+harness did, and none is an owner action: **setup** (the seed, the arm's
+Endpoint Settings), **guard** (the money guard halting a step, and a new go
+resuming it) and **mark** (an Order marked incomplete, with its cause: an
+owner command the Owner Policy asked for was blocked, or the Money Guard
+stopped the step while the Order was in work). An Order so marked is not
+solved, and no refusal in it counts as met.
 
 Nothing in this module talks to a queue, a forge or a model.
 """
@@ -43,6 +46,7 @@ DECISION = "decision"
 OVERHEAD = "overhead"
 SETUP = "setup"
 GUARD = "guard"
+MARK = "mark"
 
 #: What only the owner can decide.
 DECISIONS = ("order", "yes", "answer", "go", "merge", "requeue", "replan",
@@ -53,8 +57,10 @@ OVERHEADS = ("continue", "carry-failure", "message", "cancel", "stop", "reorder"
 #: What the harness did that is no owner action of the run.
 SETUPS = ("seed", "arm")
 GUARDS = ("halt", "resume")
+#: What says how far an Order got, beside the owner's actions.
+MARKS = ("incomplete",)
 
-KINDS = DECISIONS + OVERHEADS + SETUPS + GUARDS
+KINDS = DECISIONS + OVERHEADS + SETUPS + GUARDS + MARKS
 
 #: The kinds that can make a model answer, a Worker run or a blocked Task
 #: start: the money guard is asked before each of them.
@@ -76,6 +82,8 @@ def group_of(kind: str) -> str:
         return SETUP
     if kind in GUARDS:
         return GUARD
+    if kind in MARKS:
+        return MARK
     return OVERHEAD
 
 
@@ -147,6 +155,23 @@ def sessions(lines, project: str, wave: int) -> list[str]:
 def ordered(lines, project: str, wave: int) -> bool:
     """Whether the plan's order was given: a granted `order` line of it."""
     return any(line["kind"] == "order" and line.get("ok", True)
+               for line in of_plan(lines, project, wave))
+
+
+def incomplete(lines, project: str, wave: int) -> str | None:
+    """The cause an Order was marked incomplete with, or ``None`` where it
+    was not marked."""
+    for line in of_plan(lines, project, wave):
+        if line["kind"] == "incomplete":
+            return str((line.get("detail") or {}).get("cause") or "")
+    return None
+
+
+def gave_up(lines, project: str, wave: int) -> bool:
+    """Whether the owner gave up a plan: a `cancel-plan` line of it that
+    records a give-up, whether or not the product ended every Task."""
+    return any(line["kind"] == "cancel-plan"
+               and (line.get("detail") or {}).get("gave_up")
                for line in of_plan(lines, project, wave))
 
 

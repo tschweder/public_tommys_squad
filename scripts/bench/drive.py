@@ -32,6 +32,9 @@ counted (`docs/BENCH.md` has the whole walk-through):
     replan          hand a failed Task to the Planner
     cancel-plan     end every open Task of the plan
     give-up         give up the wave: cancel its plan and record the cause
+    incomplete      mark an Order incomplete, with its cause: an owner command
+                    the Owner Policy asked for was blocked, or the Money Guard
+                    stopped the step while the Order was in work
     cancel, stop    cancel one Task, or file a Stop Request for a running one
 
     events, plan    read the plan's Planner session, or its Tasks
@@ -172,6 +175,8 @@ def parser() -> argparse.ArgumentParser:
                                 " path, as the Task view names them")
     give_up = add("give-up", plan=True)
     give_up.add_argument("--cause", required=True)
+    marked = add("incomplete", plan=True)
+    marked.add_argument("--cause", required=True)
     watcher = add("watch", plan=True)
     watcher.add_argument("--max-seconds", type=float, default=1500.0)
     watcher.add_argument("--poll", type=float, default=20.0)
@@ -1171,6 +1176,11 @@ def _run_command(args) -> int:
         return _report(args, run, suite)
     if command == "review-score":
         return _review_score(args, run, suite)
+    if command == "incomplete":
+        # No owner action and no spending: neither the panel nor the Money
+        # Guard is asked, so it can be given while the step is stopped.
+        _say(owners.mark_incomplete(run, suite, args.project, args.wave, args.cause))
+        return 0
     guard = guard_of(run)
     if command == "step-open":
         return _step_open(args, run, guard)

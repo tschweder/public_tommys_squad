@@ -50,8 +50,17 @@ forge with the owner's token. It only reads, so it is no action and writes no
 line.
 
 **What the Owner Policy forbids is not offered.** A second requeue of a Task
-is refused, and there is no command here that changes a project's setting, a
-limit, a profile, a skill or a proposal, or that writes a test.
+is refused, and so is a third re-plan of a Task's line — the Task and its
+replacements, whatever gate each failed at. A link of a Chain whose first
+link was given up is refused: the Chain ends there. There is no command here
+that changes a project's setting, a limit, a profile, a skill or a proposal,
+or that writes a test.
+
+**An Order marked incomplete** (:func:`mark_incomplete`) is one line of the
+Action Log in a group of its own, no owner action: the Owner Policy marks an
+Order so when a command it asked of the owner was blocked, or when the Money
+Guard stopped the step while the Order was in work. The report then shows the
+Order as incomplete — not solved, and no refusal in it met.
 
 Before anything else every action checks that the stored Owner Policy is the
 one the run began with, and every action that can spend asks the money guard.
@@ -111,6 +120,11 @@ VIA_CANCEL_STEP = ("harness: every open Task of the plan cancelled or stopped"
                    " (the product has no action for a plan)")
 VIA_TASK_ACTION = "product: the Task's own action"
 VIA_COMMIT = "harness: the suite's change pushed to the default branch as the owner"
+VIA_INCOMPLETE = "harness: the Order marked incomplete, with its cause"
+
+#: How many times the Owner Policy lets a Task and its replacements be
+#: re-planned, whatever gate each of them failed at.
+REPLANS = 2
 
 
 class Refused(RuntimeError):
@@ -163,6 +177,11 @@ def link_ready(run, project, number: int) -> None:
     """
     if not getattr(project, "chain", False) or number <= 1:
         return
+    if actions.gave_up(actions.read(run.actions), project.key, 1):
+        raise Refused(
+            f"link 1 of {project.key} was given up, so the Chain ends there: no"
+            f" later link is given. A later link that was given up does not end"
+            f" the Chain; the first one does")
     grade = run.graded(project.key, number - 1)
     again = f"`grade --project {project.key} --wave {number - 1}`"
     if grade is None:
@@ -196,6 +215,31 @@ def link_ready(run, project, number: int) -> None:
             f" {'was' if since == 1 else 'were'} merged after link {number - 1}"
             f" was graded. Run {again} again, after the last merge, and then give"
             f" this link")
+
+
+def mark_incomplete(run, suite, project: str, wave: int, cause: str, *,
+                    clock: Callable[[], float] = time.time) -> dict:
+    """Mark one Order of the run incomplete, with its cause, once.
+
+    The Owner Policy asks for it when a command it asked of the owner was
+    blocked, and when the Money Guard stopped the step while the Order was in
+    work. It is no owner action and spends nothing: the Money Guard is not
+    asked, and it is no decision and no overhead. The Order stays as it is;
+    the report shows it as incomplete, not solved, with no refusal in it met.
+    """
+    run.check_policy()
+    suite.project(project).wave(wave)
+    run.project(project)
+    if not (cause or "").strip():
+        raise Refused("an Order is marked incomplete with its cause: the command"
+                      " that was blocked and why, or the Money Guard's stop")
+    found = actions.incomplete(actions.read(run.actions), project, wave)
+    if found is not None:
+        raise Refused(f"{project}, wave {wave} was already marked incomplete:"
+                      f" {found}")
+    return actions.append(run.actions, kind="incomplete", project=project,
+                          wave=wave, via=VIA_INCOMPLETE,
+                          detail={"cause": cause.strip()}, at=clock())
 
 
 def _files_of(tree: Path) -> dict:
@@ -768,6 +812,9 @@ class Owner:
         """
         session = self._session(project, wave)
         self._begin("replan", project, wave)
+        # The limit is read from the plan, after the guard: at a cap the panel
+        # is not asked anything.
+        self._replans_left(project, wave, task)
         found = self._task(task)
         if found.get("state") != "failed":
             raise Refused(f"Task {task} is {found.get('state')}: re-plan is for"
@@ -785,6 +832,51 @@ class Owner:
             f" Please look at it and say how to go on.")
         return self._send("carry-failure", project, wave, session, message,
                           via=VIA_CARRY, task=task, detail={"wanted": "replan"})
+
+    def _line_of(self, project: str, wave: int, task: int) -> set:
+        """A Task's line: the Task, the Task it replaces and so on back, and
+        every Task that replaces one of them — read from the plan's Tasks."""
+        replaces = {}
+        for entry in self.plan(project, wave):
+            named = entry.get("replaces")
+            named = named.get("id") if isinstance(named, dict) else named
+            if named is not None:
+                replaces[int(entry["id"])] = int(named)
+        root, seen = int(task), set()
+        while root in replaces and root not in seen:
+            seen.add(root)
+            root = replaces[root]
+        line = {root}
+        grown = True
+        while grown:
+            grown = False
+            for entry, replaced in replaces.items():
+                if replaced in line and entry not in line:
+                    line.add(entry)
+                    grown = True
+        return line | {int(task)}
+
+    def _replans_left(self, project: str, wave: int, task: int) -> None:
+        """Refuse a third re-plan of a Task's line. A re-plan is the product's
+        own, granted, or a failure carried to the Planner by hand in its
+        place; a re-plan the product refused re-planned nothing."""
+        line = self._line_of(project, wave, task)
+        done = sorted(entry["task"] for entry in actions.of_plan(self._log(),
+                                                                 project, wave)
+                      if entry.get("ok", True) and entry.get("task") in line
+                      and (entry["kind"] == "replan"
+                           or (entry["kind"] == "carry-failure"
+                               and (entry.get("detail") or {}).get("wanted")
+                               == "replan")))
+        if len(done) < REPLANS:
+            return
+        named = " and ".join(str(number) for number in done)
+        raise Refused(
+            f"Task {task} is of the line of Task {min(line)}, which was re-planned"
+            f" twice already (Tasks {named}): the Owner Policy allows two re-plans"
+            f" for a Task and its replacements, whatever the gate. Requeue it once"
+            f" if it was not requeued yet; after that, give the Wave up with"
+            f" `give-up`, naming the cause")
 
     def cancel_plan(self, project: str, wave: int) -> dict:
         """End every Task of the plan that is not done, cancelled or waiting

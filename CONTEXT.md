@@ -381,11 +381,19 @@ The one time the owner of a benchmark run answers a coding agent working alone: 
 _Avoid_: follow-up session, second Order, retry (it is no new attempt), round (on its own: a Wave is no round)
 
 **Owner Policy**:
-The written rules the agent that plays the owner of a benchmark run follows, stored with the run before it starts and named in its report by hash: it answers the Planner only from the Order, the contract and the examples, gives go to a plan as proposed, merges each Pull Request by itself, and weakens no gate, writes no test and raises no limit.
+The written rules the agent that plays the owner of a benchmark run follows, stored with the run before it starts and named in its report by hash: it answers the Planner only what was asked, from the Order, the contract, the examples and the Order's Answer Sheet; to a question about a conflict with the contract or an existing test it gives one fixed sentence and never leaves the decision to the Planner; it gives go to a plan as proposed, but never to a draft that claims a word it did not give; it re-plans a Task and its replacements at most twice, merges each Pull Request by itself, and weakens no gate, writes no test and raises no limit.
 _Avoid_: playbook, prompt, instructions
 
+**Answer Sheet**:
+What only the owner of a benchmark Order knows — the facts the Order leaves out, and the tests of the seed the Order may change — written down for that Order. It is kept with the hidden material and never in the seed; the owner agent of an Order sees that Order's sheet only, and answers the Planner, or a coding agent alone in its Question Round, with its asked lines and nothing more.
+_Avoid_: owner notes, hints, FAQ
+
+**Incomplete Order**:
+An Order of a benchmark run marked so, with its cause, by one line of the Action Log that is no owner action: an owner command the Owner Policy asked for was blocked, or the Money Guard stopped the step while the Order was in work. It is never a Solved Order, and no Expected Refusal in it counts as met, whatever its grade says.
+_Avoid_: aborted Order, failed Order (a failure is the Arm's; an Incomplete Order is the run's)
+
 **Action Log**:
-The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer (to the Planner, or the answer of a Question Round), go, one merge, a requeue, re-plan, the go on a replacement, cancelling a plan, the owner's own commit — or as overhead, which is everything else.
+The record of what the owner did in a benchmark run: one line per action with its kind, counted as a decision — the Order, yes, an answer (to the Planner, or the answer of a Question Round), go, one merge, a requeue, re-plan, the go on a replacement, cancelling a plan, the owner's own commit — or as overhead, which is everything else. Beside them it holds what the harness did that is no owner action: the seed, the Arm's settings, the Money Guard's halt and resume, and the mark of an Incomplete Order.
 _Avoid_: audit log, intervention log, transcript
 
 **Money Guard**:
