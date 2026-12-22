@@ -1127,9 +1127,22 @@ else. Wave 2 starts from the tree Wave 1 left, with the owner's change written
 in. The session's cost is what it reported for itself. A session that was
 ended before it reported anything is counted with its whole `max_usd` and
 marked as an estimate, in its result and in the report; one that never
-started is not recorded and can be started again. The tree a session left is
-a model's output: a link or a special file in it refuses the next session on
-it.
+started is not recorded and can be started again — for a later Wave, from the
+owner's change already written, with the tree put back as the history holds
+it. The tree a session left is a model's output: a link or a special file in
+it refuses the next session on it.
+
+**What runs, runs alone on its tree.** A session and a Question Round are
+marked as running from before they touch the tree until they have ended, in
+`claude-code/running/<project>.json`. While a project is so marked, the
+harness starts nothing else on its tree — not the next Wave's or link's
+session, not a Question Round, not a second one — and does not grade it from
+the tree. The Waves of different projects may still run side by side, except
+in the Arm of the open model alone (below). A mark is taken away when what it
+marks has ended or failed with an error. A harness that was interrupted while
+its session ran leaves the mark, because the session's container may still
+run: the refusal names the container, and once `docker ps` shows that it is
+gone, the mark is removed by hand and the Order given again.
 
 **The tree has a history of its own.** The tree is a git repository whose
 first commit is the seed. After each session the harness commits what the
@@ -1169,7 +1182,7 @@ The round is the same session — the same home directory and Claude Code's
 `--resume`, in a second container on the same tree — not a new one. It is
 refused when the Order had its round, when there is no finished session (none
 ran, or it ended before it reported), when the next Wave or link was given
-since, and when nothing is left of the session's limits — `max_usd` less what
+since, while a session or a round of the project runs, and when nothing is left of the session's limits — `max_usd` less what
 the session spent, `timeout` less the seconds it ran — or when the step's cap
 has no room for what is left. The round runs within what is left of both; for
 an Arm whose money is what its sessions report, Claude Code's own limit is set
@@ -1182,7 +1195,11 @@ session go on from the session's total, so the round's own cost is what was
 added to it, and the report shows the Order's cost and time with its round.
 A round that changed the tree has a commit of its own; one that changed
 nothing has none. Where a conflict was named is read from both final
-messages.
+messages. A round that ended because the account was empty halts the step
+and is not the round: nothing of it is recorded and the tree is put back.
+The session's home, though, keeps what Claude Code saved of the resumed
+attempt, so a round given again after `resume` continues from a transcript
+that holds the first answer and the provider's refusal.
 
 The harness does not judge whether a final message asks something, and it
 writes no answer: the owner does, by the Owner Policy, which says when a round
@@ -1224,11 +1241,22 @@ file, is never committed. The Arm says `money: key`:
   beside what Claude Code reported, which is counted nowhere, and what the
   key's figure rose by while the session ran. The step's own figure, before
   and after, is the cost of the Arm.
+- **Its sessions run one at a time.** The key's figure counts every session
+  that spends with the key, so a session's limit held from that figure is the
+  session's own only while no other session of the Arm runs: beside four
+  others, a session would be ended at a fraction of its limit and marked as
+  ended at it. The harness therefore starts no session and no Question Round
+  of this Arm while another of the same run runs, whatever its project
+  (`claude-code/running/the-key.json`); the projects of this Arm do not run
+  side by side. With `openrouter-credits` the figure counts every key of the
+  account, so nothing else may spend from the account while the Arm runs.
 - `drive cost-check --run … --project … --wave …` puts one session's figures
   side by side once more: the estimate, what Claude Code reported, and what
   the Money Guard's figure rose by from the session's first reading to a
   reading made now. That rise is the session's cost only when nothing else
-  spent with the key in between.
+  spent with the key in between. The reading it makes is a reading of the
+  Money Guard like any other: when it finds the step at its cap, the step
+  stops there.
 
 The session's tools are the Arm's `tools`; for the run they are given without
 web search and web fetch. The session's container reaches its provider only

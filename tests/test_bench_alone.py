@@ -763,3 +763,308 @@ def test_a_file_that_can_be_run_is_committed_so(tmp_path):
     claude_code.session(deps(Shell()), run, STANDING, OpenGuard(), "zins", 2)
     listed = git("ls-tree", "HEAD", "run.sh", cwd=history(run, "zins"))
     assert listed.startswith("100755 ")
+
+
+# --- what runs, runs alone on its tree --------------------------------------------------------------
+
+
+def test_the_next_waves_session_is_refused_while_the_question_round_runs(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    refused = []
+
+    def work(tree, call):
+        if call == 1:
+            # The round is running: the next Wave's session would replace the
+            # tree's `.git` and write the owner's change under it.
+            with pytest.raises(claude_code.Refused, match="is running") as caught:
+                claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 2)
+            refused.append(str(caught.value))
+
+    shell = Shell(transcript_of(usd=1.0), transcript_of(usd=1.2), work=work)
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 1)
+    claude_code.question_round(deps(shell), run, STANDING, OpenGuard(), "zins", 1, "Ja.")
+    assert len(shell.ran) == 2 and "the Question Round of zins, wave 1" in refused[0]
+    assert not (run.claude_code / "zins-w2.json").exists()
+    assert not actions.ordered(actions.read(run.actions), "zins", 2)
+    # Once the round has ended, the next Wave is given as before.
+    claude_code.session(deps(Shell()), run, STANDING, OpenGuard(), "zins", 2)
+
+
+def test_a_question_round_is_refused_while_the_next_waves_session_runs(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    refused = []
+
+    def work(tree, call):
+        if call == 1:
+            with pytest.raises(claude_code.Refused, match="is running") as caught:
+                claude_code.question_round(deps(shell), run, STANDING, OpenGuard(),
+                                           "zins", 1, "Ja.")
+            refused.append(str(caught.value))
+
+    shell = Shell(work=work)
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 1)
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 2)
+    assert len(shell.ran) == 2 and "the session of zins, wave 2" in refused[0]
+    assert not claude_code.round_file(run, "zins", 1).exists()
+
+
+def test_a_second_question_round_is_refused_while_the_first_runs(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    refused = []
+
+    def work(tree, call):
+        if call == 1:
+            with pytest.raises(claude_code.Refused, match="is running"):
+                claude_code.question_round(deps(shell), run, STANDING, OpenGuard(),
+                                           "zins", 1, "Noch einmal.")
+            refused.append(call)
+
+    shell = Shell(transcript_of(usd=1.0), transcript_of(usd=1.2), work=work)
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 1)
+    claude_code.question_round(deps(shell), run, STANDING, OpenGuard(), "zins", 1, "Ja.")
+    assert refused == [1] and len(shell.ran) == 2
+    assert [line["kind"] for line in actions.read(run.actions)].count("answer") == 1
+
+
+def test_a_link_of_a_chain_is_refused_while_the_round_of_the_link_before_runs(
+        tmp_path, suite):
+    run = a_run(tmp_path, dict(STRONG), suite=suite)
+
+    def work(tree, call):
+        if call == 1:
+            with pytest.raises(claude_code.Refused, match="is running"):
+                claude_code.session(deps(shell), run, suite, OpenGuard(), "k", 2)
+
+    shell = Shell(transcript_of(usd=0.5), transcript_of(usd=0.7), work=work)
+    claude_code.session(deps(shell), run, suite, OpenGuard(), "k", 1)
+    claude_code.question_round(deps(shell), run, suite, OpenGuard(), "k", 1, "Ja.")
+    assert len(shell.ran) == 2 and not (run.claude_code / "k-w2.json").exists()
+
+
+def test_a_wave_is_not_graded_from_the_tree_while_a_session_on_it_runs(
+        tmp_path, monkeypatch, capsys):
+    run = a_run(tmp_path, STRONG)
+    said = []
+
+    def work(tree, call):
+        if call == 1:
+            tree_of = drive._single_agent_tree(run, STANDING, "zins")
+            with pytest.raises(drive.REFUSALS, match="is running"):
+                tree_of(tmp_path / "copy")
+            said.append(call)
+
+    shell = Shell(work=work)
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 1)
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 2)
+    assert said == [1]
+    # Once nothing runs, the tree is read.
+    assert drive._single_agent_tree(run, STANDING, "zins")(tmp_path / "after")[1] \
+        == claude_code.last_commit(run, "zins")
+
+
+def test_what_marks_a_running_session_is_gone_when_it_ended_however_it_ended(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    claude_code.session(deps(Shell()), run, STANDING, OpenGuard(), "zins", 1)
+    assert claude_code.running(run) == []
+
+    def fail(tree, call):
+        raise OSError("the container could not be started")
+
+    with pytest.raises(OSError):
+        claude_code.session(deps(Shell(work=fail)), run, STANDING, OpenGuard(), "zins", 2)
+    assert claude_code.running(run) == []
+
+
+def test_a_harness_that_was_ended_while_its_session_ran_leaves_it_marked_as_running(
+        tmp_path):
+    """A harness that was interrupted while its session ran cannot know that
+    the session's container ended: the mark stays, and the refusal says how
+    to tell and what to do then."""
+    run = a_run(tmp_path, STRONG)
+    claude_code.session(deps(Shell()), run, STANDING, OpenGuard(), "zins", 1)
+
+    def killed(tree, call):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        claude_code.session(deps(Shell(work=killed)), run, STANDING, OpenGuard(),
+                            "zins", 2)
+    marker = claude_code.running_dir(run) / "zins.json"
+    assert [entry["container"] for entry in claude_code.running(run)] == [
+        "bench-r1-zins-w2"]
+    with pytest.raises(claude_code.Refused,
+                       match=r"(?s)is running.*bench-r1-zins-w2.*remove"):
+        claude_code.session(deps(Shell()), run, STANDING, OpenGuard(), "zins", 2)
+    assert marker.exists()
+    marker.unlink()
+    claude_code.session(deps(Shell()), run, STANDING, OpenGuard(), "zins", 2)
+
+
+def test_two_projects_of_an_arm_whose_money_is_reported_run_side_by_side(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    beside = []
+
+    def work(tree, call):
+        if call == 0:
+            beside.append(claude_code.session(deps(shell), run, STANDING, OpenGuard(),
+                                              "ledger-refactor", 1))
+
+    shell = Shell(work=work)
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 1)
+    assert len(beside) == 1 and len(shell.ran) == 2
+
+
+def test_no_second_session_of_the_open_model_alone_runs_beside_one_that_runs(tmp_path):
+    """The key's figure counts every session that spends with the key, so a
+    session's limit held from it is that session's only while no other runs:
+    a session of another project beside it would be ended at a fraction of
+    its limit and marked as ended at it."""
+    run = a_run(tmp_path, OPEN)
+    usage = Usage("1.00")
+    guard = keyed_guard(run, usage)
+    refused = []
+
+    def work(tree, call):
+        if call == 0:
+            with pytest.raises(claude_code.Refused, match="(?s)is running.*key") \
+                    as caught:
+                claude_code.session(deps(shell), run, STANDING, guard,
+                                    "ledger-refactor", 1)
+            refused.append(str(caught.value))
+            with pytest.raises(claude_code.Refused, match="is running"):
+                claude_code.question_round(deps(shell), run, STANDING, guard,
+                                           "zins", 1, "Ja.")
+
+    shell = Shell(transcript_of(usd=0.0109, usage=OPEN_USAGE), work=work)
+    claude_code.session(deps(shell), run, STANDING, guard, "zins", 1)
+    assert len(shell.ran) == 1 and "the session of zins, wave 1" in refused[0]
+    assert not (run.claude_code / "ledger-refactor-w1.json").exists()
+    # Once it has ended, the other project's session starts.
+    claude_code.session(deps(Shell(transcript_of(usage=OPEN_USAGE))), run, STANDING,
+                        guard, "ledger-refactor", 1)
+
+
+def test_a_question_round_of_the_open_model_alone_is_held_from_the_keys_figure(tmp_path):
+    run = a_run(tmp_path, OPEN)
+    usage = Usage("1.00")
+    guard = keyed_guard(run, usage)
+
+    class Spending(Shell):
+        def __call__(self, argv, **options):
+            if len(self.ran) == 0:
+                usage.figure += Decimal("0.10")
+                found = super().__call__(argv, **options)
+                return found
+            # The round has what is left of the session's 0.50 USD: 0.40.
+            watch = options["watch"]
+            usage.figure += Decimal("0.30")
+            assert watch() is False
+            usage.figure += Decimal("0.10")
+            assert watch() is True
+            super().__call__(argv, **options)
+            return "limit"
+
+    shell = Spending(transcript_of(usd=0.0109, usage=OPEN_USAGE, final=QUESTION),
+                     transcript_of(usd=0.02, usage=OPEN_USAGE))
+    order = claude_code.session(deps(shell), run, STANDING, guard, "zins", 1)
+    assert order["key_usd"] == 0.1
+    asked = claude_code.question_round(deps(shell), run, STANDING, guard, "zins", 1,
+                                       "Ja.")
+    argv = shell.ran[1]["argv"]
+    assert argv[argv.index("--resume") + 1] == "s-1"
+    assert "--max-budget-usd" not in argv
+    assert asked["limit"] == "usd" and asked["key_usd"] == 0.4
+    assert asked["money"] == "key" and asked["estimate_usd"] == 0
+    # The round's own tokens are what was added to the session's: none here.
+    assert all(value == 0 for value in asked["model_usage"]["an-open/model"].values()
+               if isinstance(value, int))
+    whens = [line["when"] for line in money.readings(run.usage)
+             if line.get("project") == "zins"]
+    assert whens[-4:] == ["before-session", "during-session", "during-session",
+                          "after-task"]
+
+
+# --- the real shell ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def docker_on_path(tmp_path, monkeypatch):
+    """A `docker` that only records what it was asked and lets the session's
+    stand-in end, in place of the real one."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    asked, ended = tmp_path / "docker-asked", tmp_path / "ended"
+    fake = folder / "docker"
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {asked}\ntouch {ended}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ.get('PATH', '')}")
+    return asked, ended
+
+
+def _stand_in(ended: Path, code: int = 0) -> list[str]:
+    """A process in place of a session's container: it copies standard input
+    to its output and waits until `docker rm -f` said to end, or ends."""
+    script = ("import os, sys, time\n"
+              "sys.stdout.write(sys.stdin.read()); sys.stdout.flush()\n"
+              f"end = time.monotonic() + {30 if code is None else 0}\n"
+              f"while time.monotonic() < end and not os.path.exists({str(ended)!r}):\n"
+              "    time.sleep(0.02)\n"
+              f"sys.exit({code or 0})\n")
+    return [sys.executable, "-c", script, "--name", "bench-a-session"]
+
+
+def test_the_real_shell_ends_a_session_its_watch_says_to_end(tmp_path, docker_on_path):
+    asked, ended = docker_on_path
+    readings = []
+
+    def watch():
+        readings.append(len(readings))
+        return len(readings) == 2
+
+    transcript = tmp_path / "t.jsonl"
+    code = claude_code._shell(_stand_in(ended, None), stdin="the order\n",
+                              transcript=transcript, timeout=20, watch=watch,
+                              every=0.05)
+    assert code == "limit" and readings == [0, 1]
+    assert asked.read_text().split() == ["rm", "-f", "bench-a-session"]
+    assert transcript.read_text() == "the order\n"
+
+
+def test_the_real_shell_ends_a_watched_session_at_its_time(tmp_path, docker_on_path):
+    asked, ended = docker_on_path
+    code = claude_code._shell(_stand_in(ended, None), stdin="", transcript=tmp_path / "t",
+                              timeout=0.3, watch=lambda: False, every=0.05)
+    assert code == "timeout"
+    assert asked.read_text().split() == ["rm", "-f", "bench-a-session"]
+
+
+def test_the_real_shell_answers_the_exit_code_of_a_watched_session_that_ended(
+        tmp_path, docker_on_path):
+    asked, ended = docker_on_path
+    code = claude_code._shell(_stand_in(ended, 3), stdin="x", transcript=tmp_path / "t",
+                              timeout=20, watch=lambda: False, every=0.05)
+    assert code == 3 and not asked.exists()
+
+
+def test_a_later_waves_session_that_did_not_start_is_started_again_on_the_owners_change(
+        tmp_path):
+    run = a_run(tmp_path, STRONG)
+    claude_code.session(deps(Shell()), run, STANDING, OpenGuard(), "zins", 1)
+
+    def half(tree, call):
+        write(tree, {"zins/left-over.py": "# the attempt that left no record\n"})
+
+    with pytest.raises(claude_code.Refused, match="did not start"):
+        claude_code.session(deps(Shell("", work=half)), run, STANDING, OpenGuard(),
+                            "zins", 2)
+    seen = []
+    shell = Shell(work=lambda tree, call: seen.append(
+        git("log", "--format=%an: %s", cwd=tree).splitlines()))
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 2)
+    message = STANDING.project("zins").wave(2).commit_message
+    assert seen[0][0] == f"the owner: {message}" and len(seen[0]) == 3
+    head = git("rev-parse", "HEAD", cwd=history(run, "zins")).strip()
+    listed = git("ls-tree", "-r", "--name-only", head, cwd=history(run, "zins"))
+    assert "zins/left-over.py" not in listed.split()
+    assert [line["kind"] for line in actions.read(run.actions)] == [
+        "order", "commit", "order"]

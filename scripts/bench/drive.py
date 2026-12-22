@@ -733,6 +733,8 @@ def _single_agent_tree(run, suite, key: str):
                     if stored.is_dir() else None)
         now = run.claude_code / "trees" / key
         if now.is_dir():
+            # A session or a Question Round that runs is changing it.
+            claude_code.refuse_while_running(run, key, "graded")
             grading._copy(now, Path(dest))
             return Path(dest), claude_code.last_commit(run, key)
         if suite.counting != orders.SOLVED:

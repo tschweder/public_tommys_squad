@@ -61,6 +61,11 @@ words, as the Money Guard's halt does. It is not counted as the Order's
 attempt: its transcript is kept apart, nothing else of it is recorded, and the
 tree is put back as it was before it.
 
+**What runs, runs alone on its tree.** A session and a Question Round are
+marked as running while they run (:func:`running`); nothing else starts on
+the project's tree meanwhile, and for an Arm whose money is the key's no
+other session of the run starts, since the key's figure counts them all.
+
 The tree a session leaves is a model's output. Before it is used again it is
 walked without following anything, and a link or a special file in it refuses
 the next session: the harness never writes, reads or changes a mode through
@@ -84,6 +89,7 @@ import tarfile
 import tempfile
 import time
 import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -554,6 +560,114 @@ def _commit_left(git_dir: Path, tree: Path, message: str, *, at: float,
         return {"commit": None, "history": f"not committed: {refusal}"}
 
 
+# --- what runs ----------------------------------------------------------------------------------
+
+
+#: The one mark of an Arm whose money is the key's: its sessions run one at a time.
+THE_KEY = "the-key"
+
+
+def running_dir(run) -> Path:
+    """Where a session or a Question Round that runs is marked, one file per
+    project — and, for an Arm whose money is the key's, one for the run."""
+    return run.claude_code / "running"
+
+
+def running(run) -> list[dict]:
+    """What runs now in a run of a coding agent alone, by its marks."""
+    found = []
+    folder = running_dir(run)
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            held = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            held = {}
+        found.append({**(held if isinstance(held, dict) else {}), "marker": str(path)})
+    return found
+
+
+def _what(held: dict) -> str:
+    return (f"{held.get('what') or 'a session'} of {held.get('project')},"
+            f" wave {held.get('wave')}")
+
+
+def _busy(path: Path, held: dict, why: str) -> Refused:
+    return Refused(
+        f"{_what(held)} is running (container {held.get('container')}, marked by"
+        f" {path}): {why}. If no container of that name runs (`docker ps`), the"
+        f" harness that started it was ended while it ran: remove the marker,"
+        f" then give this again")
+
+
+def _mark(path: Path, held: dict) -> bool:
+    try:
+        with open(path, "x", encoding="utf-8") as sink:
+            sink.write(json.dumps(held, ensure_ascii=False) + "\n")
+    except FileExistsError:
+        return False
+    return True
+
+
+def _read_mark(path: Path) -> dict:
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+@contextmanager
+def _running(run, project: str, wave: int, what: str, container: str, at: float):
+    """Mark a session or a Question Round as running while it runs on the
+    project's tree, and refuse to start one beside another.
+
+    Nothing else may start on the tree meanwhile: not the next Wave's or
+    link's session, which writes the owner's change and gives the tree a new
+    `.git`, nor a Question Round, nor a second one. For an Arm whose money is
+    the key's, no other session of the run starts either: the key's figure
+    counts every session that spends with it, and a session's limit is held
+    from that figure. A mark is taken away when what it marks has ended, or
+    failed with an error; an interrupted harness leaves it, since its
+    container may still run.
+    """
+    folder = running_dir(run)
+    folder.mkdir(parents=True, exist_ok=True)
+    held = {"what": what, "project": project, "wave": wave, "container": container,
+            "started_at": at, "pid": os.getpid()}
+    taken: list[Path] = []
+    try:
+        mine = folder / f"{project}.json"
+        if not _mark(mine, held):
+            raise _busy(mine, _read_mark(mine),
+                        f"nothing else starts on the tree of {project} while it"
+                        f" runs")
+        taken.append(mine)
+        if money_of(run.arm) == KEY:
+            key = folder / f"{THE_KEY}.json"
+            if not _mark(key, held):
+                raise _busy(key, _read_mark(key),
+                            "the Arm's money is its key's usage, which counts every"
+                            " session that spends with the key, and a session's"
+                            " limit is held from it: no other session of this run"
+                            " starts while one runs")
+            taken.append(key)
+        yield
+    except Exception:
+        for path in taken:
+            path.unlink(missing_ok=True)
+        raise
+    for path in taken:
+        path.unlink(missing_ok=True)
+
+
+def refuse_while_running(run, project: str, doing: str) -> None:
+    """Refuse to read a project's tree while a session or a round writes it."""
+    path = running_dir(run) / f"{project}.json"
+    if path.exists():
+        raise _busy(path, _read_mark(path),
+                    f"its tree is not {doing} while it changes")
+
+
 # --- money ------------------------------------------------------------------------------------
 
 
@@ -693,10 +807,22 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
 
     Wave 1 starts from the project's seed. A later wave starts from the tree
     the wave before it left, with the owner's commit of this wave written in.
+    It is refused while a session or a Question Round of the project runs,
+    and — where the money is the key's — while any session of the run runs.
     """
-    arm = run.arm
-    if arm.get("kind") != "claude-code":
+    if run.arm.get("kind") != "claude-code":
         raise Refused(f"run {run.run_id} is no claude-code arm")
+    with _running(run, project, wave, "the session", _container(run, project, wave),
+                  time.time()):
+        return _session(deps, run, suite, guard, project, wave)
+
+
+def _container(run, project: str, wave: int, round_: bool = False) -> str:
+    return f"bench-{run.run_id}-{project}-w{wave}{'-round' if round_ else ''}"[:60]
+
+
+def _session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
+    arm = run.arm
     found = suite.project(project)
     its_wave = found.wave(wave)
     out = run.claude_code
@@ -727,7 +853,14 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
                 f" special file ({', '.join(bad[:5])}): the harness writes"
                 f" nothing through it and starts no session on it")
         before = last_commit(run, project, wave - 1)
-        if before is None or _head(git_dir) != before:
+        head = _head(git_dir)
+        given = _owner_change(run, git_dir, project, wave, before)
+        if head is not None and head == given:
+            # The owner's change was written for an attempt of this wave that
+            # left no record — it never started, its harness was ended, or its
+            # account was empty: the attempt starts again from that commit.
+            _restore(git_dir, tree)
+        elif before is None or head != before:
             raise Refused(
                 f"what wave {wave - 1} left for {project} is not the head of its"
                 f" history ({git_dir}): a session gets its tree with the history"
@@ -743,12 +876,13 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
             for directory in its_wave.commit_replaces:
                 shutil.rmtree(tree / directory, ignore_errors=True)
             _write(tree, orders.commit_files(its_wave))
-            commit_tree(git_dir, tree,
-                        its_wave.commit_message or "The owner's change.",
-                        who=OWNER, at=deps.clock())
+            sha = commit_tree(git_dir, tree,
+                              its_wave.commit_message or "The owner's change.",
+                              who=OWNER, at=deps.clock())
             actions.append(run.actions, kind="commit", project=project, wave=wave,
                            via=VIA_COMMIT, at=deps.clock(),
-                           detail={"message": its_wave.commit_message})
+                           detail={"message": its_wave.commit_message,
+                                   "commit": sha})
     give_history(git_dir, tree)
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
@@ -759,7 +893,7 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
     keyed = _keyed(guard, arm, most, where)
     transcript = out / f"{project}-w{wave}.transcript.jsonl"
     record = _one_session(
-        deps, arm, name=f"bench-{run.run_id}-{project}-w{wave}", tree=tree,
+        deps, arm, name=_container(run, project, wave), tree=tree,
         home=home, order=orders.order_text(found, its_wave, "claude-code"),
         transcript=transcript, keyed=keyed)
     _halt_on_empty(run, guard, record.pop("provider_said"), transcript, where,
@@ -773,6 +907,20 @@ def session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
     if found.chain and record["commit"]:
         _keep_link(run, project, wave, tree)
     return _stored(stored, record, guard, where, keyed)
+
+
+def _owner_change(run, git_dir: Path, project: str, wave: int,
+                  before: str | None) -> str | None:
+    """The commit of the owner's change written for ``wave``, when it stands
+    right on what the wave before left; None otherwise."""
+    for line in actions.of_plan(actions.read(run.actions), project, wave):
+        commit = (line.get("detail") or {}).get("commit") \
+            if line["kind"] == "commit" else None
+        if commit and before:
+            parent = _git(git_dir, "rev-parse", "--verify", "-q", f"{commit}^",
+                          check=False).stdout.decode().strip()
+            return commit if parent == before else None
+    return None
 
 
 def _stored(path: Path, record: dict, guard, where: dict, keyed) -> dict:
@@ -917,15 +1065,24 @@ def question_round(deps: Deps, run, suite, guard, project: str, wave: int,
     second container on the same tree. It is refused when the Order had its
     round, when there is no finished session to resume, when the next wave or
     link was given since, and when what is left of the session's limits — in
-    USD and in seconds — or of the step's cap does not allow it.
+    USD and in seconds — or of the step's cap does not allow it. It is
+    refused, too, while a session or another round of the project runs, and
+    — where the money is the key's — while any session of the run runs.
     """
-    arm = run.arm
-    if arm.get("kind") != "claude-code":
+    if run.arm.get("kind") != "claude-code":
         raise Refused(f"run {run.run_id} is no claude-code arm: a Question Round"
                       f" resumes a coding agent's session")
     if not (answer or "").strip():
         raise Refused("a Question Round gives the session the owner's answer:"
                       " the text is empty")
+    with _running(run, project, wave, "the Question Round",
+                  _container(run, project, wave, True), time.time()):
+        return _question_round(deps, run, suite, guard, project, wave, answer)
+
+
+def _question_round(deps: Deps, run, suite, guard, project: str, wave: int,
+                    answer: str) -> dict:
+    arm = run.arm
     found = suite.project(project)
     found.wave(wave)
     out = run.claude_code
@@ -986,7 +1143,7 @@ def question_round(deps: Deps, run, suite, guard, project: str, wave: int,
     keyed = _keyed(guard, arm, most, where)
     transcript = out / f"{project}-w{wave}.round.transcript.jsonl"
     record = _one_session(
-        deps, arm, name=f"bench-{run.run_id}-{project}-w{wave}-round", tree=tree,
+        deps, arm, name=_container(run, project, wave, True), tree=tree,
         home=home, order=answer, transcript=transcript, resume=order["session_id"],
         budget=_money(most), timeout=left, keyed=keyed)
     _halt_on_empty(run, guard, record.pop("provider_said"), transcript, where,
