@@ -150,6 +150,21 @@ def test_helping_review_says_what_the_planner_may_do_after_the_owners_re_plan():
     assert "Ask if you cannot tell what they want." in section
 
 
+def test_a_re_cut_of_another_type_becomes_a_change_only_on_the_owners_answer():
+    """After the re-plan the Planner may not make a failed Task of another type
+    a `change` on its own: the filing tools refuse it until the owner answered,
+    and the prompt says so where it speaks of the re-plan."""
+    body = prompt_text()
+    section = body[body.index("## Helping review"):body.index("## Limits")]
+    assert ("A re-cut keeps the failed Task's type until the owner answers that"
+            " the rule is replaced.") in section
+
+
+def test_the_table_says_that_a_change_quotes_the_owner():
+    table = section_of("What kind of work — which type — which fields")
+    assert "`## Rule it replaces` in the goal, quoting the owner" in table
+
+
 def test_it_never_names_the_retired_persona_or_calls_itself_a_card():
     lowered = prompt_text().lower()
     for phrase in FORBIDDEN_PHRASES:
