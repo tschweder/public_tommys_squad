@@ -39,7 +39,13 @@ from agentctl.architecture import Element, Graph, Relationship  # noqa: E402
 from _support import requires_docker  # noqa: E402
 from test_architecture_service import _probe, running  # noqa: E402,F401
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "architecture_dependency"
+#: Every test of this file runs on one worker of the parallel gate, so the
+#: module's one ``running`` service — and the one throwaway network it needs —
+#: is started once, not once on each worker that runs a test of the Docker
+#: tier: the Docker host shares a small pool of networks with other work.
+pytestmark = pytest.mark.xdist_group("architecture-implied")
+
+FIXTURE =Path(__file__).resolve().parent / "fixtures" / "architecture_dependency"
 WORKSPACE = FIXTURE / "squad" / "docs" / "architecture" / "workspace.dsl"
 #: The one line of the fixture's model the parser implies a relationship from.
 STARTS = '    buchhalter -> cli "startet"\n'
