@@ -185,6 +185,57 @@ def test_the_way_out_names_each_file_once_with_its_tests():
     assert matrix.red_before_sentence([]) == ""
 
 
+def _green_run(**ends):
+    """A refused green run of ``tests.test_readme``: a message per failing
+    test, or ``None`` for one that passed."""
+    from agentctl import gates, junit
+    cases = "".join(
+        f'<testcase classname="tests.test_readme" name="{name}">'
+        + ("" if said is None else f'<failure message="{said}">trace</failure>')
+        + "</testcase>" for name, said in ends.items())
+    report = f"<testsuite>{cases}</testsuite>".encode()
+    return gates.AcceptanceRun(1, junit.parse(report), "", report)
+
+
+def test_the_words_the_green_gate_adds_never_raise(monkeypatch):
+    """What the green gate's refusal says of tests that failed on the base
+    commit is words beside its verdict: whatever they meet — facts they cannot
+    read, a sentence that breaks — they raise nothing, add nothing, and say in
+    the event `scheduler.hint_failed` what broke."""
+    said = []
+    monkeypatch.setattr(carry.debuglog, "emit",
+                        lambda *args, **fields: said.append((args, fields)))
+    green = _green_run(test_k6_vertrag_unveraendert="assert 'a' == 'b'",
+                       test_k6_decisions_unveraendert=None)
+    base, red = {VERTRAG: FAIL, DECISIONS: PASS}, {VERTRAG: FAIL, DECISIONS: PASS}
+    facts = SimpleNamespace(matrix={"base": base, "red": red, "stubbed": None,
+                                    "told": {"changed": [], "renamed": {}}},
+                            correlation={"task": 7, "epoch": 2})
+
+    assert carry._red_before_said(facts, green) == (
+        f"1 test that failed on the base commit still fails: {MUST_PASS} —"
+        f" `tests/test_readme.py` (`test_k6_vertrag_unveraendert`)")
+    assert said == []
+    # The matrix read no red run: nothing to say, and nothing broke.
+    assert carry._red_before_said(SimpleNamespace(matrix={}), green) == ""
+    assert said == []
+
+    # Facts it cannot read: no record of what the Task did to its tests.
+    torn = SimpleNamespace(matrix={"base": base, "red": red},
+                           correlation={"task": 7, "epoch": 2})
+    assert carry._red_before_said(torn, green) == ""
+    # A sentence that breaks.
+    def broken(names):
+        raise RuntimeError("the words broke")
+    monkeypatch.setattr(carry.matrix, "red_before_sentence", broken)
+    assert carry._red_before_said(facts, green) == ""
+
+    assert [(args[1], fields["hint"], fields["error"], fields["task"])
+            for args, fields in said] == [
+        ("scheduler.hint_failed", "red_before", "KeyError: 'told'", 7),
+        ("scheduler.hint_failed", "red_before", "RuntimeError: the words broke", 7)]
+
+
 def test_a_test_red_before_that_passes_before_the_implementation_is_refused_at_red():
     """What repairs it is the implementation: one the test Stage made pass —
     through a data file, a helper module beside it — or that it skipped is not
