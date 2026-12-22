@@ -478,7 +478,7 @@ def test_halting_needs_an_open_step(tmp_path):
 
 # --- a halt when a provider answers that the account is empty ----------------------------------
 #
-# In the run `full-mixed` of 2026-12-17 the Anthropic account ran empty at a
+# In the mixed run of 2026-12-17 the Anthropic account ran empty at a
 # queue-priced 19.15 USD of a cap of 55, and the harness went on starting work
 # that could not succeed. The answers below are the providers' own: Anthropic's
 # as that run recorded them; OpenRouter's key route with the figures the two
@@ -488,10 +488,9 @@ def test_halting_needs_an_open_step(tmp_path):
 # through the product's own handling of an endpoint's answer, so that the words
 # are the ones the queue holds.
 
-#: Anthropic's answer in the run `full-mixed`, word for word: the failure of a
-#: Worker's attempt (`zins`, Task 256) and the error that ended a Planner turn
-#: (`termine`, session event 49), as the owner agents quoted them
-#: (next-briefs/reports/full-mixed-owner-zins.md, -termine.md).
+#: Anthropic's answer in that run, word for word: the failure of a Worker's
+#: attempt (`zins`, Task 256) and the error that ended a Planner turn
+#: (`termine`, session event 49), as the run's owner agents quoted them.
 ANTHROPIC_TASK = ("infra: EndpointError: HTTP 400: 400 Your credit balance is too low"
                   " to access the Anthropic API. Please go to Plans & Billing to upgrade"
                   " or purchase credits. (request_id: req_011CexampleTaskAnswer001, path:"

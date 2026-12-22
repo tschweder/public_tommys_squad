@@ -72,7 +72,7 @@ ENDPOINT_KEYS = ("provider", "model", "base_url", "api_key_env", "temperature",
                  "request_timeout", "briefing")
 CLAUDE_CODE_KEYS = ("model", "image", "network", "proxy", "env_file", "effort",
                     "max_usd", "timeout", "tools", "user", "bare")
-#: The keys a squad arm's file may hold.
+#: The keys a squad Arm's file may hold.
 SQUAD_KEYS = ("name", "kind", "shape", "strong", "cheap", "endpoints", "holdout")
 #: How a key variable is named (agentctl/endpoints.py, KEY_ENV_RE).
 _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]*_API_KEY$")
@@ -131,7 +131,7 @@ def validate(arm) -> dict:
     if kind not in KINDS:
         raise ArmError(f"an arm's kind is one of {', '.join(KINDS)}, got {kind!r}")
     _known(arm, ("name", "kind", *CLAUDE_CODE_KEYS) if kind == "claude-code"
-           else SQUAD_KEYS, f"a {kind} arm")
+           else SQUAD_KEYS, f"a {kind} Arm")
     if kind == "claude-code":
         for key in ("model", "image"):
             if not isinstance(arm.get(key), str) or not arm[key].strip():

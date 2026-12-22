@@ -369,7 +369,7 @@ and `all-strong` put one model everywhere. The Arm for Claude Code alone
 names its model, its image, its network and proxy, its key file and
 `max_usd`, the most one session may spend (`kind: claude-code`).
 
-`create` refuses a file with a key the harness does not know for the arm's
+`create` refuses a file with a key the harness does not know for the Arm's
 kind, and Endpoint Settings under `endpoints` for a profile the repository
 does not ship. The refusal names the key and every key that is known. A key
 dropped without a word would let a run be paid for as one configuration and

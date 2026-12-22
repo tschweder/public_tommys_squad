@@ -868,7 +868,8 @@ def test_the_watch_command_reads_on_an_interval_of_sixty_seconds_by_default():
 
 # --- a provider's answer that the account is empty ------------------------------------------------
 #
-# Anthropic's answers of the run `full-mixed`, word for word (tests/test_bench_money.py):
+# Anthropic's answers in the mixed run of 2026-12-17, word for word
+# (tests/test_bench_money.py):
 # the watcher reads them where the product wrote them — a Task's last attempt,
 # the error that ended the Planner's turn — and the step is halted.
 

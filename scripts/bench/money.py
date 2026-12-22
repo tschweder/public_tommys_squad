@@ -125,8 +125,7 @@ EMPTY_CAUSE = "empty account"
 PROVIDER_ANSWER = ("infra: ", "config: ", "HTTP ", "auth: ")
 #: How a provider says that the account, or the key, has no money left, as the
 #: product records the answer:
-#: - Anthropic, word for word as it answered in the run `full-mixed` of
-#:   2026-12-17: "Your credit balance is too low to access the Anthropic API";
+#: - Anthropic, word for word as it answered in the mixed run of 2026-12-17: "Your credit balance is too low to access the Anthropic API";
 #: - OpenRouter, by its public error reference (openrouter.ai/docs/api-reference/
 #:   errors, read on 2026-12-22): a 402 is "insufficient credits", which the
 #:   product writes as `HTTP 402`; a spent budget or key limit is a 403 whose

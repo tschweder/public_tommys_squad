@@ -152,9 +152,9 @@ def test_the_committed_prices_file_prices_the_models_it_sources():
     assert named <= set(prices) and len(prices) == 5
     assert (prices["claude-opus-5-5"].input_per_million,
             prices["claude-opus-5-5"].output_per_million) == (4, 20)
-    sonnet = prices["claude-sonnet-5-5"]
-    assert (sonnet.input_per_million, sonnet.output_per_million) == (2, 10)
-    assert (sonnet.cache_read_per_million, sonnet.cache_write_per_million) == \
+    corrected = prices["claude-sonnet-5-5"]
+    assert (corrected.input_per_million, corrected.output_per_million) == (2, 10)
+    assert (corrected.cache_read_per_million, corrected.cache_write_per_million) == \
         (Decimal("0.10"), Decimal("2.50"))
     haiku = prices["claude-haiku-5-5"]
     assert (haiku.input_per_million, haiku.output_per_million) == \
@@ -167,7 +167,7 @@ def test_the_committed_prices_file_prices_the_models_it_sources():
     assert "2026-10-06" in text and "Source" in text
 
     others = sorted(set(prices) - named)
-    successor = [model for model in others if prices[model] == sonnet]
+    successor = [model for model in others if prices[model] == corrected]
     assert len(successor) == 1, "a successor priced as the corrected row is"
     open_model, = set(others) - set(successor)
     listed = prices[open_model]
