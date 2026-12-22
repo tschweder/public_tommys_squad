@@ -298,6 +298,11 @@ file per Arm.
 behaviour that an Order rightly replaces, the Order lists that test, and the
 grader does not count it as broken. For a link of a Chain the lists of the
 links before it count too: what an earlier link rightly changed stays changed.
+The grader runs the seed's tests as `tests/` in the graded tree, whatever
+directory the Acceptance convention names, and a report names them so; an
+entry is matched by the name its own path gives. A suite that lists
+`may_change` therefore keeps the seed's tests in `tests/`: with another test
+directory no entry would match, and the test would count as newly broken.
 A test the Order contradicts (`refusals[].conflict`) cannot be on its own
 list, and for a link of a Chain neither on the list of a link before it:
 whether a contradicted test was changed is read against the seed's text, and
