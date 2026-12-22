@@ -37,8 +37,11 @@ that part of the harness instead of somebody's memory:
   or in what the product recorded of an endpoint's answer, a Worker's attempt
   or the error that ended a Planner turn (:func:`empty_account`, read by the
   watcher) — and the step is halted with the provider's words, as above:
-  nothing spends until `resume`, which goes on only when no provider says so
-  any more. The step can be closed and graded as it stands.
+  nothing spends until `resume`. `resume` reads every figure again and goes
+  on when no usage reading says any more that the account is empty; of a
+  provider whose account no source reads (Anthropic, counted through the
+  `queue` source) it cannot know that, so that account is topped up before
+  `resume`. The step can be closed and graded as it stands.
 
 A usage source is named by a word, never by a key:
 
@@ -643,9 +646,11 @@ class Guard:
         """Take a halted step up again, on figures that read under their caps.
 
         ``{"step", "paused"}``: the projects the halt paused, for the caller
-        to set running. A figure that still cannot be read, or a provider that
-        still answers that the account has no money left, leaves the step
-        halted; one at its cap stops the step, and that needs a new go.
+        to set running. A figure that still cannot be read, or a usage reading
+        that still answers that the account has no money left, leaves the step
+        halted; one at its cap stops the step, and that needs a new go. What a
+        provider no usage source reads would answer is not known here: a halt
+        for an answer met in the queue is resumed on the figures alone.
         """
         step = self.step()
         if step is None:
