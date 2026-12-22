@@ -511,7 +511,7 @@ _EVENTS = (
     " ORDER BY id")
 #: What the benchmark's reading of an attempt says of a Worker that is no
 #: Stage's or Worker's of the plan and whose attempt row names neither — the
-#: Mutation Worker. The Model Worker and the docs Worker it names by what their
+#: Mutation Worker. The Model Worker and the Docs Worker it names by what their
 #: attempts' evidence holds (`facts.OUTSIDE_WORKERS`).
 _NOT_OF_THE_PLAN = {"stage": "other", "profile": "unknown"}
 _PLAIN_NAME = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
