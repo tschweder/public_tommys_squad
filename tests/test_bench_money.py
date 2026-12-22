@@ -659,6 +659,10 @@ def test_a_reading_that_meets_an_empty_account_halts_the_step_and_keeps_the_figu
     assert status["stopped"] is False and status["empty"] == [f"openrouter: {EMPTY_KEY}"]
     assert step["halted"]["cause"] == money.EMPTY_CAUSE
     assert EMPTY_KEY in step["halted"]["reason"] and "no money left" in step["halted"]["reason"]
+    # It is the key's limit that is spent here: the way back names that too.
+    assert step["halted"]["reason"].endswith(
+        "top the account up, or raise the spent limit or wait until it resets,"
+        " before `resume`")
     assert status["reason"] == step["halted"]["reason"]
     line = json.loads((tmp_path / "usage.jsonl").read_text().splitlines()[-1])
     assert (line["usage"], line["spent"]) == ("2", "1")

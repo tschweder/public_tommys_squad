@@ -760,8 +760,9 @@ where the answer was met and the provider's words; the run's projects are
 paused, a running Planner turn is stopped, every action that can spend is
 refused with exit code 3, and the report names the cause. Nothing is
 cancelled, and the step can be closed and graded as it stands. A step is not
-opened on a key that answers that nothing is left. Top the account up, then
-`drive resume`: it goes on when every figure reads under its cap and no
+opened on a key that answers that nothing is left. Top the account up (or,
+when the provider's words name a spent limit of the key or a spent budget,
+raise it or wait until it resets), then `drive resume`: it goes on when every figure reads under its cap and no
 reading still says that the account is empty. An answer met before the step
 was opened or last resumed halts nothing again. What a Claude Code session
 answers is not read.

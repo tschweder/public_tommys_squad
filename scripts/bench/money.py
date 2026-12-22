@@ -159,10 +159,13 @@ def empty_account(text) -> str:
 
 
 def empty_reason(where: str, said: str) -> str:
-    """The reason a halt for an empty account records and the owner reads."""
+    """The reason a halt for an empty account records and the owner reads. The
+    provider's words say whether the account's money or a limit is spent (a
+    key's own limit, an OpenRouter budget), and the way back names both."""
     return (f"a provider answered that the account has no money left ({where}:"
             f" {said}); the work that would start next could not succeed —"
-            f" top the account up before `resume`")
+            f" top the account up, or raise the spent limit or wait until it"
+            f" resets, before `resume`")
 
 
 def _text(value: Decimal) -> str:

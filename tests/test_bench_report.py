@@ -1111,8 +1111,8 @@ def test_the_report_says_why_a_step_was_halted():
     assert ("Halted at 2026-12-17T10:10:00Z because a provider answered that the"
             " account has no money left (the last attempt of Task 256: infra:"
             " EndpointError: HTTP 400: Your credit balance is too low); the work that"
-            " would start next could not succeed — top the account up before"
-            " `resume`; not resumed.") in text
+            " would start next could not succeed — top the account up, or raise the"
+            " spent limit or wait until it resets, before `resume`; not resumed.") in text
 
 
 def test_a_step_recorded_before_allowances_is_reported_without_one():
