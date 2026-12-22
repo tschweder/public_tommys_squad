@@ -333,8 +333,9 @@ def _seed_test(seed: Path, text) -> bool:
     there under the name a JUnit report gives it, or it is not there. A method
     named without its class, a function inside another and a name that only
     stands in the file's text are no test that reader finds, and the grader
-    would read each as removed from the untouched seed. So would it a test
-    whose file the entry writes otherwise than the seed lists it (`_listed`).
+    would read each as removed from the untouched seed. The same holds for a
+    test whose file the entry writes otherwise than the seed lists it
+    (`_listed`).
     """
     if not isinstance(text, str):
         return False
