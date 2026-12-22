@@ -633,15 +633,18 @@ def missing(base: Graph, head: Graph) -> list:
 
 def added(base: Graph, head: Graph) -> dict:
     """What ``head`` holds beyond ``base``: the elements at a place ``base`` has
-    none, as ``Place (kind)``, and the relationships ``base`` does not have,
-    as ``From -> To: description``, each in ``head``'s order. A relationship
-    the parser implied is no addition: the model's text does not declare it."""
+    none, as ``Place (kind)``, and the relationships ``head`` declares that
+    ``base`` does not, as ``From -> To: description``, each in ``head``'s
+    order. Implied relationships take no part, on either side: one the parser
+    implied is no addition, because the model's text does not declare it, and
+    one ``base`` held only as implied that ``head`` declares is one, because
+    the text now does. A graph stored before the mark declares all it holds."""
     base_keys, head_keys = _keys(base), _keys(head)
     places = set(base_keys.values())
     elements = [f"{_where(head_keys[str(element.id)])} ({element.kind})"
                 for element in head.elements
                 if head_keys[str(element.id)] not in places]
-    before = set(_relationships(base, base_keys))
+    before = set(_relationships(base, base_keys, declared=True))
     relationships = [
         f"{_where(source)} -> {_where(destination)}"
         + (f": {description}" if description else "")
@@ -656,14 +659,16 @@ def added(base: Graph, head: Graph) -> dict:
 #
 # A code Task may state the elements and relationships it is meant to add
 # (``stages.validate_intended``). What it built is what the model after it
-# holds beyond the model before it. The two are compared here, with no model:
+# declares beyond what the model before it declared. The two are compared here,
+# with no model:
 # an element by its identifier — the name it has in the model — and a
 # relationship by the identifiers of its two ends. Three lists come out:
 # planned and built, built but not planned, planned but not built. A Task that
 # states nothing planned nothing, so everything it added is built but not
-# planned. A relationship the parser implied is in none of the lists: the
-# model's text does not declare it, so no Worker built it. The lists are data:
-# they decide nothing.
+# planned. A relationship the parser implied takes no part in the lists: the
+# model's text does not declare it, so no Worker built it, and one the model
+# before held only as implied that the model after declares was built, because
+# a Worker wrote it. The lists are data: they decide nothing.
 
 #: The three lists, in the order a reader reads them.
 PLANNED_LISTS = ("planned_and_built", "built_not_planned", "planned_not_built")
@@ -672,13 +677,13 @@ PLANNED_LISTS = ("planned_and_built", "built_not_planned", "planned_not_built")
 def _built(base: Graph, head: Graph) -> tuple:
     """What ``head`` holds beyond ``base``: the names of the elements at a place
     ``base`` has none, and the ``(from, to)`` names of the relationships
-    ``base`` does not hold and ``head`` declares, counted, each in ``head``'s
+    ``head`` declares and ``base`` does not, counted, each in ``head``'s
     order."""
     base_keys, head_keys = _keys(base), _keys(head)
     places = set(base_keys.values())
     elements = [head_keys[str(element.id)][-1][1] for element in head.elements
                 if head_keys[str(element.id)] not in places]
-    held = Counter(_relationships(base, base_keys))
+    held = Counter(_relationships(base, base_keys, declared=True))
     relationships = []
     for item in _relationships(head, head_keys, declared=True):
         if held[item] > 0:

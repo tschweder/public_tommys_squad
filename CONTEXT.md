@@ -245,7 +245,7 @@ What a code Task states it is meant to add to the Architecture Model, given by t
 _Avoid_: planned model, target architecture, architecture plan
 
 **Planned Against Built**:
-Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. An Implied Relationship is in none of the lists: what was built is what the model declares. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
+Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. An Implied Relationship takes no part in the lists: what was built is what the model declares beyond what the model before it declared, so one the model before held only as implied and a Worker now declares was built. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
 _Avoid_: plan drift, architecture diff
 
 **Implied Relationship**:

@@ -153,6 +153,41 @@ def test_without_the_mark_the_same_relationship_would_be_built_but_not_planned()
                                                            "User -> Shop"]
 
 
+def test_a_relationship_implied_before_and_declared_now_was_built():
+    """Implied relationships take no part in the lists, the model before's
+    neither: a Worker that declares the person's relationship with the system,
+    which the model before held only as implied with the same description,
+    wrote that line, so it was built and added."""
+    base = architecture.normalise(_document())
+    assert _ends(base, implied=True) == [("User", "Shop", "Uses")]
+    document = _document()
+    person = document["model"]["people"][0]
+    person["relationships"] = [
+        {"id": "8", "sourceId": "1", "destinationId": "2", "description": "Uses",
+         "tags": "Relationship"}] + [item for item in person["relationships"]
+                                     if "linkedRelationshipId" not in item]
+    head = architecture.normalise(document)
+    assert _ends(head, implied=True) == []
+
+    assert architecture.missing(base, head) == []
+    assert architecture.added(base, head) == {"elements": [],
+                                              "relationships": ["User -> Shop: Uses"]}
+    assert architecture.planned_against_built(None, base, head)[
+        "built_not_planned"] == {"elements": [], "relationships": ["User -> Shop"]}
+    stated = {"elements": [], "relationships": [{"from": "User", "to": "Shop"}]}
+    lists = architecture.planned_against_built(stated, base, head)
+    assert lists["planned_and_built"]["relationships"] == ["User -> Shop"]
+    assert lists["planned_not_built"]["relationships"] == []
+    # A graph stored before the mark declares what it holds: against it,
+    # nothing was built, as that version said.
+    old = Graph(base.elements, tuple(
+        Relationship(item.source, item.destination, item.description, item.technology)
+        for item in base.relationships))
+    assert architecture.added(old, head)["relationships"] == []
+    assert architecture.planned_against_built(None, old, head)[
+        "built_not_planned"]["relationships"] == []
+
+
 def test_no_lesson_names_an_implied_relationship():
     base = architecture.normalise(_document(with_web=False))
     head = architecture.normalise(_document())
@@ -549,6 +584,30 @@ def test_the_model_workers_gate_still_refuses_a_declared_relationship_removed_or
         "the relationship Gast -> Kasse / Tresen (bestellt) is removed or altered"]
 
 
+@requires_docker
+def test_a_relationship_the_parser_implied_before_and_the_worker_declares_now_was_built(
+        pinned):
+    """Parsed in the pinned container: the Worker writes the person's
+    relationship with the system, with the description the parser had implied
+    it with, above the person's first one. The parser then implies none; the
+    line is the Worker's, so it was built and added."""
+    base = architecture.parse(KASSE, pinned)
+    assert _ends(base, implied=True) == [("Gast", "Kasse", "bestellt")]
+    head = architecture.parse(KASSE.replace(
+        FIRST, '    gast -> kasse "bestellt"\n' + FIRST), pinned)
+    assert _ends(head, implied=True) == []
+    assert ("Gast", "Kasse", "bestellt") in _ends(head, implied=False)
+
+    assert architecture.missing(base, head) == []
+    assert architecture.added(base, head) == {
+        "elements": [], "relationships": ["Gast -> Kasse: bestellt"]}
+    lists = architecture.planned_against_built(
+        {"elements": [], "relationships": [{"from": "Gast", "to": "Kasse"}]},
+        base, head)
+    assert lists["planned_and_built"]["relationships"] == ["Gast -> Kasse"]
+    assert lists["planned_not_built"]["relationships"] == []
+
+
 # --- what the documents say of the gate ------------------------------------------------
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -591,3 +650,17 @@ def test_no_description_of_the_gate_holds_it_to_every_relationship(path):
     instruction (``Every element, …``) stays: a Worker writes declared
     relationships only."""
     assert BEFORE_THE_MARK not in _said(path)
+
+
+def test_the_glossary_and_the_proofs_say_what_was_built():
+    """What was built is what the model declares beyond what the model before
+    it declared: an Implied Relationship takes no part in the lists, on either
+    side."""
+    context, proofs = _said("CONTEXT.md"), _said("docs/PROOFS.md")
+    entry = context[context.index("**Planned Against Built**:"):].split("_Avoid_:")[0]
+    assert ("An Implied Relationship takes no part in the lists: what was built is what"
+            " the model declares beyond what the model before it declared") in entry
+    assert ("What was built is what the model's text declares beyond what the text"
+            " before it declared") in proofs
+    assert ("A relationship the model before held only as an implied one and the"
+            " Worker now declares was built: the Worker wrote it") in proofs
