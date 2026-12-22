@@ -58,7 +58,8 @@
 #   settings            what every project of the suite runs with, as on
 #                       2026-12-14: `concurrency_limit`; `docs` and
 #                       `architecture` (documentation and the Architecture
-#                       Model, both off so the numbers stay comparable);
+#                       Model, both off so the numbers stay comparable,
+#                       unless a squad Arm's switch names them);
 #                       `regression` (the mode of the regression gate);
 #                       `holdout` (the mode of the Holdout Suite);
 #                       `allow_remote_source`; `acceptance` (the project's

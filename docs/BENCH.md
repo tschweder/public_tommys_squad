@@ -410,7 +410,8 @@ comparable with the baseline. An Arm with `holdout: true` gets
 Arms that differ only in the switch write project files that differ in
 `docs.enabled` and `architecture.enabled` and in nothing else. The files stay
 in the run's directory, and `create` says what they switch on and off and
-whether the Arm or the suite decided it. `host.py … projects` copies those files into the
+whether the Arm or the suite decided it, or, for Claude Code alone, that it has
+no switch. `host.py … projects` copies those files into the
 deployment's `projects/` folder and runs `bootstrap` once, which creates the
 repositories, the bot's access and the branch protection. It never writes
 over a file that is there. Called again — after one file was placed by hand,

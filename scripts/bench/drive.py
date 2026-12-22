@@ -400,20 +400,25 @@ def _create(args) -> int:
             encoding="utf-8")
     print(f"run {run.run_id} created in {run.directory}; the Owner Policy is stored"
           f" with it (sha256 {run.doc['policy']['sha256']}); the project files"
-          f" are in {folder}, with {switched(suite, arm)}")
+          f" are in {folder}{switched(suite, arm)}")
     return 0
 
 
 def switched(suite, arm: dict) -> str:
     """What the project files of a run switch on and off, and who decided it:
-    the Arm where its file names the switch, the suite's settings where not."""
+    the Arm where its file names the switch, the suite's settings where not.
+    Claude Code alone has no switch: it gets the seed as it is, and no session
+    of it reads a project file."""
+    if arm.get("kind") == "claude-code":
+        return "; Claude Code alone has no switch: it gets the seed as it is"
     said = [(what, "on" if arm.get(switch, suite.settings[switch]) else "off",
              "the Arm" if switch in arm else "the suite")
             for switch, what in arms.SWITCHES.items()]
     if len({by for _what, _state, by in said}) == 1:
-        return (" and ".join(f"{what} {state}" for what, state, _by in said)
+        return (", with " + " and ".join(f"{what} {state}" for what, state, _by in said)
                 + f", as {said[0][2]} sets them")
-    return ", and ".join(f"{what} {state} as {by} sets it" for what, state, by in said)
+    return ", with " + ", and ".join(f"{what} {state} as {by} sets it"
+                                     for what, state, by in said)
 
 
 def _halt_once(owner, run, guard, reason: str) -> None:

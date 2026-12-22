@@ -260,6 +260,27 @@ def test_two_arms_that_differ_only_in_the_switch_write_project_files_that_differ
             " sets them") in capsys.readouterr().out
 
 
+def test_create_says_which_switch_the_arm_set_and_which_the_suite_did(tmp_path, capsys):
+    _create(tmp_path, "one", "architecture: true\n")
+    assert ("documentation off as the suite sets it, and the Architecture Model on as"
+            " the Arm sets it") in capsys.readouterr().out
+
+
+def test_create_says_that_claude_code_alone_has_no_switch(tmp_path, capsys):
+    """Claude Code alone gets the seed as it is, whatever the suite's settings
+    write into the project files, which no session of it reads."""
+    import yaml
+    arm = tmp_path / "cc.yaml"
+    arm.write_text(yaml.safe_dump(CC_ARM), encoding="utf-8")
+    code = drive.main(["create", "--run", "cc", "--suite", "standing", "--arm",
+                       str(arm), "--prefix", "cc-", "--owner", "bench",
+                       "--results", str(tmp_path)])
+    assert code == 0
+    said = capsys.readouterr().out
+    assert "Claude Code alone has no switch: it gets the seed as it is" in said
+    assert "sets them" not in said and "sets it" not in said
+
+
 def test_endpoint_settings_for_a_profile_the_repository_does_not_ship_are_refused():
     with pytest.raises(arms.ArmError) as refused:
         arms.validate({"name": "x", "kind": "squad", "shape": "all-cheap",
