@@ -81,8 +81,13 @@ NEW = "tests.test_dauer::test_k1_lang_dauert_45"
 
 WAY_OUT = "its file is left out of the Acceptance Command"
 MUST_PASS = "it must pass after the implementation, or " + WAY_OUT
-NEVER_REMOVED = ("a test that was red before the Task is never removed: leave it as"
-                 " it was; " + MUST_PASS)
+NEVER_REMOVED = "a test that failed on the base commit is never removed: " + MUST_PASS
+PUT_BACK = ("a test that failed on the base commit is never removed: put it back; "
+            + MUST_PASS)
+# What the test gate and the proof run say of such a test that was removed:
+# what to do and the way out first, then the test.
+REMOVED_AT_RED = f"{NEVER_REMOVED} — {VERTRAG} is not in the red run"
+REMOVED_AT_PROOF = f"{PUT_BACK} — {VERTRAG} was removed"
 
 
 def _rows(base, red, green=None, **told):
@@ -188,6 +193,100 @@ def test_a_test_red_before_that_passes_before_the_implementation_is_refused_at_r
             f"{LANG} failed on the base commit and {how} in the red run, before the"
             f" implementation exists — a test that was red before the Task stays as"
             f" it was and fails until the implementation makes it pass"]
+        # A stubbed run beside it changes nothing: the plain run held it.
+        stubbed = {LANG: FAIL, KURZ: PASS, NEW: FAIL}
+        assert matrix.red_problems(_rows(base, red, stubbed=stubbed)) == [
+            f"{LANG} failed on the base commit and {how} in the red run, before the"
+            f" implementation exists — a test that was red before the Task stays as"
+            f" it was and fails until the implementation makes it pass"]
+
+
+# An owner's test that asks only that a name of the implementation exists: it
+# fails on the base commit, where the name is missing, and in the plain red
+# run, and may pass where the stubbed run puts a stub in the name's place.
+EXPORT = "tests.test_export::test_k2_export_gibt_es"
+NO_NAME = {"outcome": "error", "type": "",
+           "message": "ImportError: cannot import name 'export' from 'termine'"}
+EXPORT_NEW = "tests.test_dauer::test_k2_export_schreibt_termine"
+
+
+@pytest.mark.parametrize("under_stub", [FAIL, NO_NAME, PASS, SKIP],
+                         ids=["fails", "crashes", "passes", "skipped"])
+def test_a_test_red_before_is_read_by_the_plain_red_run_beside_a_stubbed_one(under_stub):
+    """The stubbed run is made when a new test crashed in the plain one, and it
+    runs every test of the Acceptance Command with the implementation's missing
+    names stubbed. What the test Stage left is the plain run's: an existing
+    test that failed on the base commit and fails there is red before the
+    implementation, however it ends under the stub, and repaired when it
+    passes after the implementation."""
+    base = {EXPORT: NO_NAME, KURZ: PASS}
+    red = {EXPORT: NO_NAME, KURZ: PASS, EXPORT_NEW: NO_NAME}
+    stubbed = {EXPORT: under_stub, KURZ: PASS, EXPORT_NEW: FAIL}
+    green = {EXPORT: PASS, KURZ: PASS, EXPORT_NEW: PASS}
+
+    assert matrix.red_problems(_rows(base, red, stubbed=stubbed)) == []
+    rows = _rows(base, red, green, stubbed=stubbed)
+    assert matrix.red_problems(rows) == [] and matrix.green_problems(rows) == []
+    held = {row["test"]: row for row in rows}
+    assert (held[EXPORT]["red"], held[EXPORT]["stubbed"]) == (
+        "crashed", matrix.red_kind(under_stub))
+    assert matrix.repaired(rows) == [EXPORT]
+    # By the rule before it was not green before the Task, whatever the runs.
+    assert matrix.red_problems(_rows(base, red, stubbed=stubbed, repairs=False)) == [
+        f"{EXPORT} was not green before the Task (error on the base commit)"]
+
+
+def test_a_test_red_before_only_the_stubbed_run_held_is_read_by_it():
+    """Where the plain red run did not collect the test's file — the test
+    Stage's change to it names a name the implementation has not written yet —
+    the stubbed run is the only one that held it, and it is read by that run;
+    the sentence says which run it was."""
+    base = {EXPORT: NO_NAME, KURZ: PASS}
+    # The new test stands in the same file, which no longer imports without
+    # the implementation: the plain run holds the file's pseudo-test only.
+    added = "tests.test_export::test_k2_export_schreibt_termine"
+    red = {"::tests.test_export": {"outcome": "error", "type": "",
+                                   "message": "collection failure"}, KURZ: PASS}
+
+    for under_stub, how in ((PASS, "passed"), (SKIP, "was skipped")):
+        stubbed = {EXPORT: under_stub, added: FAIL, KURZ: PASS}
+        assert matrix.red_problems(_rows(base, red, stubbed=stubbed)) == [
+            f"{EXPORT} failed on the base commit, was not collected by the plain red"
+            f" run and {how} in the stubbed one, before the implementation exists —"
+            f" a test that was red before the Task stays as it was and fails until"
+            f" the implementation makes it pass"]
+    stubbed = {EXPORT: NO_NAME, added: FAIL, KURZ: PASS}
+    rows = _rows(base, red, {EXPORT: PASS, added: PASS, KURZ: PASS}, stubbed=stubbed)
+    assert matrix.red_problems(rows) == [] and matrix.repaired(rows) == [EXPORT]
+
+
+def test_only_a_test_that_held_to_the_rule_is_listed_as_repaired():
+    """Where the matrix only reports, a test that failed on the base commit can
+    end green although the red run passed or skipped it, or although the
+    implementation changed it, through a helper, after its red run: the
+    matrix's sentences report it, and neither the list of repaired tests nor
+    the top of the pull request names it as repaired. A changed one whose new
+    form did not fail first is named at the top without the claim that it
+    did."""
+    base = {LANG: FAIL, KURZ: PASS}
+    green = {LANG: PASS, KURZ: PASS, NEW: PASS}
+    for red in ({LANG: PASS, KURZ: PASS, NEW: FAIL}, {LANG: SKIP, KURZ: PASS, NEW: FAIL}):
+        rows = _rows(base, red, green)
+        assert matrix.red_problems(rows) and matrix.repaired(rows) == []
+        assert carry._red_before_top(SimpleNamespace(matrix={"rows_read": rows})) == []
+    altered = _rows(base, {LANG: FAIL, KURZ: PASS, NEW: FAIL}, green,
+                    altered={matrix.definition(LANG)})
+    assert matrix.green_problems(altered) and matrix.repaired(altered) == []
+
+    told = {"changed": [matrix.definition(LANG)], "retires": True, "task_type": "change"}
+    rows = _rows({LANG: FAIL}, {LANG: PASS}, {LANG: PASS}, **told)
+    assert matrix.red_problems(rows) and matrix.changed_red(rows) == [LANG]
+    assert carry._red_before_top(SimpleNamespace(matrix={"rows_read": rows})) == [
+        f"**Changed tests that failed before:** the test Stage changed 1 existing"
+        f" test that failed on the base commit: `{LANG}`. Its new form did not both"
+        f" fail before the implementation and pass after it: the project's matrix"
+        f" only reports, and its findings say so; the section *Existing tests"
+        f" retired* shows the text before and after."]
 
 
 @pytest.mark.parametrize("task_type", ["feature", "change"])
@@ -198,9 +297,7 @@ def test_a_test_red_before_that_is_removed_is_refused_at_the_test_gate(task_type
     red = {DECISIONS: PASS, NEW: FAIL}
     told = {"retires": task_type == "change", "task_type": task_type}
 
-    assert matrix.red_problems(_rows(base, red, **told)) == [
-        f"{VERTRAG} failed on the base commit and is not in the red run —"
-        f" {NEVER_REMOVED}"]
+    assert matrix.red_problems(_rows(base, red, **told)) == [REMOVED_AT_RED]
     # By the rule before a Task of type `change` could, and was held to the
     # proof run alone.
     assert matrix.red_problems(_rows(base, red, repairs=False, **told)) == (
@@ -251,14 +348,21 @@ def test_a_removed_test_that_failed_before_is_not_retired_on_the_proof_run_alone
     entries = matrix.proof_entries(retired, plain, base={VERTRAG: FAIL, DECISIONS: PASS})
 
     assert [(entry["base"], entry["end"]) for entry in entries] == [("failure", "assertion")]
-    sentence = (f"{VERTRAG} failed on the base commit already and was removed — the"
-                f" proof run proves nothing of a test that was red before the Task,"
-                f" and such a test is never removed: put it back as it was;"
-                f" {MUST_PASS}")
+    sentence = REMOVED_AT_PROOF
     assert matrix.proof_problems(entries, plain, retired=retired) == [sentence]
     # What a later briefing carries is the same sentence: it quotes no run.
     assert matrix.proof_problems(entries, plain, retired=retired, quote=False) == [sentence]
     assert matrix.proof_problems(entries, plain, retired=retired, repairs=False) == []
+
+
+def test_a_refused_removal_carries_the_way_out_within_what_a_re_plan_quotes():
+    """A re-plan quotes each failed attempt's reason, bounded. What such a test
+    has to do and the way out stand before the test's name, and the name
+    within the bound too, at the test gate and in the proof run."""
+    for reason in (f"matrix: {REMOVED_AT_RED}", f"proof-run: {REMOVED_AT_PROOF}"):
+        quoted = replan.span(reason, replan.REASON_CHARS)
+        assert WAY_OUT in quoted and VERTRAG in quoted, quoted
+        assert quoted.index(WAY_OUT) < quoted.index(VERTRAG)
 
 
 def test_a_changed_test_that_failed_before_is_held_by_its_new_form():
@@ -674,9 +778,7 @@ def test_a_test_red_before_that_the_test_stage_removes_is_refused_at_the_test_ga
     assert world.outcome == "failed", world.attempts
     assert {row["stage"] for row in world.attempts} == {"test"}, [
         (row["stage"], row["outcome"], row["reason"]) for row in world.attempts]
-    assert world.attempts[0]["reason"] == (
-        f"matrix: {VERTRAG} failed on the base commit and is not in the red run —"
-        f" {NEVER_REMOVED}")
+    assert world.attempts[0]["reason"] == f"matrix: {REMOVED_AT_RED}"
 
 
 @requires_docker
@@ -695,10 +797,7 @@ def test_while_the_matrix_only_reports_the_proof_run_refuses_the_removal(
 
     assert world.outcome == "failed", world.attempts
     assert _stages(world) == [("test", 1, "pass"), ("implementation", 1, "fail")]
-    assert world.attempts[-1]["reason"] == (
-        f"proof-run: {VERTRAG} failed on the base commit already and was removed —"
-        f" the proof run proves nothing of a test that was red before the Task, and"
-        f" such a test is never removed: put it back as it was; {MUST_PASS}")
+    assert world.attempts[-1]["reason"] == f"proof-run: {REMOVED_AT_PROOF}"
     proof = evidence.read_manifest(world.package)["tests"]["proof_run"]
     assert proof["repairs"] is True
     assert [(entry["test"], entry["how"], entry["base"], entry["end"])
@@ -745,9 +844,7 @@ def test_a_package_sealed_by_the_rule_before_is_read_by_it(
     # not judged by.
     found = _points(world.package, world.remote, rerun=False)
     assert found["matrix"].verdict == verify.REFUTED
-    assert found["matrix"].detail == (
-        f"recorded as green, but: {VERTRAG} failed on the base commit and is not in"
-        f" the red run — {NEVER_REMOVED}")
+    assert found["matrix"].detail == f"recorded as green, but: {REMOVED_AT_RED}"
     assert found["proof-run"].verdict == verify.REFUTED
 
     # As the Scheduler before this rule sealed it.

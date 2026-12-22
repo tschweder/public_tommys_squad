@@ -239,9 +239,15 @@ whatever the Task was about. So an existing test that failed on the base
 commit needs no green before the Task. It is **repaired** when it keeps its
 text, still fails in the red run — what repairs it is the implementation, and
 one the test Stage made pass is refused at the test gate — and passes after
-the implementation. That counts for the Task, of any type: the Evidence
-Package lists the repaired tests (`tests.repaired`), and the pull request
-names them at its top.
+the implementation. The red run that reads it is the plain one, the test
+commit as the test Stage left it: the stubbed run is made for the Task's new
+tests and stubs every name the implementation has yet to write, which an
+owner's test may ask for, so it reads such a test only where the plain run
+could not collect its file. That counts for the Task, of any type: the
+Evidence Package lists the repaired tests (`tests.repaired`), and the pull
+request names them at its top. Where the matrix only reports, a test that
+ends green without holding to all of this is not listed: the matrix's
+findings report it.
 
 One that still fails after the implementation is refused at the green gate,
 and the refusal says which tests failed on the base commit already and how to
@@ -260,7 +266,10 @@ refused by the matrix in the same words.
 Such a test is **never removed**, in a Task of any type: the test gate refuses
 it by name, and the proof run, which proves nothing of a test that failed
 before — it fails there whatever the Task changed — refuses it too where the
-matrix only reports. A Task of type `change` may change it: its new form must
+matrix only reports. Both refusals say what to do and the way out before the
+test's name: `a test that failed on the base commit is never removed: it must
+pass after the implementation, or its file is left out of the Acceptance
+Command — <test> is not in the red run`. A Task of type `change` may change it: its new form must
 fail before the implementation and pass after it, as every changed test, and
 the pull request names it at its top beside the repaired ones.
 
@@ -476,10 +485,9 @@ that a retired test does not pass on the new implementation; a test that was
 already failing on the base commit does not pass there whatever the Task
 changed. So the run proves nothing of such a test, and does not retire it
 alone: one that was removed is refused, however it ended —
-`<test> failed on the base commit already and was removed — the proof run
-proves nothing of a test that was red before the Task, and such a test is
-never removed: put it back as it was; it must pass after the implementation,
-or its file is left out of the Acceptance Command` — and one
+`a test that failed on the base commit is never removed: put it back; it must
+pass after the implementation, or its file is left out of the Acceptance
+Command — <test> was removed` — and one
 that was changed is held by its new form, red before the implementation and
 green after it; where its text as it was passes on the new implementation,
 the Task repaired it, and it is asked back as it was like any other. The

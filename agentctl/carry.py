@@ -6121,7 +6121,8 @@ def _red_before_top(facts: _Facts) -> list:
     they were, passing now — and the ones its test Stage changed, whose new
     form failed before the implementation and passes after it. Both decide
     nothing the gates did not; they are what an owner would otherwise have to
-    find in the matrix."""
+    find in the matrix. Where the matrix only reports, neither line claims
+    what its findings say was not so."""
     rows = facts.matrix.get("rows_read")
     if not rows or not getattr(rows, "repairs", False):
         return []
@@ -6136,12 +6137,23 @@ def _red_before_top(facts: _Facts) -> list:
     changed = matrix.changed_red(rows)
     if changed:
         one = len(changed) == 1
+        by_name = {row["test"]: row for row in rows}
+        # Under `required` each new form held to the rule, or the Task would
+        # not be green; where the matrix only reports, the line claims it
+        # only where it is so.
+        if all(matrix.new_form_held(by_name[name], rows) for name in changed):
+            held = (f"{'Its' if one else 'Each'} new form failed before the"
+                    f" implementation and passes after it")
+        else:
+            held = (("Its new form did not both fail before the implementation and"
+                     " pass after it" if one else
+                     "Not every new form both failed before the implementation and"
+                     " passes after it")
+                    + ": the project's matrix only reports, and its findings say so")
         lines.append(f"**Changed tests that failed before:** the test Stage changed"
                      f" {len(changed)} existing test{'' if one else 's'} that failed on"
-                     f" the base commit: {matrix.listed(changed, TOP_TESTS)}."
-                     f" {'Its' if one else 'Each'}"
-                     f" new form failed before the implementation and passes after"
-                     f" it; the section *Existing tests retired* shows the text before"
+                     f" the base commit: {matrix.listed(changed, TOP_TESTS)}. {held};"
+                     f" the section *Existing tests retired* shows the text before"
                      f" and after.")
     return lines
 

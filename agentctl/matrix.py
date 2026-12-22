@@ -28,8 +28,9 @@ beside it. The rules it is read by:
   after its red run was never red as it now stands;
 - **an existing test must be green after the implementation** — and before
   it, unless it failed on the base commit already: such a test, kept as it
-  was, still failing in the red run and passing after the implementation, is
-  *repaired* (:func:`repaired`); one that still does not pass after it is
+  was, still failing in the red run — the plain one, where it holds the test
+  — and passing after the implementation, is *repaired* (:func:`repaired`);
+  one that still does not pass after it is
   refused, and the refusal names the way past it — its file left out of the
   Acceptance Command (:func:`red_before_sentence`). It is never removed;
 - **only a Task of type ``change`` retires a test** — in every other Task an
@@ -120,8 +121,7 @@ RED_ON_BASE = ("failure", "error")
 #: each failed attempt bounded — sees it.
 WAY_OUT = "its file is left out of the Acceptance Command"
 MUST_PASS = "it must pass after the implementation, or " + WAY_OUT
-_NEVER_REMOVED = ("a test that was red before the Task is never removed: leave it as"
-                  " it was; " + MUST_PASS)
+_NEVER_REMOVED = "a test that failed on the base commit is never removed: " + MUST_PASS
 
 
 def red_kind(detail, *, pattern: str = ASSERTION) -> str:
@@ -674,20 +674,21 @@ def _red_findings(rows) -> list:
                 # Red before the Task, and what repairs it is the
                 # implementation: one the test Stage made pass is not red
                 # before the implementation, and proves nothing about it.
-                found.append(([name], f"{name} failed on the base commit and"
-                                      f" {_HOW_IT_ENDED[_not_red(row)]} in the red"
-                                      f" run, before the implementation exists — a"
-                                      f" test that was red before the Task stays as"
-                                      f" it was and fails until the implementation"
-                                      f" makes it pass"))
+                found.append(([name], f"{name} failed on the base commit"
+                                      f"{_where_not_red(row)}, before the"
+                                      f" implementation exists — a test that was"
+                                      f" red before the Task stays as it was and"
+                                      f" fails until the implementation makes it"
+                                      f" pass"))
             continue
         if row["kind"] == RETIRED:
             if gone(row):
                 if repairs and row["base"] in RED_ON_BASE:
                     # Removed, though it failed on the base commit: the
                     # proof run would show it failing, which says nothing.
-                    found.append(([name], f"{name} failed on the base commit and is"
-                                          f" not in the red run — {_NEVER_REMOVED}"))
+                    # What to do and the way out come before the name.
+                    found.append(([name], f"{_NEVER_REMOVED} — {name} is not in the"
+                                          f" red run"))
                     continue
                 # Removed. A Task of type `change` may; what holds the test
                 # then is not the red run.
@@ -879,35 +880,58 @@ def gone(row) -> bool:
 _HOW_IT_ENDED = {"passed": "passed", "skipped": "was skipped"}
 
 
-def _red_ends(row) -> list:
-    """How a test ended the red runs that held it: the plain one, and the
-    stubbed one where one was made."""
-    return [end for end in (row["red"], row["stubbed"]) if end not in (None, "missing")]
+def _red_end(row) -> tuple:
+    """``(plain, end)``: the red run an existing test is read by before the
+    implementation, and how it ended there. It is the plain run wherever that
+    run held the test: the test commit as the test Stage left it, nothing
+    stubbed. The stubbed run is made for the Task's new tests and stubs every
+    name the implementation has yet to write — a name an owner's test may ask
+    for — so it is read only for a test the plain run did not hold, in a file
+    that run could not collect."""
+    if row["red"] not in (None, "missing"):
+        return True, row["red"]
+    return False, row["stubbed"]
 
 
 def _still_red(row) -> bool:
     """Whether an existing test that failed on the base commit still failed
-    before the implementation: every red run that held it ended it in a
-    failure or an error."""
-    ends = _red_ends(row)
-    return bool(ends) and all(end in (ASSERTED, CRASHED, ERROR_BEFORE) for end in ends)
+    before the implementation, in the red run it is read by (:func:`_red_end`):
+    at an assertion or by a crash."""
+    return _red_end(row)[1] in (ASSERTED, CRASHED, ERROR_BEFORE)
 
 
-def _not_red(row) -> str:
-    """How such a test ended a red run it did not fail: ``passed`` or
-    ``skipped``."""
-    return "passed" if "passed" in _red_ends(row) else "skipped"
+def _where_not_red(row) -> str:
+    """Where and how such a test did not fail before the implementation, as
+    the refusal says it."""
+    plain, end = _red_end(row)
+    how = _HOW_IT_ENDED.get(end, "did not fail")
+    if plain:
+        return f" and {how} in the red run"
+    return f", was not collected by the plain red run and {how} in the stubbed one"
 
 
 def repaired(rows) -> list:
     """The tests a Task repaired, by name, in the rows' order: existing tests
-    — kept as they were — that failed on the base commit and pass in the green
-    run. What a package lists under ``tests.repaired`` and the pull request
-    names at its top; a package sealed before such a test counted lists
-    none."""
+    that failed on the base commit, kept their text — not changed after the
+    red run either — still failed in the red run they are read by and pass in
+    the green run. What a package lists under ``tests.repaired`` and the pull
+    request names at its top; a package sealed before such a test counted
+    lists none. Where the matrix only reports, a test that ends green without
+    holding to all of it is not listed: the matrix's sentences report it."""
+    altered = getattr(rows, "altered", set())
     return [row["test"] for row in rows
             if row["kind"] == EXISTING and row["base"] in RED_ON_BASE
-            and row["green"] == "passed"]
+            and _still_red(row) and row["green"] == "passed"
+            and definition(row["test"]) not in altered]
+
+
+def new_form_held(row, rows) -> bool:
+    """Whether a retired test's new form held to the rule of every changed
+    test: red before the implementation, green after it, and not changed after
+    its red run. Under ``required`` a green Task's every one did; where the
+    matrix only reports, its sentences name the ones that did not."""
+    return (_red_of(row, rows) is not None and row["green"] == "passed"
+            and definition(row["test"]) not in getattr(rows, "altered", set()))
 
 
 def red_before(rows) -> list:
@@ -2054,10 +2078,11 @@ def removed_red(entry) -> bool:
 
 
 #: What the proof run says of a test that failed on the base commit and was
-#: removed.
-_PROVES_NOTHING = ("the proof run proves nothing of a test that was red before the"
-                   " Task, and such a test is never removed: put it back as it was;"
-                   " " + MUST_PASS)
+#: removed: it fails there whatever the Task changed, so the run proves nothing
+#: of it, and such a test is never removed. What to do and the way out come
+#: before the name.
+_PUT_BACK = ("a test that failed on the base commit is never removed: put it back; "
+             + MUST_PASS)
 
 
 def proof_problems(entries, plain, stubbed=None, *, retired=None,
@@ -2104,8 +2129,7 @@ def proof_problems(entries, plain, stubbed=None, *, retired=None,
     for entry in entries:
         name, end = entry["test"], entry["end"]
         if repairs and removed_red(entry):
-            problems.append(f"{name} failed on the base commit already and was"
-                            f" removed — {_PROVES_NOTHING}")
+            problems.append(f"{_PUT_BACK} — {name} was removed")
             continue
         if proven(entry):
             continue
