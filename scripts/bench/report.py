@@ -775,6 +775,22 @@ def _later_line(arm, key: str) -> str:
     return f"- {entry['what']}: {entry['value']}."
 
 
+def _outside_worker_lines(arm) -> list[str]:
+    """What the docs Worker and the Model Worker cost, each in all and then
+    per Task, so that every one of their attempts can be found by its Task."""
+    from scripts.bench.facts import spent_words
+
+    workers = arm.get("docs_and_model_workers") or {}
+    lines = []
+    for key, name in (("docs_worker_in_code_tasks", "docs_worker"),
+                      ("model_worker", "model_worker")):
+        lines.append("  " + _later_line(arm, key))
+        lines += [f"    - Task {entry['task']} (`{entry['project']}`):"
+                  f" {spent_words(entry)}."
+                  for entry in (workers.get(name) or {}).get("by_task") or ()]
+    return lines
+
+
 #: How a hint's pattern is said in the list the reader marks.
 _HINT_PATTERNS = {
     "changed-existing-tests": "a `feature` changed or removed existing tests",
@@ -844,8 +860,7 @@ def _proof_sections(doc) -> list[str]:
                 model = f"latest Architecture Snapshot {model['latest_snapshot']}"
             lines.append(f"  - `{slug}`: documentation: {docs}; Architecture"
                          f" Model: {model}.")
-        lines += ["  " + _later_line(arm, "docs_worker_in_code_tasks"),
-                  "  " + _later_line(arm, "model_worker")]
+        lines += _outside_worker_lines(arm)
     lines += ["", "## Planned against built", ""]
     lines += [f"- {label}: {arm['later']['planned_against_built']['value']}."
               for label, arm in squads]

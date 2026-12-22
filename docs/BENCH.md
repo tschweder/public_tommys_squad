@@ -856,15 +856,17 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | The Mutation Worker: in how many Tasks it ran and appended tests, the median mutation score of those Tasks before and after it, its tokens per Task | its own `attempts` (`evidence.strengthen`) |
 | Planned against built: in how many Tasks the Model Worker kept the three lists, and how many elements and relationships are planned and built, built but not planned, and planned but not built | its own `attempts` (`evidence.model.planned`), each Task's last |
 | Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
+| What the docs Worker and the Model Worker cost inside code Tasks, each in all and per Task: its attempts, passed and failed, their input and output tokens, their seconds, and their money — each model request priced with `config/prices.yaml`; a model without a price reads "not priced", never 0. Both run outside the plan, so their attempts name no Stage and no Worker: in the table of turns and seconds they stand under their profiles, `docwriter` and `modelwriter` | their own finished `attempts`, which their `evidence` names (`docs`, `model`), and those attempts' `model.response` events |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
 | Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
 | Every "possible Specification problem" hint, with its Task, its pattern and the tests or criteria it names, to be marked right or wrong by the person who writes the report; what the failed attempts of the hinted Tasks spent, shown apart and still counted in the waste | `tasks.specification_hint`, `attempts` |
 
-Two measures belong to a later version of the product and read "not recorded
-by this version" until the package that records them fills the place in
-(`facts.later`): the model Worker and the docs Worker inside code Tasks. The
-mutation Worker's place and planned against built are filled from their attempts.
+The places the report keeps for what a later version of the product records
+(`facts.later`) are all filled when a run is reported: the hints from the
+Tasks, and the Mutation Worker, planned against built, the docs Worker and the
+Model Worker from their attempts. A place reads "not recorded by this
+version" only in a report written before its measure was recorded.
 
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run

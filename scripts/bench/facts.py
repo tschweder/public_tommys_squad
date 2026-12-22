@@ -32,6 +32,10 @@ The measures and the rule each follows:
   now. A Task no filing call of the sessions created is counted apart.
 - **What a later version records** has its place in the report now and says
   "not recorded by this version" until the package that records it fills it.
+- **The docs Worker and the Model Worker.** What each cost inside code Tasks —
+  its attempts passed and failed, their tokens, seconds and money — in all and
+  per Task, read from its own attempts, whose evidence says whose they are;
+  in the table of limits they stand under their own profiles.
 - **"Possible Specification problem" hints.** Every hint a Task of the run
   carries, with its Task, its pattern and the tests or criteria it names, for
   the person who writes the report to mark right or wrong; and what the failed
@@ -88,8 +92,28 @@ def tasks_of(conn, sessions) -> list[dict]:
             for row in rows]
 
 
+#: The two Workers a code Task runs outside the plan whose cost the report
+#: shows: the key each one's attempts carry in their ``evidence`` — their rows
+#: name no Stage and no Worker — the profile it runs on and the Stage type the
+#: Scheduler gives its position (`agentctl.carry`: `DOCS_PROFILE`,
+#: `DOCS_REFRESH`, `MODEL_PROFILE`, `MODEL_KIND`; `tests/test_bench_report.py`
+#: holds the two together).
+OUTSIDE_WORKERS = {"docs_worker": ("docs", "docwriter", "docs-refresh"),
+                   "model_worker": ("model", "modelwriter", "architecture")}
+
+#: Which of :data:`OUTSIDE_WORKERS` an attempt is, by its evidence; NULL for
+#: every other attempt.
+_OUTSIDE = ("CASE " + " ".join(f"WHEN a.evidence ? '{key}' THEN '{name}'"
+                               for name, (key, _profile, _stage)
+                               in OUTSIDE_WORKERS.items()) + " END")
+
+
 def attempts_of(conn, task_ids) -> list[dict]:
-    """Every attempt of the Tasks, with its profile, model and Stage."""
+    """Every attempt of the Tasks, with its profile, model and Stage.
+
+    The attempts of the docs Worker and of the Model Worker name no Stage and
+    no Worker; their evidence says whose they are, and they stand under the
+    profile and the Stage type each runs on."""
     if not task_ids:
         return []
     rows = conn.execute(
@@ -98,23 +122,27 @@ def attempts_of(conn, task_ids) -> list[dict]:
         " a.duration_ms, a.model_id, w.profile, s.type, a.started_at,"
         " a.finished_at, a.failure_report,"
         " COALESCE((a.evidence->>'holdout')::boolean, false),"
-        " COALESCE(a.tests_failed, 0) + COALESCE(a.tests_errors, 0)"
+        " COALESCE(a.tests_failed, 0) + COALESCE(a.tests_errors, 0), " + _OUTSIDE +
         " FROM attempts a"
         " LEFT JOIN task_stages s ON s.id = a.stage_id"
         " LEFT JOIN task_workers w ON w.id = a.worker_id"
         " WHERE a.task_id = ANY(%s) ORDER BY a.id", (list(task_ids),)).fetchall()
     conn.commit()
-    return [{"id": row[0], "task": row[1], "epoch": row[2], "attempt_no": row[3],
-             "outcome": row[4], "reason": row[5], "tokens_in": row[6],
-             "tokens_out": row[7], "turns": row[8],
-             "seconds": round((row[9] or 0) / 1000.0, 3),
-             "model": row[10] or "unknown",
-             "profile": row[11] or ("holdout" if row[16] else "unknown"),
-             "stage": row[12] or ("holdout" if row[16] else "other"),
-             "started": row[13], "finished": row[14],
-             "failure_report": row[15] or "", "holdout": bool(row[16]),
-             "tests_bad": row[17]}
-            for row in rows]
+    found = []
+    for row in rows:
+        _key, profile, stage = OUTSIDE_WORKERS.get(row[18], (None, None, None))
+        found.append({
+            "id": row[0], "task": row[1], "epoch": row[2], "attempt_no": row[3],
+            "outcome": row[4], "reason": row[5], "tokens_in": row[6],
+            "tokens_out": row[7], "turns": row[8],
+            "seconds": round((row[9] or 0) / 1000.0, 3),
+            "model": row[10] or "unknown",
+            "profile": row[11] or ("holdout" if row[16] else profile or "unknown"),
+            "stage": row[12] or ("holdout" if row[16] else stage or "other"),
+            "started": row[13], "finished": row[14],
+            "failure_report": row[15] or "", "holdout": bool(row[16]),
+            "tests_bad": row[17]})
+    return found
 
 
 _REQUESTS = (
@@ -474,6 +502,107 @@ def _planned_words(found: dict) -> str:
             f" relationships together")
 
 
+_OUTSIDE_ATTEMPTS = (
+    "SELECT a.id, a.task_id, p.slug, a.outcome, COALESCE(a.tokens_in, 0),"
+    " COALESCE(a.tokens_out, 0), COALESCE(a.duration_ms, 0), " + _OUTSIDE +
+    " FROM attempts a JOIN tasks t ON t.id = a.task_id"
+    " JOIN projects p ON p.id = t.project_id"
+    " WHERE a.task_id = ANY(%s) AND a.outcome = ANY(%s) AND (" + " OR ".join(
+        f"a.evidence ? '{key}'" for key, _profile, _stage in OUTSIDE_WORKERS.values())
+    + ") ORDER BY a.id")
+
+_ATTEMPT_REQUESTS = (
+    "SELECT e.attempt_id, e.payload->>'model', (e.payload->>'tokens_in')::bigint,"
+    " (e.payload->>'tokens_out')::bigint,"
+    " COALESCE((e.payload->>'tokens_cache_read')::bigint, 0),"
+    " COALESCE((e.payload->>'tokens_cache_write')::bigint, 0)"
+    " FROM events e"
+    # The same kind names the reply's blob record, which carries no tokens.
+    " WHERE e.kind = 'model.response' AND e.payload ? 'tokens_in'"
+    " AND e.attempt_id = ANY(%s) ORDER BY e.id")
+
+
+def _spent(rows) -> dict:
+    """Attempts summed: how many, passed and failed, tokens, seconds, money."""
+    usd = sum((row["usd"] for row in rows), ZERO)
+    return {"attempts": len(rows),
+            "passed": sum(1 for row in rows if row["outcome"] == "pass"),
+            "failed": sum(1 for row in rows if row["outcome"] != "pass"),
+            "tokens_in": sum(row["tokens_in"] for row in rows),
+            "tokens_out": sum(row["tokens_out"] for row in rows),
+            "seconds": round(sum(row["seconds"] for row in rows), 1),
+            "usd": _money(usd),
+            "unpriced": sorted({model for row in rows for model in row["unpriced"]})}
+
+
+def docs_and_model_workers(conn, task_ids, prices) -> dict:
+    """What the docs Worker and the Model Worker cost, each read from its own
+    finished attempts, which its ``evidence`` names (:data:`OUTSIDE_WORKERS`):
+    how many attempts passed and failed, their input and output tokens, their
+    seconds and their money — every model request of theirs priced with
+    ``prices`` — in all and per Task. A model without a price is named and
+    counted as nothing, so a figure that holds one is never read as 0."""
+    found = {name: [] for name in OUTSIDE_WORKERS}
+    if task_ids:
+        rows = conn.execute(_OUTSIDE_ATTEMPTS,
+                            (list(task_ids), list(FINISHED))).fetchall()
+        requests = conn.execute(_ATTEMPT_REQUESTS,
+                                ([row[0] for row in rows],)).fetchall() if rows else []
+        conn.commit()
+        priced: dict = {}
+        for attempt_id, model, tokens_in, tokens_out, cache_read, cache_write in requests:
+            entry = priced.setdefault(attempt_id, {"usd": ZERO, "unpriced": set()})
+            amount = costs.request_cost(str(model or "unknown"), int(tokens_in or 0),
+                                        int(tokens_out or 0), prices,
+                                        int(cache_read or 0), int(cache_write or 0))
+            if amount is None:
+                entry["unpriced"].add(str(model or "unknown"))
+            else:
+                entry["usd"] += amount
+        for attempt_id, task, slug, outcome, tokens_in, tokens_out, ms, name in rows:
+            money_of = priced.get(attempt_id) or {"usd": ZERO, "unpriced": set()}
+            found[name].append({"task": task, "project": slug, "outcome": outcome,
+                                "tokens_in": tokens_in, "tokens_out": tokens_out,
+                                "seconds": ms / 1000.0, "usd": money_of["usd"],
+                                "unpriced": money_of["unpriced"]})
+    workers = {}
+    for name, (_key, profile, _stage) in OUTSIDE_WORKERS.items():
+        rows = found[name]
+        tasks = list(dict.fromkeys((row["task"], row["project"]) for row in rows))
+        workers[name] = {
+            "profile": profile, "tasks": len(tasks), **_spent(rows),
+            "by_task": [{"task": task, "project": slug,
+                         **_spent([row for row in rows if row["task"] == task])}
+                        for task, slug in tasks]}
+    return workers
+
+
+def _usd_words(found: dict) -> str:
+    """Money as the report says it: never 0 where a model had no price."""
+    unpriced = ", ".join(f"`{model}`" for model in found["unpriced"])
+    if not unpriced:
+        return f"{found['usd']:.4f} USD"
+    if not found["usd"]:
+        return f"not priced: {unpriced}"
+    return f"{found['usd']:.4f} USD and not priced: {unpriced}"
+
+
+def spent_words(found: dict) -> str:
+    """One figure of :func:`docs_and_model_workers` — a Worker's, or one
+    Task's — in words."""
+    return (f"{found['attempts']} attempt{'' if found['attempts'] == 1 else 's'},"
+            f" {found['passed']} passed and {found['failed']} failed;"
+            f" {found['tokens_in']} input and {found['tokens_out']} output tokens;"
+            f" {found['seconds']:g} s; {_usd_words(found)}")
+
+
+def _outside_worker_words(found: dict) -> str:
+    if not found["tasks"]:
+        return "it ran in no Task"
+    return (f"it ran in {found['tasks']} Task{'' if found['tasks'] == 1 else 's'}:"
+            f" {spent_words(found)}")
+
+
 def _mutation_worker_words(found: dict) -> str:
     if not found["tasks"]:
         return "it ran in no Task"
@@ -617,7 +746,7 @@ def hints(conn, task_ids, attempts) -> dict:
                       "share_tokens": _share(tokens, every) or 0.0}}
 
 
-def later(attempts=None, worker=None, planned=None) -> dict:
+def later(attempts=None, worker=None, planned=None, workers=None) -> dict:
     """The measures a later version of the product records. Each has its place
     in the report now; the package that records it replaces the value.
 
@@ -625,7 +754,9 @@ def later(attempts=None, worker=None, planned=None) -> dict:
     counted from the queue's own reasons; without any, the place says so. The
     Mutation Worker is recorded: given ``worker``, what :func:`mutation_worker`
     read, its place says it in words. Planned against built is recorded: given
-    ``planned``, what :func:`planned_against_built` read, likewise."""
+    ``planned``, what :func:`planned_against_built` read, likewise. The docs
+    Worker and the Model Worker are recorded: given ``workers``, what
+    :func:`docs_and_model_workers` read, each one's place says what it cost."""
     return {
         "proof_run_refusals": {
             "what": "proof-run refusals",
@@ -637,9 +768,12 @@ def later(attempts=None, worker=None, planned=None) -> dict:
             "what": "the mutation score before and after the mutation Worker,"
                     " and its tokens"},
         "model_worker": {
-            "value": NOT_RECORDED, "what": "what the model Worker cost"},
+            "value": (NOT_RECORDED if workers is None
+                      else _outside_worker_words(workers["model_worker"])),
+            "what": "what the Model Worker cost"},
         "docs_worker_in_code_tasks": {
-            "value": NOT_RECORDED,
+            "value": (NOT_RECORDED if workers is None
+                      else _outside_worker_words(workers["docs_worker"])),
             "what": "what the docs Worker cost inside code Tasks"},
         "planned_against_built": {
             "what": "planned against built",
@@ -1134,6 +1268,7 @@ def arm_document(conn, run, suite, prices) -> dict:
         configuration.setdefault(row["profile"], set()).add(row["model"])
     task_ids = [task["id"] for task in every_task]
     mutated = mutation(conn, task_ids)
+    workers = docs_and_model_workers(conn, task_ids, prices)
     doc.update(
         totals={
             "hidden": _hidden_totals(suite, doc["plans"]),
@@ -1165,8 +1300,9 @@ def arm_document(conn, run, suite, prices) -> dict:
         holdout=holdout(every_attempt),
         documentation=documentation(
             conn, [run.project(project.key)["slug"] for project in suite.projects]),
+        docs_and_model_workers=workers,
         later={**later(every_attempt, mutated["mutation_worker"],
-                       planned_against_built(conn, task_ids)),
+                       planned_against_built(conn, task_ids), workers),
                "specification_problem_hints": {
                    **later(every_attempt)["specification_problem_hints"],
                    "value": hints(conn, task_ids, every_attempt)}},

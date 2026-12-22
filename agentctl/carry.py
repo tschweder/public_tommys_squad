@@ -5089,6 +5089,13 @@ def _docs_position(plan, paths) -> tuple:
     return {**reported, "id": None, "type": DOCS_REFRESH, "workers": [worker]}, worker
 
 
+def _docs_fact(run: _Run) -> dict:
+    """What every attempt of the docs Worker keeps in its ``evidence``, passed
+    or refused: the units it was given. Its row names no Stage and no Worker,
+    so this is how the queue tells its attempts from every other's."""
+    return {"units": list((run.worker or {}).get("paths") or ())}
+
+
 def _uncovered(checkout, facts: _Facts) -> list:
     """Every file the Task added that no unit covers, on the commit in hand.
 
@@ -6781,10 +6788,11 @@ def _evidence_facts(run: _Run) -> dict:
 
     The advisory Findings of an implementation attempt are recorded, so the
     queue holds what the Scheduler found and the panel can show it. An attempt
-    no rule was run against — a test Worker, a Reporter, a docs Worker — keeps
-    the ``NULL`` it always had rather than an empty object that would read like
-    a clean scan. The independent reviewer's attempt records whether it left a
-    note.
+    no rule was run against — a test Worker, a Reporter, a docs Task's Worker —
+    keeps the ``NULL`` it always had rather than an empty object that would read
+    like a clean scan. The independent reviewer's attempt records whether it
+    left a note; the Workers a code Task runs outside the plan, whose attempts
+    name no Stage and no Worker, record whose they are.
     """
     if _is_reviewer(run):
         # Whether the reviewer left a note, and the flags the scan raised on
@@ -6803,6 +6811,10 @@ def _evidence_facts(run: _Run) -> dict:
         # benchmark's report read.
         return {"evidence": {"model": {"updated": bool(run.model.get("head")),
                                        "planned": run.model.get("planned")}}}
+    if run.stage["type"] == DOCS_REFRESH:
+        # The docs Worker's attempt: the units it was given and what it
+        # refreshed and wrote. What the cost of this Worker is read by.
+        return {"evidence": {"docs": {**_docs_fact(run), **(run.refresh or {})}}}
     if not run.scanned:
         # A test attempt that retired existing tests keeps which, with the
         # text each had on the base commit: the queue's record of what this
@@ -6882,6 +6894,10 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
         # A refused Model Worker added nothing: what the Task stated is planned
         # and not built, and its attempt says so like a passing one would.
         kept["model"] = {"updated": False, "planned": found.get("planned")}
+    if (run.stage or {}).get("type") == DOCS_REFRESH:
+        # A refused docs Worker is still told apart from every other attempt,
+        # with the units it was given.
+        kept["docs"] = _docs_fact(run)
     if facts is not None:
         # The refused change never reaches the branch, so the package is the
         # only place it survives whole — the row above keeps its first bytes.

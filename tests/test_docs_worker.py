@@ -432,6 +432,45 @@ def test_its_failure_leaves_the_task_green_and_the_unit_stale_with_the_line(
     assert any(kind == "docs.worker_unfinished" for _c, kind, _f in events)
 
 
+def _docwriter_evidence(conn, task_id) -> list:
+    """The ``evidence`` of the Task's docs Worker attempts, oldest first."""
+    prompt = briefing.instructions(select_by_name(carry.DOCS_PROFILE))["prompt_sha256"]
+    rows = conn.execute(
+        "SELECT outcome, evidence FROM attempts WHERE task_id = %s"
+        " AND prompt_sha256 = %s AND stage_id IS NULL ORDER BY id",
+        (task_id, prompt)).fetchall()
+    conn.commit()
+    return rows
+
+
+def test_the_docs_workers_passing_attempt_says_whose_it_is_and_what_it_did(
+        conn, remote, tmp_path, image, model_server):
+    """Its attempt names no Stage and no Worker, as the Model Worker's does;
+    its evidence says that it is the docs Worker's, with the units it was given
+    and what it refreshed and wrote — what the benchmark's report reads it by."""
+    outcome, task_id, _project_id, _forge, _seen = _run(
+        conn, remote, tmp_path, model_server, _green(docs=[(UNIT_A, REWRITTEN_A)]))
+
+    assert outcome == "reviewing"
+    assert _docwriter_evidence(conn, task_id) == [
+        ("pass", {"docs": {"units": [UNIT_A], "refreshed": [UNIT_A], "written": []}})]
+
+
+@pytest.mark.parametrize("docs, ended", [
+    ([(UNIT_A, REWRITTEN_A), ("src/a.py", "def add(a, b):\n    return 0\n")], "fail"),
+    (500, "infra_error")])
+def test_a_refused_docs_worker_attempt_says_whose_it_is_too(
+        conn, remote, tmp_path, image, model_server, docs, ended):
+    outcome, task_id, _project_id, _forge, _seen = _run(
+        conn, remote, tmp_path, model_server, _green(docs=docs))
+
+    assert outcome == "reviewing"
+    found = _docwriter_evidence(conn, task_id)
+    assert found and {row[0] for row in found} == {ended}
+    for _outcome, kept in found:
+        assert kept["docs"] == {"units": [UNIT_A]}
+
+
 def test_a_gate_that_raises_on_the_workers_text_leaves_the_task_green_and_the_unit_stale(
         conn, remote, tmp_path, image, model_server, events):
     """Front matter the Worker wrote that the reader cannot parse — nested so

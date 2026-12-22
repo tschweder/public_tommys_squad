@@ -98,13 +98,14 @@ def test_the_arm_s_document_records_the_hints_in_their_place(conn, tmp_path):
     entry = arm["later"]["specification_problem_hints"]
     assert entry["what"] == facts.later()["specification_problem_hints"]["what"]
     assert [hint["task"] for hint in entry["value"]["hints"]] == [seeded.b]
-    # Every other measure of a later version still says it is not recorded,
-    # but the proof run's refusals, the Mutation Worker and planned against
-    # built, which the run's attempts record.
-    assert all(value["value"] == facts.NOT_RECORDED
-               for key, value in arm["later"].items()
-               if key not in ("specification_problem_hints", "proof_run_refusals",
-                              "mutation_worker", "planned_against_built"))
+    # Every other measure of a later version is recorded by the run's
+    # attempts too: the proof run's refusals, the Mutation Worker, planned
+    # against built, the docs Worker and the Model Worker.
+    assert set(arm["later"]) == {
+        "specification_problem_hints", "proof_run_refusals", "mutation_worker",
+        "planned_against_built", "docs_worker_in_code_tasks", "model_worker"}
+    assert all(value["value"] != facts.NOT_RECORDED
+               for value in arm["later"].values())
 
 
 def test_the_report_lists_every_hint_to_be_marked_right_or_wrong(conn, tmp_path):
