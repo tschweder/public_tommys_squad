@@ -404,7 +404,7 @@ among them, as the project files of the run of 2026-12-14 had it), the
 Decision Record on where the seed holds a `DECISIONS.md`, and **documentation
 and the Architecture Model written out as on or off**: as the Arm's switch
 says, and where the Arm names none, as the suite's settings say — the
-standing suite's five projects run without both, so that their numbers stay
+Standing Suite's five projects run without both, so that their numbers stay
 comparable with the baseline. An Arm with `holdout: true` gets
 `proof.holdout.mode: advisory`; nothing else differs between Arms, so two
 Arms that differ only in the switch write project files that differ in

@@ -196,8 +196,23 @@ def test_an_arm_with_docs_true_writes_enabled_true_into_the_project_file(tmp_pat
         assert loaded["architecture"]["enabled"] is True, name
 
 
+def test_the_standing_suite_is_named_as_the_glossary_names_it():
+    """The glossary's term is "Standing Suite". The benchmark's page, the
+    documents beside it and the harness's code and tests write it so, never in
+    lower case."""
+    term = "Standing Suite"
+    assert f"**{term}**:" in (ROOT / "CONTEXT.md").read_text(encoding="utf-8")
+    places = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")),
+              *sorted((ROOT / "scripts" / "bench").rglob("*.py")),
+              *sorted((ROOT / "scripts" / "bench").rglob("*.yaml")),
+              *sorted((ROOT / "tests").glob("test_bench*.py"))]
+    for path in places:
+        said = " ".join(path.read_text(encoding="utf-8").split())
+        assert term.lower() not in said, path
+
+
 def test_an_arm_that_says_nothing_leaves_the_switch_to_the_suite(tmp_path):
-    """The standing suite runs with both off, so that its numbers stay
+    """The Standing Suite runs with both off, so that its numbers stay
     comparable with its baseline; an Arm that names no switch keeps that."""
     assert STANDING.settings["docs"] is False
     assert STANDING.settings["architecture"] is False
