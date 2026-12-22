@@ -646,22 +646,7 @@ def _cost_section(doc) -> list[str]:
                   " counts it, is each paid step's own figure:", ""]
         lines += _steps_cost(arm) + [""]
         if arm["kind"] == "claude-code":
-            lines += ["What each session reported for itself. A session that"
-                      " was ended before it reported is counted with the most"
-                      " it was allowed to spend, and marked as an estimate.", "",
-                      "| Project | Wave | Cost (USD) | Turns | Ended |",
-                      "|---|---|---|---|---|"]
-            lines += [f"| {plan['project']} | {plan['wave']} |"
-                      f" {plan['cost']['usd']:.4f}"
-                      f"{' (estimated)' if plan['cost'].get('estimated') else ''} |"
-                      f" {_number(plan['session']['turns'])} |"
-                      f" {plan['session']['ended'] or '—'} |"
-                      for plan in arm["plans"] if plan["ordered"]]
-            estimated = sum(1 for plan in arm["plans"] if plan["ordered"]
-                            and plan["cost"].get("estimated"))
-            lines += ["", f"Sum: {arm['totals']['cost']['usd']:.4f} USD"
-                          + (f", {estimated} sessions of it estimated."
-                             if estimated else ".")]
+            lines += _alone_cost_lines(arm)
             continue
         cost = arm["totals"]["cost"]
         if cost["unpriced"]:
@@ -849,6 +834,7 @@ def _orders_section(doc) -> list[str]:
              for label, arm in zip(doc["labels"], doc["arms"])
              for plan in arm["plans"]
              if plan["order"]["graded"] and plan["order"].get("note")]
+    noted += _alone_marks(doc)
     return lines + ([""] + noted if noted else [])
 
 
@@ -1115,6 +1101,102 @@ def _given_section(doc) -> list[str]:
         lines.append(f"| {wave['project']} | {wave['wave']} |"
                      f" `{wave['order_sha256'][:12]}` | " + " | ".join(cells) + " |")
     return lines
+
+
+#: The limits a session of a coding agent alone can end at, in words.
+ALONE_LIMITS = {"usd": "at its limit in USD", "time": "at its time limit",
+                "cap": "at the step's cap, or a halt of the step",
+                "unread": "for a usage figure that could not be read"}
+
+
+def _alone_cost_lines(arm) -> list[str]:
+    """What each session of a coding agent alone cost, its Question Round
+    included; the limit that ended it; and, where the Arm's money is its
+    key's, the estimate beside what Claude Code reported and the key's rise."""
+    keyed = (arm.get("arm") or {}).get("money") == "key"
+    plans = [plan for plan in arm["plans"] if plan["ordered"]]
+    if keyed:
+        lines = ["The Arm's money is its key's own usage at the provider. Claude"
+                 " Code prices a model it does not know like one of its own, so"
+                 " what it reported is shown and counted nowhere. A session's own"
+                 " cost is an estimate from its tokens at config/prices.yaml; the"
+                 " key posts its usage late and in lumps, so its rise while a"
+                 " session ran is shown beside it and is that session's only when"
+                 " nothing else spent with the key meanwhile. The step's own"
+                 " figure above is the cost of the Arm.", "",
+                 "| Project | Wave | Estimate (USD) | Claude Code reported (USD) |"
+                 " Key's rise (USD) | Turns | Ended | Limit | Question Round |",
+                 "|---|---|---|---|---|---|---|---|---|"]
+        lines += [f"| {plan['project']} | {plan['wave']} |"
+                  f" {plan['cost']['usd']:.6f} |"
+                  f" {_number(plan['cost'].get('reported_usd'), 4)} |"
+                  f" {_number(plan['cost'].get('key_usd'), 6)} |"
+                  f" {_number(plan['session']['turns'])} |"
+                  f" {plan['session']['ended'] or '—'} |"
+                  f" {_limit_cell(plan)} | {_round_cell(plan)} |" for plan in plans]
+        estimate = sum(Decimal(str(plan["cost"]["usd"])) for plan in plans)
+        unpriced = sorted({model for plan in plans
+                           for model in plan["cost"].get("unpriced") or ()})
+        return lines + ["", f"Sum of the estimates: {estimate:.6f} USD."
+                            + (" The estimates are too low: config/prices.yaml names"
+                               " no price for " + ", ".join(unpriced) + "."
+                               if unpriced else "")]
+    lines = ["What each session reported for itself, its Question Round"
+             " included. A session that was ended before it reported is counted"
+             " with the most it was allowed to spend, and marked as an"
+             " estimate.", "",
+             "| Project | Wave | Cost (USD) | Turns | Ended | Limit | Question Round |",
+             "|---|---|---|---|---|---|---|"]
+    lines += [f"| {plan['project']} | {plan['wave']} |"
+              f" {plan['cost']['usd']:.4f}"
+              f"{' (estimated)' if plan['cost'].get('estimated') else ''} |"
+              f" {_number(plan['session']['turns'])} |"
+              f" {plan['session']['ended'] or '—'} |"
+              f" {_limit_cell(plan)} | {_round_cell(plan)} |" for plan in plans]
+    estimated = sum(1 for plan in plans if plan["cost"].get("estimated"))
+    return lines + ["", f"Sum: {arm['totals']['cost']['usd']:.4f} USD"
+                        + (f", {estimated} sessions of it estimated."
+                           if estimated else ".")]
+
+
+def _limit_cell(plan) -> str:
+    limit = (plan.get("session") or {}).get("limit")
+    return "—" if not limit else "ended " + ALONE_LIMITS.get(limit, limit)
+
+
+def _round_cell(plan) -> str:
+    asked = (plan.get("session") or {}).get("round")
+    if not asked:
+        return "—"
+    return "answered" + ("; it changed the tree" if asked.get("changed") else
+                         "; nothing changed")
+
+
+def _alone_marks(doc) -> list[str]:
+    """Each Order of a coding agent alone whose session ended at a limit, or
+    that had its Question Round: what was asked and what was answered."""
+    found = []
+    for label, arm in zip(doc["labels"], doc["arms"]):
+        if arm["kind"] != "claude-code":
+            continue
+        for plan in arm["plans"]:
+            session = plan.get("session") or {}
+            if session.get("limit"):
+                found.append(f"- {label}, {_where(plan)}: the session ended"
+                             f" {ALONE_LIMITS.get(session['limit'], session['limit'])};"
+                             f" it is graded on what it left.")
+            asked = session.get("round")
+            if asked:
+                found.append(
+                    f"- {label}, {_where(plan)}, Question Round: asked"
+                    f" “{_one_line(asked['question'])}”; answered"
+                    f" “{_one_line(asked['answer'])}”.")
+    return found
+
+
+def _one_line(text: str, most: int = 400) -> str:
+    said = " ".join(str(text or "").split())
+    return said if len(said) <= most else said[:most - 1] + "…"
 
 
 def _planner_section(doc) -> list[str]:

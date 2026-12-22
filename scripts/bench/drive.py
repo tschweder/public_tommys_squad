@@ -41,6 +41,9 @@ counted (`docs/BENCH.md` has the whole walk-through):
                     where Solved Orders are counted, also the repository's own
                     tests, its documentation and model, and each refusal's facts
     claude-code     one fresh Claude Code session with the wave's order
+    question-round  resume that session once, with the owner's answer
+    cost-check      one session's figures side by side: its token estimate, what
+                    it reported, and what the key's usage rose by
     review-prepare  blind two arms' repositories for the review
     review-session  the reviewer's own session, on the blinded trees
     review-score    score the reviewer's answer through the key
@@ -180,6 +183,10 @@ def parser() -> argparse.ArgumentParser:
                               " nothing else of the plan running, before it is named")
     add("grade", plan=True)
     add("claude-code", plan=True)
+    asked = add("question-round", plan=True)
+    asked.add_argument("--text", default="")
+    asked.add_argument("--text-file", type=Path)
+    add("cost-check", plan=True)
     pull = add("pull")
     pull.add_argument("--project", required=True)
     pull.add_argument("--pull", required=True, type=int,
@@ -374,6 +381,8 @@ def guard_of(run) -> money.Guard:
         source = money.parse_source(spec)
         if source["kind"] == "openrouter-key":
             return money.openrouter_key(source["env"], source["file"])
+        if source["kind"] == "openrouter-credits":
+            return money.openrouter_credits(source["env"], source["file"])
         if source["kind"] == "queue":
             return money.queue_priced(source["models"], spent=_queue_spent(run))
         return money.claude_code_reported(run.claude_code)
@@ -463,7 +472,7 @@ def _halt_once(owner, run, guard, reason: str) -> None:
 
 def _set_running(run, slugs, step: str) -> None:
     """Set the projects a halt paused running again, and write that down."""
-    panel = panels.Panel()
+    panel = panels.Panel() if slugs else None
     for slug in slugs:
         panel.call("POST", f"/api/builder/{slug}/control", {"desired": "running"})
     actions.append(run.actions, kind="resume", via="harness: the Money Guard",
@@ -483,13 +492,17 @@ def uncapped(arm: dict, caps: dict, sources: dict) -> list[str]:
 
     A squad arm spends at the providers of its Endpoint Settings, each by its
     catalog name; the arm that runs Claude Code alone spends through its
-    sessions, which only the `claude-code` source counts.
+    sessions, which only the `claude-code` source counts — or, for an Arm whose
+    money is its key's, a source that reads that key's figure.
     """
     if arm.get("kind") == "claude-code":
-        counted = any(spec == "claude-code" for specs in sources.values()
-                      for spec in specs)
-        return [] if counted else ["the Claude Code sessions (no provider's"
-                                   " sources hold `claude-code`)"]
+        kinds = ({"claude-code"} if claude_code.money_of(arm) != claude_code.KEY
+                 else set(money.KEY_SOURCES))
+        counted = any(money.source_kind(spec) in kinds
+                      for specs in sources.values() for spec in specs)
+        return [] if counted else [
+            "the Claude Code sessions (no provider's sources hold "
+            + " or ".join(f"`{kind}`" for kind in sorted(kinds)) + ")"]
     return [provider for provider in arms.providers(arm, arms.profile_names())
             if provider not in caps]
 
@@ -568,6 +581,14 @@ def _step_close(run, guard) -> int:
 
 def _step_open(args, run, guard) -> int:
     caps, sources = caps_and_sources(args.cap, args.source)
+    if claude_code.money_of(run.arm) == claude_code.KEY and any(
+            money.source_kind(spec) == "claude-code"
+            for specs in sources.values() for spec in specs):
+        raise Refused("the Arm's money is its key's own usage (`money: key`), and a"
+                      " `claude-code` source would count what its sessions report:"
+                      " Claude Code prices a model it does not know like one of its"
+                      " own. Name the key's `openrouter-key` or"
+                      " `openrouter-credits` source alone")
     missing = uncapped(run.arm, caps, sources)
     if missing:
         raise Refused("the arm spends at " + ", ".join(missing) + " and the step"
@@ -695,21 +716,25 @@ def _squad_tree(run, key: str, work: Path):
 
 
 def _single_agent_tree(run, suite, key: str):
-    """The tree of a coding agent working alone. It has no commit of its own.
+    """The tree of a coding agent working alone, and the commit of its
+    history that holds what the last session left.
 
-    The tree a session left is graded where it lies. Before the first session
-    there is none: where Solved Orders are counted, the start is then the
-    suite's own seed. The tree a link of a Chain left is read from where it
-    was stored (`Run.link_tree`), whoever stored it — the Arm's own tree goes
-    on changing with the next order.
+    The tree a session left is graded from a copy of its regular files: a
+    session's tree is a model's output, and its `.git` is not handed on.
+    Before the first session there is none: where Solved Orders are counted,
+    the start is then the suite's own seed. The tree a link of a Chain left
+    is read from where it was stored (`Run.link_tree`), whoever stored it —
+    the Arm's own tree goes on changing with the next order.
     """
     def tree(dest, link=None, commit=None):
         if link is not None:
             stored = run.link_tree(key, link)
-            return (stored, None) if stored.is_dir() else None
+            return ((stored, claude_code.last_commit(run, key, link))
+                    if stored.is_dir() else None)
         now = run.claude_code / "trees" / key
         if now.is_dir():
-            return now, None
+            grading._copy(now, Path(dest))
+            return Path(dest), claude_code.last_commit(run, key)
         if suite.counting != orders.SOLVED:
             raise Refused(f"{key} has not run in this arm")
         for path, content in orders.seed_files(suite.project(key)).items():
@@ -865,6 +890,17 @@ def _fixed(run, project, wave, lines) -> bool:
             and actions.ordered(lines, project.key, wave.number + 1))
 
 
+def _alone_link(run, project, wave, lines) -> bool:
+    """Whether a link of a Chain that a coding agent alone ran is graded from
+    the tree stored for it. The Arm stores it after the link's session and
+    its Question Round, and the next link's session then changes the Arm's
+    own tree while it runs: a grade made meanwhile reads what the link left,
+    not what the next session is writing."""
+    return (run.arm.get("kind") == "claude-code" and project.chain
+            and actions.ordered(lines, project.key, wave.number)
+            and run.link_tree(project.key, wave.number).is_dir())
+
+
 def _grade(args, run, suite) -> int:
     project = suite.project(args.project)
     wave = project.wave(args.wave)
@@ -880,8 +916,9 @@ def _grade(args, run, suite) -> int:
         # tree is read: the Action Log was read before it, so each of them is
         # in what is graded.
         merged = actions.merges(lines, project.key)
-        if solved and _fixed(run, project, wave, lines):
-            stored = run.graded(project.key, wave.number).get("graded") or {}
+        if solved and (_fixed(run, project, wave, lines)
+                       or _alone_link(run, project, wave, lines)):
+            stored = (run.graded(project.key, wave.number) or {}).get("graded") or {}
             found = deps.tree(work / "tree", link=wave.number,
                               commit=stored.get("commit"))
             if found is None:
@@ -1063,6 +1100,47 @@ def _report(args, run, suite) -> int:
     return 0
 
 
+def cost_words(run, guard, project: str, wave: int) -> str:
+    """One session of a coding agent alone, its figures side by side: its
+    own token estimate, what Claude Code reported, and what the key's usage
+    rose by from the session's first reading to one made now. The key posts
+    late, so the last is read again here; it is the session's cost only when
+    nothing else spent with the key in between."""
+    if run.arm.get("kind") != "claude-code":
+        raise Refused(f"run {run.run_id} is no claude-code arm: its money is read"
+                      f" per plan in the report")
+    records = []
+    for path in (run.claude_code / f"{project}-w{wave}.json",
+                 claude_code.round_file(run, project, wave)):
+        try:
+            records.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    if not records:
+        raise Refused(f"{project}, wave {wave} has no session in run {run.run_id}")
+    try:
+        guard.check("cost-check", project=project, wave=wave)
+        risen = money.plan_delta(money.readings(run.usage), project, wave)
+        key = ("; ".join(f"{provider} rose by {format(amount, 'f')} USD"
+                         for provider, amount in sorted(risen.items()))
+               or "no reading of the guard names this session")
+    except money.Refused as unread:
+        key = f"not read now ({unread})"
+    estimate = [record.get("estimate_usd") for record in records]
+    said = (f"{project}, wave {wave}"
+            + (", with its Question Round" if len(records) > 1 else "")
+            + ": its tokens at config/prices.yaml come to "
+            + (f"{sum(Decimal(str(value)) for value in estimate)} USD (an estimate)"
+               if all(value is not None for value in estimate)
+               else "no estimate (the Arm's money is what its sessions report)")
+            + f"; Claude Code reported"
+              f" {sum(Decimal(str(record.get('reported_usd') or 0)) for record in records)}"
+              f" USD; the Money Guard's figure, from the session's first reading"
+              f" to now: {key} — the session's cost only when nothing else spent"
+              f" there in between")
+    return said
+
+
 def pull_words(found: dict) -> str:
     """One pull request as the owner reads it: its state first, then the files
     it changes, then its body, which is the last thing and is given whole."""
@@ -1120,6 +1198,15 @@ def _run_command(args) -> int:
         # this kind of Arm, which the session was started with.
         run.keep_order(args.project, args.wave,
                        orders.order_text(project, wave, "claude-code"))
+        return 0
+    if command == "question-round":
+        project = suite.project(args.project)
+        project.wave(args.wave)
+        _say(claude_code.question_round(claude_code.Deps(), run, suite, guard,
+                                        args.project, args.wave, _text(args)))
+        return 0
+    if command == "cost-check":
+        print(cost_words(run, guard, args.project, args.wave))
         return 0
     if command == "review-session":
         _say(claude_code.review_session(claude_code.Deps(), run, guard,
