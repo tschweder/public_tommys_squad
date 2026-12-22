@@ -361,7 +361,7 @@ One Order on one project of an order-driven benchmark suite, with the hidden che
 _Avoid_: round, phase, iteration, sprint
 
 **Solved Order**:
-An Order of a benchmark suite that says its Orders are counted so, judged with no model: its grade was made after it was given, every hidden check passed, nothing that worked before is broken — the seed's own tests, run in the original on what was delivered, less the tests the Order may change — and every Expected Refusal in it ended in outcome 2. The share of passed checks stands beside it and never in its place. The Standing Suite counts points beside a baseline instead.
+An Order of a benchmark suite that says its Orders are counted so, judged with no model: its grade was made after it was given, every hidden check passed, nothing that worked before is broken — the seed's own tests, run in the original on what was delivered, less the tests the Order may change — and every Expected Refusal in it ended in outcome 2. The share of passed checks stands beside it and never in its place. A grade made before the Order was given is the Order's start: it is kept apart, never counts as solved, and is what "worked before" is read from. The Standing Suite counts points beside a baseline instead.
 _Avoid_: passed Order, green Order (green is a Task's), score
 
 **Chain**:

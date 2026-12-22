@@ -756,8 +756,12 @@ def named(identifier: str, told) -> list:
 
     ``told`` is what the owner was told, in the order it was told: a list of
     ``{"where", "text"}``. The identifier counts letter for letter and as a
-    word of its own, so ``R-7`` is not found in ``R-71``. At most
-    :data:`NAMED_LIMIT` places are kept, the first ones.
+    word of its own, so ``R-7`` is not found in ``R-71``. A word ends at
+    whatever is no letter, digit or underscore: the end of a sentence and a
+    compound ("R-7-Regel") keep the name, and so ``R-7`` is also found in
+    ``R-7-b`` and ``4.2`` in ``4.2.1`` — a suite gives no rule an identifier
+    that begins another's. At most :data:`NAMED_LIMIT` places are kept, the
+    first ones.
     """
     if not identifier:
         return []

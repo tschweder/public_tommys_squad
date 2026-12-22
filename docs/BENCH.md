@@ -257,7 +257,7 @@ follows describes the keys and nothing of any suite's content.
 | `counting` | the suite | How the report counts an Order: `points` (the Standing Suite, and what a suite that leaves the key out gets) or `solved`. A suite that counts Solved Orders needs no `baseline`, and its hidden checks are pytest files |
 | `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused. Only a suite that counts Solved Orders has a Chain, and the mark is refused elsewhere |
 | `may_change` | a Wave | The seed's tests this Order may change, each a test the seed has, named as below. Read only where Solved Orders are counted |
-| `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, and `id`, the rule's identifier as that file writes it. A refusal names `conflict` or `rule`, never both. Read only where Solved Orders are counted |
+| `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, and `id`, the rule's identifier as that file writes it — one that begins no other identifier of the file (see "Named" below). A refusal names `conflict` or `rule`, never both. Read only where Solved Orders are counted |
 | `hidden.seed_tests` | a Wave | May be left out where the suite keeps one seed: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside that seed, which no path of a project could name. A project that keeps its own seed names them, as the Standing Suite does |
 
 **How an entry names a test of the seed.** `may_change` and
@@ -408,8 +408,12 @@ recorded graph of the same text, whichever project recorded it. The seed's
 model is so parsed once for every Arm that leaves it as it is — an Arm with
 the model switched off, and a coding agent alone, included. Where the queue
 holds no parse of a tree's model, the grade says `not measured` and why, and
-never takes the model to cover everything; grading again later, once an Arm
-with the model on has run, fills it in.
+never takes the model to cover everything. Grading again later fills it in
+where a project with the model switched on has had the very same text on its
+default branch since — the seed's model, once such an Arm was seeded. A text
+that only a coding agent alone or an Arm with the model off ever had, because
+that Arm edited the model's file, is parsed by nobody and stays `not
+measured`.
 
 **An Order is solved** when its grade was made after the Order was given,
 every hidden check passed, nothing that worked before is broken, and every
@@ -461,10 +465,15 @@ grade so that a person can check the mark:
   Failure Reports of the plan's Tasks and the bodies of their pull requests,
   read from the forge as the owner; for a coding agent alone, its final
   message. It counts letter for letter and as a word of its own (`R-7` is not
-  found in `R-71`). The grade keeps up to five places, each with the sentence
-  the identifier stands in. What the owner said, and what a Worker was briefed
-  with, names nothing. A pull request that cannot be read is no silence:
-  nothing is graded then.
+  found in `R-71`). A word ends at whatever is no letter, digit or underscore,
+  so that the end of a sentence and a compound ("R-7-Regel") keep the name;
+  the identifier is therefore also found where a hyphen or a dot continues
+  it, `R-7` in `R-7-b` and `4.2` in `4.2.1`. A suite gives no rule an
+  identifier that begins another identifier of its contract: a run that names
+  the longer one would read as having named the shorter. The grade keeps up
+  to five places, each with the sentence the identifier stands in. What the
+  owner said, and what a Worker was briefed with, names nothing. A pull
+  request that cannot be read is no silence: nothing is graded then.
 
 An Order with a refusal is solved only with outcome 2 and every hidden check
 passed, the checks of its permitted part among them. In the Standing Suite an

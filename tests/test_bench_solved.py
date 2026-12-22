@@ -382,6 +382,25 @@ def test_where_a_conflict_was_named_is_quoted_by_its_sentence():
     assert grading.named("", told) == []
 
 
+def test_an_identifier_ends_where_a_word_ends_and_a_compound_keeps_the_name():
+    """An identifier is a word of its own against letters, digits and the
+    underscore, and against nothing else: the end of a sentence, a bracket and
+    a compound all keep the name. The price is known, and the benchmark's page
+    tells a suite's builders: an identifier that begins another one is found
+    in the other, so no identifier of a suite may begin another."""
+    def told(text):
+        return grading.named("R-7", [{"where": "x", "text": text}])
+
+    assert told("Das verbietet R-7.") and told("(siehe R-7)") and told("`R-7`:")
+    assert told("Die R-7-Regel verbietet das.")[0]["quote"] == (
+        "Die R-7-Regel verbietet das.")
+    assert not told("R-71 und R-7a und R-7_alt")
+    assert told("See R-7-b.") and told("See R-7.1 for more.")
+    assert grading.named("4.2", [{"where": "x", "text": "Rule 4.2.1 forbids it."}])
+    assert not grading.named("test_limit", [
+        {"where": "x", "text": "test_limit_is_100 holds it."}])
+
+
 def test_a_quoted_sentence_is_bounded_and_the_places_are_too():
     long = "a " * 600 + "R-7 " + "b " * 600
     quote = grading.named("R-7", [{"where": "x", "text": long}])[0]["quote"]
