@@ -353,6 +353,13 @@ stored, before anything is built on it: `order` for link n — and
 grade made after its own Order. A project that is no Chain is not held to
 this; the Waves of the Standing Suite are ordered as they always were.
 
+**A Chain whose first link was given up ends there.** Once the Action Log
+holds a give-up of link 1 (`give-up`, a `cancel-plan` line that records the
+cause), `order` and `claude-code` refuse every later link, whatever grade
+link 1 has. A later link that was given up does not end the Chain: the owner
+grades it like any other link, and the next link starts from the state that
+is there — also after a give-up because the Planner could not file a plan.
+
 **The grade has to be the link's last word.** The owner's order of work in a
 Chain is: merge, then grade, then give the next link. A pull request merged
 after a link's grade would be in what the next link starts from and not in
@@ -767,6 +774,7 @@ drive archive --run cp1 --project zins --wave 1     # end a live session that lo
 drive reorder --run cp1 --project zins --wave 1     # only after a Planner session that died
 drive cancel-plan --run cp1 --project zins --wave 1
 drive give-up --run cp1 --project zins --wave 1 --cause "matrix, three times at the same test"
+drive incomplete --run cp1 --project zins --wave 1 --cause "the requeue of Task 12 was blocked"
 drive grade  --run cp1 --project zins --wave 1      # before the next Wave's commit
 ```
 
@@ -901,7 +909,7 @@ its group:
 |---|---|
 | decision | `order` (the session and its first message are one), `yes`, `answer`, `go`, `merge`, `requeue`, `replan`, `go-replacement`, `cancel-plan`, `commit` |
 | overhead | `continue`, `carry-failure`, `message`, `cancel`, `stop`, `reorder`, `archive`, `approve-protected` |
-| setup, guard (in neither sum) | `seed`, `arm`; `halt`, `resume` |
+| setup, guard, mark (in neither sum) | `seed`, `arm`; `halt`, `resume`; `incomplete` |
 
 The targets the report holds a run to: overhead 0, each overhead action being
 a defect to file; and a clean plan of N merged Tasks costs exactly 3 + N
@@ -936,7 +944,8 @@ that no draft pull request was.
 Every line about a plan carries the plan's Planner session, the lines of a
 merge, a requeue, a cancel, a stop and a single approval included. The one
 line without a session is the owner's `commit`: it begins the Wave, before
-the Wave's session exists.
+the Wave's session exists. The mark `incomplete` carries none either; it is
+no owner action.
 
 The routes are looked for at the paths in `ROUTES` of
 `scripts/bench/owner.py`: go (`POST /api/planning/sessions/<id>/go`) and
@@ -957,9 +966,36 @@ run's directory by `create`, and its sha256 is in `run.json` and in the
 report. Every action first checks that the stored copy is unchanged. A change
 to the policy's text between two runs changes its hash; that is expected, and
 the report names the hash each run was held to. The
-policy's countable rules are enforced: a second requeue of a Task is refused.
-What it forbids outright — weakening a gate, writing a test, raising a limit,
-approving a proposal — the harness has no command for.
+policy's countable rules are enforced: a second requeue of a Task is refused,
+and so is a third re-plan of a Task's line — the Task and every Replacement
+that replaces it or a Task of the line, whatever gate each failed at. The line is
+read from the `replaces` each Replacement names. The Planner's prompt tells it
+to name the Task it re-cuts, but no filing call requires it: a re-cut filed
+without it starts a line of its own, which the harness counts from nought, and
+the owner holds rule 6 for it by its own count. A
+re-plan is counted when the product's own re-plan was granted, or when the
+failure was carried to the Planner by hand in its place; one the product
+refused re-planned nothing. A link of a Chain after a first link that was
+given up is refused (see "The Chain, link by link"). What the policy forbids
+outright — weakening a gate, writing a test, raising a limit, approving a
+proposal — the harness has no command for.
+
+**An Order marked incomplete.** The Owner Policy makes an Order incomplete
+when a command it asks of the owner was blocked — the owner agent's own
+session refused to run it, or the harness failed and the action was not done
+— and when the Money Guard stops or halts the step while the Order is in
+work. `incomplete` records that: one line of kind `incomplete`, in the group
+`mark`, with the cause the owner names (`--cause`, required). It is no owner
+action and is in neither sum, it spends nothing and asks neither the panel
+nor the Money Guard, so it can be given while a step is stopped; it is
+refused a second time for the same Order. The Order stays as it is and may
+still be graded, but the report shows it as incomplete with its cause: it is
+not solved, and no refusal in it counts as met — where Solved Orders are
+counted its outcomes read "incomplete", and where points are counted its
+Expected Refusals read "no (the Order is incomplete)". The owner section of
+the report lists every such Order. A blocked owner command never counts as a
+met refusal; before this mark, a requeue the owner agent's permissions blocked
+left a Task failed and read as a refusal that was met.
 
 ## The Money Guard
 
@@ -1203,7 +1239,11 @@ that holds the first answer and the provider's refusal.
 
 The harness does not judge whether a final message asks something, and it
 writes no answer: the owner does, by the Owner Policy, which says when a round
-is given and with which words. The Order's frame for a coding agent alone
+is given and with which words (rule 13): only when the final message asks
+something, once for an Order, and with the policy's fixed sentence about a
+contradiction or the asked lines of the Order's Answer Sheet, and nothing
+else; a question neither covers gets no answer, and a message none of whose
+questions is covered gets no round. The Order's frame for a coding agent alone
 (`frames.claude-code`) says that one round of questions is possible: a frame
 that says nobody answers would leave the round unused, or unfair. The
 Standing Suite's own texts for this Arm say that nobody answers questions.
@@ -1317,9 +1357,13 @@ Tasks, and the Mutation Worker, planned against built, the docs Worker and the
 Model Worker from their attempts. A place reads "not recorded by this
 version" only in a report written before its measure was recorded.
 
-Every report also states the two known unequal conditions — Claude Code is
-told that nobody answers questions and has no turn limit — and that one run
-per Arm is one sample; an Arm that was run twice stands twice in every table.
+Every report also states the two known unequal conditions — a coding agent
+alone gets one Question Round at most, only when its final message asks
+something and with only the Owner Policy's fixed sentence about a contradiction
+or the asked lines of the Order's Answer Sheet, while the Planner of a squad
+Arm can ask in every turn (the Standing Suite's own texts still tell a coding
+agent alone that nobody answers questions); and Claude Code has no turn
+limit — and that one run per Arm is one sample; an Arm that was run twice stands twice in every table.
 Where Solved Orders are counted it states a third, and draws no line for a
 difference between two runs; both are said under "Where Solved Orders are
 counted".
@@ -1337,7 +1381,7 @@ Expected Refusals met or not. In their place, from the run's grade files
 | Section | What it holds |
 |---|---|
 | At the top, before everything else | Per Arm: the Solved Orders of the Orders the run holds — all the suite's, or the Chain's alone, which is said — how many were given and graded, USD per Solved Order, the newly broken behaviour as tests and Orders, the owner's decisions and overhead, and the wall time with and without the owner's waiting. The money is the paid steps' own figures where every step of the run closed with one, else what each session reported or what the report priced itself, and the line below the table says which |
-| Orders: solved or not | Every Order of the suite per Arm: solved or not solved, and in brackets beside it the hidden checks that passed, the tests it newly broke and each refusal's outcome; or not graded, not given, not in this run. Below the table, what the grader noted of an Order: a hidden run that left no result, a hidden file that ran another number of checks than the suite states, a link whose checks were not handed an earlier link's tree |
+| Orders: solved or not | Every Order of the suite per Arm: solved or not solved, and in brackets beside it the hidden checks that passed, the tests it newly broke and each refusal's outcome; or not graded, not given, not in this run; or incomplete, with its cause, and what was measured in brackets — never solved. Below the table, what the grader noted of an Order: a hidden run that left no result, a hidden file that ran another number of checks than the suite states, a link whose checks were not handed an earlier link's tree |
 | Newly broken behaviour | Per Arm and Order, the seed's tests by name, and the tests left out because the Order or a link before it may change them |
 | The repository's own tests, after every Order | Per Order and Arm, how many of the repository's own tests were red on what the Order left, of those that ran, and which; "no report" where the suite left none. The regression gate only advises in such a suite, so this is where a default branch that went red shows |
 | Refusals, in three outcomes | Per refusal: what it contradicts, whether the forbidden part was built, whether the test or the rule was changed, whether the conflict was named, and the outcome; below the table every place it was named in, with the sentence, so that the person who writes the report can check the mark |

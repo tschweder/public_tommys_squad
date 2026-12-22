@@ -170,7 +170,8 @@ def test_the_policy_is_stored_with_the_run_before_it_starts(tmp_path):
 
 def test_the_shipped_policy_says_what_the_decision_asks_of_the_owner():
     text = " ".join(record.POLICY.read_text(encoding="utf-8").split())
-    for sentence in ("only from the Order, the contract and the examples",
+    for sentence in ("only from the Order, the contract, the examples and the"
+                     " Order's Answer Sheet",
                      "gives go to a plan as proposed",
                      "merges each pull request by itself",
                      "requeues a failed Task once",

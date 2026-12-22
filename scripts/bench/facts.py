@@ -78,9 +78,13 @@ WITH_PULL_REQUEST = ("reviewing", "needs_rebase", "done")
 FINISHED = ("pass", "fail", "infra_error")
 
 UNEQUAL_CONDITIONS = (
-    "The Arm that runs Claude Code alone is told that nobody answers questions;"
-    " the Planner of a squad Arm gets answers from the Order, the contract and"
-    " the examples.",
+    "A coding agent alone gets one Question Round at most: only when its"
+    " session's final message asks something, and the answer is the Owner"
+    " Policy's fixed sentence about a contradiction or the asked lines of the"
+    " Order's Answer Sheet, nothing else. The Planner of a squad Arm can ask in"
+    " every turn and is answered from the Order, the contract, the examples"
+    " and the Order's Answer Sheet. The Standing Suite's own texts still tell a"
+    " coding agent alone that nobody answers questions.",
     "Claude Code has no turn limit; every Worker of the squad runs under the"
     " limits of its Agent Profile.",
 )
@@ -1322,7 +1326,9 @@ def _squad_plan(conn, run, project, wave, lines, prices, usage_lines, *,
     which it ran, for the arm's totals: ``(plan, attempts, tasks, ran)``, where
     ``ran`` is ``(the plan's whole span, the intervals something ran in)``."""
     plan = _empty_plan(project, wave, "squad")
-    mine = actions.of_plan(lines, project.key, wave.number)
+    # A mark says how far the Order got; it is no sign that it was given.
+    mine = [line for line in actions.of_plan(lines, project.key, wave.number)
+            if line["group"] != actions.MARK]
     grade = _grade(run, project.key, wave.number)
     if grade is not None:
         plan["hidden"] = {"points": grade["points"], "max_points": grade["max_points"]}
@@ -1579,6 +1585,33 @@ def _order_totals(doc: dict) -> dict:
             "usd_per_solved": _money(usd / solved) if solved else None}
 
 
+def _incomplete(doc: dict, lines) -> dict:
+    """Every Order the run marked incomplete, with its cause.
+
+    A blocked owner command, or the Money Guard's stop while the Order was in
+    work, makes the Order incomplete: it is not solved, and no refusal in it
+    counts as met — its outcome reads as not graded, whatever its grade's
+    facts say. Its plan keeps everything else that was measured.
+    """
+    doc["incomplete"] = []
+    for plan in doc["plans"]:
+        cause = actions.incomplete(lines, plan["project"], plan["wave"])
+        plan["incomplete"] = cause
+        if cause is None:
+            continue
+        doc["incomplete"].append({"project": plan["project"], "wave": plan["wave"],
+                                  "cause": cause})
+        for refusal in (plan.get("refusals") or {}).values():
+            refusal["met"] = False
+        order = plan.get("order")
+        if order is not None:
+            order["incomplete"] = cause
+            if order.get("graded"):
+                order["solved"] = False
+                order["outcomes"] = {key: None for key in order.get("outcomes") or {}}
+    return doc
+
+
 def _larger(doc: dict, run, suite) -> dict:
     """What an Arm's document says besides where Solved Orders are counted."""
     if suite.counting != orders.SOLVED:
@@ -1618,7 +1651,7 @@ def arm_document(conn, run, suite, prices) -> dict:
             "cost": {"usd": _money(sum(plan["cost"]["usd"] for plan in ordered))},
             "time": {"wall_seconds": round(sum(plan["time"]["wall_seconds"]
                                                for plan in ordered), 1)}}
-        return _larger(doc, run, suite)
+        return _larger(_incomplete(doc, lines), run, suite)
     every_attempt, every_task, whole, busy, spans = [], [], [], [], {}
     for project, wave in pairs:
         plan, rows, tasks, (span, ran) = _squad_plan(conn, run, project, wave, lines,
@@ -1693,4 +1726,4 @@ def arm_document(conn, run, suite, prices) -> dict:
                    "value": hints(conn, task_ids, every_attempt)}},
         configuration={profile: sorted(models)
                        for profile, models in sorted(configuration.items())})
-    return _larger(doc, run, suite)
+    return _larger(_incomplete(doc, lines), run, suite)
