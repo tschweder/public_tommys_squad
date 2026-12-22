@@ -83,10 +83,17 @@ def retired_fact(rows, task_type) -> dict | None:
     The existing tests the attempt retired — changed, or gone from the red runs
     — in a Task of type `feature`, which may retire none. A `change` Task may;
     a `protected` Task and a `refactor` are not sent to the type `change`.
+    A test that failed on the base commit and is gone is not one of them: it
+    is never removed, in a Task of any type, and the refusal says so — the
+    type `change` would not have allowed it either. Rows read by the rule
+    before (``rows.repairs`` false) knew no such test.
     """
     if task_type != "feature":
         return None
-    tests = sorted(row["test"] for row in rows if row["kind"] == matrix.RETIRED)
+    never = getattr(rows, "repairs", False)
+    tests = sorted(row["test"] for row in rows if row["kind"] == matrix.RETIRED
+                   and not (never and matrix.gone(row)
+                            and row["base"] in matrix.RED_ON_BASE))
     return {"pattern": RETIRED, "tests": tests} if tests else None
 
 

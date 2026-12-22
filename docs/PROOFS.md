@@ -269,7 +269,9 @@ before — it fails there whatever the Task changed — refuses it too where the
 matrix only reports. Both refusals say what to do and the way out before the
 test's name: `a test that failed on the base commit is never removed: it must
 pass after the implementation, or its file is left out of the Acceptance
-Command — <test> is not in the red run`. A Task of type `change` may change it: its new form must
+Command — <test> is not in the red run`. A `feature` that removed such a test
+gets no hint that it may belong to type `change`: that type may not remove it
+either. A Task of type `change` may change it: its new form must
 fail before the implementation and pass after it, as every changed test, and
 the pull request names it at its top beside the repaired ones.
 

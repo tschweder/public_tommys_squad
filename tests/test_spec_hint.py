@@ -63,6 +63,30 @@ def test_only_a_feature_shows_the_first_pattern():
         assert spec_hint.retired_fact(rows, task_type) is None, task_type
 
 
+def test_a_feature_that_removed_a_test_red_before_is_not_sent_to_the_type_change():
+    """A test that failed on the base commit is never removed, in a Task of any
+    type, and the refusal says so: the hint does not say that the type
+    `change` would have allowed it. A test that passed on the base commit and
+    was removed beside it is still named, and so is one red before that was
+    changed, which a `change` Task may do. Read by the rule before, a `change`
+    Task could remove it, and the hint named it."""
+    base = {OLD: ASSERT, OTHER: PASS}
+    removed = matrix.build(base, {OTHER: PASS, NEW: ASSERT}, None, task_type="feature")
+    assert matrix.red_problems(removed) and spec_hint.retired_fact(removed, "feature") is None
+
+    both = matrix.build(base, {NEW: ASSERT}, None, task_type="feature")
+    assert spec_hint.retired_fact(both, "feature") == {
+        "pattern": spec_hint.RETIRED, "tests": [OTHER]}
+    changed = matrix.build(base, {OLD: ASSERT, OTHER: PASS, NEW: ASSERT}, None,
+                           changed={OLD}, task_type="feature")
+    assert spec_hint.retired_fact(changed, "feature") == {
+        "pattern": spec_hint.RETIRED, "tests": [OLD]}
+    before = matrix.build(base, {OTHER: PASS, NEW: ASSERT}, None, task_type="feature",
+                          repairs=False)
+    assert spec_hint.retired_fact(before, "feature") == {
+        "pattern": spec_hint.RETIRED, "tests": [OLD]}
+
+
 def test_a_feature_that_left_every_existing_test_shows_nothing():
     rows = matrix.build({OTHER: PASS}, {OTHER: PASS, NEW: ASSERT}, None)
     assert spec_hint.retired_fact(rows, "feature") is None
