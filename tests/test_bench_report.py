@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agentctl import cost, debuglog  # noqa: E402
-from scripts.bench import actions, facts, orders, record, report  # noqa: E402
+from scripts.bench import actions, facts, money, orders, record, report  # noqa: E402
 
 STANDING = orders.load("standing")
 BASE = dt.datetime(2026, 12, 17, 9, 0, 0, tzinfo=dt.timezone.utc)
@@ -1092,6 +1092,27 @@ def test_the_report_says_in_words_by_how_much_a_closed_step_overran_its_cap():
     assert ("**Over its cap:** openrouter spent 8.0458 USD, 0.0458 USD more than its"
             " cap of 8 USD") in text
     assert "what was in flight when the step stopped" in text
+
+
+def test_the_report_says_why_a_step_was_halted():
+    """A halt for a figure that could not be read, and one for a provider's
+    answer that the account has no money left, are told apart; a halt recorded
+    before the second existed is the first."""
+    empty = money.empty_reason("the last attempt of Task 256",
+                               "infra: EndpointError: HTTP 400: Your credit balance"
+                               " is too low")
+    text = _money_text(_step(
+        halts=[{"at": "2026-12-17T09:30:00Z", "reason": "HTTP 503",
+                "resumed_at": "2026-12-17T09:40:00Z"}],
+        halted={"at": "2026-12-17T10:10:00Z", "cause": money.EMPTY_CAUSE,
+                "reason": empty}))
+    assert ("Halted at 2026-12-17T09:30:00Z because a figure could not be read"
+            " (HTTP 503); resumed at 2026-12-17T09:40:00Z.") in text
+    assert ("Halted at 2026-12-17T10:10:00Z because a provider answered that the"
+            " account has no money left (the last attempt of Task 256: infra:"
+            " EndpointError: HTTP 400: Your credit balance is too low); the work that"
+            " would start next could not succeed — top the account up, or raise the"
+            " spent limit or wait until it resets, before `resume`; not resumed.") in text
 
 
 def test_a_step_recorded_before_allowances_is_reported_without_one():

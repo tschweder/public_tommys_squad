@@ -42,6 +42,12 @@ same way.
 
 A value in an arm file is what `PUT /api/endpoints/<profile>` takes: a
 provider's name, a model id, the *name* of a key variable — never a key.
+
+Every key of the file is one the harness knows (:data:`SQUAD_KEYS`,
+:data:`CLAUDE_CODE_KEYS`), and every profile under `endpoints` is one the
+repository ships. Anything else is refused with the keys that are known: a
+key dropped without a word would let a run be paid for as one configuration
+and run as another.
 """
 from __future__ import annotations
 
@@ -66,6 +72,8 @@ ENDPOINT_KEYS = ("provider", "model", "base_url", "api_key_env", "temperature",
                  "request_timeout", "briefing")
 CLAUDE_CODE_KEYS = ("model", "image", "network", "proxy", "env_file", "effort",
                     "max_usd", "timeout", "tools", "user", "bare")
+#: The keys a squad Arm's file may hold.
+SQUAD_KEYS = ("name", "kind", "shape", "strong", "cheap", "endpoints", "holdout")
 #: How a key variable is named (agentctl/endpoints.py, KEY_ENV_RE).
 _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]*_API_KEY$")
 
@@ -100,6 +108,19 @@ def _settings(value, where: str) -> dict:
     return dict(value)
 
 
+def _known(keys, known, where: str) -> None:
+    """Refuse every key that is not one of ``known``, naming them all."""
+    unknown = sorted(str(key) for key in keys if key not in known)
+    if unknown:
+        named = ", ".join(f"`{key}`" for key in unknown)
+        raise ArmError(
+            f"{named} {'is no key' if len(unknown) == 1 else 'are no keys'} of"
+            f" {where}: the keys it knows are"
+            f" {', '.join(f'`{key}`' for key in known)}. A key the harness does"
+            f" not know would be dropped without a word, and the run would not"
+            f" be the one its file describes")
+
+
 def validate(arm) -> dict:
     """The arm, checked; a refusal for one that cannot be run."""
     if not isinstance(arm, dict):
@@ -109,6 +130,8 @@ def validate(arm) -> dict:
     kind = arm.get("kind")
     if kind not in KINDS:
         raise ArmError(f"an arm's kind is one of {', '.join(KINDS)}, got {kind!r}")
+    _known(arm, ("name", "kind", *CLAUDE_CODE_KEYS) if kind == "claude-code"
+           else SQUAD_KEYS, f"a {kind} Arm")
     if kind == "claude-code":
         for key in ("model", "image"):
             if not isinstance(arm.get(key), str) or not arm[key].strip():
@@ -141,6 +164,14 @@ def validate(arm) -> dict:
     endpoints = arm.get("endpoints") or {}
     if not isinstance(endpoints, dict):
         raise ArmError("`endpoints` maps a profile to its Endpoint Settings")
+    shipped = profile_names()
+    strange = sorted(str(profile) for profile in endpoints if profile not in shipped)
+    if strange:
+        raise ArmError(
+            f"{', '.join(f'`endpoints.{profile}`' for profile in strange)} names no"
+            f" Agent Profile the repository ships: the profiles are"
+            f" {', '.join(f'`{profile}`' for profile in shipped)}. Endpoint Settings"
+            f" for a profile no Worker runs would be dropped without a word")
     checked["endpoints"] = {profile: _settings(value, f"`endpoints.{profile}`")
                             for profile, value in endpoints.items()}
     holdout = arm.get("holdout", False)

@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from scripts.bench import (actions, arms, claude_code, drive, grading, host,  # noqa: E402
-                           orders, record, review, watch)
+                           money, orders, record, review, watch)
 
 STANDING = orders.load("standing")
 PROFILES = ["crosscheck", "docwriter", "holdout", "implementer-small", "modelwriter",
@@ -115,6 +115,44 @@ def test_a_custom_arm_names_every_profile_itself():
 def test_an_arm_that_cannot_be_run_is_refused_by_what_is_wrong(arm, said):
     with pytest.raises(arms.ArmError, match=said):
         arms.validate(arm)
+
+
+def test_a_key_the_harness_does_not_know_is_refused_with_the_keys_it_knows(tmp_path):
+    """A key dropped without a word would let a run be paid for as one
+    configuration and run as another: the refusal names the key and every key
+    the arm's kind knows, from the file as from a mapping."""
+    with pytest.raises(arms.ArmError) as refused:
+        arms.validate({"name": "x", "kind": "squad", "shape": "all-cheap",
+                       "cheap": CHEAP, "holdut": True})
+    said = str(refused.value)
+    assert "`holdut`" in said
+    assert all(f"`{key}`" in said for key in arms.SQUAD_KEYS)
+    assert "holdout" in arms.SQUAD_KEYS and "holdut" not in arms.SQUAD_KEYS
+    with pytest.raises(arms.ArmError) as refused:
+        arms.validate(dict(CC_ARM, shape="mixed", cheap=CHEAP))
+    said = str(refused.value)
+    assert "`cheap`" in said and "`shape`" in said
+    assert all(f"`{key}`" in said for key in ("name", "kind", *arms.CLAUDE_CODE_KEYS))
+    path = tmp_path / "arm.yaml"
+    path.write_text("name: x\nkind: squad\nshape: all-cheap\n"
+                    "cheap: {provider: openrouter, model: a-cheap-model}\n"
+                    "hold-out: true\n")
+    with pytest.raises(arms.ArmError, match="`hold-out`"):
+        arms.load(path)
+
+
+def test_an_arm_that_switches_documentation_is_refused_until_the_harness_knows_the_switch():
+    with pytest.raises(arms.ArmError, match="`docs`"):
+        arms.validate({"name": "docs-on", "kind": "squad", "shape": "all-cheap",
+                       "cheap": CHEAP, "docs": True})
+
+
+def test_endpoint_settings_for_a_profile_the_repository_does_not_ship_are_refused():
+    with pytest.raises(arms.ArmError) as refused:
+        arms.validate({"name": "x", "kind": "squad", "shape": "all-cheap",
+                       "cheap": CHEAP, "endpoints": {"plannr": STRONG}})
+    said = str(refused.value)
+    assert "`endpoints.plannr`" in said and "`planner`" in said
 
 
 def test_a_key_pasted_where_a_variables_name_belongs_is_not_repeated():
@@ -828,6 +866,73 @@ def test_the_watch_command_reads_on_an_interval_of_sixty_seconds_by_default():
     assert args.read_every == 30.0
 
 
+# --- a provider's answer that the account is empty ------------------------------------------------
+#
+# Anthropic's answers in the mixed run of 2026-12-17, word for word
+# (tests/test_bench_money.py):
+# the watcher reads them where the product wrote them — a Task's last attempt,
+# the error that ended the Planner's turn — and the step is halted.
+
+
+def test_the_watcher_halts_when_a_tasks_last_attempt_met_an_empty_account():
+    from test_bench_money import ANTHROPIC_TASK
+
+    busy = {"ended": False, "question": None, "last_seq": 5, "replied": True}
+    world = WatchWorld([([_task(1, "building", last_reason=ANTHROPIC_TASK, last_at=100.0),
+                          _task(2, "queued")], busy)])
+    found = watch.watch(world.deps(), project="zins", wave=2, max_seconds=600, poll=20,
+                        answers_since=50.0)
+    assert [(item["what"], item["halt"], item["cause"]) for item in found] == [
+        ("guard", True, money.EMPTY_CAUSE)]
+    assert "Task 1" in found[0]["say"] and "credit balance is too low" in found[0]["say"]
+
+
+def test_the_watcher_halts_when_the_planners_turn_ended_on_an_empty_account():
+    from test_bench_money import ANTHROPIC_PLANNER
+
+    ended = {"ended": True, "question": None, "last_seq": 49, "replied": False,
+             "how": "error", "answer": ANTHROPIC_PLANNER, "last_at": 100.0}
+    world = WatchWorld([([], ended)])
+    found = watch.watch(world.deps(), project="termine", wave=2, max_seconds=600,
+                        poll=20, answers_since=50.0)
+    assert [item["what"] for item in found] == ["guard"]
+    assert "session event 49" in found[0]["say"]
+    assert "credit balance is too low" in found[0]["say"]
+
+
+def test_an_answer_met_before_the_step_was_opened_or_resumed_halts_nothing():
+    from test_bench_money import ANTHROPIC_TASK
+
+    idle = {"ended": False, "question": None, "last_seq": 5, "replied": True}
+    failed = _task(1, "failed", failure_reason=ANTHROPIC_TASK,
+                   last_reason=ANTHROPIC_TASK, last_at=40.0)
+    world = WatchWorld([([failed], idle)])
+    found = watch.watch(world.deps(), project="zins", wave=2, max_seconds=600, poll=20,
+                        answers_since=50.0)
+    assert [item["what"] for item in found] == ["failed"]
+
+
+def test_the_same_words_from_a_test_or_a_model_are_no_providers_answer():
+    said = ("green: tests/test_konto.py::test_k3 failed: AssertionError:"
+            " 'Your credit balance is too low' != 'ok'")
+    refused = {"ended": True, "question": None, "last_seq": 7, "replied": False,
+               "how": "error", "last_at": 100.0,
+               "answer": "the model refused the request: your credit balance is too low"}
+    assert watch.account_empty([_task(1, "failed", last_reason=said, last_at=100.0)],
+                               refused, since=50.0) == []
+
+
+def test_the_watcher_returns_when_the_guards_reading_meets_an_empty_account():
+    busy = {"ended": False, "question": None, "last_seq": 5, "replied": True}
+    world = WatchWorld([([_task(1, "building")], busy)])
+    world.check = lambda when, **where: {
+        "stopped": False, "empty": ["openrouter: the key has 0 USD left"],
+        "reason": "a provider answered that the account has no money left"}
+    found = watch.watch(world.deps(), project="zins", wave=1, max_seconds=600, poll=20)
+    assert found == [{"what": "guard",
+                      "say": "a provider answered that the account has no money left"}]
+
+
 # --- what the first paid checkpoint showed the watcher missed ---------------------------------
 
 
@@ -1488,6 +1593,25 @@ def test_the_watcher_reads_a_plans_tasks_with_their_blockers_from_the_queue(conn
     assert watch.tasks_of(conn, []) == []
 
 
+def test_the_watcher_reads_each_tasks_last_finished_attempt_and_when_it_ended(conn):
+    from test_bench_report import (BASE, make_attempt, make_project, make_session,
+                                   make_task, make_worker)
+
+    project = make_project(conn, "bd-zins")
+    session = make_session(conn, project)
+    building = make_task(conn, project, session, "building")
+    worker = make_worker(conn, building, "test", "testwriter")
+    make_attempt(conn, building, worker, start=0, seconds=10, outcome="fail",
+                 reason="matrix: x")
+    make_attempt(conn, building, worker, start=20, seconds=5, attempt_no=2,
+                 outcome="infra_error", reason="infra: EndpointError: HTTP 400: y")
+    untried = make_task(conn, project, session, "queued")
+    tasks = {task["id"]: task for task in watch.tasks_of(conn, [session])}
+    assert tasks[building]["last_reason"] == "infra: EndpointError: HTTP 400: y"
+    assert tasks[building]["last_at"] == BASE.timestamp() + 25
+    assert (tasks[untried]["last_reason"], tasks[untried]["last_at"]) == ("", None)
+
+
 def test_the_plan_is_read_with_what_the_planners_harness_and_the_log_say(
         conn, tmp_path, monkeypatch):
     from test_bench_report import (at, make_project, make_session, make_task,
@@ -1694,6 +1818,116 @@ def test_a_halt_for_an_unreadable_figure_has_a_way_back(tmp_path, monkeypatch, c
     kinds = [line["kind"] for line in actions.read(run.actions)]
     assert kinds == ["order", "halt", "resume"]
     assert drive.main(["yes", *plan, "--text", "Ja."]) == 0
+
+
+def test_an_empty_account_halts_the_step_pauses_the_run_and_resume_is_the_way_back(
+        tmp_path, monkeypatch, capsys):
+    from test_bench_money import ANTHROPIC_TASK
+
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    plan = [*common, "--project", "zins", "--wave", "1"]
+    assert drive.main(["step-open", *common, "--step", "s1", *STEP]) == 0
+    assert drive.main(["order", *plan]) == 0
+
+    def step():
+        return json.loads(run.money.read_text())["steps"][0]
+
+    met = {"at": money._epoch(step()["opened_at"]) + 0.5}
+    monkeypatch.setattr(drive, "_read_plan", lambda run, project, wave: (
+        [_task(7, "building", last_reason=ANTHROPIC_TASK, last_at=met["at"])],
+        {"ended": False, "question": None, "last_seq": 1, "replied": True}))
+    capsys.readouterr()
+    assert drive.main(["watch", *plan, "--max-seconds", "0"]) == 3
+    said = capsys.readouterr().out
+    assert "Task 7" in said and "credit balance is too low" in said
+    assert set(panel.control.values()) == {"paused"}
+    assert step()["halted"]["cause"] == money.EMPTY_CAUSE and step()["stopped"] is None
+    # Nothing that can spend starts while it is halted.
+    assert drive.main(["yes", *plan, "--text", "Ja."]) == 3
+    assert "credit balance is too low" in capsys.readouterr().err
+    # The way back is the one a halt always had: `resume`, once there is money.
+    assert drive.main(["resume", *common]) == 0
+    assert set(panel.control.values()) == {"running"}
+    assert [line["kind"] for line in actions.read(run.actions)] == [
+        "order", "halt", "resume"]
+    # The answer met before the resume halts nothing again; a new one does.
+    resumed = money._epoch(step()["halts"][0]["resumed_at"])
+    met["at"] = resumed - 1
+    assert drive.main(["watch", *plan, "--max-seconds", "0"]) == 0
+    met["at"] = resumed + 0.5
+    assert drive.main(["watch", *plan, "--max-seconds", "0"]) == 3
+    assert step()["halted"]["cause"] == money.EMPTY_CAUSE
+
+
+#: A step whose figure is the OpenRouter key's own answer.
+KEY_STEP = ["--go-by", "Thomas", "--go-at", "2026-12-17T09:00:00Z", "--cap",
+            "openrouter=5", "--source", "openrouter=openrouter-key:OPENROUTER_API_KEY"]
+#: The key as read before the first step of 2026-12-20 (a weekly limit of 50 USD,
+#: 24.56 left), and the same key 0.50 USD later with nothing left of its limit:
+#: under the step's cap, so it is the empty account that halts and no cap.
+KEY_READ = {"data": {"usage": 25.438944419, "usage_weekly": 25.4377, "limit": 50,
+                     "limit_remaining": 24.56, "limit_reset": "weekly"}}
+KEY_SPENT = {"data": {"usage": 25.938944419, "usage_weekly": 50.0, "limit": 50,
+                      "limit_remaining": 0, "limit_reset": "weekly"}}
+
+
+def _key_answers(monkeypatch) -> list:
+    """The key's own answers, as a test sets them: the last one is read. The
+    reading is the real one; only the address it fetches is a fake."""
+    real = money.openrouter_key
+    answers = [KEY_READ]
+    monkeypatch.setattr(money, "openrouter_key", lambda env, path="": real(
+        env, path, fetch=lambda url, headers: answers[-1], environ={env: "k-secret"},
+        base="https://provider.example/api/v1"))
+    return answers
+
+
+def _pauses(panel) -> list:
+    return [call for call in panel.calls
+            if call[1].endswith("/control") and call[2] == {"desired": "paused"}]
+
+
+def test_the_guard_command_halts_the_step_and_pauses_the_run_once_on_an_empty_account(
+        tmp_path, monkeypatch, capsys):
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    answers = _key_answers(monkeypatch)
+    assert drive.main(["step-open", *common, "--step", "s1", *KEY_STEP]) == 0
+    assert drive.main(["guard", *common]) == 0
+    assert _pauses(panel) == []
+    answers.append(KEY_SPENT)
+    capsys.readouterr()
+    assert drive.main(["guard", *common]) == 3
+    said = capsys.readouterr().out
+    assert "0 USD left of its limit" in said and "k-secret" not in said
+    assert set(panel.control.values()) == {"paused"} and len(_pauses(panel)) == 5
+    step = json.loads(run.money.read_text())["steps"][0]
+    assert step["halted"]["cause"] == money.EMPTY_CAUSE and step["stopped"] is None
+    # The next reading meets the same answer: exit code 3 again, and the run is
+    # not paused a second time.
+    assert drive.main(["guard", *common]) == 3
+    assert len(_pauses(panel)) == 5
+    assert [line["kind"] for line in actions.read(run.actions)] == ["halt"]
+
+
+def test_the_watch_command_halts_the_step_when_its_reading_meets_an_empty_account(
+        tmp_path, monkeypatch, capsys):
+    panel, run, common = _driven(tmp_path, monkeypatch)
+    plan = [*common, "--project", "zins", "--wave", "1"]
+    answers = _key_answers(monkeypatch)
+    assert drive.main(["step-open", *common, "--step", "s1", *KEY_STEP]) == 0
+    assert drive.main(["order", *plan]) == 0
+    answers.append(KEY_SPENT)
+    capsys.readouterr()
+    assert drive.main(["watch", *plan, "--max-seconds", "0"]) == 3
+    assert "0 USD left of its limit" in capsys.readouterr().out
+    assert set(panel.control.values()) == {"paused"} and len(_pauses(panel)) == 5
+    step = json.loads(run.money.read_text())["steps"][0]
+    assert step["halted"]["cause"] == money.EMPTY_CAUSE and step["stopped"] is None
+    assert [line["kind"] for line in actions.read(run.actions)] == ["order", "halt"]
+    # Nothing that can spend starts while the key says so.
+    assert drive.main(["yes", *plan, "--text", "Ja."]) == 3
+    assert drive.main(["resume", *common]) == 2
+    assert "0 USD left of its limit" in capsys.readouterr().err
 
 
 def test_a_halted_step_can_be_closed_though_its_tasks_never_end(tmp_path, monkeypatch,

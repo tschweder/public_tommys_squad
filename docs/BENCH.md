@@ -98,7 +98,14 @@ files several Tasks change are named at the top of `suite.yaml`.
    project, and the benchmark does not set it. Without it the first Task is
    refused by the engine and the run ends there, saying so.
 3. **The prices.** `config/prices.yaml` names every model the environment
-   uses.
+   uses, each row with where and when its figures were read. A model served
+   through OpenRouter has the list price of OpenRouter's public model list,
+   marked as an estimate: OpenRouter chooses one of several endpoints for each
+   request, each with a price of its own, and the list names the cheapest.
+   Such a provider answers what its cache served only as a count that is never
+   priced, so every prompt token of the model is priced at the input price and
+   it needs no cache price. Money that must hold is the key's own usage at
+   OpenRouter, which the Money Guard's `openrouter-key` source reads.
 4. **The seed.**
 
    ```bash
@@ -362,6 +369,12 @@ and `all-strong` put one model everywhere. The Arm for Claude Code alone
 names its model, its image, its network and proxy, its key file and
 `max_usd`, the most one session may spend (`kind: claude-code`).
 
+`create` refuses a file with a key the harness does not know for the Arm's
+kind, and Endpoint Settings under `endpoints` for a profile the repository
+does not ship. The refusal names the key and every key that is known. A key
+dropped without a word would let a run be paid for as one configuration and
+run as another.
+
 **2. The run and its projects.**
 
 ```bash
@@ -459,7 +472,8 @@ drive grade  --run cp1 --project zins --wave 1      # before the next Wave's com
 one line per thing that waits: a question or a reply of the Planner, drafts
 that wait for the go, a pull request that waits for its merge, a failed Task
 (one already handed to the Planner with `replan` is not named again), a
-Stalled Task, a finished plan, the Money Guard's stop, or the end of
+Stalled Task, a finished plan, the Money Guard's stop or halt — a provider's
+answer that the account is empty among its causes — or the end of
 `--max-seconds`. A reply of the Planner counts as its last word only when the
 Planner's harness recorded that it called no tool; a message sent while a
 turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
@@ -718,6 +732,40 @@ halted step can also be closed with `step-close`, with what could not be
 read written down; the projects then stay paused until the next step opens,
 which needs figures that read. The guard never assumes that nothing was
 spent.
+
+**A provider that answers that the account is empty halts the step too.** A
+cap does not see the account behind it. In the mixed run of 2026-12-17 the
+strong model's account ran out of credit at 19.15 USD of a cap of 55, every
+request to that provider failed from then on, and work that could not
+succeed went on starting. So the guard reads the providers' own answers:
+
+- `watch` reads the last finished attempt of each Task of the plan, when it
+  failed at the gate `infra` or `config`, and the error that ended the
+  Planner's turn. These are the places where the product writes what an
+  endpoint answered; a test or a model that says the same words is not read.
+- It looks for the words a provider uses for an account or a key with no
+  money left: Anthropic's "credit balance is too low", as it answered in that
+  run, and OpenRouter's insufficient credits (HTTP 402) and its spent budget
+  or key limit (HTTP 403, "Budget limit exceeded"), as OpenRouter's public
+  error reference names them. OpenRouter's 402 for money still in flight is
+  not one of them: its limits reference calls it a wait (the reason
+  `in_flight_budget_exhausted`, the source `openrouter_in_flight_budget`), so
+  it halts nothing, even when the product has kept only the first 300
+  characters of it.
+- The `openrouter-key` source reads the same from the key's own answer:
+  nothing left of the key's limit or of its budget.
+
+Then the step is halted as for a figure that cannot be read. The halt names
+where the answer was met and the provider's words; the run's projects are
+paused, a running Planner turn is stopped, every action that can spend is
+refused with exit code 3, and the report names the cause. Nothing is
+cancelled, and the step can be closed and graded as it stands. A step is not
+opened on a key that answers that nothing is left. Top the account up (or,
+when the provider's words name a spent limit of the key or a spent budget,
+raise it or wait until it resets), then `drive resume`: it goes on when every figure reads under its cap and no
+reading still says that the account is empty. An answer met before the step
+was opened or last resumed halts nothing again. What a Claude Code session
+answers is not read.
 
 What the guard cannot do: it records the go it is told and cannot verify it,
 and a Planner turn that is running when a step is closed is not waited for.

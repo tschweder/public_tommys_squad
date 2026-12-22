@@ -123,19 +123,39 @@ def price(monkeypatch, tmp_path, text=PRICES_YAML) -> None:
     monkeypatch.setattr(panel_metrics, "PRICES_PATH", write_prices(tmp_path, text))
 
 
+def _comment_above(text: str, model: str) -> str:
+    """The comment lines that stand directly above a model's row."""
+    lines = text.splitlines()
+    row = lines.index(f"  {model}:")
+    above = []
+    for line in reversed(lines[:row]):
+        if not line.strip().startswith("#"):
+            break
+        above.insert(0, line.strip().lstrip("#").strip())
+    return " ".join(above)
+
+
 def test_the_committed_prices_file_prices_the_models_it_sources():
-    """The repository prices exactly the models whose list price the owner
-    entered, with the source and its date in the file — and no other model: a
-    price is still never invented."""
+    """The repository prices exactly the models whose list price was read from
+    a named source on a named date, with the source and the date in the file —
+    and no other model: a price is still never invented.
+
+    Five rows: the three entered on 2026-10-06, the cache read of the second
+    corrected to the 0.10 USD Anthropic's own page names; a successor at the
+    same price per token; and an open model at OpenRouter's list price, marked
+    as an estimate, with no cache price. The two rows added on 2026-12-22 are
+    found by their figures and not named: no model name enters a test."""
     path = ROOT / "config" / "prices.yaml"
     prices = cost.load_prices(path)
+    named = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
 
-    assert set(prices) == {"claude-opus-5-5", "claude-sonnet-5-5",
-                           "claude-haiku-5-5"}
+    assert named <= set(prices) and len(prices) == 5
     assert (prices["claude-opus-5-5"].input_per_million,
             prices["claude-opus-5-5"].output_per_million) == (4, 20)
-    assert (prices["claude-sonnet-5-5"].input_per_million,
-            prices["claude-sonnet-5-5"].output_per_million) == (2, 10)
+    corrected = prices["claude-sonnet-5-5"]
+    assert (corrected.input_per_million, corrected.output_per_million) == (2, 10)
+    assert (corrected.cache_read_per_million, corrected.cache_write_per_million) == \
+        (Decimal("0.10"), Decimal("2.50"))
     haiku = prices["claude-haiku-5-5"]
     assert (haiku.input_per_million, haiku.output_per_million) == \
         (Decimal("0.1"), Decimal("0.5"))
@@ -145,6 +165,44 @@ def test_the_committed_prices_file_prices_the_models_it_sources():
     assert {price.currency for price in prices.values()} == {"USD"}
     text = path.read_text(encoding="utf-8")
     assert "2026-10-06" in text and "Source" in text
+
+    others = sorted(set(prices) - named)
+    successor = [model for model in others if prices[model] == corrected]
+    assert len(successor) == 1, "a successor priced as the corrected row is"
+    open_model, = set(others) - set(successor)
+    listed = prices[open_model]
+    assert (listed.input_per_million, listed.output_per_million) == \
+        (Decimal("0.02"), Decimal("0.15"))
+    assert listed.cache_read_per_million is None and listed.above_prompt_tokens is None
+    said = _comment_above(text, successor[0])
+    assert "2026-12-22" in said and "platform.claude.com" in said
+    said = _comment_above(text, open_model)
+    assert "2026-12-22" in said and "openrouter.ai" in said and "estimate" in said
+
+
+def test_a_model_whose_provider_counts_its_cache_only_as_cached_is_priced_without_one():
+    """An OpenAI-compatible provider — OpenRouter among them — answers what its
+    server's cache served only as `cached`, which the loop counts and never
+    prices (`tests/test_model_client.py`): the request carries no cache read
+    or write, so the shipped row without a cache price prices it, every prompt
+    token at the input price. It is found by having no cache price, not by
+    its name."""
+    from scripts.bench import costs as bench_costs
+    from scripts.bench import facts as bench_facts
+
+    prices = cost.load_prices(ROOT / "config" / "prices.yaml")
+    open_model, = [model for model, price in prices.items()
+                   if price.cache_read_per_million is None]
+    # 5240 prompt tokens, 5172 of them `cached`, and 57 out, as the loop records
+    # an OpenAI-compatible reply: no `tokens_cache_read`, no `tokens_cache_write`.
+    expected = (Decimal(5240) * Decimal("0.02")
+                + Decimal(57) * Decimal("0.15")) / Decimal(1_000_000)
+    assert bench_costs.request_cost(open_model, 5240, 57, prices) == expected
+    usage = bench_facts._usage([(open_model, 5240, 57, 0, 0)], prices)
+    assert usage["unpriced"] == [] and usage["usd"] == expected
+    # A cache read reported for it would leave it unpriced, never priced as if
+    # nothing had been cached.
+    assert bench_costs.request_cost(open_model, 5240, 57, prices, 5172, 0) is None
 
 
 # --- a price with a second tier ---------------------------------------------------

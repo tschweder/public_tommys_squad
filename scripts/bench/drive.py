@@ -14,7 +14,8 @@ counted (`docs/BENCH.md` has the whole walk-through):
     step-open       a paid step: the go it runs under and its caps
     step-close      read every figure once more and close the step
     guard           a reading of the money guard, now
-    resume          take up a step that was halted for an unreadable figure
+    resume          take up a step that was halted for an unreadable figure, or
+                    for a provider's answer that the account had no money left
 
     commit          the owner's own commit that begins a wave
     order           the wave's order: one Planner session and its first message
@@ -403,7 +404,8 @@ def _create(args) -> int:
 
 def _halt_once(owner, run, guard, reason: str) -> None:
     """Pause the run's projects the first time the step is seen stopped at a
-    cap, or halted for a figure that could not be read."""
+    cap, or halted for a figure that could not be read or for a provider's
+    answer that the account has no money left."""
     step = guard.step() or {}
     since = step.get("stopped") or step.get("halted")
     if not since:
@@ -751,10 +753,10 @@ def _run_command(args) -> int:
         status = guard.check("on-request")
         _say({**status, "spent": {provider: str(amount)
                                   for provider, amount in status["spent"].items()}})
-        if status["stopped"]:
+        if status["stopped"] or status["empty"]:
             _halt_once(owners.Owner(_owner_deps(), run, suite, guard), run, guard,
                        status["reason"])
-        return 3 if status["stopped"] else 0
+        return 3 if status["stopped"] or status["empty"] else 0
     if command == "grade":
         return _grade(args, run, suite)
     if command == "review-prepare":
@@ -834,12 +836,15 @@ def _owner_command(args, run, guard, owner) -> int:
             watch.Deps(read=lambda: _read_plan(run, args.project, args.wave),
                        check=check),
             project=args.project, wave=args.wave, max_seconds=args.max_seconds,
-            poll=args.poll, quiet=args.quiet_seconds, read_every=args.read_every)
+            poll=args.poll, quiet=args.quiet_seconds, read_every=args.read_every,
+            answers_since=guard.since())
         for item in found:
             print("WAITS:", item["say"])
         if found and found[0]["what"] == "guard":
-            if blind:
-                guard.halt(found[0]["say"])
+            if blind or found[0].get("halt"):
+                # The Money Guard's own halt, for a figure it could not read or
+                # for a provider's answer that the account has no money left.
+                guard.halt(found[0]["say"], cause=found[0].get("cause"))
             _halt_once(owner, run, guard, found[0]["say"])
             return 3
         return 0

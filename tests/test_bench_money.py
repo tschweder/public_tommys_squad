@@ -14,7 +14,9 @@ provider is asked and nothing is spent — that
 - **at the cap the step is stopped**: the guard says so, refuses every
   further action that can spend, and keeps count of what it refused;
 - **a figure that cannot be read stops spending too**: the guard never
-  assumes that nothing was spent.
+  assumes that nothing was spent;
+- **a provider that answers that the account is empty halts the step**, with
+  the provider's own words, and `resume` stays the way back.
 """
 from __future__ import annotations
 
@@ -38,12 +40,15 @@ class Usage:
         self.figures = {name: Decimal(str(value)) for name, value in figures.items()}
         self.reads: list[str] = []
         self.broken = ""
+        self.empty = ""
 
     def resolve(self, spec: str):
         def read() -> Decimal:
             self.reads.append(spec)
             if self.broken:
                 raise money.Refused(self.broken)
+            if self.empty:
+                raise money.AccountEmpty(self.empty, self.figures[spec])
             return self.figures[spec]
         return read
 
@@ -469,6 +474,258 @@ def test_a_halted_step_can_be_closed_even_when_its_figure_cannot_be_read(tmp_pat
 def test_halting_needs_an_open_step(tmp_path):
     with pytest.raises(money.Refused, match="no paid step is open"):
         a_guard(tmp_path, Usage(key="0")).halt("x")
+
+
+# --- a halt when a provider answers that the account is empty ----------------------------------
+#
+# In the mixed run of 2026-12-17 the Anthropic account ran empty at a
+# queue-priced 19.15 USD of a cap of 55, and the harness went on starting work
+# that could not succeed. The answers below are the providers' own: Anthropic's
+# as that run recorded them; OpenRouter's key route with the figures the two
+# benchmark runs on OpenRouter of 2026-12-20 read from it; and OpenRouter's error
+# statuses with the words of its public error reference
+# (openrouter.ai/docs/api-reference/errors, read on 2026-12-22) — each passed
+# through the product's own handling of an endpoint's answer, so that the words
+# are the ones the queue holds.
+
+#: Anthropic's answer in that run, word for word except for the request ids,
+#: which are replaced by invented ones of the same length: the failure of a
+#: Worker's attempt (`zins`, Task 256) and the error that ended a Planner turn
+#: (`termine`, session event 49), as the run's owner agents quoted them.
+ANTHROPIC_TASK = ("infra: EndpointError: HTTP 400: 400 Your credit balance is too low"
+                  " to access the Anthropic API. Please go to Plans & Billing to upgrade"
+                  " or purchase credits. (request_id: req_011CexampleTaskAnswer001, path:"
+                  " /v1/messages, type: invalid_request_error)")
+ANTHROPIC_PLANNER = ("HTTP 200: Your credit balance is too low to access the Anthropic"
+                     " API. Please go to Plans & Billing to upgrade or purchase credits."
+                     " (request_id: req_011CexamplePlannerAns001, path: /v1/messages,"
+                     " type: invalid_request_error)")
+#: OpenRouter's error reference: what a 402 means, and its example of a spent budget.
+OPENROUTER_402 = ("Your account or API key has insufficient credits. Add more credits"
+                  " and retry the request.")
+OPENROUTER_BUDGET = {"error": {
+    "code": 403,
+    "message": "Budget limit exceeded (weekly limit). Contact your org admin. $52.00 of"
+               " $50.00 used; resets 2026-10-12T00:00:00.000Z.",
+    "metadata": {"limit_source": "openrouter_guardrail_budget",
+                 "remedy_hint": "Wait for the budget window to reset (see"
+                                " metadata.resets_at), or ask your org admin to raise"
+                                " the guardrail budget.",
+                 "scope": "workspace_default_member", "limit_usd": 50, "spend_usd": 52,
+                 "resets_at": "2026-10-12T00:00:00.000Z"}}}
+#: OpenRouter's limits reference (openrouter.ai/docs/api-reference/limits, read on
+#: 2026-12-22), word for word: its example of the 402 for money still in flight,
+#: which is a wait — the reference says to retry once the requests in flight
+#: have settled.
+OPENROUTER_IN_FLIGHT = {"error": {
+    "code": 402,
+    "message": "This request would exceed your available credits given your current"
+               " in-flight requests. Retry after in-flight requests settle, or add"
+               " credits.",
+    "metadata": {"reason": "in_flight_budget_exhausted",
+                 "limit_source": "openrouter_in_flight_budget",
+                 "remedy_hint": "Retry after your in-flight requests settle (see the"
+                                " Retry-After header). Adding credits at"
+                                " https://openrouter.ai/settings/credits raises your"
+                                " in-flight budget, up to a capped ceiling."}}}
+EMPTY_KEY = "OpenRouter answers that the key OPENROUTER_API_KEY has 0 USD left of its limit"
+
+
+def _anthropic_failure(message: str):
+    """What the product makes of Anthropic's answer (agentctl/agent/model.py)."""
+    import anthropic
+    import httpx2
+
+    from agentctl.agent import model
+
+    response = httpx2.Response(400, request=httpx2.Request(
+        "POST", "https://api.anthropic.com/v1/messages"))
+    return model._native_failure(
+        anthropic.BadRequestError(message, response=response, body=None),
+        model_id="a-strong-model")
+
+
+def _openrouter_failure(status: int, reason: str, body: dict, **layout):
+    """What the product makes of an OpenRouter error status; ``layout`` is how
+    the body is written out (``json.dumps``'s own arguments)."""
+    import io
+    import urllib.error
+
+    from agentctl.agent import model
+
+    error = urllib.error.HTTPError(
+        "https://openrouter.ai/api/v1/chat/completions", status, reason, {},
+        io.BytesIO(json.dumps(body, **layout).encode("utf-8")))
+    failure, _said = model._http_failure(error, model_id="an-open-model", sent=())
+    return failure
+
+
+def _attempt_reason(failure, profile="testwriter") -> str:
+    """The attempt's reason the Scheduler writes for it (agentctl/carry.py)."""
+    from agentctl import carry
+    from agentctl.agent import model
+
+    if isinstance(failure, model.EndpointRefused):
+        return f"config: {carry._config_reason(failure, profile)}"
+    return f"infra: {type(failure).__name__}: {failure}"
+
+
+def test_the_product_records_anthropics_answer_as_the_run_did_and_it_reads_as_empty():
+    failure = _anthropic_failure(ANTHROPIC_TASK.split("HTTP 400: ", 1)[1])
+    assert _attempt_reason(failure) == ANTHROPIC_TASK
+    for said in (ANTHROPIC_TASK, ANTHROPIC_PLANNER):
+        assert "credit balance is too low" in money.empty_account(said)
+
+
+def test_openrouters_answers_that_the_money_is_spent_read_as_empty_where_the_product_writes_them():
+    insufficient = _openrouter_failure(402, "Payment Required", {
+        "error": {"code": 402, "message": OPENROUTER_402}})
+    budget = _openrouter_failure(403, "Forbidden", OPENROUTER_BUDGET)
+    for failure in (insufficient, budget):
+        # In a Worker's attempt, and in the error that ends a Planner turn.
+        assert money.empty_account(_attempt_reason(failure))
+        assert money.empty_account(str(failure))
+
+
+def test_the_402_for_money_in_flight_is_a_wait_however_much_of_its_body_is_kept():
+    """OpenRouter's own body of the 402 for money in flight, written compact,
+    spaced or indented. The product keeps 300 characters of a body
+    (agentctl/agent/model.py), and an indented body is cut before its
+    `limit_source`: it still reads as a wait, not as an empty account."""
+    layouts = ({"separators": (",", ":")}, {}, {"indent": 2}, {"indent": 4})
+    for layout in layouts:
+        failure = _openrouter_failure(402, "Payment Required", OPENROUTER_IN_FLIGHT,
+                                      **layout)
+        # In a Worker's attempt, and in the error that ends a Planner turn.
+        assert money.empty_account(_attempt_reason(failure)) == "", layout
+        assert money.empty_account(str(failure)) == "", layout
+    # The indented body is cut where the product cuts it: before `limit_source`.
+    cut = str(_openrouter_failure(402, "Payment Required", OPENROUTER_IN_FLIGHT,
+                                  indent=2))
+    assert "openrouter_in_flight_budget" not in cut
+    assert "in_flight_budget_exhausted" in cut and cut.startswith("HTTP 402")
+
+
+def test_the_words_count_only_where_the_product_wrote_an_endpoints_answer():
+    """A test that fails, or a model that refuses, may say the same words: only
+    an attempt that failed at the gate `infra` or `config`, and an endpoint's
+    error or refusal that ended a Planner turn, are a provider's answer."""
+    for said in ("green: tests/test_konto.py::test_k3 failed: AssertionError:"
+                 " 'Your credit balance is too low' != 'ok'",
+                 "the model refused the request: your credit balance is too low",
+                 "infra: EndpointError: HTTP 400: messages.3: tool_use ids must be"
+                 " unique", "", None):
+        assert money.empty_account(said) == ""
+    long = money.empty_account(ANTHROPIC_TASK + " " + "x" * 1000)
+    assert len(long) <= 400 and "\n" not in long
+
+
+def test_the_openrouter_key_with_no_money_left_says_so_and_still_gives_its_figure():
+    answers = []
+    read = money.openrouter_key("OPENROUTER_API_KEY", "", fetch=lambda *a: answers[-1],
+                                environ={"OPENROUTER_API_KEY": "k-secret"},
+                                base="https://provider.example/api/v1")
+    # The key as read before the first step of 2026-12-20: a weekly limit of
+    # 50 USD, 24.56 left.
+    answers.append({"data": {"usage": 25.438944419, "usage_weekly": 25.4377,
+                             "limit": 50, "limit_remaining": 24.56,
+                             "limit_reset": "weekly"}})
+    assert read() == Decimal("25.438944419")
+    # The same key with its weekly limit spent.
+    answers.append({"data": {"usage": 75.4389, "usage_weekly": 50.0, "limit": 50,
+                             "limit_remaining": 0, "limit_reset": "weekly"}})
+    with pytest.raises(money.AccountEmpty) as empty:
+        read()
+    said = str(empty.value)
+    assert empty.value.usage == Decimal("75.4389")
+    assert "OPENROUTER_API_KEY" in said and "0 USD left" in said and "k-secret" not in said
+    # A key with no limit says nothing about what is left; a spent budget layer does.
+    answers.append({"data": {"usage": 3.5, "limit": None, "limit_remaining": None}})
+    assert read() == Decimal("3.5")
+    answers.append({"data": {"usage": 3.5, "limit": None, "limit_remaining": None,
+                             "effective_budget": {"scope": "api_key", "limit_usd": 50,
+                                                  "spend_usd": 52, "remaining_usd": -2,
+                                                  "reset_interval": "weekly"}}})
+    with pytest.raises(money.AccountEmpty, match="-2 USD left"):
+        read()
+
+
+def test_a_reading_that_meets_an_empty_account_halts_the_step_and_keeps_the_figure(tmp_path):
+    usage = Usage(key="1")
+    guard = opened(tmp_path, usage)
+    usage.figures["key"], usage.empty = Decimal("2"), EMPTY_KEY
+    status = guard.check("interval")
+    step, = guard.summary()
+    assert status["stopped"] is False and status["empty"] == [f"openrouter: {EMPTY_KEY}"]
+    assert step["halted"]["cause"] == money.EMPTY_CAUSE
+    assert EMPTY_KEY in step["halted"]["reason"] and "no money left" in step["halted"]["reason"]
+    # It is the key's limit that is spent here: the way back names that too.
+    assert step["halted"]["reason"].endswith(
+        "top the account up, or raise the spent limit or wait until it resets,"
+        " before `resume`")
+    assert status["reason"] == step["halted"]["reason"]
+    line = json.loads((tmp_path / "usage.jsonl").read_text().splitlines()[-1])
+    assert (line["usage"], line["spent"]) == ("2", "1")
+    # Nothing that can spend is done; ending work costs nothing and is not refused.
+    with pytest.raises(money.Halted, match="no money left"):
+        guard.allow("go")
+    guard.allow("cancel-plan")
+    # The way back is `resume`, and only once the provider no longer says so.
+    with pytest.raises(money.Refused, match="OPENROUTER_API_KEY"):
+        guard.resume()
+    assert guard.step()["halted"] is not None
+    usage.empty = ""
+    assert guard.resume()["step"] == "checkpoint-1"
+    guard.allow("go")
+    assert guard.summary()[0]["halts"][0]["cause"] == money.EMPTY_CAUSE
+
+
+def test_a_step_is_not_opened_on_an_account_its_provider_answers_is_empty(tmp_path):
+    usage = Usage(key="1")
+    usage.empty = EMPTY_KEY
+    with pytest.raises(money.Refused, match="0 USD left"):
+        opened(tmp_path, usage)
+    assert a_guard(tmp_path, usage).summary() == []
+
+
+def test_a_step_halted_for_an_empty_account_is_closed_on_its_last_figure(tmp_path):
+    usage = Usage(key="1")
+    guard = opened(tmp_path, usage)
+    usage.figures["key"], usage.empty = Decimal("3"), EMPTY_KEY
+    guard.check("interval")
+    closed = guard.close_step()
+    assert closed["spent"] == {"openrouter": "2"}
+    assert closed["halted"]["cause"] == money.EMPTY_CAUSE and guard.step() is None
+
+
+def test_a_halt_for_an_answer_met_in_the_queue_names_where_and_what_the_provider_said(
+        tmp_path):
+    guard = opened(tmp_path, Usage(key="1"))
+    reason = money.empty_reason("the last attempt of Task 256",
+                                money.empty_account(ANTHROPIC_TASK))
+    guard.halt(reason, cause=money.EMPTY_CAUSE)
+    assert guard.step()["halted"]["cause"] == money.EMPTY_CAUSE
+    assert "Task 256" in reason and "credit balance is too low" in reason
+    with pytest.raises(money.Halted, match="credit balance is too low"):
+        guard.allow("requeue")
+    # No usage source reads that provider's account: `resume` cannot know
+    # whether it was topped up, and goes on when the figures read.
+    assert guard.resume()["step"] == "checkpoint-1"
+    assert guard.summary()[0]["halts"][0]["cause"] == money.EMPTY_CAUSE
+
+
+def test_a_providers_answer_counts_from_the_steps_opening_or_its_last_resume(tmp_path):
+    now = [1000.0]
+    guard = a_guard(tmp_path, Usage(key="1"), clock=lambda: now[0])
+    assert guard.since() is None
+    guard.open_step("checkpoint-1", by="Thomas", at="2026-12-17T09:00:00Z",
+                    caps={"openrouter": Decimal("8")}, sources={"openrouter": ["key"]})
+    assert guard.since() == 1000.0
+    now[0] = 1500.0
+    guard.halt("unreadable")
+    now[0] = 2000.7
+    guard.resume()
+    assert guard.since() == 2000.0, "a stamp is whole seconds"
 
 
 # --- room for a session that is read only when it has ended ----------------------------------
