@@ -42,12 +42,15 @@ hyphen with no space around it, Markdown's emphasis, code and strike marks
 dropped, a link's text kept and its target dropped, the marks of a block quote
 dropped where its lines are one, every run of white space — line breaks too —
 as one space, and case folded; the quotation's own leading and trailing space
-and sentence marks are dropped. A number, hyphen, plus, ``>`` or ``#`` that
-begins a line of the source otherwise stays: a sentence that wraps before
+and sentence marks are dropped. A block quote's lines in the source are those
+that begin with ``>`` at the text's start, after a blank line, or two or more
+in a row. A number, hyphen, plus, ``>`` or ``#`` that begins any other line of
+the source stays, a list item's too: a sentence that wraps before
 ``14. Dezember`` goes on with that number, and a quotation that leaves it out
-is not word for word. A quotation is found when it stands in one source and begins
-and ends at a word's edge. It is looked for whole first. Only when it is not
-found does an omission mark — ``…``, ``...``, ``[…]``, ``(…)`` — cut it into
+is not word for word, which its refusal says (:attr:`Verdict.unmarked`). A
+quotation is found when it stands in one source and begins and ends at a
+word's edge. It is looked for whole first. Only when it is not found does an
+omission mark — ``…``, ``...``, ``[…]``, ``(…)`` — cut it into
 parts, which must stand in one source in their order; and only when a block
 quote is not found whole is it judged by the quotations it holds, such as
 beside the name of the file it quotes. A quotation, or a part, of fewer than
@@ -138,6 +141,11 @@ _BLOCK = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?>\s?(.*)$")
 _ITEM = re.compile(r"^\s*(?:[-*+]|#{1,6})(?:\s|$)")
 #: The marks of a block quote at a line's start.
 _QUOTE_MARKS = re.compile(r"^\s*(?:>\s?)+")
+#: The number or mark that begins a line of a list, a heading or a block
+#: quote. A quotation that leaves one out is not word for word; read without
+#: them, the owner's words only tell a refusal that it did
+#: (:attr:`Verdict.unmarked`).
+_LINE_MARKS = re.compile(r"^\s*(?:(?:#{1,6}|[-*+]|\d+[.)]|>)(?:\s+|$)|>)+")
 _LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _TRIM = " \t.,;:!?\"'"
 
@@ -156,10 +164,12 @@ class OwnerWords:
     owner's answers one per question, without the Planner's question text;
     ``files`` the ``(path, text)`` of every file only the owner changes that the
     session read; ``owner_only`` the project's patterns for such files, which a
-    refusal names when none was read. ``spoke_after_replan`` is whether a message
-    or an answer of the owner stands after the latest re-plan message of the
-    session (after its start when there is none), and ``replanned`` whether the
-    session holds a re-plan message at all.
+    refusal names when none was read; ``record`` the path of the project's
+    Decision Record, which a refusal names as no such file, because the Planner
+    holds it in its prompt and may quote it. ``spoke_after_replan`` is whether a
+    message or an answer of the owner stands after the latest re-plan message of
+    the session (after its start when there is none), and ``replanned`` whether
+    the session holds a re-plan message at all.
     """
 
     said: tuple = ()
@@ -167,6 +177,7 @@ class OwnerWords:
     owner_only: tuple = ()
     spoke_after_replan: bool = False
     replanned: bool = False
+    record: str | None = None
 
 
 @dataclass(frozen=True)
@@ -175,12 +186,17 @@ class Verdict:
 
     ``quotations`` as written; ``missing`` those not found word for word;
     ``short`` those under :data:`MIN_WORDS` words that are no whole message or
-    answer of the owner.
+    answer of the owner; ``unmarked`` those of ``missing`` that would be found
+    if the number or mark that begins a line of the owner's words were not
+    there — a quotation over two items of the owner's list that leaves out the
+    second one's number — which the refusal tells how to quote. They stay
+    missing.
     """
 
     quotations: tuple = ()
     missing: tuple = ()
     short: tuple = ()
+    unmarked: tuple = ()
 
     @property
     def holds(self) -> bool:
@@ -349,12 +365,15 @@ def _unquoted(lines: list[str]) -> list[str]:
     return kept
 
 
-def normalised(text) -> str:
+def normalised(text, *, line_marks: bool = True) -> str:
     """``text`` as it is compared: the typography the module docstring lists
-    taken out, case folded."""
+    taken out, case folded. Without ``line_marks`` the number or mark that
+    begins each line is taken out too, which only a refusal's hint reads."""
     text = unicodedata.normalize("NFKC", str(text or ""))
     text = _LINK.sub(r"\1", text)
-    text = " ".join(_unquoted(text.splitlines()))
+    lines = text.splitlines()
+    text = " ".join(_unquoted(lines) if line_marks
+                    else [_LINE_MARKS.sub("", line) for line in lines])
     text = re.sub(r"[*_`~]", "", text)
     text = text.translate({ord(mark): '"' for mark in QUOTE_MARKS})
     text = text.translate({ord(dash): "-" for dash in DASHES})
@@ -454,11 +473,12 @@ def verdict(section: str, owner: OwnerWords) -> Verdict:
     when it holds any.
     """
     quoted = _quoted(section)
-    sources = [[normalised(text)] for text in owner.said]
+    texts = [[text] for text in owner.said]
     pieces: dict = {}
     for path, text in owner.files:
-        pieces.setdefault(path, []).append(normalised(text))
-    sources += list(pieces.values())
+        pieces.setdefault(path, []).append(text)
+    texts += list(pieces.values())
+    sources = [[normalised(text) for text in source] for source in texts]
     wholes = {_trimmed(text) for text in owner.said}
     judged = []
     for quotation in quoted:
@@ -468,10 +488,16 @@ def verdict(section: str, owner: OwnerWords) -> Verdict:
                           for inner in quotation.inside)
         else:
             judged.append((quotation.text, found))
+    missing = tuple(quotation for quotation, found in judged if found == "missing")
+    unmarked = ()
+    if missing:
+        bare = [[normalised(text, line_marks=False) for text in source] for source in texts]
+        unmarked = tuple(quotation for quotation in missing
+                         if _judged(quotation, bare, wholes) == "found")
     return Verdict(
-        quotations=tuple(quotation.text for quotation in quoted),
-        missing=tuple(quotation for quotation, found in judged if found == "missing"),
-        short=tuple(quotation for quotation, found in judged if found == "short"))
+        quotations=tuple(quotation.text for quotation in quoted), missing=missing,
+        short=tuple(quotation for quotation, found in judged if found == "short"),
+        unmarked=unmarked)
 
 
 # --- the sentences the Planner reads ---------------------------------------------------
@@ -517,6 +543,9 @@ def where_looked(owner: OwnerWords) -> str:
                  f" none: `read_file` reads one.")
     else:
         files = "This project names no file that only the owner changes."
+    if owner.record:
+        files += (f" The Decision Record, {owner.record}, does not count, as you propose"
+                  f" entries to it.")
     return f"{said} {files}"
 
 
@@ -551,6 +580,14 @@ def refusal(found: Verdict, owner: OwnerWords) -> str | None:
             f"{lead} {_listed(_shown(quote) for quote in found.short)}, under three"
             f" words and no whole message or answer of the owner, which shows nothing"
             f" about where the owner said so.")
+    if found.unmarked:
+        one = len(found.unmarked) == 1
+        sentences.append(
+            f"{_listed(_shown(quote) for quote in found.unmarked)}"
+            f" {'leaves' if one else 'leave'} out the number or mark that begins a"
+            f" line where the owner wrote {'it' if one else 'them'}, such as a list"
+            f" item's: quote {'it' if one else 'each'} with that number or mark, or"
+            f" cut it there with […].")
     return " ".join(sentences + [looked, WAY_OUT])
 
 
@@ -649,18 +686,20 @@ def _joined(pieces) -> list[str]:
     return texts
 
 
-def _project(conn, project: str) -> tuple[tuple, frozenset]:
-    """``(patterns, written)``: the project's patterns of files only the owner
-    changes — its own Protected Paths, less ``written`` — and ``written``, the
-    paths in that list that another hand's text reaches by design: the
-    Architecture Model, which the Model Worker adds to, and the Decision
-    Record, whose entries the Planner proposes (``agentctl/decision_proposals.py``)."""
+def _project(conn, project: str) -> tuple[tuple, frozenset, str | None]:
+    """``(patterns, written, record)``: the project's patterns of files only
+    the owner changes — its own Protected Paths, less ``written`` — and
+    ``written``, the paths in that list that another hand's text reaches by
+    design: the Architecture Model, which the Model Worker adds to, and the
+    Decision Record, ``record``, whose entries the Planner proposes
+    (``agentctl/decision_proposals.py``)."""
     row = conn.execute("SELECT protected_paths, architecture_path, decisions_path"
                        " FROM projects WHERE slug = %s", (project,)).fetchone()
     if row is None:
-        return (), frozenset()
+        return (), frozenset(), None
     written = frozenset(path for path in row[1:] if path)
-    return tuple(pattern for pattern in (row[0] or ()) if pattern not in written), written
+    return (tuple(pattern for pattern in (row[0] or ()) if pattern not in written),
+            written, row[2] or None)
 
 
 def of_session(conn, session, project: str) -> OwnerWords:
@@ -669,9 +708,9 @@ def of_session(conn, session, project: str) -> OwnerWords:
     Read in the caller's transaction, which this never ends: filing tools read
     first and write after.
     """
-    patterns, written = _project(conn, project)
+    patterns, written, record = _project(conn, project)
     if not _is_session(session):
-        return OwnerWords(owner_only=patterns)
+        return OwnerWords(owner_only=patterns, record=record)
     said, owner_seqs, replanned_at = [], [], None
     asked: list = []
     for seq, kind, payload in conn.execute(
@@ -707,4 +746,4 @@ def of_session(conn, session, project: str) -> OwnerWords:
     after = replanned_at if replanned_at is not None else 0
     return OwnerWords(said=tuple(said), files=files, owner_only=patterns,
                       spoke_after_replan=any(seq > after for seq in owner_seqs),
-                      replanned=replanned_at is not None)
+                      replanned=replanned_at is not None, record=record)

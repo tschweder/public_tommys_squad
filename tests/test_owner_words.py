@@ -532,10 +532,11 @@ def test_a_wrapped_line_keeps_the_number_or_mark_it_begins_with(source, honest, 
     """A sentence wrapped at a number or a mark goes on with it: it is the
     owner's, and a quotation that leaves it out is not word for word."""
     the_words = words(source)
+    left_out = owner_words.verdict(section(f"- Where: „{dropped}“"), the_words)
 
     assert owner_words.verdict(section(f"- Where: „{honest}“"), the_words).holds
-    assert owner_words.verdict(section(f"- Where: „{dropped}“"),
-                               the_words).missing == (dropped,)
+    assert left_out.missing == (dropped,)
+    assert left_out.unmarked == (dropped,)
 
 
 def test_a_block_quote_in_the_owners_text_is_read_without_its_marks():
@@ -566,6 +567,30 @@ def test_a_block_quote_directly_under_a_line_is_read_without_its_marks():
                                wrapped).holds
     assert owner_words.verdict(section("- Where: „Geprüft werden Beträge 100 Euro“"),
                                wrapped).missing == ("Geprüft werden Beträge 100 Euro",)
+
+
+def test_a_quotation_over_two_items_of_the_owners_list_is_told_to_keep_the_mark():
+    """The second item's number is the owner's text: a quotation that leaves
+    it out is not word for word, and the refusal says what it leaves out and
+    the two ways to quote it — with the number, or cut there."""
+    the_words = words("Bitte so umsetzen:\n1. Erstens gilt die neue Regel.\n"
+                      "2. Zweitens entfällt die alte Regel.")
+    left_out = "Erstens gilt die neue Regel. Zweitens entfällt die alte Regel"
+
+    found = owner_words.verdict(section(f"- Where: „{left_out}“"), the_words)
+    refusal = owner_words.refusal(found, the_words)
+
+    assert found.missing == (left_out,) and found.unmarked == (left_out,)
+    assert (f"“{left_out}” leaves out the number or mark that begins a line where the"
+            " owner wrote it, such as a list item's: quote it with that number or mark,"
+            " or cut it there with […].") in refusal
+    for kept in ("Erstens gilt die neue Regel. 2. Zweitens entfällt die alte Regel",
+                 "Erstens gilt die neue Regel. […] Zweitens entfällt die alte Regel"):
+        assert owner_words.verdict(section(f"- Where: „{kept}“"), the_words).holds, kept
+    invented = owner_words.verdict(section("- Where: „Erstens gilt die alte Regel“"),
+                                   the_words)
+    assert invented.missing and invented.unmarked == ()
+    assert "leaves out the number or mark" not in owner_words.refusal(invented, the_words)
 
 
 def test_words_are_counted_as_a_person_counts_them():
@@ -716,9 +741,10 @@ def test_the_invented_line_is_refused_also_after_the_owner_answered(conn):
 def test_the_honest_wave_2_orders_pass_as_a_planner_files_them_under_the_rule(
         conn, project):
     """The Order points at ``docs/AENDERUNG-2.md``; the session read it, so its
-    words are the owner's, and the quotation comes from there."""
+    words are the owner's, and the quotation comes from there. The project
+    keeps a Decision Record, as the suite's do."""
     slug = f"wave2-{project}"
-    project_id = make_project(conn, slug)
+    project_id = make_project(conn, slug, decisions="DECISIONS.md")
     session = make_session(conn, project_id)
     owner_says(conn, session, order(project))
     read(conn, project_id, session, CHANGE_FILE, owner_file(project))
@@ -869,8 +895,10 @@ def test_the_decision_record_is_not_a_file_only_the_owner_changes(conn):
                                   session))
 
     assert "“Im Zinsplan wird nur am Ende gerundet”" in problems
-    assert "DECISIONS.md" not in problems
+    assert "The check also read" not in problems
     assert "docs/AENDERUNG-2.md" in problems
+    assert ("The Decision Record, DECISIONS.md, does not count, as you propose entries"
+            " to it.") in problems
 
 
 #: A question of the Planner that states the change the Task would make.
