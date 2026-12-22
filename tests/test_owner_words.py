@@ -591,7 +591,7 @@ def test_a_section_without_a_quotation_holds_none():
     assert found.quotations == () and not found.holds
     refusal = owner_words.refusal(found, words("the order"))
     assert "holds no quotation of the owner" in refusal
-    assert "It looked in the owner's 1 message or answer in this session" in refusal
+    assert "The check read the owner's 1 message or answer in this session" in refusal
     assert refusal.endswith(owner_words.WAY_OUT)
 
 
@@ -603,8 +603,9 @@ def test_the_refusal_says_what_was_not_found_where_it_looked_and_what_to_do():
 
     for said_here in ("“the owner allowed it”",
                       "not found, word for word, in what the owner said or wrote",
-                      "the owner's 1 message or answer in this session",
-                      "docs/AENDERUNG-2.md",
+                      "The check read the owner's 1 message or answer in this session",
+                      "The check also read docs/AENDERUNG-2.md, which only the owner"
+                      " changes",
                       "between quotation marks or as a `>` block",
                       "names of tests, files and code between backticks",
                       "ask the owner with `ask_user_question`",

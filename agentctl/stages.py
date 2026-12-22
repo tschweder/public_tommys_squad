@@ -1013,9 +1013,11 @@ def render_body(goal, acceptance_criteria, *, previous=None) -> str:
 
 
 #: The section a Task of type ``change`` carries in its goal: the rule as it
-#: is, the rule as it shall be, and where the owner said so, in the owner's
-#: words where possible. Filing a ``change`` Task without it is refused
-#: (``agentctl.planner_tools``), and its test Worker's briefing points at it.
+#: is, the rule as it shall be, and where the owner said so, in a quotation of
+#: the owner's own words. Filing a ``change`` Task without it is refused
+#: (``agentctl.planner_tools``); from a Planner session the quotation is
+#: checked word for word against what the owner said or wrote
+#: (``agentctl.owner_words``); and its test Worker's briefing points at it.
 RULE_HEADING = "## Rule it replaces"
 
 

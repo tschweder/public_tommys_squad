@@ -498,13 +498,13 @@ def where_looked(owner: OwnerWords) -> str:
                 " count.")
     else:
         what = ("message or answer" if count == 1 else "messages and answers")
-        said = (f"It looked in the owner's {count} {what} in this session, not in a"
-                f" message the system wrote, such as a re-plan's, nor in your own"
+        said = (f"The check read the owner's {count} {what} in this session, not a"
+                f" message the system wrote, such as a re-plan's, nor your own"
                 f" questions.")
     paths = sorted({path for path, _text in owner.files})
     if paths:
-        files = (f"It also looked in {_listed(paths)}, which only the owner changes and"
-                 f" this session read with `read_file`.")
+        files = (f"The check also read {_listed(paths)}, which only the owner changes,"
+                 f" as this session read it with `read_file`.")
     elif owner.owner_only:
         shown = list(owner.owner_only[:PATHS_SHOWN])
         more = len(owner.owner_only) - len(shown)
