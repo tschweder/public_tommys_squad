@@ -245,8 +245,12 @@ What a code Task states it is meant to add to the Architecture Model, given by t
 _Avoid_: planned model, target architecture, architecture plan
 
 **Planned Against Built**:
-Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
+Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. An Implied Relationship is in none of the lists: what was built is what the model declares. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
 _Avoid_: plan drift, architecture diff
+
+**Implied Relationship**:
+A relationship the parser of the Architecture Model adds that the model's text does not declare: from a declared relationship that ends inside a system it implies one with the system — `person -> container` gives `person -> system` — unless one is there already, and links it to the declared one. The normalised graph marks it. It is in none of the lists of Planned Against Built, in no Lesson and never among what a Model Worker added, while an `architecture-dependency` Finding counts it as the model allowing that use. A graph stored before the mark existed carries none and reads every relationship as declared, so a package sealed then is read as it was.
+_Avoid_: derived relationship, inferred relationship, hidden relationship
 
 **Architecture Excerpt**:
 The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.
