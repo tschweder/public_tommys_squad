@@ -543,7 +543,10 @@ def uncovered(graph: Graph, paths) -> list:
 # and name, and those of every element that contains it — and never by the
 # number the parser gave it, because a new element written above an old one
 # renumbers every element after it. A relationship is known by its two ends,
-# its description and its technology.
+# its description and its technology. What is held is what the model it
+# started from declares: a relationship the parser implied there follows from
+# the declared ones, so one that a relationship the Worker declared changed or
+# took away was neither removed nor altered by it.
 
 
 def _keys(graph: Graph) -> dict:
@@ -585,8 +588,10 @@ def missing(base: Graph, head: Graph) -> list:
     An element of ``base`` is in ``head`` when an element stands at the same
     place there with the same technology and description, and its path globs
     include every glob it had — a glob added to an element is an addition. A
-    relationship of ``base`` is in ``head`` when one with the same two ends,
-    description and technology is. ``[]`` when ``head`` only adds to ``base``.
+    relationship ``base`` declares is in ``head`` when one with the same two
+    ends, description and technology is; one ``base`` holds as implied is not
+    looked for, and a graph stored before the mark declares every one it
+    holds. ``[]`` when ``head`` only adds to ``base``.
     """
     base_keys, head_keys = _keys(base), _keys(head)
     at = {}
@@ -613,9 +618,10 @@ def missing(base: Graph, head: Graph) -> list:
             found.append(f"{named} is altered: its path globs no longer include "
                          + ", ".join(f"`{glob}`" for glob in lost))
     # Counted, not a set: of two identical relationships, removing one is a
-    # removal.
+    # removal. Looked for among everything ``head`` holds, as before the mark.
     held = Counter(_relationships(head, head_keys))
-    for source, destination, description, technology in _relationships(base, base_keys):
+    for source, destination, description, technology in _relationships(
+            base, base_keys, declared=True):
         if held[(source, destination, description, technology)] > 0:
             held[(source, destination, description, technology)] -= 1
             continue

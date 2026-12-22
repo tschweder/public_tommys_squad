@@ -13,6 +13,11 @@ A graph stored before the mark existed carries none: it still reads, and every
 relationship in it reads as declared, so a package sealed then verifies as it
 did.
 
+The Model Worker's gate holds what the model it started from declares: an
+implied relationship that a relationship the Worker declared changed or took
+away is no removal and no alteration, and a declared relationship removed or
+changed is refused as it always was.
+
 The pure tests need nothing; the tests of the Docker tier parse with the
 pinned Structurizr image (``tests/test_architecture_service.py`` starts it as
 the Compose file declares it) and are skipped unless ``TOMSQUAD_DOCKER ==
@@ -343,3 +348,195 @@ def test_the_fixtures_implied_relationship_is_in_none_of_the_lists(pinned):
     assert architecture.missing(stored, head) == []
     assert architecture.planned_against_built(None, stored, head)[
         "built_not_planned"] == {"elements": [], "relationships": []}
+
+
+# --- the Model Worker's gate holds what the model declares ------------------------------
+
+
+def _shop(*, first=(), store="Reads", web="Uses", declared_shop=False,
+          implied=True) -> Graph:
+    """A person, a system and its containers, as the parser answers them: the
+    person's relationships in the order the text writes them, and the one with
+    the system it implies from the first of them, marked ``implied``.
+    ``first`` writes a new container and the person's relationship to it above
+    the others, so the parser implies the system's from that one instead."""
+    elements = [_element("1", "person", "User"),
+                _element("2", "softwareSystem", "Shop")]
+    relationships = []
+    for name, description in first:
+        number = str(len(elements) + 1)
+        elements.append(_element(number, "container", name, parent="2"))
+        relationships.append(Relationship("1", number, description, ""))
+    web_id, store_id = str(len(elements) + 1), str(len(elements) + 2)
+    elements += [_element(web_id, "container", "Web", parent="2"),
+                 _element(store_id, "container", "Store", parent="2")]
+    if web is not None:
+        relationships.append(Relationship("1", web_id, web, ""))
+    if store is not None:
+        relationships.append(Relationship("1", store_id, store, ""))
+    if declared_shop:
+        relationships.append(Relationship("1", "2", "Uses", ""))
+    elif relationships:
+        relationships.insert(1, Relationship("1", "2", relationships[0].description,
+                                             "", implied=implied))
+    return Graph(tuple(elements), tuple(relationships))
+
+
+def test_an_implied_relationship_another_declared_one_changed_is_no_alteration():
+    """The probe's case: the Worker writes the person's relationship to a new
+    container above the person's first one, so the relationship the parser
+    implies with the system takes its description."""
+    base = _shop()
+    head = _shop(first=[("Cart", "Fills the cart")])
+    assert ("User", "Shop", "Fills the cart") in _ends(head, implied=True)
+
+    assert architecture.missing(base, head) == []
+    # Without the mark, as a snapshot stored before it reads, the gate says
+    # what it said then.
+    old = _shop(implied=False)
+    assert architecture.missing(old, head) == [
+        "the relationship User -> Shop (Uses) is removed or altered"]
+
+
+def test_an_implied_relationship_that_vanished_is_no_removal():
+    """The Worker declares the person's relationship with the system itself,
+    above the others: the parser then implies none, because one is there, and
+    the one it implied before is gone because of what the Worker declared."""
+    base = _shop()
+    declared = _shop()
+    head = Graph(declared.elements,
+                 (Relationship("1", "2", "Pays", ""),)
+                 + tuple(item for item in declared.relationships if not item.implied))
+    assert _ends(head, implied=True) == []
+
+    assert architecture.missing(base, head) == []
+    assert architecture.missing(_shop(implied=False), head) == [
+        "the relationship User -> Shop (Uses) is removed or altered"]
+
+
+def test_a_declared_relationship_whose_removal_took_the_implied_one_along_is_named_alone():
+    base = _shop(store=None)
+    head = _shop(store=None, web=None)
+    assert _ends(head) == []
+    assert architecture.missing(base, head) == [
+        "the relationship User -> Shop / Web (Uses) is removed or altered"]
+
+
+@pytest.mark.parametrize("head, said", [
+    (_shop(store=None), "the relationship User -> Shop / Store (Reads) is removed"
+                        " or altered"),
+    (_shop(store="Writes"), "the relationship User -> Shop / Store (Reads) is"
+                            " removed or altered"),
+    (_shop(web="Browses"), "the relationship User -> Shop / Web (Uses) is removed"
+                           " or altered"),
+])
+def test_a_declared_relationship_removed_or_changed_is_refused_as_before(head, said):
+    assert architecture.missing(_shop(), head) == [said]
+
+
+def test_a_relationship_the_owner_declared_is_held_as_before():
+    """A relationship the model it started from declares is looked for among
+    everything the new model holds, as it always was: the owner's own
+    `User -> Shop`, which the new model holds only as one the parser implies
+    with the same description, is not missing, as it was not before; gone
+    altogether, it is refused like every declared relationship."""
+    base = _shop(declared_shop=True)
+    assert not any(item.implied for item in base.relationships)
+    assert architecture.missing(base, _shop()) == []
+    assert architecture.missing(base, _shop(web=None, store=None)) == [
+        "the relationship User -> Shop / Web (Uses) is removed or altered",
+        "the relationship User -> Shop / Store (Reads) is removed or altered",
+        "the relationship User -> Shop (Uses) is removed or altered"]
+
+
+#: A model of our own invention with the shape the probe's has: a person, a
+#: system, two containers, and the person's first relationship into the system
+#: implying the system's.
+KASSE = '''workspace "kasse" "Die Kasse eines Cafés." {
+  model {
+    gast = person "Gast" "Bestellt am Tresen und liest das Journal."
+    kasse = softwareSystem "Kasse" "Nimmt Bestellungen an und bucht sie." {
+      properties {
+        "tomsquad.paths" "tests/**"
+      }
+      tresen = container "Tresen" "Nimmt Bestellungen an." "Python" {
+        properties {
+          "tomsquad.paths" "kasse/tresen.py"
+        }
+      }
+      journal = container "Journal" "Hält jede Buchung fest." "Python" {
+        properties {
+          "tomsquad.paths" "kasse/journal.py"
+        }
+      }
+    }
+    gast -> tresen "bestellt"
+    gast -> journal "liest das Journal"
+    tresen -> journal "schreibt"
+  }
+}
+'''
+BON = '''      bon = container "Bon" "Druckt den Bon." "Python" {
+        properties {
+          "tomsquad.paths" "kasse/bon.py"
+        }
+      }
+'''
+AFTER_JOURNAL = '''          "tomsquad.paths" "kasse/journal.py"
+        }
+      }
+'''
+FIRST = '    gast -> tresen "bestellt"\n'
+LAST = '    tresen -> journal "schreibt"\n'
+
+
+def _with_bon(text: str) -> str:
+    assert text.count(AFTER_JOURNAL) == 1
+    return text.replace(AFTER_JOURNAL, AFTER_JOURNAL + BON)
+
+
+@requires_docker
+def test_the_model_workers_gate_reads_a_person_s_new_relationship_wherever_it_is_written(
+        pinned):
+    """Parsed in the pinned container: the Worker adds a container and the
+    person's relationship to it. Written above the person's first relationship
+    it changes the description of the one the parser implies with the system;
+    written below, it does not. Both only add; both cover the new file."""
+    base = architecture.parse(KASSE, pinned)
+    assert _ends(base, implied=True) == [("Gast", "Kasse", "bestellt")]
+    above = architecture.parse(_with_bon(KASSE).replace(
+        FIRST, '    gast -> bon "nimmt den Bon"\n' + FIRST), pinned)
+    below = architecture.parse(_with_bon(KASSE).replace(
+        LAST, LAST + '    gast -> bon "nimmt den Bon"\n'), pinned)
+    assert _ends(above, implied=True) == [("Gast", "Kasse", "nimmt den Bon")]
+    assert _ends(below, implied=True) == [("Gast", "Kasse", "bestellt")]
+
+    for head in (above, below):
+        assert architecture.missing(base, head) == []
+        assert architecture.uncovered(head, ["kasse/bon.py"]) == []
+        assert architecture.added(base, head) == {
+            "elements": ["Kasse / Bon (container)"],
+            "relationships": ["Gast -> Kasse / Bon: nimmt den Bon"]}
+
+    # The person's relationship with the system declared above the others:
+    # the parser implies none, and the one it implied before is gone.
+    declared = architecture.parse(_with_bon(KASSE).replace(
+        FIRST, '    gast -> kasse "zahlt"\n' + FIRST), pinned)
+    assert _ends(declared, implied=True) == []
+    assert architecture.missing(base, declared) == []
+    assert architecture.added(base, declared)["relationships"] == ["Gast -> Kasse: zahlt"]
+
+
+@requires_docker
+def test_the_model_workers_gate_still_refuses_a_declared_relationship_removed_or_changed(
+        pinned):
+    base = architecture.parse(KASSE, pinned)
+    removed = architecture.parse(_with_bon(KASSE).replace(LAST, ""), pinned)
+    changed = architecture.parse(_with_bon(KASSE).replace(
+        FIRST, '    gast -> tresen "bestellt und zahlt"\n'), pinned)
+
+    assert architecture.missing(base, removed) == [
+        "the relationship Kasse / Tresen -> Kasse / Journal (schreibt) is removed"
+        " or altered"]
+    assert architecture.missing(base, changed) == [
+        "the relationship Gast -> Kasse / Tresen (bestellt) is removed or altered"]
