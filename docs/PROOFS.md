@@ -98,7 +98,9 @@ any other line of the owner's text does, a list item's too, and a refusal says
 so when a quotation leaves one out. A quotation is looked for whole first; only
 when it is not found does an omission mark cut it into parts, which must stand
 in one message, answer or file in their order, and only then is a block quote
-judged by the quotations it holds. A quotation of fewer than three words —
+judged by the quotations it holds. A quotation of nothing but omission marks,
+such as „[…]“, quotes no word of the owner and is never found. A quotation of
+fewer than three words —
 counted as a person counts them, so a path or a date is one word — counts only
 when it is a whole message or answer of the owner, such as a bare "Ja". Every
 quotation of the section must be found, and the section must hold one; if not,

@@ -51,9 +51,10 @@ is not word for word, which its refusal says (:attr:`Verdict.unmarked`). A
 quotation is found when it stands in one source and begins and ends at a
 word's edge. It is looked for whole first. Only when it is not found does an
 omission mark — ``…``, ``...``, ``[…]``, ``(…)`` — cut it into
-parts, which must stand in one source in their order; and only when a block
-quote is not found whole is it judged by the quotations it holds, such as
-beside the name of the file it quotes. A quotation, or a part, of fewer than
+parts, which must stand in one source in their order; a quotation of nothing
+but omission marks has no part, quotes no word and is never found. Only when
+a block quote is not found whole is it judged by the quotations it holds, such
+as beside the name of the file it quotes. A quotation, or a part, of fewer than
 :data:`MIN_WORDS` words — counted as a person counts them, so a path or a date
 is one (:func:`word_count`) — is found only when it is the whole of one
 message or answer of the owner — a bare "Ja" — because a word or two found
@@ -450,14 +451,16 @@ def _judged(quotation: str, sources: list[list[str]], wholes: set[str]) -> str:
     for a message or an answer, one per stretch the session read of a file.
     The quotation is looked for whole first, so the owner's own ``...`` is
     quoted as written; only when it is not found do its omission marks cut it
-    into parts, which stand in one source, in their order.
+    into parts, which stand in one source, in their order. A quotation the cut
+    leaves no part of — ``[...]`` alone, or beside sentence and emphasis marks —
+    quotes no word of the owner and is never found, whatever the owner said.
     """
+    cut = _cut(quotation)
     whole = _trimmed(quotation)
-    if not whole:
+    if not whole or not cut:
         return "missing"
     if any(_found_at(whole, text) is not None for texts in sources for text in texts):
         return "found" if word_count(quotation) >= MIN_WORDS or whole in wholes else "short"
-    cut = _cut(quotation)
     parts = [_trimmed(part) for part in cut]
     if parts == [whole] or not any(_in_order(parts, texts) for texts in sources):
         return "missing"

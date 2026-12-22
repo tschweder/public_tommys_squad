@@ -515,6 +515,28 @@ def test_the_parts_an_omission_mark_cuts_stand_in_one_source_in_their_order():
     assert found("am Ende gerundet […] Im Zinsplan wird nur").missing
 
 
+@pytest.mark.parametrize("mark", ["[…]", "[...]", "(…)"])
+@pytest.mark.parametrize("shape", ["{mark}", "{mark} {mark}", "… {mark}", "**{mark}**",
+                                   "{mark}."])
+def test_a_quotation_of_nothing_but_omission_marks_is_not_found(mark, shape):
+    """An omission mark stands where words are left out. A quotation that holds
+    nothing else — beside an ellipsis, a sentence mark or emphasis, between
+    quotation marks or as a ``>`` block — quotes no word of the owner, however
+    much the owner said or wrote."""
+    quoted = shape.format(mark=mark)
+    the_words = words("Nein, die Regel bleibt.", files=((CHANGE_FILE, AENDERUNG),))
+
+    for written in (section(f"- Where the owner said so: Task 67, „{quoted}“, chosen for"
+                            " re-plan after its failure."),
+                    section(f'- Where the owner said so: Task 67, "{quoted}", chosen for'
+                            " re-plan after its failure."),
+                    section("- Where the owner said so:", f"  > {quoted}")):
+        found = owner_words.verdict(written, the_words)
+        assert found.quotations == (quoted,), (written, found)
+        assert found.missing == (quoted,) and not found.holds, (written, found)
+        assert "not found, word for word" in owner_words.refusal(found, the_words)
+
+
 @pytest.mark.parametrize("source, honest, dropped", [
     ("Die Frist endet am\n14. Dezember 2026 um 12 Uhr.",
      "Die Frist endet am 14. Dezember 2026", "Die Frist endet am Dezember 2026"),
@@ -735,6 +757,38 @@ def test_the_invented_line_is_refused_also_after_the_owner_answered(conn):
 
     assert "“Aufteilung: Rest an die letzten Teile”" in problems
     assert "only on the owner's word" not in problems
+
+
+@pytest.mark.parametrize("name", ["preview_task", "create_task", "create_plan"])
+def test_the_invented_line_with_an_omission_mark_for_the_title_is_refused(conn, name):
+    """Task 69's line with "[...]" where it quoted the title: the owner
+    answered after the re-plan, so the re-cut may be a ``change``, but a
+    quotation of nothing but an omission mark holds no word the owner said."""
+    project_id = make_project(conn, "ledger-69-cut", protected=["docs/BRIEF.md", CHANGE_FILE])
+    session = make_session(conn, project_id)
+    task_67 = failed_task(conn, project_id)
+    replan(conn, session, task_67)
+    question = "Sollen die letzten Teile den Rest bekommen?"
+    planner_asks(conn, session, "call_1_0", question)
+    panel_answers(conn, session, "call_1_0", (question, "Nein"))
+    cut = {**TASK_69, "goal": TASK_69_GOAL.replace(
+        '"Aufteilung: Rest an die letzten Teile"', '"[...]"')}
+    assert '- Where the owner said so: Task 67, "[...]", chosen' in cut["goal"]
+    args = {"project": "ledger-69-cut", **cut, "replaces": task_67}
+    if name == "create_plan":
+        args = {"project": "ledger-69-cut", "tasks": [{"ref": "recut", **cut,
+                                                       "replaces": task_67}]}
+
+    problems = joined(problems_of(conn, name, args, session))
+
+    assert "“[...]”" in problems
+    assert "not found, word for word, in what the owner said or wrote" in problems
+    assert "The check read the owner's 1 message or answer in this session" in problems
+    assert "only on the owner's word" not in problems
+    as_owner(conn)
+    assert conn.execute("SELECT count(*) FROM tasks WHERE replaces = %s",
+                        (task_67,)).fetchone()[0] == 0
+    conn.commit()
 
 
 @pytest.mark.parametrize("project", ["zins", "abgleich", "termine"])
