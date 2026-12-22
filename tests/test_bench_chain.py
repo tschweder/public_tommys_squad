@@ -591,6 +591,36 @@ def test_a_link_is_given_only_on_what_the_link_before_it_was_graded_on(
     assert owner.order("k", 2)["ok"]
 
 
+@pytest.mark.parametrize("named", [
+    {"merges": "2"}, {"merges": [1]}, {"merges": 1.0}, {"merges": True},
+    {"merges": None}, {},
+], ids=["a string", "a list", "a fraction", "true", "null", "left out"])
+def test_a_grade_whose_count_of_merges_is_no_whole_number_is_not_held_to_one(
+        tmp_path, suite, named):
+    """The harness writes the count as a whole number into every grade of a
+    link. A grade that names none, or names what is no whole number — a file
+    not made by `grade` — is not held to a count: the link is given on the
+    grade alone, nothing is subtracted from what is no number, and no refusal
+    speaks of pull requests it could not count."""
+    run = a_run(tmp_path, suite)
+    chain = suite.project("k")
+    for pull in (3, 4):
+        actions.append(run.actions, kind="merge", project="k", wave=1, task=pull + 4,
+                       pull=pull, at=1010.0 + pull)
+    assert actions.merges(actions.read(run.actions), "k") == 2
+    _end_grade(run, "k", 1, graded={"start": False, "commit": "a" * 40, **named})
+    assert owners.link_ready(run, chain, 2) is None
+    owner, panel = an_owner(run, suite)
+    assert owner.order("k", 2)["ok"] and len(panel.sessions) == 1
+    # A whole number is held to the Action Log, as every grade `grade` writes.
+    _end_grade(run, "k", 1, graded={"start": False, "commit": "a" * 40, "merges": 1})
+    with pytest.raises(owners.Refused,
+                       match="1 pull request of k was merged after link 1 was graded"):
+        owners.link_ready(run, chain, 2)
+    _end_grade(run, "k", 1, graded={"start": False, "commit": "a" * 40, "merges": 2})
+    assert owners.link_ready(run, chain, 2) is None
+
+
 def test_a_link_graded_before_the_one_before_it_gets_only_the_trees_that_were_graded(
         squad, suite, tmp_path, capsys):
     run, branch = squad

@@ -116,6 +116,30 @@ def test_an_order_is_not_solved_while_a_hidden_check_fails_whatever_the_suite_st
     assert orders_section.index("the grader's note") < orders_section.index("\n## ", 5)
 
 
+def test_a_note_of_the_grader_that_holds_a_line_break_is_printed_on_one_line(
+        tmp_path, suite):
+    """A grader's note can hold what a command said, line breaks and all
+    (`the command ended with 2: …`). In the report it is one item of a list,
+    so it stands on one line: a line break would end the item and leave the
+    rest of the note as a paragraph nobody could place."""
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    stored = run.graded("a1", 1)
+    stored["note"] = ("the command ended with 2: ImportError while importing\r\n"
+                      "  tests/test_tally.py\n\nno module\tnamed tally.\n")
+    run.grade_file("a1", 1).write_text(json.dumps(stored))
+    _doc, text = _report(suite, facts.arm_document(None, run, suite, {}))
+    lines = text.splitlines()
+    assert ("- alone, a1, wave 1, the grader's note: the command ended with 2:"
+            " ImportError while importing tests/test_tally.py no module named"
+            " tally.") in lines
+    assert not [line for line in lines
+                if line.strip() in ("tests/test_tally.py", "no module\tnamed tally.",
+                                    "no module named tally.", ".")]
+    assert "\r" not in text
+
+
 def test_a_test_the_order_may_change_is_not_counted_as_broken(suite):
     wave = suite.project("k").wave(1)
     failed = ["tests.test_tally::test_save_writes_format_v1",
