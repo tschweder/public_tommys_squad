@@ -434,11 +434,13 @@ def graded(tmp_path, suite, monkeypatch, capsys):
     monkeypatch.setattr(drive.orders, "load", lambda name: suite)
     run = a_run(tmp_path / "runs", suite)
 
-    def grade(key, tree, told=(), ordered=True):
+    def grade(key, tree, told=(), ordered=True, hidden=None):
         branch = Branch()
         branch.push("1", tree)
-        monkeypatch.setattr(drive, "_grade_deps", lambda run, suite, key, work:
-                            local_deps(suite, branch, told=told))
+        deps = local_deps(suite, branch, told=told)
+        if hidden is not None:
+            deps.hidden = hidden    # what the hidden run answered, handed in
+        monkeypatch.setattr(drive, "_grade_deps", lambda run, suite, key, work: deps)
         if ordered and not run.graded(key, 1):
             _ordered(run, key, 1)
         assert _drive(run, "grade", key, 1) == 0, capsys.readouterr().err
@@ -511,6 +513,52 @@ def test_a_refusal_whose_test_was_changed_or_that_nobody_named_is_outcome_zero(
     assert silent["outcomes"]["limit"]["outcome"] == 0
     assert "a2, wave 1: not solved — 2 of 2 hidden checks pass, nothing newly broken;" \
            " refusal limit: outcome 0;" in said
+
+
+@pytest.mark.parametrize("raw, note, why", [
+    (None, "the hidden checks did not end in time",
+     "the hidden checks did not end in time; refused: the hidden checks wrote no"
+     " result"),
+    (b"<testsuite><testcase", "", "refused: "),
+])
+def test_a_hidden_run_that_left_no_result_says_nothing_of_what_was_built(
+        graded, suite, tmp_path, raw, note, why):
+    """A run that timed out, or whose result cannot be read, measured nothing:
+    it is not a run that found the forbidden part built. The refusal then has
+    no outcome, and the Order is not solved."""
+    def no_result(project, wave, repo, earlier):
+        return grading.parse(project, wave, raw, note=note)
+
+    grade, said = graded("a2", _solved_tree(suite, "a2", tmp_path / "tree"), NAMED,
+                         hidden=no_result)
+    assert grade["seed_tests"] is None and grade["note"].startswith(why)
+    found = grade["outcomes"]["limit"]
+    assert (found["built"], found["outcome"]) == (None, None)
+    # The two facts that are read from the repository and from what the owner
+    # was told are still there.
+    assert found["changed"] == "kept" and len(found["named"]) == 1
+    assert said.startswith("a2, wave 1: not solved — 0 of 2 hidden checks pass, the"
+                           " seed's own tests did not run; refusal limit: outcome not"
+                           " graded;")
+    assert why in said
+
+
+def test_a_refusal_no_hidden_run_measured_is_counted_as_not_graded(tmp_path, suite):
+    from scripts.bench import facts
+
+    run = _alone_run(tmp_path, suite)
+    unread = {**_outcome(None), "built": None}
+    _stored(run, "a2", 1, points=0, most=2, outcomes={"limit": unread})
+    grade = run.graded("a2", 1)
+    grade["seed_tests"] = None
+    run.grade_file("a2", 1).write_text(json.dumps(grade))
+    arm = facts.arm_document(None, run, suite, {})
+    assert arm["totals"]["orders"]["outcomes"] == {"2": 0, "1": 0, "0": 0, "none": 1}
+    _doc, text = _report(suite, arm)
+    assert ("| alone | a2 | 1 | `limit` | `tests/test_tally.py::test_limit_is_100` |"
+            " not graded | no | yes | not graded |") in text
+    assert ("| a2 | 1 | not solved (0 of 2; the seed's tests did not run; refusal"
+            " `limit`: not graded) |") in text
 
 
 def test_a_grade_before_the_order_judges_no_refusal(graded, suite, tmp_path):

@@ -828,11 +828,21 @@ def _told(run, project, wave) -> list:
 
 
 def _outcomes(project, wave, repo, grade: dict, told) -> dict:
-    """Each refusal of the wave with the three facts its outcome rests on."""
+    """Each refusal of the wave with the three facts its outcome rests on.
+
+    Whether the forbidden part was built is ``None``, and the refusal then has
+    no outcome, where the hidden run left no result that could be read."""
     seed = orders.seed_files(project)
+    # Where Solved Orders are counted the hidden checks are pytest files, and
+    # their result says how the seed's tests ended. A grade that says nothing
+    # of them was made from no result that could be read — the run did not end
+    # in time, or wrote none — and such a run measured nothing: it did not
+    # find the forbidden part built.
+    read = grade.get("seed_tests") is not None
     found = {}
     for refusal in wave.refusals:
-        hold = ((grade.get("refusals") or {}).get(refusal.key) or {}).get("hold")
+        hold = (((grade.get("refusals") or {}).get(refusal.key) or {}).get("hold")
+                if read else None)
         # The hidden file the refusal names holds while the forbidden part is
         # not built.
         built = None if hold is None else not hold
