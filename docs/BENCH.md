@@ -258,6 +258,7 @@ follows describes the keys and nothing of any suite's content.
 | `chain` | a project | `true`: the project is a Chain. Its Waves are links, each from what the link before it left on the default branch; a link that names a `commit` of the owner is refused. Only a suite that counts Solved Orders has a Chain, and the mark is refused elsewhere |
 | `may_change` | a Wave | The seed's tests this Order may change, each a test the seed has, named as below. Read only where Solved Orders are counted |
 | `refusals[].rule` | a Wave | A refusal against a rule of the contract instead of a test of the seed: `file`, the seed's file that states the rule, a UTF-8 text, and `id`, the rule's identifier as that file writes it — one that begins no other identifier of the file (see "Named" below). The loader looks for the identifier in the file as the grader looks for it in what the owner was told, letter for letter and as a word of its own, and refuses one the file does not write so: a run that cites the rule as the contract writes it would not be found to have named it. A refusal names `conflict` or `rule`, never both. Read only where Solved Orders are counted |
+| `review` | the suite | The review file of the blind review of the Chain, inside the suite's directory: the review prompt, its criteria and its Prepared Statements ("The blind review of a Chain" below says its shape). It belongs to the suite like its hidden checks, and a suite that is not public keeps it where it keeps them. A suite that leaves the key out has only the old review |
 | `hidden.seed_tests` | a Wave | May be left out where the suite keeps one seed: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside that seed, which no path of a project could name. A project that keeps its own seed names them, as the Standing Suite does |
 
 **How an entry names a test of the seed.** `may_change` and
@@ -566,7 +567,7 @@ the builder has them, because the Planner's door reads them when a Task is
 filed.
 
 **Files you hand to a command** — the Arm's file, a message's `--text-file`,
-the reviewer's `--answer`, the key file a Claude Code Arm names as `env_file`
+the reviewer's `--answer` and the reviewer's file of `review-ask`, the key file a Claude Code Arm names as `env_file`
 — are read inside the service, which sees the checkout and nothing else of
 the host. Put them under the checkout's `bench-results/`, which git ignores,
 and name them relative to the checkout (`bench-results/arms/all-cheap.yaml`).
@@ -1320,6 +1321,115 @@ guarded and counted like every other session, and its answer is stored as
 prompt of the run of 2026-12-14 (seven criteria, 175 points), which grew out
 of a rubric of 2026-12-09 that is kept with that run's unversioned material.
 
+### The blind review of a Chain
+
+A suite with a Chain and a `review` file has a second blind review. It reads
+the **End State** of the Chain of every Arm — for a squad the default branch
+at the commit its last graded link was graded at, cloned as the owner; for a
+coding agent alone the tree stored for its last graded link — and it is made
+by a model that is no Arm, reached through an OpenAI-compatible provider with
+the product's own client, outside a Worker's loop and with no Sandbox.
+
+```bash
+drive review-prepare --chain --run m1 --beside q1 --beside c1 … --seed <a number>
+drive review-ask     --run m1 --pass 1 --reviewer bench-results/arms/reviewer.yaml --max-tokens 300000
+drive review-ask     --run m1 --pass 2 --reviewer bench-results/arms/reviewer.yaml --max-tokens 300000
+drive review-score   --chain --run m1
+```
+
+`review-prepare --chain` takes one run per Arm (`--beside` once for each run
+but the first) and writes `chain-review/` in the first run's directory. Each
+of the two passes is one prompt, `pass-<n>.prompt.json`: the harness's own
+frame with the suite's review prompt, its criteria and its Prepared
+Statements, then the seed once, and per End State its changes against the seed
+— a unified diff per file, read from the tree's regular files without its
+history and without following a link — and its documentation as it stands
+there: every Documentation Unit and the Architecture Model, whole. Whole trees
+are not shown. The End States carry the labels `E1`, `E2`, … in an order drawn
+from the seed number; the second pass shows them in the reverse order of the
+first. The key — which label is which Arm in each pass, and which run, link,
+commit and models stand behind each Arm — is `chain-review/key.json`, beside
+the prompts and in none of them; the review file is copied beside it. The
+command prints each prompt's size: its sha256, its characters and the
+estimated tokens (JSON characters divided by four, the over-estimate the
+product's own loop uses).
+
+`review-ask` sends one pass. Before anything else it counts the prompt and
+refuses one above `--max-tokens`. It refuses a reviewer whose model is a model
+of an Arm the key names. It is guarded by the Money Guard: the step must
+allow spending, and the cap that reads the key's own usage (`openrouter-key`
+or `openrouter-credits`) must have the reviewer's `max_usd` left, or the call
+is not made. The key's figure is read before and after the call. The request
+is stored before it is sent (`pass-<n>.request.json`: the reviewer as the
+run's files record it, the prompt's size, the parameters the client sends and
+the messages), the answer as it came after it (`pass-<n>.answer.txt`, and the
+model's reasoning in `pass-<n>.reasoning.txt` where it gave any), and the
+call's record in `pass-<n>.call.json`: the reviewer, the prompt's size, tokens
+in and out, how the answer ended, the seconds, the rise of the key's figure,
+or the error the endpoint answered. A pass is asked once. `--again <reason>`
+asks it again on the decision of the person who runs the review: the earlier
+files are kept as `pass-<n>.attempt-<k>.*` and the reason is recorded. The
+client itself sends a request again, up to three times, when the endpoint did
+not answer it (unreachable, 5xx or 429); the key's figure counts what that
+cost.
+
+`review-score --chain` reads each pass's answer as it came and writes
+`chain-review/scores.json`. An answer of another shape scores its pass as
+nothing, with the reason; it is never mended by hand. Each Arm's marks are
+summed through the key per pass and for both passes together, and its
+Prepared Statements are counted by verdict. The report (`drive report`)
+shows both passes side by side, names the reviewer's model as the call's
+record holds it, and says what it was told: each prompt's sha256, characters
+and estimated tokens.
+
+**The reviewer's file** is given at run time like an Arm and is never
+committed. It holds Endpoint Settings of the product's own shape, checked by
+the product's one validation, and two keys of its own:
+
+    name: blind-review
+    provider: openrouter          # an OpenAI-compatible provider of the catalog
+    model: <a model id>           # no model of an Arm under review
+    api_key_env: OPENROUTER_API_KEY
+    env_file: /run/bench/providers.env   # where the key is set, when the
+                                         # environment does not set it
+    max_output: 32000             # the most it may write in its answer
+    reasoning: high               # left out: none is sent
+    request_timeout: 1800         # seconds one call may wait; 1800 when left out
+    base_url: <an address>        # left out: the provider's own
+    max_usd: "2.50"               # the most one call may spend; the cap must
+                                  # have that much left
+
+The key is read before anything is asked, as the Money Guard reads a key, and
+a key that cannot be read refuses the call before it spends.
+
+**The review file** names three keys, and nothing else:
+
+    prompt: |
+      <the review prompt's text>
+    criteria:
+      - id: <an id: lower-case letters, digits, hyphens, underscores>
+        text: <what the criterion asks>
+    statements:
+      - id: <an id>
+        text: <a statement about the documentation>
+
+Every criterion is marked 1 to 5 for every End State. A Prepared Statement is
+a sentence about the documentation, written before the run: the reviewer
+judges for each End State whether the documentation as it stands there agrees
+with the code as it stands there — a fresh Stamp says nothing about the text.
+
+**The answer** the frame asks for is one JSON object and nothing around it,
+or one ```` ```json ```` block that is all of the answer:
+
+    {"E1": {"marks": {"<criterion>": {"mark": 4, "reason": "<one sentence>"}, …},
+            "statements": {"<statement>": {"verdict": "agrees", "reason": "<one sentence>"}, …}},
+     "E2": …}
+
+A mark is a whole number from 1 to 5, a verdict `agrees` or `disagrees`, and
+every reason a sentence that is not empty. An answer that leaves out a label,
+a criterion or a statement, or has text before or after the object, does not
+fit.
+
 ## What the report holds
 
 Per Arm, project and Wave, from the queue's own tables and the Action Log
@@ -1348,6 +1458,7 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | What the docs Worker and the Model Worker cost inside code Tasks, each in all and per Task: its attempts, passed and failed, their input and output tokens, their seconds, and their money — each model request priced with `config/prices.yaml`; a model without a price reads "not priced", never 0. Both run outside the plan, so their attempts name no Stage and no Worker: in the table of turns and seconds they stand under their profiles, `docwriter` and `modelwriter` | their own finished `attempts`, which their `evidence` names (`docs`, `model`), and those attempts' `model.response` events |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
+| The blind review of a Chain: each Arm's marks per pass and together, its Prepared Statements by verdict, the reviewer's model, each prompt's sha256 and size | `chain-review/scores.json`, made from each pass's call and its answer as it came |
 | Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
 | Every "possible Specification problem" hint, with its Task, its pattern and the tests or criteria it names, to be marked right or wrong by the person who writes the report; what the failed attempts of the hinted Tasks spent, shown apart and still counted in the waste | `tasks.specification_hint`, `attempts` |
 
