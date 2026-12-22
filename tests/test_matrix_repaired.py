@@ -493,6 +493,32 @@ def test_the_glossary_and_the_proofs_name_the_repaired_test():
         assert said in section, said
 
 
+def test_the_glossary_and_the_proofs_say_where_a_repaired_test_counts():
+    """The matrix accepts a repaired test in every Task it reads; a `refactor`
+    and a `protected` Task still need the whole suite green on the base commit
+    (the gate `suite`), so such a test ends them as before. Such a test is
+    never removed where the matrix is read, which is not a `feature` of a
+    project whose matrix is off. And `verify` asks the two marks of the rule
+    to stand together only of a package with a proof run."""
+    context = (ROOT / "CONTEXT.md").read_text(encoding="utf-8")
+    proofs = (ROOT / "docs" / "PROOFS.md").read_text(encoding="utf-8")
+    entry = context[context.index("**Repaired Test**:"):].split("\n\n", 1)[0]
+    section = proofs[proofs.index("**A test that was red before the Task.**"):]
+    section = " ".join(section.split("\n\n**", 1)[0].split())
+    for text in (entry, section):
+        assert "of any type" not in text
+        for said in ("in every Task it reads", "`refactor`", "`protected`",
+                     "the gate `suite`", "green on the base commit",
+                     "never removed where the matrix is read"):
+            assert said in text, said
+    assert "one of the two marks without the other" not in section
+    for said in ("whose proof run says `repairs` while its test results do not name"
+                 " their repaired tests, or the other way round",
+                 "A package that retired no test holds no proof run",
+                 "whose matrix is `off` reads no matrix and makes no proof run"):
+        assert said in section, said
+
+
 # ---------------------------------------------------------------------------
 # The real Task Executions: an appointment book and its tests
 

@@ -243,11 +243,14 @@ the implementation. The red run that reads it is the plain one, the test
 commit as the test Stage left it: the stubbed run is made for the Task's new
 tests and stubs every name the implementation has yet to write, which an
 owner's test may ask for, so it reads such a test only where the plain run
-could not collect its file. That counts for the Task, of any type: the
-Evidence Package lists the repaired tests (`tests.repaired`), and the pull
-request names them at its top. Where the matrix only reports, a test that
-ends green without holding to all of this is not listed: the matrix's
-findings report it.
+could not collect its file. The matrix accepts such a test in every Task it
+reads: the Evidence Package lists the repaired tests (`tests.repaired`), and
+the pull request names them at its top. A Task of type `refactor` or
+`protected` is still refused by the gate `suite`, which asks for a whole suite
+that was green on the base commit (*The whole suite*, above): a test that
+failed there ends such a Task, as it did before. Where the matrix only
+reports, a test that ends green without holding to all of this is not listed:
+the matrix's findings report it.
 
 One that still fails after the implementation is refused at the green gate,
 and the refusal says which tests failed on the base commit already and how to
@@ -263,11 +266,13 @@ or its file is left out of the Acceptance Command — `tests/test_readme.py`
 (`test_k6_vertrag_unveraendert`)``. One the green run skipped or lost is
 refused by the matrix in the same words.
 
-Such a test is **never removed**, in a Task of any type: the test gate refuses
-it by name, and the proof run, which proves nothing of a test that failed
-before — it fails there whatever the Task changed — refuses it too where the
-matrix only reports. Both refusals say what to do and the way out before the
-test's name: `a test that failed on the base commit is never removed: it must
+Such a test is **never removed where the matrix is read** — while the
+project's matrix is not `off`, and in a Task of type `change` always: the test
+gate refuses it by name, and the proof run, which proves nothing of a test
+that failed before — it fails there whatever the Task changed — refuses it too
+where the matrix only reports. A Task of another type in a project whose
+matrix is `off` reads no matrix and makes no proof run, as before. Both
+refusals say what to do and the way out before the test's name: `a test that failed on the base commit is never removed: it must
 pass after the implementation, or its file is left out of the Acceptance
 Command — <test> is not in the red run`. A `feature` that removed such a test
 gets no hint that it may belong to type `change`: that type may not remove it
@@ -280,8 +285,10 @@ had to be green before the Task then, and a Task of type `change` could remove
 one that was not, on the proof run alone. `verify` and the merge queue read
 such a package by the rule before, and the merge queue's renewed package says
 the same rule. A package sealed since lists `tests.repaired`, be it empty, and
-its proof run says `repairs`; `verify` refutes a package that holds one of the
-two marks without the other.
+its proof run says `repairs`; `verify` refutes a package whose proof run says
+`repairs` while its test results do not name their repaired tests, or the
+other way round. A package that retired no test holds no proof run, and its
+`tests.repaired` alone names the rule.
 
 **What a refusal says, and how the stubbed run names a test.** A file no run
 could collect is quoted by the last line of the exception its report ends in
