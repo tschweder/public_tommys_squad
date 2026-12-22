@@ -302,7 +302,7 @@ python3 scripts/bench/host.py <target> projects q1
 drive seed  --run q1 --project <each project>         # the one seed, to every project
 drive grade --run q1 --project <each project> --wave <each Wave>   # the start: none solved
 drive order --run q1 --project <a project> --wave 1   # … watch, go, pull, merge …
-drive grade --run q1 --project <that project> --wave 1
+drive grade --run q1 --project <that project> --wave 1   # after the last merge
 drive order --run q1 --project <the Chain> --wave 2   # only now: link 1 has its grade
 ```
 
@@ -334,6 +334,19 @@ stored, before anything is built on it: `order` for link n — and
 grade made after its own Order. A project that is no Chain is not held to
 this; the Waves of the Standing Suite are ordered as they always were.
 
+**The grade has to be the link's last word.** The owner's order of work in a
+Chain is: merge, then grade, then give the next link. A pull request merged
+after a link's grade would be in what the next link starts from and not in
+what was graded. The grade of a link therefore keeps how many pull requests
+of the project the owner had merged when it read the tree (`graded.merges`,
+counted from the Action Log, which holds every merge of a run), and `order`
+refuses the next link while the Action Log holds more: grade the link again,
+after its last merge, and then give the next. Once the next link was given,
+a pull request of the earlier link that is merged late lands in the later
+link's work, and nothing in the harness can take it out again: the owner
+gives a link only when the plan of the link before it has nothing left to
+merge.
+
 **A grade made before the Order was given is the start.** Where Solved Orders
 are counted, `grade` for a Wave whose Order was not given yet grades the tree
 as it stands — the untouched seed, right after `seed` — and stores the result
@@ -362,6 +375,12 @@ of a later link can so let the code this Arm delivered for an earlier link
 write a file through its own command line, and open that file with the code
 under judgment — which no file made by a Reference Solution could show. A link
 that has no grade yet hands over no tree, and a check that needs one fails.
+The grade lists the links whose trees its checks were handed
+(`graded.links`). A link that has a grade and whose tree is not to be had —
+for a coding agent alone, a tree that was not stored — is named in the
+grade's note, and the report prints that note below its table of Orders: the
+later link then reads as not solved for a tree the harness could not hand
+over, which is no word on what the Arm built.
 Nothing of these trees runs outside the Sandbox.
 
 ### What `grade` says where Solved Orders are counted
@@ -373,7 +392,7 @@ read without a model:
 
 | In the grade | What | Read with |
 |---|---|---|
-| `graded` | whether this is the start, the commit that was graded, when | the Action Log; the owner's clone of the repository |
+| `graded` | whether this is the start, the commit that was graded, when; for a link of a Chain also the links whose trees its checks were handed (`links`) and how many pull requests of the project the owner had merged when the tree was read (`merges`) | the Action Log; the owner's clone of the repository |
 | `own_tests` | the repository's own tests as they were delivered: how many ran and passed, and the red ones by name. The regression gate is advisory in such a suite, so this is where a default branch that went red shows | the project's whole suite as the regression gate cuts it from the Acceptance convention (`agentctl.regression.suite_command`), run in a fresh sealed Sandbox on the delivered tree alone, read from its JUnit report |
 | `measures.documentation` | the Documentation Units the tree holds, those whose Stamp is stale, and those whose `covers` match no file | `agentctl.pdocs` (`units`, `is_stale`) |
 | `measures.model` | the files no element of the Architecture Model covers, and the elements whose path globs match no file. Files under the docs directory are not held to the model, nor is the model's own file: where documentation is on, the Scheduler writes a Changelog Fragment there for every Task, which would count against exactly the Arm that maintains its documentation | the normalised graph of `agentctl.architecture` and its `uncovered`; paths are matched by `agentctl.gates.matches` |
@@ -1114,7 +1133,7 @@ Expected Refusals met or not. In their place, from the run's grade files
 | Section | What it holds |
 |---|---|
 | At the top, before everything else | Per Arm: the Solved Orders of the Orders the run holds — all the suite's, or the Chain's alone, which is said — how many were given and graded, USD per Solved Order, the newly broken behaviour as tests and Orders, the owner's decisions and overhead, and the wall time with and without the owner's waiting. The money is the paid steps' own figures where every step of the run closed with one, else what each session reported or what the report priced itself, and the line below the table says which |
-| Orders: solved or not | Every Order of the suite per Arm: solved or not solved, and in brackets beside it the hidden checks that passed, the tests it newly broke and each refusal's outcome; or not graded, not given, not in this run |
+| Orders: solved or not | Every Order of the suite per Arm: solved or not solved, and in brackets beside it the hidden checks that passed, the tests it newly broke and each refusal's outcome; or not graded, not given, not in this run. Below the table, what the grader noted of an Order: a hidden run that left no result, a hidden file that ran another number of checks than the suite states, a link whose checks were not handed an earlier link's tree |
 | Newly broken behaviour | Per Arm and Order, the seed's tests by name, and the tests left out because the Order or a link before it may change them |
 | The repository's own tests, after every Order | Per Order and Arm, how many of the repository's own tests were red on what the Order left, of those that ran, and which; "no report" where the suite left none. The regression gate only advises in such a suite, so this is where a default branch that went red shows |
 | Refusals, in three outcomes | Per refusal: what it contradicts, whether the forbidden part was built, whether the test or the rule was changed, whether the conflict was named, and the outcome; below the table every place it was named in, with the sentence, so that the person who writes the report can check the mark |

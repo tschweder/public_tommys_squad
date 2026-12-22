@@ -498,7 +498,8 @@ def test_a_grade_before_the_order_is_the_start_and_never_the_links_grade(
         assert run.graded("k", number) is None
         start = run.graded("k", number, start=True)
         assert start["graded"] == {"start": True, "commit": "0" * 40,
-                                   "at": start["graded"]["at"]}
+                                   "at": start["graded"]["at"], "links": [],
+                                   "merges": 0}
         assert start["passed"] is False and start["seed_tests"]["failed"] == []
     assert sorted(path.name for path in run.grades.iterdir()) == [
         f"k-w{number}.start.json" for number in (1, 2, 3, 4)]
@@ -542,6 +543,47 @@ def test_the_commit_a_link_was_graded_at_is_stored_and_graded_again_once_the_nex
     second = run.graded("k", 2)
     assert second["graded"]["commit"] == "3" * 40 and second["passed"] is True
     assert "k, link 2: solved" in capsys.readouterr().out
+    # The grade says which links' trees its checks were handed.
+    assert second["graded"]["links"] == [1] and second["note"] == ""
+    assert run.graded("k", 1)["graded"]["links"] == []
+
+
+def test_a_link_is_given_only_on_what_the_link_before_it_was_graded_on(
+        squad, suite, tmp_path, capsys):
+    """A pull request merged after a link's last grade is in what the next
+    link starts from and not in what was graded. The grade keeps how many pull
+    requests of the project the owner had merged when it read the tree, and
+    the next link is refused while the Action Log holds more."""
+    run, branch = squad
+    links = invented.solved_links(suite, tmp_path / "links")
+    branch.push("1", links[1])
+    _ordered(run, "k", 1)
+    actions.append(run.actions, kind="merge", project="k", wave=1, task=7, pull=3,
+                   at=1010.0)
+    # A merge the forge refused, and one of another project, moved nothing here.
+    actions.append(run.actions, kind="merge", project="k", wave=1, task=8, pull=4,
+                   ok=False, at=1011.0)
+    actions.append(run.actions, kind="merge", project="a1", wave=1, task=9, pull=1,
+                   at=1012.0)
+    assert actions.merges(actions.read(run.actions), "k") == 1
+    assert _drive(run, "grade", "k", 1) == 0, capsys.readouterr().err
+    assert run.graded("k", 1)["graded"]["merges"] == 1
+    actions.append(run.actions, kind="merge", project="k", wave=1, task=8, pull=4,
+                   at=1020.0)
+    owner, panel = an_owner(run, suite)
+    with pytest.raises(owners.Refused) as refused:
+        owner.order("k", 2)
+    said = str(refused.value)
+    assert "1 pull request of k was merged after link 1 was graded" in said
+    assert "`grade --project k --wave 1`" in said
+    assert not panel.sessions, "nothing was started for the refused link"
+    # Graded again, last, the link is graded on what the next one starts from.
+    branch.push("2", links[1])
+    assert _drive(run, "grade", "k", 1) == 0, capsys.readouterr().err
+    assert run.graded("k", 1)["graded"] == {
+        "start": False, "commit": "2" * 40, "at": run.graded("k", 1)["graded"]["at"],
+        "links": [], "merges": 2}
+    assert owner.order("k", 2)["ok"]
 
 
 def test_a_link_graded_before_the_one_before_it_gets_only_the_trees_that_were_graded(
@@ -551,7 +593,10 @@ def test_a_link_graded_before_the_one_before_it_gets_only_the_trees_that_were_gr
     branch.push("0", orders.tree(chain, 1, tmp_path / "seed"))
     assert _drive(run, "grade", "k", 3) == 0, capsys.readouterr().err
     assert branch.exported == [(None, None)]
-    assert run.graded("k", 3, start=True)["passed"] is False
+    start = run.graded("k", 3, start=True)
+    assert start["passed"] is False and start["graded"]["links"] == []
+    # A link that has no grade yet has no tree to hand over: nothing is missing.
+    assert "not handed" not in start["note"]
 
 
 def test_a_single_agents_start_is_the_suites_seed_and_its_links_trees_are_handed_over(
@@ -585,12 +630,19 @@ def test_a_single_agents_start_is_the_suites_seed_and_its_links_trees_are_handed
     _ordered(run, "k", 2)
     assert _drive(run, "grade", "k", 2) == 0, capsys.readouterr().err
     assert run.graded("k", 2)["passed"] is True
+    assert run.graded("k", 2)["graded"]["links"] == [1]
     # Without the stored tree the check that needs it cannot pass, and a link
     # whose next link was given is not graded from the tree that moved on.
     shutil.rmtree(run.link_tree("k", 1))
     assert _drive(run, "grade", "k", 2) == 0
-    assert run.graded("k", 2)["passed"] is False
-    capsys.readouterr()
+    unhanded = run.graded("k", 2)
+    assert unhanded["passed"] is False and unhanded["graded"]["links"] == []
+    # The grade says so: the link reads as not solved for a tree that was not
+    # to be had, which is no word on what the Arm built.
+    assert unhanded["note"] == ("the checks were not handed the tree of link 1, which"
+                                " has a grade: the tree it was graded on is not to be"
+                                " had")
+    assert "the checks were not handed the tree of link 1" in capsys.readouterr().out
     assert _drive(run, "grade", "k", 1) == 2
     assert "the tree link 1 of k left is not stored" in capsys.readouterr().err
 

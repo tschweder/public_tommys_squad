@@ -101,6 +101,19 @@ def test_an_order_is_not_solved_while_a_hidden_check_fails_whatever_the_suite_st
     assert arm["totals"]["orders"]["solved"] == 1
     _doc, text = _report(suite, arm)
     assert "| a1 | 1 | not solved (1 of 1; 1 further hidden check failed) |" in text
+    # What the grader noted of an Order stands below the table, by Arm and Order.
+    assert ("- alone, a1, wave 1, the grader's note: the hidden file subtract ran 2"
+            " checks, the suite states 1.") in text
+    link = run.graded("k", 2)
+    link["note"] = ("the checks were not handed the tree of link 1, which has a grade:"
+                    " the tree it was graded on is not to be had")
+    run.grade_file("k", 2).write_text(json.dumps(link))
+    _doc, text = _report(suite, facts.arm_document(None, run, suite, {}))
+    assert ("- alone, k, link 2, the grader's note: the checks were not handed the"
+            " tree of link 1, which has a grade: the tree it was graded on is not to"
+            " be had.") in text
+    orders_section = text[text.index("## Orders: solved or not"):]
+    assert orders_section.index("the grader's note") < orders_section.index("\n## ", 5)
 
 
 def test_a_test_the_order_may_change_is_not_counted_as_broken(suite):

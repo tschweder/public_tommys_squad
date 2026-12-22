@@ -839,7 +839,15 @@ def _orders_section(doc) -> list[str]:
                  for found in plans]
         lines.append(f"| {wave['project']} | {wave['wave']} | " + " | ".join(cells)
                      + " |")
-    return lines
+    # What the grader noted of an Order: a hidden run that left no result, a
+    # hidden file that ran another number of checks than the suite states, a
+    # link whose checks were not handed an earlier link's tree.
+    noted = [f"- {label}, {_where(plan)}, the grader's note:"
+             f" {plan['order']['note'].rstrip('.')}."
+             for label, arm in zip(doc["labels"], doc["arms"])
+             for plan in arm["plans"]
+             if plan["order"]["graded"] and plan["order"].get("note")]
+    return lines + ([""] + noted if noted else [])
 
 
 def _broken_section(doc) -> list[str]:

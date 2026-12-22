@@ -885,7 +885,7 @@ def _grade(args, run, suite) -> int:
         else:
             found = deps.tree(work / "tree")
         repo, commit = found
-        earlier = {}
+        earlier, unhanded = {}, []
         for number in range(1, wave.number) if project.chain else ():
             # The trees the links before this one were graded on, for its
             # hidden checks; a link without a grade has none to hand over.
@@ -895,6 +895,8 @@ def _grade(args, run, suite) -> int:
                 commit=(before.get("graded") or {}).get("commit"))
             if handed:
                 earlier[number] = handed[0]
+            elif before:
+                unhanded.append(number)
         # What the owner was told is read first: where it cannot be read,
         # nothing is graded.
         told = (deps.told(project, wave)
@@ -904,6 +906,20 @@ def _grade(args, run, suite) -> int:
             grade["graded"] = {
                 "start": start, "commit": commit,
                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            if project.chain:
+                # Which links' trees the checks were handed, and how many pull
+                # requests of the project the owner had merged when the tree
+                # was read: the Action Log was read before the tree, so each
+                # of them is in what was graded.
+                grade["graded"].update(links=sorted(earlier),
+                                       merges=actions.merges(lines, project.key))
+            # A link that has its grade and whose tree is not to be had: the
+            # checks that need it fail, for no reason of what was built.
+            notes = [grade.get("note") or ""] + [
+                f"the checks were not handed the tree of link {number}, which has"
+                f" a grade: the tree it was graded on is not to be had"
+                for number in unhanded]
+            grade["note"] = "; ".join(note for note in notes if note)
             grade["own_tests"] = deps.own_tests(repo)
             grade["measures"] = grading.measures(repo, graph_of=deps.graph_of)
             if not start and wave.refusals:

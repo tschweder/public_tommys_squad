@@ -150,6 +150,14 @@ def ordered(lines, project: str, wave: int) -> bool:
                for line in of_plan(lines, project, wave))
 
 
+def merges(lines, project: str) -> int:
+    """How many pull requests of a project the owner merged: its granted
+    `merge` lines, whichever plan they belong to. The owner merges through
+    nothing else, so each of them moved the project's default branch."""
+    return sum(1 for line in lines if line["kind"] == "merge"
+               and line.get("ok", True) and line.get("project") == project)
+
+
 def sums(lines) -> dict:
     """Both sums of a set of lines, and the count of each kind.
 

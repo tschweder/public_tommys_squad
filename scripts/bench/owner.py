@@ -154,18 +154,36 @@ def link_ready(run, project, number: int) -> None:
     A grade made before a link's order was given is its start, kept apart, and
     does not count here: a chain is a project of a suite that counts Solved
     Orders — the loader refuses one elsewhere — and such a suite keeps the
-    two grades apart. A project that is no chain is not held to this: its
-    waves are ordered as they always were.
+    two grades apart. The grade has to be of what the link left: one made
+    before the owner's last merge of the project is refused too, by the
+    number of merges the grade names (a grade that names none is not held to
+    it). A project that is no chain is not held to this: its waves are
+    ordered as they always were.
     """
     if not getattr(project, "chain", False) or number <= 1:
         return
-    if run.graded(project.key, number - 1) is None:
+    grade = run.graded(project.key, number - 1)
+    again = f"`grade --project {project.key} --wave {number - 1}`"
+    if grade is None:
         raise Refused(
             f"{project.key}, link {number} is given only when link {number - 1}"
-            f" has its grade: run `grade --project {project.key} --wave"
-            f" {number - 1}` first. A link starts from what the link before it"
-            f" left, and that state is graded, and its commit stored, before"
-            f" anything is built on it")
+            f" has its grade: run {again} first. A link starts from what the"
+            f" link before it left, and that state is graded, and its commit"
+            f" stored, before anything is built on it")
+    # The grade says how many pull requests of the project the owner had
+    # merged when it read the tree. One merged since is in what this link
+    # would start from and not in what was graded.
+    seen = (grade.get("graded") or {}).get("merges")
+    since = (0 if seen is None
+             else actions.merges(actions.read(run.actions), project.key) - seen)
+    if since:
+        raise Refused(
+            f"{project.key}, link {number} is given only on what link"
+            f" {number - 1} was graded on:"
+            f" {since} pull request{'' if since == 1 else 's'} of {project.key}"
+            f" {'was' if since == 1 else 'were'} merged after link {number - 1}"
+            f" was graded. Run {again} again, after the last merge, and then give"
+            f" this link")
 
 
 def _files_of(tree: Path) -> dict:
