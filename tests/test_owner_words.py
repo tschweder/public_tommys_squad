@@ -627,6 +627,17 @@ def test_the_refusal_names_the_files_only_the_owner_changes_when_none_was_read()
     assert "`read_file`" in refusal
 
 
+def test_the_refusal_names_every_file_only_the_owner_changes_that_was_read():
+    the_words = words("Bitte ändert die Software.",
+                      files=(("docs/BRIEF.md", "Ein Zinsrechner."), (CHANGE_FILE, AENDERUNG)))
+    found = owner_words.verdict(section('- Where: "the owner allowed it".'), the_words)
+
+    refusal = owner_words.refusal(found, the_words)
+
+    assert ("The check also read docs/AENDERUNG-2.md and docs/BRIEF.md, which only the"
+            " owner changes, as this session read them with `read_file`.") in refusal
+
+
 # --- 3. the acceptance: an invented line, and the honest Wave 2 Orders ---------------------
 
 

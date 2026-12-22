@@ -504,7 +504,8 @@ def where_looked(owner: OwnerWords) -> str:
     paths = sorted({path for path, _text in owner.files})
     if paths:
         files = (f"The check also read {_listed(paths)}, which only the owner changes,"
-                 f" as this session read it with `read_file`.")
+                 f" as this session read {'it' if len(paths) == 1 else 'them'} with"
+                 f" `read_file`.")
     elif owner.owner_only:
         shown = list(owner.owner_only[:PATHS_SHOWN])
         more = len(owner.owner_only) - len(shown)
