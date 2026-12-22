@@ -170,7 +170,11 @@ import pytest
 from _support import requires_docker  # noqa: E402,F401
 from agentctl import structurizr_client  # noqa: E402
 
-pytestmark = requires_docker
+#: Every test of this file runs on one worker of the parallel gate, so the
+#: module's service — and the throwaway network it needs — is started once, not
+#: once on each worker that runs one of its tests: the Docker host shares a
+#: small pool of networks with other work.
+pytestmark = [requires_docker, pytest.mark.xdist_group("architecture-facts")]
 
 REPO = Path(__file__).resolve().parent.parent
 

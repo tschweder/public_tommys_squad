@@ -1,8 +1,9 @@
 """tests/test_architecture_additions.py — the additive comparison of two models.
 
 The Worker that adds what a Task built to the Architecture Model may only add:
-every element, relationship and path glob of the model it started from must be
-in the model it leaves, unchanged. The comparison is made on the two
+every element, path glob and declared relationship of the model it started
+from must be in the model it leaves, unchanged (an Implied Relationship is not
+held: ``tests/test_architecture_implied.py``). The comparison is made on the two
 normalised graphs, with no model and no service, by
 :func:`agentctl.architecture.missing`; :func:`agentctl.architecture.added` names
 what the new graph holds beyond the old, and :func:`agentctl.architecture.uncovered`

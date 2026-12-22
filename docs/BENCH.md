@@ -90,8 +90,9 @@ files several Tasks change are named at the top of `suite.yaml`.
    reference ran without both: in *Project settings* of `bench-shop`, switch
    `docs.enabled` and `architecture.enabled` off, and close the project's
    starter pull request in Forgejo unmerged. A run refuses a project that keeps
-   either. The Standing Suite writes its project files itself, with both
-   written out as off.
+   either. An order-driven suite writes its project files itself, with both
+   written out as its Arm switches them — for the Standing Suite, off unless
+   the Arm says otherwise.
 2. **The consent.** If the environment's Workers use a remote model: in
    *Project settings* of `bench-shop`, allow a remote source. The seed is this
    repository's own public file tree; the setting is still the owner's, per
@@ -361,6 +362,8 @@ cheap:  {provider: <a provider of the catalog>, model: <a model id>}
 strong: {provider: …, model: …}                 # for mixed and all-strong
 endpoints: {planner: {provider: …, model: …}}   # single profiles, which win
 holdout: false            # true: the same projects with the Holdout Suite on
+docs: true                # documentation on or off; left out, the suite decides
+architecture: true        # the Architecture Model on or off; likewise
 ```
 
 `mixed` puts the strong model on the Planner, the test writers, the
@@ -368,6 +371,15 @@ Cross-check and the reviewer and the cheap one everywhere else; `all-cheap`
 and `all-strong` put one model everywhere. The Arm for Claude Code alone
 names its model, its image, its network and proxy, its key file and
 `max_usd`, the most one session may spend (`kind: claude-code`).
+
+`docs` and `architecture` are the switch of a squad Arm: true or false, each
+written into every project file of the run as `docs.enabled` and
+`architecture.enabled`. "Off" leaves the seed's documentation files and its
+model where they are; the squad then does not maintain them — no docs Worker
+and no Model Worker — and its Workers get no Architecture Excerpt, while the
+Decision Record still goes into every briefing. An Arm that names neither
+keeps the suite's settings. Claude Code alone has no switch: it gets the seed
+as it is, and its Arm's file refuses both keys.
 
 `create` refuses a file with a key the harness does not know for the Arm's
 kind, and Endpoint Settings under `endpoints` for a profile the repository
@@ -390,10 +402,16 @@ slug `<prefix><project>`, the acceptance convention, the Protected Paths
 (for `zins`, `abgleich` and `termine` the Decision Record's `DECISIONS.md`
 among them, as the project files of the run of 2026-12-14 had it), the
 Decision Record on where the seed holds a `DECISIONS.md`, and **documentation
-and the Architecture Model written out as off** — the five projects run
-without both, so that their numbers stay comparable with the baseline. An Arm
-with `holdout: true` gets `proof.holdout.mode: advisory`; nothing else
-differs between Arms. `host.py … projects` copies those files into the
+and the Architecture Model written out as on or off**: as the Arm's switch
+says, and where the Arm names none, as the suite's settings say — the
+Standing Suite's five projects run without both, so that their numbers stay
+comparable with the baseline. An Arm with `holdout: true` gets
+`proof.holdout.mode: advisory`; nothing else differs between Arms, so two
+Arms that differ only in the switch write project files that differ in
+`docs.enabled` and `architecture.enabled` and in nothing else. The files stay
+in the run's directory, and `create` says what they switch on and off and
+whether the Arm or the suite decided it, or, for Claude Code alone, that it has
+no switch. `host.py … projects` copies those files into the
 deployment's `projects/` folder and runs `bootstrap` once, which creates the
 repositories, the bot's access and the branch protection. It never writes
 over a file that is there. Called again — after one file was placed by hand,
@@ -839,15 +857,17 @@ Per Arm, project and Wave, from the queue's own tables and the Action Log
 | The Mutation Worker: in how many Tasks it ran and appended tests, the median mutation score of those Tasks before and after it, its tokens per Task | its own `attempts` (`evidence.strengthen`) |
 | Planned against built: in how many Tasks the Model Worker kept the three lists, and how many elements and relationships are planned and built, built but not planned, and planned but not built | its own `attempts` (`evidence.model.planned`), each Task's last |
 | Documentation Units by status, the latest Architecture Snapshot | `doc_units`, `architecture_snapshots`; "off for this project" for the five |
+| What the docs Worker and the Model Worker cost inside code Tasks, each in all and per Task: its attempts, passed and failed, their input and output tokens, their seconds, and their money — each model request priced with `config/prices.yaml`; a model without a price reads "not priced", never 0. Both run outside the plan, so their attempts name no Stage and no Worker: in the table of turns and seconds they stand under their profiles, `docwriter` and `modelwriter` | their own finished `attempts`, which their `evidence` names (`docs`, `model`), and those attempts' `model.response` events |
 | The Holdout Suite's runs, findings and tokens | its own `attempts` |
 | The blind review | the scored answer |
 | Each paid step: its go, its caps, what was spent, whether it was stopped or halted | `money.json` |
 | Every "possible Specification problem" hint, with its Task, its pattern and the tests or criteria it names, to be marked right or wrong by the person who writes the report; what the failed attempts of the hinted Tasks spent, shown apart and still counted in the waste | `tasks.specification_hint`, `attempts` |
 
-Two measures belong to a later version of the product and read "not recorded
-by this version" until the package that records them fills the place in
-(`facts.later`): the model Worker and the docs Worker inside code Tasks. The
-mutation Worker's place and planned against built are filled from their attempts.
+The places the report keeps for what a later version of the product records
+(`facts.later`) are all filled when a run is reported: the hints from the
+Tasks, and the Mutation Worker, planned against built, the docs Worker and the
+Model Worker from their attempts. A place reads "not recorded by this
+version" only in a report written before its measure was recorded.
 
 Every report also states the two known unequal conditions — Claude Code is
 told that nobody answers questions and has no turn limit — and that one run

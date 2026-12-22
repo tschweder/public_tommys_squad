@@ -4475,8 +4475,9 @@ def _strengthen_lines(found) -> list:
 # implementation Workers' notes. Its path gate admits the model's file and
 # nothing else; for every other Worker the file stays a Protected Path. Its gate
 # uses no model: the text passes the pre-screen and parses, the change only adds
-# — every element, relationship and path glob of the model it started from is
-# in the new one unchanged — and every file the Task added is covered. Changing
+# — every element, path glob and declared relationship of the model it started
+# from is in the new one unchanged, an Implied Relationship of it not held — and
+# every file the Task added is covered. Changing
 # or removing what exists stays the owner's own commit. Its failure, an
 # exhausted budget or a refusal never fails the Task: the checkout goes back to
 # where it was, the model stays as it was, the Findings are reported as they
@@ -4767,9 +4768,10 @@ def _model_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate
     The path gate admits the model's file and nothing else, rewritten and
     never removed; every other Protected Path stays refused. The text the
     Worker left passes the pre-screen and parses through the sealed service;
-    the normalised graph it gives holds every element, relationship and path
-    glob of the model the Worker started from, unchanged; and every file the
-    Task added is covered. A service that cannot be reached judges nothing: it
+    the normalised graph it gives holds every element, path glob and declared
+    relationship of the model the Worker started from, unchanged — an Implied
+    Relationship of that model is not held; and every file the Task added is
+    covered. A service that cannot be reached judges nothing: it
     is an infrastructure failure, never the Worker's.
     """
     found = facts.model_worker
@@ -4827,7 +4829,7 @@ def _model_gate(conn, checkout, facts: _Facts, run: _Run) -> attempt.AttemptGate
         _check(facts, run, "model-additive", _model_refusal(
             "model-additive", "the change does not only add: " + "; ".join(lost)))
     _check(facts, run, "model-additive", lambda: None,
-           detail="every element, relationship and path glob is still there")
+           detail="every element, path glob and declared relationship is still there")
     still = architecture.uncovered(head, found["added_files"])
     if still:
         _check(facts, run, "model-covers", _model_refusal(
@@ -5087,6 +5089,13 @@ def _docs_position(plan, paths) -> tuple:
     reported = next(entry for entry in plan["stages"] if entry["type"] == "report")
     worker = {"id": None, "ordinal": 1, "profile": DOCS_PROFILE, "paths": list(paths)}
     return {**reported, "id": None, "type": DOCS_REFRESH, "workers": [worker]}, worker
+
+
+def _docs_fact(run: _Run) -> dict:
+    """What every attempt of the docs Worker keeps in its ``evidence``, passed
+    or refused: the units it was given. Its row names no Stage and no Worker,
+    so this is how the queue tells its attempts from every other's."""
+    return {"units": list((run.worker or {}).get("paths") or ())}
 
 
 def _uncovered(checkout, facts: _Facts) -> list:
@@ -6781,10 +6790,11 @@ def _evidence_facts(run: _Run) -> dict:
 
     The advisory Findings of an implementation attempt are recorded, so the
     queue holds what the Scheduler found and the panel can show it. An attempt
-    no rule was run against — a test Worker, a Reporter, a docs Worker — keeps
-    the ``NULL`` it always had rather than an empty object that would read like
-    a clean scan. The independent reviewer's attempt records whether it left a
-    note.
+    no rule was run against — a test Worker, a Reporter, a docs Task's Worker —
+    keeps the ``NULL`` it always had rather than an empty object that would read
+    like a clean scan. The independent reviewer's attempt records whether it
+    left a note; the Workers a code Task runs outside the plan, whose attempts
+    name no Stage and no Worker, record whose they are.
     """
     if _is_reviewer(run):
         # Whether the reviewer left a note, and the flags the scan raised on
@@ -6803,6 +6813,10 @@ def _evidence_facts(run: _Run) -> dict:
         # benchmark's report read.
         return {"evidence": {"model": {"updated": bool(run.model.get("head")),
                                        "planned": run.model.get("planned")}}}
+    if run.stage["type"] == DOCS_REFRESH:
+        # The docs Worker's attempt: the units it was given and what it
+        # refreshed and wrote. What the cost of this Worker is read by.
+        return {"evidence": {"docs": {**_docs_fact(run), **(run.refresh or {})}}}
     if not run.scanned:
         # A test attempt that retired existing tests keeps which, with the
         # text each had on the base commit: the queue's record of what this
@@ -6882,6 +6896,10 @@ def _record_failure(conn, checkout, run: _Run, correlation, *, outcome: str,
         # A refused Model Worker added nothing: what the Task stated is planned
         # and not built, and its attempt says so like a passing one would.
         kept["model"] = {"updated": False, "planned": found.get("planned")}
+    if (run.stage or {}).get("type") == DOCS_REFRESH:
+        # A refused docs Worker is still told apart from every other attempt,
+        # with the units it was given.
+        kept["docs"] = _docs_fact(run)
     if facts is not None:
         # The refused change never reaches the branch, so the package is the
         # only place it survives whole — the row above keeps its first bytes.

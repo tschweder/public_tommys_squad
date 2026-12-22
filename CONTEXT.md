@@ -237,7 +237,7 @@ The Scheduler's parse of the Architecture Model at a Task's starting commit, or 
 _Avoid_: model cache, parsed model
 
 **Model Worker**:
-The Worker a code Task of a project with an Architecture Model runs once its implementation is green, outside the plan, on the `modelwriter` profile, after the Mutation Worker and before the Docs Worker, when the Task added a file no element covers or an import the model has no relationship for, or states an Intended Architecture; its briefing carries the identifiers the Task stated, so it uses them. It is never the Worker that wrote the implementation, and it hears none of the implementation Workers' notes. Its path gate admits the model's file and nothing else. Its gate uses no model: the text passes the pre-screen and parses, the change only adds — every element, relationship and path glob of the model it started from is in the new one unchanged — and every file the Task added is covered. The pull request shows Planned Against Built at its top and the model's diff. Its failure never fails the Task: the model stays as it was, and the pull request says at its top that it was not updated and why.
+The Worker a code Task of a project with an Architecture Model runs once its implementation is green, outside the plan, on the `modelwriter` profile, after the Mutation Worker and before the Docs Worker, when the Task added a file no element covers or an import the model has no relationship for, or states an Intended Architecture; its briefing carries the identifiers the Task stated, so it uses them. It is never the Worker that wrote the implementation, and it hears none of the implementation Workers' notes. Its path gate admits the model's file and nothing else. Its gate uses no model: the text passes the pre-screen and parses, the change only adds — every element, path glob and declared relationship of the model it started from is in the new one unchanged, while an Implied Relationship that a relationship the Worker declared changed or took away is neither removed nor altered — and every file the Task added is covered. The pull request shows Planned Against Built at its top and the model's diff. Its failure never fails the Task: the model stays as it was, and the pull request says at its top that it was not updated and why.
 _Avoid_: model writer (that is the profile), architecture Worker, model update Stage
 
 **Intended Architecture**:
@@ -245,8 +245,12 @@ What a code Task states it is meant to add to the Architecture Model, given by t
 _Avoid_: planned model, target architecture, architecture plan
 
 **Planned Against Built**:
-Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
+Three lists, computed with no model from a Task's Intended Architecture and the difference between the Architecture Model before and after its Model Worker: planned and built, built but not planned, planned but not built. Elements are matched by identifier, relationships by their two ends; without a statement every addition is built but not planned. An Implied Relationship takes no part in the lists: what was built is what the model declares beyond what the model before it declared, so one the model before held only as implied and a Worker now declares was built. The lists stand at the top of the pull request, are kept with the Model Worker's attempt and in the Evidence Package, are computed again by `verify` and the merge queue, and are read by the lesson detector. Data to learn from: they decide nothing.
 _Avoid_: plan drift, architecture diff
+
+**Implied Relationship**:
+A relationship the parser of the Architecture Model adds that the model's text does not declare: from a declared relationship that starts or ends inside a system it implies one between what contains its ends — `person -> container` gives `person -> system`, `container -> person` gives `system -> person` — unless one is there already, and links it to the declared one. The normalised graph marks it. It is in none of the lists of Planned Against Built, in no Lesson and never among what a Model Worker added, and the Model Worker's gate does not hold it: a relationship the Worker writes above the person's first one changes its description, and that is no alteration. An `architecture-dependency` Finding counts it as the model allowing that use. A graph stored before the mark existed carries none and reads every relationship as declared, so a package sealed then is read as it was, and a snapshot recorded then holds a Model Worker to it as before.
+_Avoid_: derived relationship, inferred relationship, hidden relationship
 
 **Architecture Excerpt**:
 The capped text a Worker's Task Briefing carries from the Architecture Snapshot: the elements its paths meet and their one-hop relationships, rendered without a model.
@@ -361,7 +365,7 @@ The benchmark suite every change to the product is measured with: the five proje
 _Avoid_: regression suite, test suite, the benchmark (on its own)
 
 **Arm**:
-One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone. It is given at run time as data of the run and is never committed.
+One configuration a benchmark suite is run under: which Agent Profile uses which Endpoint Settings, or Claude Code working alone. A squad Arm also switches documentation and the Architecture Model on or off for every project of the run; Claude Code alone has no switch. It is given at run time as data of the run and is never committed.
 _Avoid_: variant, setup, Candidate Configuration (that is Replay's)
 
 **Owner Policy**:

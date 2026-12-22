@@ -791,24 +791,119 @@ def test_planned_against_built_is_read_from_the_model_workers_attempts(conn):
         "planned_against_built"]["value"] == "the Model Worker kept no lists"
 
 
-def test_the_measures_documentation_counts_the_proof_runs_refusals_as_recorded():
-    """`docs/BENCH.md` names what the report says "not recorded by this
-    version" of: the measures a run's attempts leave unrecorded, and not the
-    proof run's refusals, which it counts and lists among its measures."""
+def test_the_measures_documentation_says_every_later_place_is_filled_when_a_run_is_reported():
+    """`docs/BENCH.md` says where each place `facts.later` keeps is filled from:
+    given nothing to read, five places say "not recorded by this version", and
+    a run's report fills each of them from the queue — the hints from the
+    Tasks, the Mutation Worker, planned against built, the docs Worker and the
+    Model Worker from their attempts — so the document names no measure as
+    left to a later version, and the proof run's refusals stand among the
+    measures."""
     text = (ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8")
     start = text.index("(`facts.later`)")
     paragraph = text[text.rindex("\n\n", 0, start):text.index("\n\n", start)]
     unrecorded = [entry for entry in facts.later([]).values()
                   if entry["value"] == facts.NOT_RECORDED]
     assert len(unrecorded) == 5
-    # Of those five places, the hints' place is filled from the Tasks' stored
-    # hints, and the mutation Worker's and planned against built from the
-    # attempts whenever a run is reported, so the document names two.
-    assert "Two measures" in paragraph
-    assert "planned against built" not in paragraph.split("(`facts.later`)")[1].split(
-        ".")[0]
+    assert "Two measures" not in paragraph
+    for named in ("Mutation Worker", "planned against built", "docs Worker",
+                  "Model Worker"):
+        assert named in paragraph, named
     assert "proof-run" not in paragraph
     assert "| Proof-run refusals:" in text
+
+
+def test_the_two_workers_outside_the_plan_are_known_by_the_marks_the_scheduler_writes():
+    from agentctl import carry
+    assert facts.OUTSIDE_WORKERS == {
+        "docs_worker": ("docs", carry.DOCS_PROFILE, carry.DOCS_REFRESH),
+        "model_worker": ("model", carry.MODEL_PROFILE, carry.MODEL_KIND)}
+
+
+def _outside_attempts(conn, seeded) -> int:
+    """Task A ran a docs Worker refused once and then passed, and a Model
+    Worker that passed; a third Task ran a Model Worker that ended in an
+    infrastructure failure on a model without a price, and a Mutation Worker,
+    which is neither. Returns the third Task."""
+    third = make_task(conn, seeded.project, seeded.session)
+    make_attempt(conn, seeded.a, None, start=1400, seconds=20, outcome="fail",
+                 reason="paths: src/a.py is not yours", tokens_in=3_000,
+                 tokens_out=300, attempt_no=1,
+                 evidence=json.dumps({"docs": {"units": ["docs/a.md"]}}))
+    make_attempt(conn, seeded.a, None, start=1420, seconds=30, tokens_in=5_000,
+                 tokens_out=500, attempt_no=2, evidence=json.dumps({"docs": {
+                     "units": ["docs/a.md"], "refreshed": ["docs/a.md"],
+                     "written": []}}))
+    make_attempt(conn, seeded.a, None, start=1380, seconds=10, tokens_in=2_000,
+                 tokens_out=200, attempt_no=1, model="strong",
+                 evidence=json.dumps({"model": {"updated": True,
+                                                "planned": _planned_lists()}}))
+    make_attempt(conn, third, None, start=900, seconds=40, tokens_in=1_000,
+                 tokens_out=100, attempt_no=1, model="unpriced-model",
+                 outcome="infra_error", reason="infra: the endpoint answered 500",
+                 evidence=json.dumps({"model": {"updated": False,
+                                                "planned": _planned_lists()}}))
+    make_attempt(conn, third, None, start=960, seconds=30, tokens_in=7_000,
+                 tokens_out=700, attempt_no=1, evidence=json.dumps({"strengthen": {
+                     "before": {"run": 4, "killed": 3, "survived": 1, "score": 75.0}}}))
+    return third
+
+
+def test_the_docs_worker_and_the_model_worker_are_read_from_their_attempts(conn):
+    """Both run outside the plan, so their attempts name no Stage and no
+    Worker; their evidence says whose they are. Each one's figure: its attempts
+    passed and failed, their tokens, seconds and money at the price list's
+    prices, in all and per Task — and a model without a price is named, never
+    counted as 0."""
+    seeded = Seeded(conn)
+    third = _outside_attempts(conn, seeded)
+
+    found = facts.docs_and_model_workers(conn, [seeded.a, seeded.b, third], PRICES)
+
+    docs = found["docs_worker"]
+    assert (docs["profile"], docs["tasks"], docs["attempts"], docs["passed"],
+            docs["failed"]) == ("docwriter", 1, 2, 1, 1)
+    assert (docs["tokens_in"], docs["tokens_out"], docs["seconds"]) == (8_000, 800, 50.0)
+    # 8,000 input tokens at 1 USD and 800 output tokens at 2 USD per million.
+    assert docs["usd"] == 0.0096 and docs["unpriced"] == []
+    assert docs["by_task"] == [{
+        "task": seeded.a, "project": "bd-zins", "attempts": 2, "passed": 1,
+        "failed": 1, "tokens_in": 8_000, "tokens_out": 800, "seconds": 50.0,
+        "usd": 0.0096, "unpriced": []}]
+    model = found["model_worker"]
+    assert (model["profile"], model["tasks"], model["attempts"], model["passed"],
+            model["failed"]) == ("modelwriter", 2, 2, 1, 1)
+    assert (model["tokens_in"], model["tokens_out"], model["seconds"]) == (3_000, 300, 50.0)
+    assert model["usd"] == 0.024 and model["unpriced"] == ["unpriced-model"]
+    assert [(entry["task"], entry["passed"], entry["failed"], entry["usd"],
+             entry["unpriced"]) for entry in model["by_task"]] == [
+        (seeded.a, 1, 0, 0.024, []), (third, 0, 1, 0.0, ["unpriced-model"])]
+
+    later = facts.later([], None, None, found)
+    assert later["docs_worker_in_code_tasks"]["value"] == (
+        "it ran in 1 Task: 2 attempts, 1 passed and 1 failed; 8000 input and 800"
+        " output tokens; 50 s; 0.0096 USD")
+    assert later["model_worker"]["value"] == (
+        "it ran in 2 Tasks: 2 attempts, 1 passed and 1 failed; 3000 input and 300"
+        " output tokens; 50 s; 0.0240 USD and not priced: `unpriced-model`")
+    assert facts.spent_words(model["by_task"][1]) == (
+        "1 attempt, 0 passed and 1 failed; 1000 input and 100 output tokens; 40 s;"
+        " not priced: `unpriced-model`")
+    nothing = facts.docs_and_model_workers(conn, [], PRICES)
+    assert facts.later([], None, None, nothing)["model_worker"]["value"] == (
+        "it ran in no Task")
+    assert nothing["docs_worker"]["by_task"] == []
+
+    # In the table of limits they stand under their own profiles, and the
+    # Mutation Worker, which names no Stage either, under none.
+    rows = facts.attempts_of(conn, [seeded.a, third])
+    named = sorted({(row["profile"], row["stage"]) for row in rows
+                    if row["profile"] in ("docwriter", "modelwriter", "unknown")})
+    assert named == [("docwriter", "docs-refresh"), ("modelwriter", "architecture"),
+                     ("unknown", "other")]
+    table, _totals = facts.limits(rows)
+    docwriter = next(row for row in table if row["profile"] == "docwriter")
+    assert (docwriter["attempts"], docwriter["passing"]) == (2, 1)
 
 
 def test_what_a_later_version_records_has_its_place_and_says_so_today():
@@ -962,9 +1057,11 @@ def test_the_report_names_every_measure_beside_the_baseline(conn, tmp_path):
     assert "| `testwriter` | `cheap` | 4 | 1 |" in text
     assert "carry-failure" in text and "filed as a defect" in text
     assert "Thomas" in text and "cap 8 USD" in text
-    # The proof run's refusals, the hints, the Mutation Worker and planned
-    # against built are recorded; two places a later version fills are not.
-    assert text.count("not recorded by this version") >= 2
+    # The proof run's refusals, the hints, the Mutation Worker, planned against
+    # built and the docs Worker and the Model Worker are recorded.
+    assert "not recorded by this version" not in text
+    assert "- what the docs Worker cost inside code Tasks: it ran in no Task." in text
+    assert "- what the Model Worker cost: it ran in no Task." in text
     assert ": the Model Worker kept no lists." in text
     assert ("- the mutation score before and after the mutation Worker, and its"
             " tokens: it ran in no Task." in text)
@@ -974,6 +1071,58 @@ def test_the_report_names_every_measure_beside_the_baseline(conn, tmp_path):
     assert "nobody answers questions" in text and "no turn limit" in text
     assert "One run per Arm is one sample" in text
     assert "no Claude Code Arm in this report" in text
+
+
+def test_the_report_shows_every_attempt_of_the_two_workers_by_its_task(conn, tmp_path):
+    """One passing `docwriter` attempt and one passing `modelwriter` attempt
+    of a Task can be read from `report.json` and `report.md`: under their
+    profiles in the table of limits, and in the figure of each Worker, in all
+    and per Task."""
+    seeded = Seeded(conn)
+    third = _outside_attempts(conn, seeded)
+    run = a_run(tmp_path, seeded)
+    arm = facts.arm_document(conn, run, STANDING, PRICES)
+
+    workers = arm["docs_and_model_workers"]
+    assert [(entry["task"], entry["passed"]) for entry in
+            workers["docs_worker"]["by_task"]] == [(seeded.a, 1)]
+    assert [(entry["task"], entry["passed"], entry["failed"]) for entry in
+            workers["model_worker"]["by_task"]] == [(seeded.a, 1, 0), (third, 0, 1)]
+    assert arm["configuration"]["docwriter"] == ["cheap"]
+    assert arm["configuration"]["modelwriter"] == ["strong", "unpriced-model"]
+    # The Mutation Worker's attempt names no Stage and no Worker either, and
+    # its evidence names neither of the two: it stays where it was.
+    assert arm["configuration"]["unknown"] == ["cheap"]
+    assert arm["later"]["model_worker"]["value"].startswith(
+        "it ran in 2 Tasks: 2 attempts, 1 passed and 1 failed;")
+    json.dumps(arm)
+
+    text = report.run_markdown(report.run_document(
+        STANDING, [arm], generated_at="2026-12-17T12:00:00Z"))
+    assert "| `docwriter` | `cheap` | 2 | 1 |" in text
+    assert "| `modelwriter` | `strong` | 1 | 1 |" in text
+    assert "| `modelwriter` | `unpriced-model` | 1 | 0 |" in text
+    section = text.split("## Documentation and the Architecture Model")[1].split(
+        "\n## ")[0]
+    assert ("  - what the docs Worker cost inside code Tasks: it ran in 1 Task:"
+            " 2 attempts, 1 passed and 1 failed; 8000 input and 800 output tokens;"
+            " 50 s; 0.0096 USD.") in section
+    assert (f"    - Task {seeded.a} (`bd-zins`): 2 attempts, 1 passed and 1 failed;"
+            " 8000 input and 800 output tokens; 50 s; 0.0096 USD.") in section
+    assert (f"    - Task {seeded.a} (`bd-zins`): 1 attempt, 1 passed and 0 failed;"
+            " 2000 input and 200 output tokens; 10 s; 0.0240 USD.") in section
+    assert (f"    - Task {third} (`bd-zins`): 1 attempt, 0 passed and 1 failed;"
+            " 1000 input and 100 output tokens; 40 s; not priced:"
+            " `unpriced-model`.") in section
+
+
+def test_a_report_of_an_older_document_has_no_task_lines_for_the_two_workers():
+    """A document written before the figures existed still reads: the two
+    places say what it held, and no Task is listed under them."""
+    arm = {"later": facts.later([]), "documentation": {}}
+    assert report._outside_worker_lines(arm) == [
+        "  - what the docs Worker cost inside code Tasks: not recorded by this version.",
+        "  - what the Model Worker cost: not recorded by this version."]
 
 
 def test_two_arms_stand_side_by_side_with_the_ratio_to_claude_code(conn, tmp_path):

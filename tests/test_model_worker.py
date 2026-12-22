@@ -5,9 +5,10 @@ no element covers, or an import the model has no relationship for, gets one
 more Worker on the ``modelwriter`` profile once its implementation is green,
 after the Mutation Worker and before the docs Worker. Its path gate admits the
 model's file and nothing else; its gate uses no model: the text passes the
-pre-screen and parses, the change only adds — every element, relationship and
-path glob of the model it started from is in the new one unchanged — and every
-file the Task added is covered. Its failure, an exhausted budget or a refusal
+pre-screen and parses, the change only adds — every element, path glob and
+declared relationship of the model it started from is in the new one unchanged,
+an Implied Relationship of it not held — and every file the Task added is
+covered. Its failure, an exhausted budget or a refusal
 never fails the Task: the model stays as it was, the Findings are reported as
 they always were, and the pull request says at its top that the model was not
 updated and why. When it passes, the pull request shows the model's diff.
@@ -1158,3 +1159,163 @@ def test_the_merge_queue_computes_planned_against_built_again(tmp_path, service)
         "planned_and_built": {"elements": ["Calc"], "relationships": ["Web -> Calc"]},
         "built_not_planned": {"elements": [], "relationships": []},
         "planned_not_built": {"elements": ["Audit"], "relationships": []}}
+
+
+# --- an Implied Relationship: the gate and the lists read what the model declares ----
+
+#: The model on the default branch with a person: the person's relationship to
+#: the web app implies one with the system, which the model's text never shows.
+PERSON_DSL = BASE_DSL.replace(
+    '  model {\n', '  model {\n    user = person "User"\n').replace(
+    '    }\n  }\n}\n', '    }\n    user -> web "Uses"\n  }\n}\n')
+#: The Model Worker's addition to it: a container for the new file and the
+#: person's relationship to it, written above the person's first one, so the
+#: relationship the parser implies with the system takes its description.
+PERSON_EXTENDED_DSL = PERSON_DSL.replace(
+    '      web = container "Web"',
+    '      calc = container "Calc" "Calculates" "Python" {\n'
+    '        properties {\n'
+    '          "tomsquad.paths" "src/c.py"\n'
+    '        }\n'
+    '      }\n'
+    '      web = container "Web"').replace(
+    '    user -> web "Uses"\n', '    user -> calc "Calculates"\n    user -> web "Uses"\n')
+
+
+def _person_document(*, extended=False) -> dict:
+    """What the service answers for the model with a person, ids in the order
+    written: the implied relationship carries ``linkedRelationshipId`` and no
+    tags, as the pinned parser gives it."""
+    if not extended:
+        containers = [
+            _container("3", "Web", "The web app", "src/a.py, tests/**",
+                       [{"id": "5", "sourceId": "3", "destinationId": "4",
+                         "description": "Reads and writes", "tags": "Relationship"}]),
+            _container("4", "Store", "The store", "src/b.py")]
+        people = [{"id": "6", "sourceId": "1", "destinationId": "3",
+                   "description": "Uses", "tags": "Relationship"},
+                  {"id": "7", "sourceId": "1", "destinationId": "2",
+                   "description": "Uses", "linkedRelationshipId": "6"}]
+    else:
+        containers = [
+            _container("3", "Calc", "Calculates", "src/c.py"),
+            _container("4", "Web", "The web app", "src/a.py, tests/**",
+                       [{"id": "6", "sourceId": "4", "destinationId": "5",
+                         "description": "Reads and writes", "tags": "Relationship"}]),
+            _container("5", "Store", "The store", "src/b.py")]
+        people = [{"id": "7", "sourceId": "1", "destinationId": "3",
+                   "description": "Calculates", "tags": "Relationship"},
+                  {"id": "8", "sourceId": "1", "destinationId": "2",
+                   "description": "Calculates", "linkedRelationshipId": "7"},
+                  {"id": "9", "sourceId": "1", "destinationId": "4",
+                   "description": "Uses", "tags": "Relationship"}]
+    return {"id": 1, "name": "Shop", "model": {
+        "people": [{"id": "1", "name": "User", "description": "", "properties": {},
+                    "relationships": people}],
+        "softwareSystems": [{"id": "2", "name": "Shop", "description": "",
+                             "properties": {}, "relationships": [],
+                             "containers": containers}]}}
+
+
+DOCUMENTS.update({PERSON_DSL: _person_document(),
+                  PERSON_EXTENDED_DSL: _person_document(extended=True)})
+
+
+def _owner_writes_the_model(remote, tmp_path, text: str) -> None:
+    """The owner's own commit on the default branch: the model becomes ``text``."""
+    clone = tmp_path / "owner"
+    _git("clone", str(remote["path"]), str(clone))
+    (clone / WORKSPACE).write_text(text, encoding="utf-8")
+    _git("add", "-A", cwd=clone)
+    _git("-c", "user.email=owner@localhost", "-c", "user.name=owner",
+         "commit", "-m", "the model names its user", cwd=clone)
+    _git("push", "origin", "HEAD:main", cwd=clone)
+
+
+def _implied(graph) -> list:
+    names = {str(element.id): element.name for element in graph.elements}
+    return [(names[str(item.source)], names[str(item.destination)], item.description)
+            for item in graph.relationships if item.implied]
+
+
+def test_a_person_s_relationship_written_above_the_first_passes_the_model_workers_gate(
+        conn, remote, tmp_path, image, model_server, service):
+    """Through the whole Task: the Model Worker writes the person's
+    relationship to the new container above the person's first one, which
+    gives the implied relationship with the system another description. The
+    gate holds what the model it started from declares, so the model is
+    updated; the implied relationship is in none of the lists and not among
+    what was added; `verify` confirms the package."""
+    from agentctl import verify
+    assert PERSON_DSL.count('user -> web "Uses"') == 1
+    _owner_writes_the_model(remote, tmp_path, PERSON_DSL)
+    ran = _run(conn, remote, tmp_path, model_server,
+               _green_c(model=[(WORKSPACE, PERSON_EXTENDED_DSL)]))
+
+    assert ran["outcome"] == "reviewing"
+    assert [row[0] for row in _modelwriter_attempts(conn, ran["task"])] == ["pass"]
+    assert _remote_file(remote, _branch(ran["task"]), WORKSPACE) == PERSON_EXTENDED_DSL
+    manifest = _manifest(conn, ran)
+    assert manifest["model"]["updated"] is True
+    base = architecture.Graph.from_json(manifest["model"]["base"]["graph"])
+    head = architecture.Graph.from_json(manifest["model"]["head"]["graph"])
+    assert _implied(base) == [("User", "Shop", "Uses")]
+    assert _implied(head) == [("User", "Shop", "Calculates")]
+    assert manifest["model"]["added"] == {
+        "elements": ["Shop / Calc (container)"],
+        "relationships": ["User -> Shop / Calc: Calculates"]}
+    assert manifest["model"]["planned"]["built_not_planned"] == {
+        "elements": ["Calc"], "relationships": ["User -> Calc"]}
+    assert _model_evidence(conn, ran["task"])[-1]["planned"] == manifest["model"]["planned"]
+    body = ran["forge"].created[0]["body"]
+    assert "Architecture Model not updated" not in body
+    assert "User -> Shop:" not in body
+
+    epoch = queue.task(conn, ran["task"])["claim_epoch"]
+    package = evidence.package_dir(ran["project"], ran["task"], epoch)
+    points = verify.verify(package, repo=remote["path"], root=manifest["chain"]["root"])
+    assert verify.overall(points) == verify.CONFIRMED, [
+        (point.name, point.detail) for point in points
+        if point.verdict != verify.CONFIRMED]
+
+
+def test_the_merge_queue_reads_a_marked_graph_as_the_scheduler_does(tmp_path, service):
+    """The replay parses both models again, so both carry the mark: the
+    person's relationship written above the first is no alteration there
+    either, and the lists leave the implied relationship out."""
+    from agentctl import reprove
+
+    class Checkout:
+        def export_tree(self, tree, commit):
+            text = {"start": PERSON_DSL, "head": PERSON_EXTENDED_DSL}[commit]
+            target = Path(tree) / WORKSPACE
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+    judged = []
+
+    class Judged:
+        correlation = {"project": 1, "task": 1, "epoch": 1}
+
+        def check(self, name, judge, *, detail=""):
+            judge()
+            judged.append(name)
+
+    position = {"stage": carry.MODEL_KIND, "position": f"{carry.MODEL_KIND} 1",
+                "paths": [WORKSPACE], "start": "start", "head": "head",
+                "changes": [["M", WORKSPACE]]}
+    previous = {"model": {"path": WORKSPACE, "updated": True, "added_files": [C_PATH],
+                          "uncovered": [C_PATH], "planned": {}},
+                "spec_body": _stated_body({"elements": [], "relationships": [
+                    {"from": "User", "to": "Calc"}, {"from": "User", "to": "Shop"}]})}
+
+    renewed = reprove._model_again(Judged(), Checkout(), previous, [position],
+                                   added=[C_PATH])["model"]
+    assert "model-additive" in judged and "model-covers" in judged
+    assert _implied(architecture.Graph.from_json(renewed["base"]["graph"])) == [
+        ("User", "Shop", "Uses")]
+    assert renewed["added"]["relationships"] == ["User -> Shop / Calc: Calculates"]
+    assert renewed["planned"] == {
+        "planned_and_built": {"elements": [], "relationships": ["User -> Calc"]},
+        "built_not_planned": {"elements": ["Calc"], "relationships": []},
+        "planned_not_built": {"elements": [], "relationships": ["User -> Shop"]}}

@@ -17,15 +17,17 @@ the panel share, with four jobs and nothing else:
 - **The normalisation.** :func:`parse` is the pre-screen, then the ``parse``
   tool, then :func:`normalise`: the parsed workspace becomes one flat
   :class:`Graph` of :class:`Element` and :class:`Relationship` values, with
-  systems and containers flattened and each element's ``tomsquad.paths``
-  property split into globs.
+  systems and containers flattened, each element's ``tomsquad.paths``
+  property split into globs, and each relationship the parser implied — one
+  the model's text does not declare — marked as such.
 - **The pure functions.** :func:`covering`, :func:`uncovered` and
   :func:`neighbourhood` answer the questions later readers ask of that graph,
   and they decide nothing. :func:`missing` and :func:`added` compare two
   graphs: what of the first is not in the second unchanged, and what the
   second adds — the Model Worker's gate reads the first, its pull request the
   second. :func:`planned_against_built` sets what a Task stated it would add
-  beside what the second adds, in three lists.
+  beside what the second adds, in three lists. An implied relationship is
+  never something a Task added.
 - **The excerpt.** :func:`excerpt` is the one capped, scanned block of text a
   Worker's Task Briefing carries from that graph: the elements whose
   paths meet the Worker's paths and their one-hop relationships in both
@@ -320,12 +322,19 @@ class Element:
 
 @dataclass(frozen=True)
 class Relationship:
-    """One directed relationship, by the ids of its source and destination."""
+    """One directed relationship, by the ids of its source and destination.
+
+    ``implied`` marks an Implied Relationship: one the parser added that the
+    model's text does not declare — for ``person -> container`` it adds
+    ``person -> system`` too — and that it linked to the relationship it was
+    implied from. A graph stored before the mark existed carries none, and
+    every relationship in it reads as declared."""
 
     source: object
     destination: object
     description: str
     technology: str
+    implied: bool = False
 
 
 @dataclass(frozen=True)
@@ -344,10 +353,13 @@ class Graph:
                  "parent": element.parent, "paths": list(element.paths)}
                 for element in self.elements
             ],
+            # The mark is written only where it is true, so a graph without an
+            # implied relationship is stored as it always was.
             "relationships": [
                 {"source": relationship.source, "destination": relationship.destination,
                  "description": relationship.description,
-                 "technology": relationship.technology}
+                 "technology": relationship.technology,
+                 **({"implied": True} if relationship.implied else {})}
                 for relationship in self.relationships
             ],
         }
@@ -371,7 +383,8 @@ class Graph:
         relationships = tuple(
             Relationship(source=item.get("source"), destination=item.get("destination"),
                          description=str(item.get("description") or ""),
-                         technology=str(item.get("technology") or ""))
+                         technology=str(item.get("technology") or ""),
+                         implied=item.get("implied") is True)
             for item in data.get("relationships") or () if isinstance(item, dict)
         )
         return cls(elements, relationships)
@@ -408,13 +421,19 @@ def _level(items, kind: str, parent, elements: list, relationships: list) -> Non
             _level(item.get(child[0]), child[1], item.get("id"), elements, relationships)
 
 
+#: The key the parser links an implied relationship to the one it was implied
+#: from with; a relationship the model's text declares carries none.
+LINKED = "linkedRelationshipId"
+
+
 def _relationship(item, relationships: list) -> None:
     if not isinstance(item, dict):
         return
     relationships.append(Relationship(
         source=item.get("sourceId"), destination=item.get("destinationId"),
         description=str(item.get("description") or ""),
-        technology=str(item.get("technology") or "")))
+        technology=str(item.get("technology") or ""),
+        implied=item.get(LINKED) not in (None, "")))
 
 
 def normalise(document: dict) -> Graph:
@@ -423,7 +442,12 @@ def normalise(document: dict) -> Graph:
     People and software systems are the top level; containers and components are
     flattened with ``parent`` set to the id of what contains them. Relationships
     are read from the element that owns them, and any the document lists at the
-    top of ``model`` too; duplicates are dropped, first one wins.
+    top of ``model`` too; duplicates are dropped, first one wins. A
+    relationship the parser implied — it links it to the one it was implied
+    from (:data:`LINKED`) — is marked ``implied``. The parser never gives an
+    implied relationship beside a declared one with the same ends, description
+    and technology: it refuses such a declaration, so no duplicate dropped here
+    takes a mark with it.
     """
     model = (document or {}).get("model") or {}
     elements: list = []
@@ -517,12 +541,15 @@ def uncovered(graph: Graph, paths) -> list:
 #
 # The Worker that adds what a Task built to the model may only add. Whether it
 # did is decided here, on the two normalised graphs and with no model: every
-# element, relationship and path glob of the model it started from is in the
-# model it left, unchanged. An element is known by where it stands — its kind
+# element, path glob and declared relationship of the model it started from is
+# in the model it left, unchanged. An element is known by where it stands — its kind
 # and name, and those of every element that contains it — and never by the
 # number the parser gave it, because a new element written above an old one
 # renumbers every element after it. A relationship is known by its two ends,
-# its description and its technology.
+# its description and its technology. What is held is what the model it
+# started from declares: a relationship the parser implied there follows from
+# the declared ones, so one that a relationship the Worker declared changed or
+# took away was neither removed nor altered by it.
 
 
 def _keys(graph: Graph) -> dict:
@@ -547,14 +574,15 @@ def _where(key) -> str:
     return " / ".join(name for _kind, name in key)
 
 
-def _relationships(graph: Graph, keys: dict) -> list:
+def _relationships(graph: Graph, keys: dict, *, declared: bool = False) -> list:
     """Each relationship as ``(source key, destination key, description,
     technology)``, in the graph's order; one whose end the graph does not hold
-    keeps that end's id."""
+    keeps that end's id. ``declared`` leaves out the ones the parser implied:
+    what a model's text declares, which is all a Worker can have written."""
     return [(keys.get(str(item.source), (("", str(item.source)),)),
              keys.get(str(item.destination), (("", str(item.destination)),)),
              item.description, item.technology)
-            for item in graph.relationships]
+            for item in graph.relationships if not (declared and item.implied)]
 
 
 def missing(base: Graph, head: Graph) -> list:
@@ -563,8 +591,10 @@ def missing(base: Graph, head: Graph) -> list:
     An element of ``base`` is in ``head`` when an element stands at the same
     place there with the same technology and description, and its path globs
     include every glob it had — a glob added to an element is an addition. A
-    relationship of ``base`` is in ``head`` when one with the same two ends,
-    description and technology is. ``[]`` when ``head`` only adds to ``base``.
+    relationship ``base`` declares is in ``head`` when one with the same two
+    ends, description and technology is; one ``base`` holds as implied is not
+    looked for, and a graph stored before the mark declares every one it
+    holds. ``[]`` when ``head`` only adds to ``base``.
     """
     base_keys, head_keys = _keys(base), _keys(head)
     at = {}
@@ -591,9 +621,10 @@ def missing(base: Graph, head: Graph) -> list:
             found.append(f"{named} is altered: its path globs no longer include "
                          + ", ".join(f"`{glob}`" for glob in lost))
     # Counted, not a set: of two identical relationships, removing one is a
-    # removal.
+    # removal. Looked for among everything ``head`` holds, as before the mark.
     held = Counter(_relationships(head, head_keys))
-    for source, destination, description, technology in _relationships(base, base_keys):
+    for source, destination, description, technology in _relationships(
+            base, base_keys, declared=True):
         if held[(source, destination, description, technology)] > 0:
             held[(source, destination, description, technology)] -= 1
             continue
@@ -605,19 +636,23 @@ def missing(base: Graph, head: Graph) -> list:
 
 def added(base: Graph, head: Graph) -> dict:
     """What ``head`` holds beyond ``base``: the elements at a place ``base`` has
-    none, as ``Place (kind)``, and the relationships ``base`` does not have,
-    as ``From -> To: description``, each in ``head``'s order."""
+    none, as ``Place (kind)``, and the relationships ``head`` declares that
+    ``base`` does not, as ``From -> To: description``, each in ``head``'s
+    order. Implied relationships take no part, on either side: one the parser
+    implied is no addition, because the model's text does not declare it, and
+    one ``base`` held only as implied that ``head`` declares is one, because
+    the text now does. A graph stored before the mark declares all it holds."""
     base_keys, head_keys = _keys(base), _keys(head)
     places = set(base_keys.values())
     elements = [f"{_where(head_keys[str(element.id)])} ({element.kind})"
                 for element in head.elements
                 if head_keys[str(element.id)] not in places]
-    before = set(_relationships(base, base_keys))
+    before = set(_relationships(base, base_keys, declared=True))
     relationships = [
         f"{_where(source)} -> {_where(destination)}"
         + (f": {description}" if description else "")
         for source, destination, description, technology
-        in _relationships(head, head_keys)
+        in _relationships(head, head_keys, declared=True)
         if (source, destination, description, technology) not in before]
     return {"elements": elements, "relationships": relationships}
 
@@ -627,12 +662,16 @@ def added(base: Graph, head: Graph) -> dict:
 #
 # A code Task may state the elements and relationships it is meant to add
 # (``stages.validate_intended``). What it built is what the model after it
-# holds beyond the model before it. The two are compared here, with no model:
+# declares beyond what the model before it declared. The two are compared here,
+# with no model:
 # an element by its identifier — the name it has in the model — and a
 # relationship by the identifiers of its two ends. Three lists come out:
 # planned and built, built but not planned, planned but not built. A Task that
 # states nothing planned nothing, so everything it added is built but not
-# planned. The lists are data: they decide nothing.
+# planned. A relationship the parser implied takes no part in the lists: the
+# model's text does not declare it, so no Worker built it, and one the model
+# before held only as implied that the model after declares was built, because
+# a Worker wrote it. The lists are data: they decide nothing.
 
 #: The three lists, in the order a reader reads them.
 PLANNED_LISTS = ("planned_and_built", "built_not_planned", "planned_not_built")
@@ -641,14 +680,15 @@ PLANNED_LISTS = ("planned_and_built", "built_not_planned", "planned_not_built")
 def _built(base: Graph, head: Graph) -> tuple:
     """What ``head`` holds beyond ``base``: the names of the elements at a place
     ``base`` has none, and the ``(from, to)`` names of the relationships
-    ``base`` does not hold, counted, each in ``head``'s order."""
+    ``head`` declares and ``base`` does not, counted, each in ``head``'s
+    order."""
     base_keys, head_keys = _keys(base), _keys(head)
     places = set(base_keys.values())
     elements = [head_keys[str(element.id)][-1][1] for element in head.elements
                 if head_keys[str(element.id)] not in places]
-    held = Counter(_relationships(base, base_keys))
+    held = Counter(_relationships(base, base_keys, declared=True))
     relationships = []
-    for item in _relationships(head, head_keys):
+    for item in _relationships(head, head_keys, declared=True):
         if held[item] > 0:
             held[item] -= 1
             continue

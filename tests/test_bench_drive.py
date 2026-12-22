@@ -141,10 +141,144 @@ def test_a_key_the_harness_does_not_know_is_refused_with_the_keys_it_knows(tmp_p
         arms.load(path)
 
 
-def test_an_arm_that_switches_documentation_is_refused_until_the_harness_knows_the_switch():
-    with pytest.raises(arms.ArmError, match="`docs`"):
-        arms.validate({"name": "docs-on", "kind": "squad", "shape": "all-cheap",
-                       "cheap": CHEAP, "docs": True})
+def test_a_squad_arm_switches_documentation_and_the_model_with_two_known_keys():
+    """`docs` and `architecture` are keys of a squad Arm: each kept as the file
+    gives it, and absent when the file says nothing, so the suite decides."""
+    assert "docs" in arms.SQUAD_KEYS and "architecture" in arms.SQUAD_KEYS
+    checked = arms.validate({"name": "on", "kind": "squad", "shape": "all-cheap",
+                             "cheap": CHEAP, "docs": True, "architecture": False})
+    assert checked["docs"] is True and checked["architecture"] is False
+    silent = arms.validate({"name": "as-the-suite", "kind": "squad",
+                            "shape": "all-cheap", "cheap": CHEAP})
+    assert "docs" not in silent and "architecture" not in silent
+
+
+@pytest.mark.parametrize("key", ["docs", "architecture"])
+@pytest.mark.parametrize("value", ["yes", 1, "on", None])
+def test_a_switch_that_is_not_true_or_false_is_refused(key, value):
+    with pytest.raises(arms.ArmError, match=f"`{key}` is true or false"):
+        arms.validate({"name": "x", "kind": "squad", "shape": "all-cheap",
+                       "cheap": CHEAP, key: value})
+
+
+def test_claude_code_alone_has_no_switch():
+    """Claude Code alone gets the seed's files as they are: the switch is the
+    squad's, and a Claude Code Arm that names it is refused as an unknown key."""
+    for key in ("docs", "architecture"):
+        with pytest.raises(arms.ArmError, match=f"`{key}`"):
+            arms.validate(dict(CC_ARM, **{key: True}))
+
+
+def _create(tmp_path, run: str, extra: str = "") -> record.Run:
+    arm = tmp_path / f"{run}.yaml"
+    arm.write_text("name: all-cheap\nkind: squad\nshape: all-cheap\n"
+                   "cheap: {provider: openrouter, model: a-cheap-model}\n" + extra)
+    code = drive.main(["create", "--run", run, "--suite", "standing", "--arm",
+                       str(arm), "--prefix", "bd-", "--owner", "bench",
+                       "--results", str(tmp_path)])
+    assert code == 0
+    return record.load(tmp_path, run)
+
+
+def _project_files(run: record.Run) -> dict:
+    import yaml
+    return {path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+            for path in sorted((run.directory / "projects").iterdir())}
+
+
+def test_an_arm_with_docs_true_writes_enabled_true_into_the_project_file(tmp_path):
+    from agentctl import projects
+    run = _create(tmp_path, "on", "docs: true\narchitecture: true\n")
+    assert run.arm["docs"] is True and run.arm["architecture"] is True
+    for name in _project_files(run):
+        loaded = projects.load_project(run.directory / "projects" / name)
+        assert loaded["docs"]["enabled"] is True, name
+        assert loaded["architecture"]["enabled"] is True, name
+
+
+def test_the_standing_suite_is_named_as_the_glossary_names_it():
+    """The glossary's term is "Standing Suite". The benchmark's page, the
+    documents beside it and the harness's code and tests write it so, never in
+    lower case."""
+    term = "Standing Suite"
+    assert f"**{term}**:" in (ROOT / "CONTEXT.md").read_text(encoding="utf-8")
+    places = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")),
+              *sorted((ROOT / "scripts" / "bench").rglob("*.py")),
+              *sorted((ROOT / "scripts" / "bench").rglob("*.yaml")),
+              *sorted((ROOT / "tests").glob("test_bench*.py"))]
+    for path in places:
+        said = " ".join(path.read_text(encoding="utf-8").split())
+        assert term.lower() not in said, path
+
+
+def test_an_arm_that_says_nothing_leaves_the_switch_to_the_suite(tmp_path):
+    """The Standing Suite runs with both off, so that its numbers stay
+    comparable with its baseline; an Arm that names no switch keeps that."""
+    assert STANDING.settings["docs"] is False
+    assert STANDING.settings["architecture"] is False
+    run = _create(tmp_path, "silent")
+    for name, written in _project_files(run).items():
+        assert written["docs"]["enabled"] is False, name
+        assert written["architecture"]["enabled"] is False, name
+    run = _create(tmp_path, "one", "docs: true\n")
+    for name, written in _project_files(run).items():
+        assert written["docs"]["enabled"] is True, name
+        assert written["architecture"]["enabled"] is False, name
+
+
+def _flat(value, prefix: str = "") -> dict:
+    """A nested mapping as ``{"a.b": value}``, so two files compare key by key."""
+    if not isinstance(value, dict):
+        return {prefix.rstrip("."): value}
+    found: dict = {}
+    for key, inner in value.items():
+        found.update(_flat(inner, f"{prefix}{key}."))
+    return found
+
+
+def test_two_arms_that_differ_only_in_the_switch_write_project_files_that_differ_only_there(
+        tmp_path, capsys):
+    """The run keeps the project file it wrote for each project in its own
+    directory, so two runs of two Arms show what they ran under: the files
+    differ in `docs.enabled` and `architecture.enabled` and in nothing else."""
+    on = _create(tmp_path, "on", "docs: true\narchitecture: true\n")
+    said = capsys.readouterr().out
+    assert "documentation on and the Architecture Model on, as the Arm sets them" in said
+    off = _create(tmp_path, "off", "docs: false\narchitecture: false\n")
+    said = capsys.readouterr().out
+    assert "documentation off and the Architecture Model off, as the Arm sets them" in said
+    first, second = _project_files(on), _project_files(off)
+    assert sorted(first) == sorted(second)
+    for name in first:
+        a, b = _flat(first[name]), _flat(second[name])
+        assert sorted(a) == sorted(b), name
+        assert {key for key in a if a[key] != b[key]} == {
+            "docs.enabled", "architecture.enabled"}, name
+        assert a["docs.enabled"] is True and b["docs.enabled"] is False
+    _create(tmp_path, "suite")
+    assert ("documentation off and the Architecture Model off, as the suite"
+            " sets them") in capsys.readouterr().out
+
+
+def test_create_says_which_switch_the_arm_set_and_which_the_suite_did(tmp_path, capsys):
+    _create(tmp_path, "one", "architecture: true\n")
+    assert ("documentation off as the suite sets it, and the Architecture Model on as"
+            " the Arm sets it") in capsys.readouterr().out
+
+
+def test_create_says_that_claude_code_alone_has_no_switch(tmp_path, capsys):
+    """Claude Code alone gets the seed as it is, whatever the suite's settings
+    write into the project files, which no session of it reads."""
+    import yaml
+    arm = tmp_path / "cc.yaml"
+    arm.write_text(yaml.safe_dump(CC_ARM), encoding="utf-8")
+    code = drive.main(["create", "--run", "cc", "--suite", "standing", "--arm",
+                       str(arm), "--prefix", "cc-", "--owner", "bench",
+                       "--results", str(tmp_path)])
+    assert code == 0
+    said = capsys.readouterr().out
+    assert "Claude Code alone has no switch: it gets the seed as it is" in said
+    assert "sets them" not in said and "sets it" not in said
 
 
 def test_endpoint_settings_for_a_profile_the_repository_does_not_ship_are_refused():

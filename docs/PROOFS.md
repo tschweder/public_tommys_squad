@@ -994,14 +994,22 @@ fragment and no docs Worker.
   the file stays a Protected Path.
 - Its gate uses no model, in three parts: the text passes the pre-screen
   (`model-prescreen`) and parses through the sealed service (`model-parse`);
-  the change only adds (`model-additive`) — every element, relationship and
-  path glob of the model it started from is in the new one unchanged, an
-  element known by its kind and name and those of what contains it, never by
-  the number the parser gave it, so an element written above another is an
-  addition and a glob added to an element is one too; and every file the Task
-  added is covered (`model-covers`). Changing or removing anything that exists
-  stays the owner's own commit. A service that cannot be reached judges
-  nothing: that is an infrastructure failure, not the Worker's.
+  the change only adds (`model-additive`) — every element, path glob and
+  declared relationship of the model it started from is in the new one
+  unchanged, an element known by its kind and name and those of what contains
+  it, never by the number the parser gave it, so an element written above
+  another is an addition and a glob added to an element is one too; and every
+  file the Task added is covered (`model-covers`). An Implied Relationship of
+  the model it started from is not held: it follows from the declared ones, so
+  when a relationship the Worker declares changes it or takes it away — a
+  person's new relationship written above the person's first one gives the
+  implied `person -> system` that one's description — nothing was removed or
+  altered. A declared relationship is looked for among everything the new
+  model holds and is refused, removed or changed, as before; an Architecture
+  Snapshot recorded before the mark existed holds every relationship as
+  declared. Changing or removing anything that exists stays the owner's own
+  commit. A service that cannot be reached judges nothing: that is an
+  infrastructure failure, not the Worker's.
 
 It **never fails the Task**. A Worker that does not finish, runs out of its
 budget, or whose change the gate refuses leaves the model as it was: the
@@ -1023,6 +1031,23 @@ pull request, above the model's diff, and are kept in the `evidence` of the
 Worker's attempt, where the lesson detector reads the Task's last ones: built
 but not planned and planned but not built are each a Lesson, with the Task, the
 Planner's model and the Worker's model as evidence. They decide nothing.
+
+What was built is what the model's text declares beyond what the text before
+it declared. The parser adds Implied Relationships between what contains
+either end of a declared relationship — `person -> container` gives
+`person -> system`, `container -> person` gives `system -> person` — each
+linked to the declared one, and the normalised graph marks each. A marked
+relationship is in none of the three lists and never among what the pull
+request names as added, so no Lesson names it either; the Finding
+`architecture-dependency` still counts it, as a use the model allows. A
+relationship the Task planned that the model holds only as an implied one was
+not built. A relationship the model before held only as an implied one and the
+Worker now declares was built: the Worker wrote it. A graph stored before the
+mark existed carries none and reads every relationship as declared: an
+Architecture Snapshot recorded then still serves as the model before a Task,
+and `verify` makes the lists of a package sealed then again as they were
+sealed. The merge queue parses both versions anew, so the package it renews
+holds the marks.
 
 The Evidence Package holds what it was given and did (`model`): the files and
 imports, whether the model was updated and why not, what was added, and the

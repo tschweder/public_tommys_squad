@@ -34,6 +34,12 @@ import yaml
 from _support import requires_docker
 from test_architecture_facts import FLAGS, IMAGE, TOOLS
 
+#: Every test of this file runs on one worker of the parallel gate, so the
+#: module's one ``running`` service — and the throwaway network it needs — is
+#: started once, not once on each worker that runs a test of the Docker tier:
+#: the Docker host shares a small pool of networks with other work.
+pytestmark = pytest.mark.xdist_group("architecture-service")
+
 REPO = Path(__file__).resolve().parent.parent
 
 #: The image that runs the probes: the application image carries python3 and is
