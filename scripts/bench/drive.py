@@ -47,8 +47,11 @@ counted (`docs/BENCH.md` has the whole walk-through):
     question-round  resume that session once, with the owner's answer
     cost-check      one session's figures side by side: its token estimate, what
                     it reported, and what the key's usage rose by
-    review-prepare  blind two arms' repositories for the review
+    review-prepare  blind two arms' repositories for the review; with --chain,
+                    the End State of the Chain of every Arm, in two passes
     review-session  the reviewer's own session, on the blinded trees
+    review-ask      one pass of the review of the Chain, sent to a model that
+                    is no Arm
     review-score    score the reviewer's answer through the key
     report          the report of one or more runs
 
@@ -197,15 +200,32 @@ def parser() -> argparse.ArgumentParser:
     pull.add_argument("--pull", required=True, type=int,
                       help="the pull request's number in the project's repository")
     prepare = add("review-prepare")
-    prepare.add_argument("--beside", required=True, help="the other arm's run")
+    prepare.add_argument("--beside", required=True, action="append",
+                         help="the other arm's run; with --chain, once per"
+                              " other Arm's run")
     prepare.add_argument("--seed", required=True, type=int)
+    prepare.add_argument("--chain", action="store_true",
+                         help="the review of the Chain: the End State of every"
+                              " run, by a model that is no Arm")
     session = add("review-session")
     session.add_argument("--arm", required=True, type=Path,
                          help="the claude-code arm that reads the review")
+    asked = add("review-ask")
+    asked.add_argument("--pass", dest="number", required=True, type=int,
+                       help="the pass: 1 or 2")
+    asked.add_argument("--reviewer", required=True, type=Path,
+                       help="the reviewer's file, given at run time")
+    asked.add_argument("--max-tokens", required=True, type=int,
+                       help="the largest prompt, in estimated tokens, that is"
+                            " sent; a larger one is refused before it spends")
+    asked.add_argument("--again", default="",
+                       help="why a pass that was asked already is asked again")
     score = add("review-score")
     score.add_argument("--answer", type=Path,
                        help="the reviewer's answer; the one `review-session`"
                             " stored when left out")
+    score.add_argument("--chain", action="store_true",
+                       help="score the review of the Chain, pass by pass")
     reporter = add("report")
     reporter.add_argument("--beside", action="append", default=[],
                           help="another run to put beside this one")
@@ -1043,8 +1063,111 @@ def _label(run) -> str:
     return run.arm.get("name") or run.run_id
 
 
+def _models_of(arm: dict) -> list:
+    """The models an Arm runs on, as its file names them."""
+    if arm.get("kind") == "claude-code":
+        return [arm["model"]] if arm.get("model") else []
+    return sorted({settings["model"] for settings
+                   in arms.endpoints(arm, arms.profile_names()).values()})
+
+
+def _end_state(run, suite, project, work: Path) -> dict:
+    """The End State of the Chain one run left: the tree of its last graded
+    link — a squad's default branch at the commit that link was graded at, a
+    coding agent's tree as it was stored after that link."""
+    graded = [wave.number for wave in project.waves
+              if run.graded(project.key, wave.number) is not None]
+    if not graded:
+        raise Refused(f"run {run.run_id} has no graded link of {project.key}: its"
+                      f" End State is the tree of its last graded link")
+    link = graded[-1]
+    commit = ((run.graded(project.key, link) or {}).get("graded") or {}).get("commit")
+    work.mkdir(parents=True, exist_ok=True)
+    if run.arm.get("kind") == "claude-code":
+        found = _single_agent_tree(run, suite, project.key)(work / "tree", link=link)
+    else:
+        found = _squad_tree(run, project.key, work)(work / "tree", link=link,
+                                                    commit=commit)
+    if found is None:
+        raise Refused(f"the tree link {link} of {project.key} left in run"
+                      f" {run.run_id} is not to be had: a squad's link needs the"
+                      f" commit its grade names, a coding agent's the tree stored"
+                      f" for it")
+    tree, sha = found
+    return {"tree": tree, "run": run.run_id, "link": link, "commit": sha,
+            "models": _models_of(run.arm)}
+
+
+def _chain_review_prepare(args, run, suite) -> int:
+    if suite.review is None:
+        raise Refused(f"suite {suite.name} names no review file (`review` in its"
+                      f" suite.yaml): the review of a Chain reads its prompt, its"
+                      f" criteria and its Prepared Statements from there")
+    runs = [run] + [record.load(args.results, other) for other in args.beside]
+    chains = [project for project in suite.projects if project.chain]
+    if len(chains) != 1:
+        raise Refused(f"the review of a Chain reads one Chain, and suite"
+                      f" {suite.name} has {len(chains)}")
+    project = chains[0]
+    names = [_label(one) for one in runs]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise Refused(f"the runs of a review are Arms with names of their own:"
+                      f" {', '.join(twice)} is named by more than one run")
+    for one in runs:
+        if project.key not in one.doc["projects"]:
+            raise Refused(f"run {one.run_id} holds no {project.key}")
+    work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
+    try:
+        ends = {_label(one): _end_state(one, suite, project, work / one.run_id)
+                for one in runs}
+        key = review.prepare_chain(review.read_spec(suite.review),
+                                   orders.seed_files(project), ends, run.chain_review,
+                                   seed=args.seed, spec_file=suite.review)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for number in review.PASSES:
+        size = review.size_of(json.loads((run.chain_review / f"pass-{number}.prompt.json")
+                                         .read_text(encoding="utf-8")))
+        print(f"pass {number}: a prompt of about {size['tokens_estimate']} tokens"
+              f" ({size['characters']} characters), sha256 {size['sha256']}")
+    print(f"{len(key['arms'])} End States of {project.key} are blinded in"
+          f" {run.chain_review}; the key is {run.chain_review / 'key.json'}, and the"
+          f" reviewer is sent each pass's prompt alone")
+    return 0
+
+
+def _review_send(reviewer: dict):
+    """One request through the product's own client for an OpenAI-compatible
+    endpoint, outside a Worker's loop and with no Sandbox: the prompt and no
+    tool. The client retries a request the endpoint did not answer (it was
+    unreachable, or answered 5xx or 429) up to three times; the key's figure
+    counts what that cost."""
+    from agentctl.agent import model
+
+    # The key is read before anything is asked, from the environment or from
+    # the file the reviewer's file names, as the Money Guard reads a key: a
+    # key that cannot be read refuses the call before it spends. The client
+    # reads it from the environment at request time, and it is never printed.
+    name = review.endpoint_of(reviewer).api_key_env
+    value = money._key(name, reviewer.get("env_file", ""), os.environ)
+    client = model.ModelClient(None, timeout=review.REQUEST_TIMEOUT)
+
+    def send(messages, endpoint):
+        os.environ[name] = value
+        return client.chat(messages, [], endpoint=endpoint)
+
+    return send
+
+
 def _review_prepare(args, run, suite) -> int:
-    other = record.load(args.results, args.beside)
+    if args.chain:
+        return _chain_review_prepare(args, run, suite)
+    if len(args.beside) != 1:
+        raise Refused("the review of two Arms' repositories takes one run beside"
+                      " it; the review of a Chain (--chain) takes every other"
+                      " Arm's run")
+    other = record.load(args.results, args.beside[0])
     if _label(other) == _label(run):
         raise Refused("the two runs of a review are two arms with two names")
     work = Path(tempfile.mkdtemp(prefix="tomsquad-bench-"))
@@ -1060,6 +1183,12 @@ def _review_prepare(args, run, suite) -> int:
 
 
 def _review_score(args, run, suite) -> int:
+    if args.chain:
+        scored = review.score_chain(run.chain_review)
+        (run.chain_review / "scores.json").write_text(
+            json.dumps(scored, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        _say(scored)
+        return 0
     try:
         answer = json.loads((args.answer or run.review / "answer.json")
                             .read_text(encoding="utf-8"))
@@ -1088,15 +1217,21 @@ def _report(args, run, suite) -> int:
             documents.append(facts.arm_document(conn, one, suite, prices))
         finally:
             conn.close()
-    scores = None
+    scores = chained = None
     for one in runs:
         try:
             scores = json.loads((one.review / "scores.json").read_text("utf-8"))
         except (OSError, ValueError):
             continue
         break
+    for one in runs:
+        try:
+            chained = json.loads((one.chain_review / "scores.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        break
     doc = report.run_document(
-        suite, documents, review=scores,
+        suite, documents, review=scores, chain_review=chained,
         generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     (run.directory / "report.json").write_text(
         json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1219,6 +1354,12 @@ def _run_command(args) -> int:
         return 0
     if command == "cost-check":
         print(cost_words(run, guard, args.project, args.wave))
+        return 0
+    if command == "review-ask":
+        reviewer = review.load_reviewer(args.reviewer)
+        _say(review.ask(run.chain_review, args.number, reviewer, guard=guard,
+                        send=_review_send(reviewer), max_tokens=args.max_tokens,
+                        again=args.again))
         return 0
     if command == "review-session":
         _say(claude_code.review_session(claude_code.Deps(), run, guard,

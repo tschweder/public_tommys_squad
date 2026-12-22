@@ -12,7 +12,7 @@ A project's directory holds `seed/`, the commits of its later waves, `orders/`
 `suite.yaml` names every part and documents every key. It is read and checked
 here, and nothing in this module talks to a queue, a forge or a model.
 
-A larger suite says four things more, each with a key of `suite.yaml`:
+A larger suite says five things more, each with a key of `suite.yaml`:
 
 - `seed` at the suite's level: **one seed for every project**, kept once. A
   project then has no `seed/` of its own.
@@ -28,6 +28,9 @@ A larger suite says four things more, each with a key of `suite.yaml`:
   baseline; an order may list the seed's tests it may change (`may_change`),
   and a refusal may contradict a rule of the contract (`rule`) instead of a
   test of the seed (`conflict`).
+- `review`: the **review file** of the blind review of its Chain — the review
+  prompt, its criteria and its Prepared Statements (review.py reads and
+  checks it). It belongs to the suite like its hidden checks.
 
 The checks are the ones that keep a run honest before it costs anything: a
 wave whose order, hidden checks or Reference Solution is missing, whose points
@@ -52,6 +55,7 @@ from pathlib import Path
 import yaml
 
 from agentctl import matrix
+from scripts.bench import review
 from scripts.bench import suite as suites
 from scripts.bench.suite import SUITES, SuiteError
 
@@ -83,7 +87,7 @@ _JUNIT = "$TOMSQUAD_JUNIT"
 _SELECTOR = "{selector}"
 
 _SUITE_KEYS = ("name", "kind", "description", "settings", "baseline", "projects",
-               "seed", "frames", "counting")
+               "seed", "frames", "counting", "review")
 _SETTINGS_KEYS = ("concurrency_limit", "docs", "architecture", "regression",
                   "holdout", "allow_remote_source", "acceptance")
 _ACCEPTANCE_KEYS = ("runner", "test_dir", "command")
@@ -201,6 +205,7 @@ class OrderSuite:
     seed: Path | None = None      # the one seed of every project, when it has one
     counting: str = "points"      # how its orders are counted: COUNTINGS
     frames: dict | None = None    # {arm: Path}: one wording for every Arm
+    review: Path | None = None    # the review file of the review of a Chain
 
     def project(self, key) -> Project:
         for project in self.projects:
@@ -885,6 +890,15 @@ def load(name, *, root: Path = SUITES) -> OrderSuite:
     frames = _frames(document.get("frames"), directory, f"suite {name}")
     if not (directory / REVIEW_PROMPT).is_file():
         raise SuiteError(f"suite {name} has no {REVIEW_PROMPT}")
+    review_file = None
+    if document.get("review") is not None:
+        # The review of a Chain reads its prompt, its criteria and its
+        # Prepared Statements from the file the suite names.
+        review_file = _in_suite(document["review"], directory, f"suite {name}: `review`")
+        try:
+            review.read_spec(review_file)
+        except review.Refused as refused:
+            raise SuiteError(f"suite {name}: {refused}") from None
     raw_projects = document.get("projects")
     if not isinstance(raw_projects, list) or not raw_projects:
         raise SuiteError(f"suite {name} names no project")
@@ -899,7 +913,7 @@ def load(name, *, root: Path = SUITES) -> OrderSuite:
                       directory=directory, settings=settings, baseline=baseline,
                       projects=projects,
                       review_prompt=directory / REVIEW_PROMPT, seed=seed,
-                      counting=counting, frames=frames)
+                      counting=counting, frames=frames, review=review_file)
 
 
 # --- what a run takes from the suite ------------------------------------------

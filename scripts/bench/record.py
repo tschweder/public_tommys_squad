@@ -15,6 +15,8 @@ Everything a run of an order-driven suite leaves behind lies in one directory,
                         before the order was given
     claude-code/        the result of each Claude Code session, for that arm
     review/             the blind review's blinded trees, key and scores
+    chain-review/       the blind review of the Chain: each pass's prompt, its
+                        request and its answer as it came, the key and scores
     report.json, report.md
 
 A run may hold a part of its suite's projects: one created for the chain alone
@@ -83,6 +85,10 @@ class Run:
     @property
     def review(self) -> Path:
         return self.directory / "review"
+
+    @property
+    def chain_review(self) -> Path:
+        return self.directory / "chain-review"
 
     @property
     def run_id(self) -> str:
