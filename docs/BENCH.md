@@ -90,8 +90,9 @@ files several Tasks change are named at the top of `suite.yaml`.
    reference ran without both: in *Project settings* of `bench-shop`, switch
    `docs.enabled` and `architecture.enabled` off, and close the project's
    starter pull request in Forgejo unmerged. A run refuses a project that keeps
-   either. The Standing Suite writes its project files itself, with both
-   written out as off.
+   either. An order-driven suite writes its project files itself, with both
+   written out as its Arm switches them — for the Standing Suite, off unless
+   the Arm says otherwise.
 2. **The consent.** If the environment's Workers use a remote model: in
    *Project settings* of `bench-shop`, allow a remote source. The seed is this
    repository's own public file tree; the setting is still the owner's, per
@@ -361,6 +362,8 @@ cheap:  {provider: <a provider of the catalog>, model: <a model id>}
 strong: {provider: …, model: …}                 # for mixed and all-strong
 endpoints: {planner: {provider: …, model: …}}   # single profiles, which win
 holdout: false            # true: the same projects with the Holdout Suite on
+docs: true                # documentation on or off; left out, the suite decides
+architecture: true        # the Architecture Model on or off; likewise
 ```
 
 `mixed` puts the strong model on the Planner, the test writers, the
@@ -368,6 +371,15 @@ Cross-check and the reviewer and the cheap one everywhere else; `all-cheap`
 and `all-strong` put one model everywhere. The Arm for Claude Code alone
 names its model, its image, its network and proxy, its key file and
 `max_usd`, the most one session may spend (`kind: claude-code`).
+
+`docs` and `architecture` are the switch of a squad Arm: true or false, each
+written into every project file of the run as `docs.enabled` and
+`architecture.enabled`. "Off" leaves the seed's documentation files and its
+model where they are; the squad then does not maintain them — no docs Worker
+and no Model Worker — and its Workers get no Architecture Excerpt, while the
+Decision Record still goes into every briefing. An Arm that names neither
+keeps the suite's settings. Claude Code alone has no switch: it gets the seed
+as it is, and its Arm's file refuses both keys.
 
 `create` refuses a file with a key the harness does not know for the Arm's
 kind, and Endpoint Settings under `endpoints` for a profile the repository
@@ -390,10 +402,15 @@ slug `<prefix><project>`, the acceptance convention, the Protected Paths
 (for `zins`, `abgleich` and `termine` the Decision Record's `DECISIONS.md`
 among them, as the project files of the run of 2026-12-14 had it), the
 Decision Record on where the seed holds a `DECISIONS.md`, and **documentation
-and the Architecture Model written out as off** — the five projects run
-without both, so that their numbers stay comparable with the baseline. An Arm
-with `holdout: true` gets `proof.holdout.mode: advisory`; nothing else
-differs between Arms. `host.py … projects` copies those files into the
+and the Architecture Model written out as on or off**: as the Arm's switch
+says, and where the Arm names none, as the suite's settings say — the
+standing suite's five projects run without both, so that their numbers stay
+comparable with the baseline. An Arm with `holdout: true` gets
+`proof.holdout.mode: advisory`; nothing else differs between Arms, so two
+Arms that differ only in the switch write project files that differ in
+`docs.enabled` and `architecture.enabled` and in nothing else. The files stay
+in the run's directory, and `create` says what they switch on and off and
+whether the Arm or the suite decided it. `host.py … projects` copies those files into the
 deployment's `projects/` folder and runs `bootstrap` once, which creates the
 repositories, the bot's access and the branch protection. It never writes
 over a file that is there. Called again — after one file was placed by hand,

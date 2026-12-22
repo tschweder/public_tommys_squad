@@ -16,6 +16,10 @@ name no model:
 Any shape may name single profiles under `endpoints`, which win: the run of
 2026-12-14 was all-cheap with a larger cheap model for the Planner.
 `holdout: true` switches the Holdout Suite on for the run's projects.
+`docs` and `architecture` (true or false) switch documentation and the
+Architecture Model on or off for every project of the run: `create` writes
+them into each project file as `docs.enabled` and `architecture.enabled`.
+Where the file names neither, the suite's settings decide.
 
 The other kind of arm is **Claude Code alone**: one fresh session per order
 (claude_code.py). Its model, image, network and key file are given in the
@@ -28,6 +32,8 @@ same way.
     strong: {provider: …, model: …}          # mixed and all-strong
     endpoints: {planner: {provider: …, model: …}}
     holdout: false
+    docs: true                # leave both out to keep the suite's settings
+    architecture: true
 
     name: claude-code
     kind: claude-code
@@ -73,7 +79,11 @@ ENDPOINT_KEYS = ("provider", "model", "base_url", "api_key_env", "temperature",
 CLAUDE_CODE_KEYS = ("model", "image", "network", "proxy", "env_file", "effort",
                     "max_usd", "timeout", "tools", "user", "bare")
 #: The keys a squad Arm's file may hold.
-SQUAD_KEYS = ("name", "kind", "shape", "strong", "cheap", "endpoints", "holdout")
+SQUAD_KEYS = ("name", "kind", "shape", "strong", "cheap", "endpoints", "holdout",
+              "docs", "architecture")
+#: The two switches a squad Arm may set, each written into every project file
+#: of the run as ``<switch>.enabled``; what each switches, in words.
+SWITCHES = {"docs": "documentation", "architecture": "the Architecture Model"}
 #: How a key variable is named (agentctl/endpoints.py, KEY_ENV_RE).
 _KEY_ENV = re.compile(r"^[A-Z][A-Z0-9_]*_API_KEY$")
 
@@ -179,6 +189,13 @@ def validate(arm) -> dict:
         raise ArmError("`holdout` is true or false: whether the Holdout Suite"
                        " runs in this arm")
     checked["holdout"] = holdout
+    for switch, what in SWITCHES.items():
+        if switch not in arm:
+            continue        # the suite's settings decide
+        if not isinstance(arm[switch], bool):
+            raise ArmError(f"`{switch}` is true or false: whether {what} is on"
+                           f" in every project of the run")
+        checked[switch] = arm[switch]
     return checked
 
 

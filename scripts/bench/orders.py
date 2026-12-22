@@ -618,19 +618,25 @@ def tree(project: Project, number: int, dest, *, solved: bool = False) -> Path:
 
 
 def project_file(suite: OrderSuite, project: Project, *, slug: str, owner: str,
-                 repo: str | None = None, holdout: bool = False) -> str:
+                 repo: str | None = None, holdout: bool = False,
+                 docs: bool | None = None, architecture: bool | None = None) -> str:
     """The finished project file of one project of the suite, as YAML text.
 
-    It is what `agentctl.projects.load_project` reads: the suite's settings as
-    they were on 2026-12-14, documentation and the Architecture Model written
-    out as off, the Decision Record on where the seed holds one, and the
-    project's Protected Paths. It is written before the builder first sees the
-    project, so no run starts under another configuration.
+    It is what `agentctl.projects.load_project` reads: the suite's settings,
+    documentation and the Architecture Model written out as on or off, the
+    Decision Record on where the seed holds one, and the project's Protected
+    Paths. It is written before the builder first sees the project, so no run
+    starts under another configuration.
 
-    ``holdout`` is the one thing an arm may change: the arm that measures the
-    Holdout Suite runs the same projects with it switched on.
+    Three things an arm may change, and nothing else: ``holdout`` — the arm that
+    measures the Holdout Suite runs the same projects with it switched on — and
+    ``docs`` and ``architecture``, which, given, decide ``docs.enabled`` and
+    ``architecture.enabled`` in place of the suite's settings. ``None`` keeps
+    the suite's.
     """
     settings = suite.settings
+    docs = settings["docs"] if docs is None else docs
+    architecture = settings["architecture"] if architecture is None else architecture
     document = {
         "slug": slug,
         "owner": owner,
@@ -639,8 +645,8 @@ def project_file(suite: OrderSuite, project: Project, *, slug: str, owner: str,
         "concurrency_limit": settings["concurrency_limit"],
         "worker_image": None,
         "protected_paths": list(project.protected_paths),
-        "docs": {"enabled": settings["docs"], "directory": "docs"},
-        "architecture": {"enabled": settings["architecture"],
+        "docs": {"enabled": docs, "directory": "docs"},
+        "architecture": {"enabled": architecture,
                          "path": "docs/architecture/workspace.dsl"},
         "decisions": {"enabled": project.decisions, "path": "DECISIONS.md"},
         "acceptance": dict(settings["acceptance"]),
