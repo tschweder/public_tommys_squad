@@ -132,9 +132,12 @@ PROVIDER_ANSWER = ("infra: ", "config: ", "HTTP ", "auth: ")
 EMPTY_WORDS = ("credit balance is too low", "http 402", "insufficient credits",
                "budget limit exceeded", "openrouter_key_limit",
                "openrouter_guardrail_budget", "openrouter_workspace_budget")
-#: A 402 for money still in flight is a wait, not an empty account (the same
-#: reference).
-NOT_EMPTY_WORDS = ("openrouter_in_flight_budget",)
+#: A 402 for money still in flight is a wait, not an empty account: OpenRouter's
+#: limits reference (openrouter.ai/docs/api-reference/limits, read on 2026-12-22)
+#: names its reason `in_flight_budget_exhausted` and its source
+#: `openrouter_in_flight_budget`. The product keeps 300 characters of a body, and
+#: an indented body is cut before the source; the reason stands before it.
+NOT_EMPTY_WORDS = ("openrouter_in_flight_budget", "in_flight_budget_exhausted")
 _QUOTED = 400
 
 

@@ -513,6 +513,21 @@ OPENROUTER_BUDGET = {"error": {
                                 " the guardrail budget.",
                  "scope": "workspace_default_member", "limit_usd": 50, "spend_usd": 52,
                  "resets_at": "2026-10-12T00:00:00.000Z"}}}
+#: OpenRouter's limits reference (openrouter.ai/docs/api-reference/limits, read on
+#: 2026-12-22), word for word: its example of the 402 for money still in flight,
+#: which is a wait — the reference says to retry once the requests in flight
+#: have settled.
+OPENROUTER_IN_FLIGHT = {"error": {
+    "code": 402,
+    "message": "This request would exceed your available credits given your current"
+               " in-flight requests. Retry after in-flight requests settle, or add"
+               " credits.",
+    "metadata": {"reason": "in_flight_budget_exhausted",
+                 "limit_source": "openrouter_in_flight_budget",
+                 "remedy_hint": "Retry after your in-flight requests settle (see the"
+                                " Retry-After header). Adding credits at"
+                                " https://openrouter.ai/settings/credits raises your"
+                                " in-flight budget, up to a capped ceiling."}}}
 EMPTY_KEY = "OpenRouter answers that the key OPENROUTER_API_KEY has 0 USD left of its limit"
 
 
@@ -530,8 +545,9 @@ def _anthropic_failure(message: str):
         model_id="a-strong-model")
 
 
-def _openrouter_failure(status: int, reason: str, body: dict):
-    """What the product makes of an OpenRouter error status."""
+def _openrouter_failure(status: int, reason: str, body: dict, **layout):
+    """What the product makes of an OpenRouter error status; ``layout`` is how
+    the body is written out (``json.dumps``'s own arguments)."""
     import io
     import urllib.error
 
@@ -539,7 +555,7 @@ def _openrouter_failure(status: int, reason: str, body: dict):
 
     error = urllib.error.HTTPError(
         "https://openrouter.ai/api/v1/chat/completions", status, reason, {},
-        io.BytesIO(json.dumps(body).encode("utf-8")))
+        io.BytesIO(json.dumps(body, **layout).encode("utf-8")))
     failure, _said = model._http_failure(error, model_id="an-open-model", sent=())
     return failure
 
@@ -569,11 +585,25 @@ def test_openrouters_answers_that_the_money_is_spent_read_as_empty_where_the_pro
         # In a Worker's attempt, and in the error that ends a Planner turn.
         assert money.empty_account(_attempt_reason(failure))
         assert money.empty_account(str(failure))
-    # A 402 for money still in flight is a wait, not an empty account.
-    in_flight = _openrouter_failure(402, "Payment Required", {"error": {
-        "code": 402, "message": OPENROUTER_402,
-        "metadata": {"limit_source": "openrouter_in_flight_budget"}}})
-    assert money.empty_account(_attempt_reason(in_flight)) == ""
+
+
+def test_the_402_for_money_in_flight_is_a_wait_however_much_of_its_body_is_kept():
+    """OpenRouter's own body of the 402 for money in flight, written compact,
+    spaced or indented. The product keeps 300 characters of a body
+    (agentctl/agent/model.py), and an indented body is cut before its
+    `limit_source`: it still reads as a wait, not as an empty account."""
+    layouts = ({"separators": (",", ":")}, {}, {"indent": 2}, {"indent": 4})
+    for layout in layouts:
+        failure = _openrouter_failure(402, "Payment Required", OPENROUTER_IN_FLIGHT,
+                                      **layout)
+        # In a Worker's attempt, and in the error that ends a Planner turn.
+        assert money.empty_account(_attempt_reason(failure)) == "", layout
+        assert money.empty_account(str(failure)) == "", layout
+    # The indented body is cut where the product cuts it: before `limit_source`.
+    cut = str(_openrouter_failure(402, "Payment Required", OPENROUTER_IN_FLIGHT,
+                                  indent=2))
+    assert "openrouter_in_flight_budget" not in cut
+    assert "in_flight_budget_exhausted" in cut and cut.startswith("HTTP 402")
 
 
 def test_the_words_count_only_where_the_product_wrote_an_endpoints_answer():

@@ -747,7 +747,11 @@ succeed went on starting. So the guard reads the providers' own answers:
   money left: Anthropic's "credit balance is too low", as it answered in that
   run, and OpenRouter's insufficient credits (HTTP 402) and its spent budget
   or key limit (HTTP 403, "Budget limit exceeded"), as OpenRouter's public
-  error reference names them.
+  error reference names them. OpenRouter's 402 for money still in flight is
+  not one of them: its limits reference calls it a wait (the reason
+  `in_flight_budget_exhausted`, the source `openrouter_in_flight_budget`), so
+  it halts nothing, even when the product has kept only the first 300
+  characters of it.
 - The `openrouter-key` source reads the same from the key's own answer:
   nothing left of the key's limit or of its budget.
 
