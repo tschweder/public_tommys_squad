@@ -280,7 +280,8 @@ had to be green before the Task then, and a Task of type `change` could remove
 one that was not, on the proof run alone. `verify` and the merge queue read
 such a package by the rule before, and the merge queue's renewed package says
 the same rule. A package sealed since lists `tests.repaired`, be it empty, and
-its proof run says `repairs`.
+its proof run says `repairs`; `verify` refutes a package that holds one of the
+two marks without the other.
 
 **What a refusal says, and how the stubbed run names a test.** A file no run
 could collect is quoted by the last line of the exception its report ends in

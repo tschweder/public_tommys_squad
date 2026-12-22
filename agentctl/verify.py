@@ -1573,7 +1573,9 @@ def _proof(package, manifest):
     fail there is refuted, and so is one that retired tests and holds no proof
     run at all, or one made on another commit than the implementation's. The
     run is read by the rule it names: since ``repairs``, a test that failed on
-    the base commit and was removed is not proven by failing there.
+    the base commit and was removed is not proven by failing there. A package
+    whose proof run names that rule while its test results do not name their
+    repaired tests, or the other way round, is refuted.
     """
     name = matrix.PROOF_GATE
     tests = manifest.get("tests") or {}
@@ -1599,6 +1601,15 @@ def _proof(package, manifest):
                          f" test{'' if len(named) == 1 else 's'}, and the package"
                          f" holds no proof run of them")
         return None
+    if ("repaired" in tests) != bool(held.get("repairs")):
+        # The rule for a test that failed on the base commit is named twice
+        # and the Scheduler writes both or, before the rule, neither: one
+        # without the other would read the matrix by one rule and this run by
+        # the other.
+        return Point(name, REFUTED,
+                     "the test results and the proof run do not name the same rule"
+                     " for a test that failed on the base commit: `tests.repaired`"
+                     " and the proof run's `repairs` are held together or not at all")
     try:
         plain = _stored(package, held.get("report"))
         stubbed = _stored(package, held["stubbed"]) if held.get("stubbed") else None

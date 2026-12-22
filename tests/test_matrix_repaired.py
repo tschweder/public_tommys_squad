@@ -88,6 +88,10 @@ PUT_BACK = ("a test that failed on the base commit is never removed: put it back
 # what to do and the way out first, then the test.
 REMOVED_AT_RED = f"{NEVER_REMOVED} — {VERTRAG} is not in the red run"
 REMOVED_AT_PROOF = f"{PUT_BACK} — {VERTRAG} was removed"
+# What `verify` says of a package that names the rule in one place only.
+MIXED_MARKS = ("the test results and the proof run do not name the same rule for a"
+               " test that failed on the base commit: `tests.repaired` and the proof"
+               " run's `repairs` are held together or not at all")
 
 
 def _rows(base, red, green=None, **told):
@@ -432,6 +436,43 @@ def test_the_pull_request_names_at_its_top_the_tests_that_failed_before():
 
 
 # ---------------------------------------------------------------------------
+# What `verify` asks of the two marks of the rule, without a stored run
+
+
+def _package(tmp_path, tests: dict):
+    """A package with an empty log and ``tests`` as its test results: enough
+    for the points that read the manifest before any stored report."""
+    (tmp_path / evidence.LOG).write_text("", encoding="utf-8")
+    manifest = {"outcome": "green", "gates": {"verdicts": []}, "tests": tests}
+    return {point.name: point for point in verify.record_points(tmp_path, manifest)}
+
+
+def test_verify_refutes_a_package_that_names_repaired_tests_and_holds_no_matrix(tmp_path):
+    """Which tests a Task repaired is read from its matrix: a package that names
+    some and holds none says what nothing shows. One that names none — no
+    matrix was read, or it was sealed before the rule — says nothing."""
+    points = _package(tmp_path, {"matrix": None, "repaired": [LANG]})
+    assert points["matrix"].verdict == verify.REFUTED
+    assert points["matrix"].detail == ("the package names repaired tests and holds no"
+                                       " matrix")
+    for named in ({"repaired": None}, {"repaired": []}, {}):
+        assert "matrix" not in _package(tmp_path, {"matrix": None, **named}), named
+
+
+def test_verify_refutes_a_package_that_names_the_rule_in_one_place_only(tmp_path):
+    """The Scheduler writes both marks of the rule or, before it, neither: the
+    test results name the repaired tests, the proof run says `repairs`. One
+    without the other would read the matrix by one rule and the proof run by
+    the other."""
+    retired = {"tests": [{"test": VERTRAG, "how": "removed"}]}
+    for tests in ({"repaired": [], "retired": retired, "proof_run": {"tests": []}},
+                  {"retired": retired, "proof_run": {"tests": [], "repairs": True}}):
+        points = _package(tmp_path, {"matrix": None, **tests})
+        assert points["proof-run"].verdict == verify.REFUTED, tests
+        assert points["proof-run"].detail == MIXED_MARKS, tests
+
+
+# ---------------------------------------------------------------------------
 # What the glossary and the proofs say
 
 
@@ -736,6 +777,14 @@ def test_a_test_the_owners_commit_turned_red_is_repaired_by_the_task(
     assert found["matrix"].verdict == verify.REFUTED
     assert found["matrix"].detail == ("the repaired tests the package names are not"
                                       " the ones its matrix gives")
+    # And one that names them and holds no matrix to show them.
+    bare = json.loads(json.dumps(manifest))
+    bare["tests"]["matrix"] = None
+    _reseal(world.package, bare)
+    found = _points(world.package, world.remote, rerun=False)
+    assert found["matrix"].verdict == verify.REFUTED
+    assert found["matrix"].detail == ("the package names repaired tests and holds no"
+                                      " matrix")
 
 
 @requires_docker
@@ -846,6 +895,18 @@ def test_a_package_sealed_by_the_rule_before_is_read_by_it(
     assert found["matrix"].verdict == verify.REFUTED
     assert found["matrix"].detail == f"recorded as green, but: {REMOVED_AT_RED}"
     assert found["proof-run"].verdict == verify.REFUTED
+
+    # One of the two marks without the other says two rules at once.
+    for drop in ("repaired", "repairs"):
+        mixed = json.loads(json.dumps(manifest))
+        if drop == "repaired":
+            del mixed["tests"]["repaired"]
+        else:
+            del mixed["tests"]["proof_run"]["repairs"]
+        _reseal(world.package, mixed)
+        found = _points(world.package, world.remote, rerun=False)
+        assert found["proof-run"].verdict == verify.REFUTED, drop
+        assert found["proof-run"].detail == MIXED_MARKS, drop
 
     # As the Scheduler before this rule sealed it.
     before = json.loads(json.dumps(manifest))
