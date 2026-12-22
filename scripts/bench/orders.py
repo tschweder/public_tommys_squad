@@ -806,6 +806,25 @@ def _project(raw, suite: Path, *, shared: Path | None = None,
                              f" commit of the owner between")
         waves.append(found)
     waves = tuple(waves)
+    if chain:
+        # Whether a contradicted test was changed is read against the seed's
+        # text, and a test a link before may change is rightly another text
+        # by the time a later link is graded.
+        allowed: dict = {}
+        for wave in waves:
+            for refusal in wave.refusals:
+                if refusal.conflict in allowed:
+                    raise SuiteError(
+                        f"{where}, wave {wave.number}, refusal {refusal.key}:"
+                        f" `conflict` names {refusal.conflict}, which link"
+                        f" {allowed[refusal.conflict]} of the Chain may change"
+                        f" (`may_change`). Whether a contradicted test was"
+                        f" changed is read against the seed's text, so once that"
+                        f" link rightly changed the test this refusal could only"
+                        f" end in outcome 0: name a test no link before it may"
+                        f" change, or a rule of the contract (`rule`)")
+            for test in wave.may_change:
+                allowed.setdefault(test, wave.number)
 
     # What a Worker reads: the seed, every commit, every order. Hidden checks
     # and Reference Solutions lie outside all of it.

@@ -299,7 +299,10 @@ behaviour that an Order rightly replaces, the Order lists that test, and the
 grader does not count it as broken. For a link of a Chain the lists of the
 links before it count too: what an earlier link rightly changed stays changed.
 A test the Order contradicts (`refusals[].conflict`) cannot be on its own
-list.
+list, and for a link of a Chain neither on the list of a link before it:
+whether a contradicted test was changed is read against the seed's text, and
+once an earlier link rightly changed that test the refusal could only end in
+outcome 0. The loader refuses both.
 
 ### A run of such a suite, in order
 

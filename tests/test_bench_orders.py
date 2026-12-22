@@ -469,6 +469,47 @@ def test_the_test_an_order_contradicts_is_not_one_it_may_change(tmp_path):
             document, "a2").update(may_change=[invented.LIMIT_TEST]))
 
 
+def _link_refusal(number, conflict, hidden):
+    def edit(document):
+        invented.wave_of(document, "k", number)["refusals"] = [
+            {"key": "kept", "conflict": conflict, "hidden": hidden}]
+    return edit
+
+
+def test_a_links_refusal_contradicts_no_test_a_link_before_it_may_change(tmp_path):
+    """Whether a contradicted test was changed is read against the seed's
+    text. A test a link before may change is rightly another text by then, so
+    a later link's refusal against it could only end in outcome 0, whatever
+    the Arm did."""
+    with pytest.raises(suites.SuiteError) as refused:
+        invented.load(tmp_path / "later", _link_refusal(3, invented.FORMAT_TEST,
+                                                        "count"))
+    said = str(refused.value)
+    assert ("project k, wave 3, refusal kept: `conflict` names"
+            f" {invented.FORMAT_TEST}, which link 1 of the Chain may change"
+            " (`may_change`)") in said
+    assert "could only end in outcome 0" in said
+    # A test no link before it may change is contradicted as in any project,
+    # and a link is not held to what a later link may change.
+    suite = invented.load(tmp_path / "other", _link_refusal(3, invented.LIMIT_TEST,
+                                                            "count"))
+    assert suite.project("k").wave(3).refusals[0].conflict == invented.LIMIT_TEST
+
+    def first(document):
+        _link_refusal(1, "tests/test_tally.py::test_total", "format_two")(document)
+        invented.wave_of(document, "k", 3)["may_change"] = [
+            "tests/test_tally.py::test_total"]
+
+    suite = invented.load(tmp_path / "earlier", first)
+    assert suite.project("k").wave(1).refusals[0].identifier == "test_total"
+    # A link's own list is held as any Order's is.
+    with pytest.raises(suites.SuiteError,
+                       match="project k, wave 1, refusal kept: the order may not"
+                             " change the test it contradicts"):
+        invented.load(tmp_path / "own", _link_refusal(1, invented.FORMAT_TEST,
+                                                      "format_two"))
+
+
 # --- a refusal against a rule of the contract --------------------------------------------------
 
 
