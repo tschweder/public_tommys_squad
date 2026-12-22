@@ -1054,6 +1054,31 @@ def test_an_answer_is_the_owners_without_any_question_asked_before_it(conn):
         assert problems(session, "Nein") == ""
 
 
+def test_a_question_asked_after_an_answer_is_not_cut_from_it(conn):
+    """A later question that repeats the owner's own words — the Planner asks
+    back what the owner wrote — takes nothing from the answer the owner gave
+    before it; the later answer is cut of it as usual."""
+    project_id = make_project(conn, "quote-panel-later", protected=[])
+    session = make_session(conn, project_id)
+    planner_asks(conn, session, "call_1_0", PLANNER_QUESTION)
+    panel_answers(conn, session, "call_1_0",
+                  (PLANNER_QUESTION, "Ja. Die letzten Teile bekommen den Rest, ab Januar."))
+    asked_back = "Die letzten Teile bekommen den Rest"
+    planner_asks(conn, session, "call_2_0", asked_back)
+    panel_answers(conn, session, "call_2_0", (asked_back, "Ja"))
+
+    def problems(quoted):
+        return joined(problems_of(conn, "preview_task", {
+            "project": "quote-panel-later", **honest("zins", section(
+                "- As it is: a.", "- As it shall be: b.",
+                f"- Where the owner said so: „{quoted}“"))}, session))
+
+    assert problems("Die letzten Teile bekommen den Rest, ab Januar") == ""
+    assert problems("Ja") == ""
+    assert "“Die letzten Teile bekommen den Rest: Ja”" in problems(
+        "Die letzten Teile bekommen den Rest: Ja")
+
+
 def test_the_owners_answer_and_pasted_text_count_and_the_planners_question_does_not(conn):
     project_id = make_project(conn, "quote-answers", protected=[])
     session = make_session(conn, project_id)
