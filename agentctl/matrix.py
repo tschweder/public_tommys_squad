@@ -686,7 +686,9 @@ def _red_findings(rows) -> list:
                                       + ("" if _red_end(row)[0] else
                                          ": keep its file collectable without the"
                                          " implementation, so that the plain red"
-                                         " run reads it")))
+                                         " run reads it, and put a new test that"
+                                         " imports what does not exist yet into a"
+                                         " file of its own")))
             continue
         if row["kind"] == RETIRED:
             if gone(row):

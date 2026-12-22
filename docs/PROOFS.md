@@ -245,7 +245,10 @@ tests and stubs every name the implementation has yet to write, which an
 owner's test may ask for, so it reads such a test only where the plain run
 could not collect its file; one that passed or was skipped there is refused
 with what the test Worker can do: keep the file collectable without the
-implementation, so that the plain red run reads it. The matrix accepts such a test in every Task it
+implementation, so that the plain red run reads it, and put a new test that
+imports what does not exist yet — the test briefing asks for such imports at
+the top of the file — into a file of its own. The matrix accepts a repaired
+test in every Task it
 reads: the Evidence Package lists the repaired tests (`tests.repaired`), and
 the pull request names them at its top. A Task of type `refactor` or
 `protected` is still refused by the gate `suite`, which asks for a whole suite

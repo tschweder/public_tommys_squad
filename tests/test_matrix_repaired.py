@@ -107,7 +107,7 @@ def _rows(base, red, green=None, **told):
 def test_a_test_red_before_kept_and_green_after_counts_as_repaired(task_type, before):
     """The termine case: the owner's commit made one case of a data-driven test
     red; the Task builds the rule the new example asks for, and the case passes.
-    It needs no green before the Task, whatever the Task's type."""
+    It needs no green before the Task, in a `feature` and in a `change` Task."""
     base = {LANG: before, KURZ: PASS}
     red = {LANG: before, KURZ: PASS, NEW: FAIL}
     green = {LANG: PASS, KURZ: PASS, NEW: PASS}
@@ -297,7 +297,8 @@ def test_a_test_red_before_only_the_stubbed_run_held_is_read_by_it():
     the stubbed run is the only one that held it, and it is read by that run;
     the sentence says which run it was, and what the test Worker can do: keep
     the file collectable without the implementation, so that the plain run
-    reads the test."""
+    reads the test, and put a new test that imports what does not exist yet —
+    as the briefing asks, at the top of its file — into a file of its own."""
     base = {EXPORT: NO_NAME, KURZ: PASS}
     # The new test stands in the same file, which no longer imports without
     # the implementation: the plain run holds the file's pseudo-test only.
@@ -312,7 +313,8 @@ def test_a_test_red_before_only_the_stubbed_run_held_is_read_by_it():
             f" run and {how} in the stubbed one, before the implementation exists —"
             f" a test that was red before the Task stays as it was and fails until"
             f" the implementation makes it pass: keep its file collectable without"
-            f" the implementation, so that the plain red run reads it"]
+            f" the implementation, so that the plain red run reads it, and put a new"
+            f" test that imports what does not exist yet into a file of its own"]
     stubbed = {EXPORT: NO_NAME, added: FAIL, KURZ: PASS}
     rows = _rows(base, red, {EXPORT: PASS, added: PASS, KURZ: PASS}, stubbed=stubbed)
     assert matrix.red_problems(rows) == [] and matrix.repaired(rows) == [EXPORT]
@@ -686,6 +688,9 @@ def test_the_glossary_and_the_proofs_say_where_a_repaired_test_counts():
                  "A file the base run could not collect is no such test",
                  "a Task of type `change` may remove or rename such a file"):
         assert said in section, said
+    assert "whose suite holds such a test is still refused by the gate `suite`" in entry
+    assert "The matrix accepts a repaired test in every Task it reads" in section
+    assert "a file of its own" in section
 
 
 # ---------------------------------------------------------------------------
