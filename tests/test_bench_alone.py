@@ -22,6 +22,10 @@ that writes into its tree and a transcript:
   rose by its limit, and a session's own cost is an estimate from its tokens;
 - **a session that ended on an empty account halts the step** and is not the
   Order's attempt;
+- **what still runs holds its room**: a session, a Question Round or the
+  reviewer's session that runs holds the most it may still spend against the
+  room of every other one until its result is recorded, and one that finds
+  no room left is refused in one sentence;
 - **the effort** an Arm names reaches the session, and none is sent without.
 """
 from __future__ import annotations
@@ -1003,6 +1007,160 @@ def test_a_question_round_of_the_open_model_alone_is_held_from_the_keys_figure(t
              if line.get("project") == "zins"]
     assert whens[-4:] == ["before-session", "during-session", "during-session",
                           "after-task"]
+
+
+# --- what still runs is held against the room ------------------------------------------------------
+
+
+def reported_guard(run, cap: str) -> money.Guard:
+    """A Money Guard whose cap counts what the run's sessions reported."""
+    guard = money.Guard(run.money, run.usage, clock=lambda: 1000.0,
+                        resolve=lambda spec: money.claude_code_reported(run.claude_code))
+    guard.open_step("step-2", by="Thomas", at="2026-12-22T10:00:00Z",
+                    caps={"anthropic": Decimal(cap)},
+                    sources={"anthropic": ["claude-code"]},
+                    allowances={"anthropic": Decimal(0)})
+    return guard
+
+
+def one_sentence(text: str) -> bool:
+    return ". " not in text and "\n" not in text
+
+
+def test_a_session_is_refused_while_one_that_runs_holds_the_room_it_needs(tmp_path):
+    """A session is counted only once it has reported. Two sessions started
+    side by side, each with room under the cap for its own `max_usd`, would
+    both be admitted against the same room: the one that still runs holds
+    its `max_usd` against it until its result is recorded."""
+    run = a_run(tmp_path, STRONG)
+    guard = reported_guard(run, "4")
+    refused = []
+
+    def work(tree, call):
+        if call == 0:
+            with pytest.raises(money.Refused) as caught:
+                claude_code.session(deps(shell), run, STANDING, guard,
+                                    "ledger-refactor", 1)
+            refused.append(str(caught.value))
+
+    shell = Shell(transcript_of(usd=1.0), work=work)
+    claude_code.session(deps(shell), run, STANDING, guard, "zins", 1)
+    assert len(shell.ran) == 1 and len(refused) == 1
+    said = refused[0]
+    assert "3.00 USD" in said and "the session of zins, wave 1" in said
+    assert "held" in said and one_sentence(said), said
+    assert not (run.claude_code / "ledger-refactor-w1.json").exists()
+    assert not actions.ordered(actions.read(run.actions), "ledger-refactor", 1)
+    assert claude_code.running(run) == []
+    # Once the first session's result is recorded, only what it spent counts:
+    # 1.00 of 4, and the next session has room for its 3.00.
+    claude_code.session(deps(Shell()), run, STANDING, guard, "ledger-refactor", 1)
+
+
+def test_a_question_round_holds_what_is_left_of_its_session_while_it_runs(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    guard = reported_guard(run, "5.5")
+    refused = []
+
+    def work(tree, call):
+        if call == 1:
+            # The round runs and holds the 2.00 USD left of its session: 5.5
+            # less 1.00 spent less 2.00 held leaves no room for 3.00.
+            with pytest.raises(money.Refused, match="(?s)held.*Question Round") \
+                    as caught:
+                claude_code.session(deps(shell), run, STANDING, guard,
+                                    "ledger-refactor", 1)
+            refused.append(str(caught.value))
+
+    shell = Shell(transcript_of(usd=1.0), transcript_of(usd=1.2), work=work)
+    claude_code.session(deps(shell), run, STANDING, guard, "zins", 1)
+    claude_code.question_round(deps(shell), run, STANDING, guard, "zins", 1, "Ja.")
+    assert len(refused) == 1 and one_sentence(refused[0]), refused
+    # Once the round's result is recorded: 5.5 less 1.20 spent has room for 3.00.
+    claude_code.session(deps(Shell()), run, STANDING, guard, "ledger-refactor", 1)
+    assert claude_code.running(run) == []
+
+
+def test_a_round_is_refused_while_a_session_that_runs_holds_the_room(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    guard = reported_guard(run, "5")
+    refused = []
+
+    def work(tree, call):
+        if call == 1:
+            with pytest.raises(money.Refused, match="(?s)held.*ledger-refactor") \
+                    as caught:
+                claude_code.question_round(deps(shell), run, STANDING, guard,
+                                           "zins", 1, "Ja.")
+            refused.append(str(caught.value))
+
+    shell = Shell(transcript_of(usd=1.0), work=work)
+    claude_code.session(deps(shell), run, STANDING, guard, "zins", 1)
+    # 5 less 1.00 spent less 3.00 held by ledger-refactor leaves 1.00, and the
+    # round may spend the 2.00 left of its session.
+    claude_code.session(deps(shell), run, STANDING, guard, "ledger-refactor", 1)
+    assert len(refused) == 1 and one_sentence(refused[0]), refused
+    assert not claude_code.round_file(run, "zins", 1).exists()
+
+
+def a_review(run):
+    (run.review / "trees").mkdir(parents=True)
+    (run.review / "prompt.txt").write_text("You review pairs.\n")
+    return arms.validate(dict(STRONG, name="reviewer"))
+
+
+def test_the_reviewers_session_holds_its_room_while_it_runs(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    guard, reviewer = reported_guard(run, "5"), a_review(run)
+    refused = []
+
+    def work(tree, call):
+        if call == 0:
+            with pytest.raises(money.Refused, match="(?s)held.*review") as caught:
+                claude_code.session(deps(shell), run, STANDING, guard, "zins", 1)
+            refused.append(str(caught.value))
+
+    shell = Shell(transcript_of(usd=2.5, final="{}"), work=work)
+    claude_code.review_session(deps(shell), run, guard, reviewer)
+    assert len(shell.ran) == 1 and len(refused) == 1 and one_sentence(refused[0])
+    assert claude_code.running(run) == []
+
+
+def test_the_reviewers_session_is_refused_while_a_session_holds_the_room(tmp_path):
+    run = a_run(tmp_path, STRONG)
+    guard, reviewer = reported_guard(run, "5"), a_review(run)
+    refused = []
+
+    def work(tree, call):
+        if call == 0:
+            with pytest.raises(money.Refused, match="(?s)held.*zins") as caught:
+                claude_code.review_session(deps(shell), run, guard, reviewer)
+            refused.append(str(caught.value))
+
+    shell = Shell(transcript_of(usd=1.0), work=work)
+    claude_code.session(deps(shell), run, STANDING, guard, "zins", 1)
+    assert len(shell.ran) == 1 and len(refused) == 1 and one_sentence(refused[0])
+    assert not (run.claude_code / "review.json").exists()
+
+
+def test_a_mark_an_ended_harness_left_holds_its_room_and_the_refusal_names_it(
+        tmp_path):
+    """A harness ended while its session ran cannot know that the container
+    ended: the session may still spend, so its `max_usd` stays held until the
+    mark is removed."""
+    run = a_run(tmp_path, STRONG)
+    guard = reported_guard(run, "4")
+
+    def killed(tree, call):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        claude_code.session(deps(Shell(work=killed)), run, STANDING, guard, "zins", 1)
+    with pytest.raises(money.Refused, match="(?s)held.*zins.json") as caught:
+        claude_code.session(deps(Shell()), run, STANDING, guard, "ledger-refactor", 1)
+    assert one_sentence(str(caught.value))
+    (claude_code.running_dir(run) / "zins.json").unlink()
+    claude_code.session(deps(Shell()), run, STANDING, guard, "ledger-refactor", 1)
 
 
 # --- the real shell ---------------------------------------------------------------------------------

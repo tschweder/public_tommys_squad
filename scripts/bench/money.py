@@ -678,6 +678,13 @@ class Guard:
         hold the `claude-code` source; ``kinds`` names other kinds of source,
         for an Arm whose money is its key's own usage (:data:`KEY_SOURCES`).
         A step that counts none has no room for one.
+
+        The figure holds no session that still runs. Sessions of one run may
+        run side by side, so the caller takes from this room the most that
+        every session, Question Round and reviewer's session that runs now
+        may still spend, until its result is recorded
+        (`claude_code._room`): otherwise each would be let start against the
+        same room.
         """
         step = self.step()
         if step is None:

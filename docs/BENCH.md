@@ -1069,6 +1069,19 @@ the allowance: each session is held by its own `max_usd`, which must fit in
 that room before it starts. A step that counts only Claude Code sessions may
 therefore be opened with `--allowance <provider>=0`.
 
+A session is counted only once it has reported, and sessions of one run may
+run side by side. So the room is also less what every session that runs now
+may still spend: its `max_usd`, what is left of it for a Question Round, the
+reviewer's `max_usd` for the reviewer's session. That figure is written into
+the session's mark under `claude-code/running/` when the guard lets it start,
+and it is held against every other session, round and reviewer's session of
+the run until the session's result is recorded and the mark is taken away.
+Five sessions of 3.00 USD each, started side by side under a cap of 13, are
+therefore no longer all let start: the fifth finds 12 USD held and 1 USD of
+room. One that is refused says so in one sentence, with what holds the room
+and the marks. A mark an ended harness left holds its room until it is removed
+by hand, since its container may still spend.
+
 When the step is stopped, every project of the run is paused in the builder's
 control row, a running Planner turn is stopped, every further action that can
 spend is refused with exit code 3, and the report says so. Nothing is

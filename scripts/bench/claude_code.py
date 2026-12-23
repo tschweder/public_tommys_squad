@@ -65,6 +65,10 @@ tree is put back as it was before it.
 marked as running while they run (:func:`running`); nothing else starts on
 the project's tree meanwhile, and for an Arm whose money is the key's no
 other session of the run starts, since the key's figure counts them all.
+A session is counted only once it has reported, so what runs holds the most
+it may still spend in its mark, and another session, Question Round or
+reviewer's session of the run starts only when the cap, less what is spent,
+less what every one that runs holds, has room for its own (:func:`_room`).
 
 The tree a session leaves is a model's output. Before it is used again it is
 walked without following anything, and a link or a special file in it refuses
@@ -78,6 +82,7 @@ the unequal conditions every report names.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import io
 import json
@@ -571,6 +576,8 @@ def _commit_left(git_dir: Path, tree: Path, message: str, *, at: float,
 
 #: The one mark of an Arm whose money is the key's: its sessions run one at a time.
 THE_KEY = "the-key"
+#: The mark of the blind review's own session.
+THE_REVIEW = "the-review"
 
 
 def running_dir(run) -> Path:
@@ -593,6 +600,8 @@ def running(run) -> list[dict]:
 
 
 def _what(held: dict) -> str:
+    if held.get("project") is None and held.get("what"):
+        return str(held["what"])
     return (f"{held.get('what') or 'a session'} of {held.get('project')},"
             f" wave {held.get('wave')}")
 
@@ -623,7 +632,8 @@ def _read_mark(path: Path) -> dict:
 
 
 @contextmanager
-def _running(run, project: str, wave: int, what: str, container: str, at: float):
+def _running(run, project: str | None, wave: int | None, what: str, container: str,
+             at: float, *, name: str | None = None, keyed: bool | None = None):
     """Mark a session or a Question Round as running while it runs on the
     project's tree, and refuse to start one beside another.
 
@@ -635,6 +645,10 @@ def _running(run, project: str, wave: int, what: str, container: str, at: float)
     from that figure. A mark is taken away when what it marks has ended, or
     failed with an error; an interrupted harness leaves it, since its
     container may still run.
+
+    The mark also holds the most the session may still spend once the Money
+    Guard let it start (:func:`_room`): until its result is recorded, that
+    is held against the room of every other session of the run.
     """
     folder = running_dir(run)
     folder.mkdir(parents=True, exist_ok=True)
@@ -642,13 +656,14 @@ def _running(run, project: str, wave: int, what: str, container: str, at: float)
             "started_at": at, "pid": os.getpid()}
     taken: list[Path] = []
     try:
-        mine = folder / f"{project}.json"
+        mine = folder / f"{name or project}.json"
         if not _mark(mine, held):
             raise _busy(mine, _read_mark(mine),
                         f"nothing else starts on the tree of {project} while it"
-                        f" runs")
+                        f" runs" if project is not None else
+                        "one runs at a time")
         taken.append(mine)
-        if money_of(run.arm) == KEY:
+        if (money_of(run.arm) == KEY) if keyed is None else keyed:
             key = folder / f"{THE_KEY}.json"
             if not _mark(key, held):
                 raise _busy(key, _read_mark(key),
@@ -841,7 +856,7 @@ def _session(deps: Deps, run, suite, guard, project: str, wave: int) -> dict:
     run.check_policy()
     guard.allow("order", project=project, wave=wave)
     most = Decimal(str(arm["max_usd"]))
-    _room(guard, arm, most)
+    _room(guard, arm, most, run=run, mark=running_dir(run) / f"{project}.json")
     tree = out / "trees" / project
     home = out / "homes" / f"{project}-w{wave}"
     git_dir = history_of(run, project)
@@ -990,22 +1005,76 @@ def _halt_on_empty(run, guard, said: str, transcript: Path, where: dict,
         f" started again after `resume`")
 
 
-def _room(guard, arm: dict, most: Decimal | None = None) -> None:
-    """Refuse a session that may spend more than its cap has left.
+@contextmanager
+def _room_lock(run):
+    """One session at a time weighs its room and holds it: two started side
+    by side would both see the room the other is about to take."""
+    folder = running_dir(run)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ".room.lock", "w", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _held(mark: dict) -> Decimal | None:
+    try:
+        return Decimal(str(mark["held_usd"]))
+    except (KeyError, InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _hold(path: Path, most: Decimal) -> None:
+    """Write into a session's mark the most it may still spend."""
+    held = {**_read_mark(path), "held_usd": str(most)}
+    spare = path.with_name(f".{path.name}.tmp")
+    spare.write_text(json.dumps(held, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(spare, path)
+
+
+def _room(guard, arm: dict, most: Decimal | None = None, *, run, mark: Path) -> None:
+    """Refuse a session that may spend more than its cap has left, and hold
+    what it may spend while it runs.
 
     A session is counted only when it has ended, so the most it may spend
     (`max_usd`, or what is left of it for a Question Round) must fit under
-    the cap that counts sessions before it starts.
+    the cap that counts sessions before it starts — less what every other
+    session, Question Round and reviewer's session of the run that runs now
+    holds, by its mark: the most it may still spend, held from the moment
+    it was let start until its result is recorded and its mark is taken
+    away. A mark that an ended harness left holds its room until it is
+    removed, since its container may still spend. The marks are read before
+    the figure: a session that ends meanwhile writes its result before it
+    takes its mark away, so it is counted at least once.
     """
     from scripts.bench import money
 
     most = Decimal(str(arm["max_usd"])) if most is None else most
-    room = (guard.room_for_session(money.KEY_SOURCES) if money_of(arm) == KEY
-            else guard.room_for_session())
-    if most > room:
-        raise money.Refused(
-            f"the session may spend up to {most} USD and the cap that counts"
-            f" Claude Code sessions has {room} USD left: it is not started")
+    with _room_lock(run):
+        others = [found for found in running(run)
+                  if Path(found["marker"]) != Path(mark)
+                  and _held(found) is not None]
+        room = (guard.room_for_session(money.KEY_SOURCES) if money_of(arm) == KEY
+                else guard.room_for_session())
+        held = sum((_held(found) for found in others), Decimal(0))
+        if most > room - held:
+            if not others:
+                raise money.Refused(
+                    f"the session may spend up to {most} USD and the cap that"
+                    f" counts Claude Code sessions has {room} USD left: it is"
+                    f" not started")
+            what = "; ".join(f"{_what(found)}, {found['held_usd']} USD, marked by"
+                             f" {found['marker']}" for found in others)
+            raise money.Refused(
+                f"the session may spend up to {most} USD and the cap that counts"
+                f" Claude Code sessions has {room} USD left, of which {held} USD"
+                f" are held for what still runs and is not counted yet ({what}):"
+                f" it is not started until one of them has recorded its result,"
+                f" and a mark whose container no longer runs (`docker ps`) is"
+                f" removed by hand")
+        _hold(mark, most)
 
 
 def _one_session(deps: Deps, arm: dict, *, name: str, tree: Path, home: Path,
@@ -1141,7 +1210,7 @@ def _question_round(deps: Deps, run, suite, guard, project: str, wave: int,
     run.check_policy()
     where = {"project": project, "wave": wave}
     guard.allow("answer", **where)
-    _room(guard, arm, most)
+    _room(guard, arm, most, run=run, mark=running_dir(run) / f"{project}.json")
     give_history(git_dir, tree)
     _home_config(home)
     _open_up(tree)
@@ -1207,8 +1276,16 @@ def review_session(deps: Deps, run, guard, arm: dict) -> dict:
         raise Refused(f"the blind review of run {run.run_id} was read already"
                       f" ({stored})")
     run.check_policy()
+    with _running(run, None, None, "the reviewer's session",
+                  f"bench-{run.run_id}-review", time.time(), name=THE_REVIEW,
+                  keyed=False):
+        return _review_session(deps, run, guard, arm, trees, stored)
+
+
+def _review_session(deps: Deps, run, guard, arm: dict, trees: Path,
+                    stored: Path) -> dict:
     guard.allow("order")
-    _room(guard, arm)
+    _room(guard, arm, run=run, mark=running_dir(run) / f"{THE_REVIEW}.json")
     home = run.claude_code / "homes" / "review"
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir(parents=True)
