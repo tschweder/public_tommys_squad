@@ -1302,7 +1302,9 @@ file, is never committed. The Arm says `money: key`:
 The session's tools are the Arm's `tools`; for the run they are given without
 web search and web fetch. The session's container reaches its provider only
 through the Arm's network and proxy, which the deployment provides and which
-let the two providers' hosts pass and nothing else.
+let the two providers' hosts pass and nothing else. Requests to
+`127.0.0.1`, `localhost` and `::1` bypass the proxy, so that the agent can
+reach a server it started in its own container and test it.
 
 ```bash
 drive review-prepare --run cp1 --beside cc1 --seed <a number>

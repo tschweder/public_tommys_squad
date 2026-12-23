@@ -120,6 +120,9 @@ LIMITS = {"usd": "its limit in USD", "time": "its time limit",
           "cap": "the step's cap, or a halt of the step",
           "unread": "a usage figure that could not be read"}
 
+#: The hosts a session behind a proxy reaches directly: its own container.
+LOCAL_HOSTS = "127.0.0.1,localhost,::1"
+
 #: The history's one branch, and who its commits are by.
 BRANCH = "main"
 OWNER = ("the owner", "owner@bench.invalid")
@@ -152,6 +155,9 @@ def command(arm: dict, *, name: str, tree, home, readonly: bool = False,
             "-e", "HOME=/home/worker"]
     if arm.get("proxy"):
         argv += ["-e", f"HTTPS_PROXY={arm['proxy']}", "-e", f"HTTP_PROXY={arm['proxy']}"]
+        # The agent's own requests to a server it started in the container
+        # go to that server, not to the proxy, which would refuse them.
+        argv += ["-e", f"NO_PROXY={LOCAL_HOSTS}", "-e", f"no_proxy={LOCAL_HOSTS}"]
     argv += ["-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
              "-e", "DISABLE_AUTOUPDATER=1", "-e", "DISABLE_TELEMETRY=1"]
     if arm.get("env_file"):

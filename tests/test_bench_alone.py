@@ -507,6 +507,27 @@ def test_the_effort_an_arm_names_reaches_the_session_and_none_is_sent_without():
                                                  tree="/t", home="/h")
 
 
+def environment_of(argv: list[str]) -> dict:
+    """The variables a `docker run` gives its container with `-e`."""
+    return dict(argv[at + 1].split("=", 1) for at, word in enumerate(argv) if word == "-e")
+
+
+def test_a_session_behind_a_proxy_reaches_its_own_local_server_directly(tmp_path):
+    local = "127.0.0.1,localhost,::1"
+    run = a_run(tmp_path, STRONG)
+    shell = Shell(transcript_of(final=QUESTION), transcript_of(final="Erledigt."))
+    claude_code.session(deps(shell), run, STANDING, OpenGuard(), "zins", 1)
+    claude_code.question_round(deps(shell), run, STANDING, OpenGuard(), "zins", 1, "Ja.")
+    session, round_ = (environment_of(call["argv"]) for call in shell.ran)
+    for env in (session, round_):
+        assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == "http://a-proxy:3128"
+        assert env["NO_PROXY"] == env["no_proxy"] == local, \
+            "the agent's requests to a server it started must not go to the proxy"
+    without = environment_of(claude_code.command(arms.validate(dict(OPEN)), name="n",
+                                                 tree="/t", home="/h"))
+    assert not {"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "no_proxy"} & set(without)
+
+
 # --- the open model alone -------------------------------------------------------------------------
 
 
