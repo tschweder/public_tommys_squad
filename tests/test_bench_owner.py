@@ -978,6 +978,81 @@ def test_the_documents_way_to_read_a_pull_request_is_the_harnesss_own_command():
     assert "owner-auth-header" not in text
 
 
+def _bench_document() -> str:
+    return (ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8")
+
+
+def _drive_commands() -> dict:
+    """``{command: [its long options]}`` as `drive`'s own parser has them."""
+    import argparse
+
+    from scripts.bench import drive
+    found = {}
+    for action in drive.parser()._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, command in action.choices.items():
+                found[name] = sorted(option for each in command._actions
+                                     for option in each.option_strings
+                                     if option.startswith("--") and option != "--help")
+    return found
+
+
+def test_the_document_shows_every_command_of_drive_as_it_is_given():
+    """A person who runs a benchmark for the first time reads `docs/BENCH.md`,
+    not the parser: every command of `drive` stands there as a command line,
+    `drive <command> --…`, and every option a command takes is named."""
+    text = _bench_document()
+    commands = _drive_commands()
+    assert len(commands) > 30
+    missing = [name for name in commands
+               if not re.search(rf"drive\s+{re.escape(name)}\s+--", text)]
+    assert not missing, f"commands the document never shows: {missing}"
+    unnamed = sorted({option for options in commands.values() for option in options
+                      if not re.search(rf"{re.escape(option)}(?![\w-])", text)})
+    assert not unnamed, f"options the document never names: {unnamed}"
+
+
+def test_the_document_shows_no_command_that_drive_does_not_have():
+    text = _bench_document()
+    commands = _drive_commands()
+    shown = set(re.findall(r"(?:^|[\s`])drive\s+([a-z][a-z-]*)\s+--", text,
+                           flags=re.MULTILINE))
+    assert shown, "the document shows no command at all"
+    assert not shown - set(commands), f"shown but not in drive: {shown - set(commands)}"
+
+
+def test_the_document_names_every_key_of_an_arm_file():
+    from scripts.bench import arms
+    text = _bench_document()
+    keys = set(arms.SQUAD_KEYS) | set(arms.CLAUDE_CODE_KEYS)
+    unnamed = sorted(key for key in keys
+                     if not re.search(rf"(?m)(`{re.escape(key)}`|^\s*{re.escape(key)}:)",
+                                      text))
+    assert not unnamed, f"Arm keys the document never names: {unnamed}"
+    for shape in arms.SHAPES:
+        assert f"`{shape}`" in text, shape
+
+
+def test_every_key_of_a_suite_file_is_described_where_the_document_says():
+    """The keys a larger suite adds are described in `docs/BENCH.md`; the
+    others at the head of the Standing Suite's `suite.yaml`, and the document
+    says so. A key that stands in neither place is described nowhere."""
+    text = _bench_document()
+    standing = (ROOT / "scripts" / "bench" / "suites" / "standing"
+                / "suite.yaml").read_text(encoding="utf-8")
+    head = "\n".join(line for line in standing.splitlines() if line.startswith("#"))
+    assert "head of the Standing Suite's `suite.yaml`" in " ".join(text.split())
+    keys = set()
+    for name in dir(orders):
+        if name.startswith("_") and name.endswith("_KEYS"):
+            keys |= set(getattr(orders, name))
+    assert {"seed", "frames", "counting", "chain", "may_change", "rule"} <= keys
+    nowhere = sorted(key for key in keys
+                     if f"`{key}`" not in text and f"`{key}`" not in head
+                     and not re.search(rf"(?m)^#\s+{re.escape(key)}\b", head))
+    assert not nowhere, f"suite keys described nowhere: {nowhere}"
+
+
 class ReadingForge:
     """A forge that is only read: one pull request and its files."""
 

@@ -261,6 +261,18 @@ follows describes the keys and nothing of any suite's content.
 | `review` | the suite | The review file of the blind review of the Chain, inside the suite's directory: the review prompt, its criteria and its Prepared Statements ("The blind review of a Chain" below says its shape). It belongs to the suite like its hidden checks, and a suite that is not public keeps it where it keeps them. A suite that leaves the key out has only the old review |
 | `hidden.seed_tests` | a Wave | May be left out where the suite keeps one seed: the seed's tests are then the test directory the suite's Acceptance convention names (`settings.acceptance.test_dir`), inside that seed, which no path of a project could name. A project that keeps its own seed names them, as the Standing Suite does |
 
+Every other key of a `suite.yaml` is one the Standing Suite uses, and each is
+described at the head of the Standing Suite's `suite.yaml`
+(`scripts/bench/suites/standing/suite.yaml`): the suite's `name`, `kind` and
+`description`; its `settings`, among them the Acceptance convention
+`acceptance` with its `runner`, its `test_dir` and its `command`; its
+`baseline`; per project `key`, `title`, `note`, `decisions`,
+`protected_paths` and `waves`; and per Wave its `number`, `title`, `kind`,
+`commit`, `task`, `hidden` (with `kind`, `directory`, `points`, `files`,
+`cases` and `cases_sha256`), `reference`, `refusals`, `baseline` and
+`replaces_rule`. The loader refuses a key it does not know, with the place
+it stands in.
+
 **How an entry names a test of the seed.** `may_change` and
 `refusals[].conflict` name a test function at the top of its file as
 `tests/<file>.py::<test>`, and a method of a test class at the top of its
@@ -312,26 +324,54 @@ outcome 0. The loader refuses both.
 
 ### A run of such a suite, in order
 
-The commands are the ones of "A run, step by step" below. What differs is
-the order they are given in:
+The commands are the ones of "A run, step by step" below, where each is
+explained. What differs is the order they are given in. For a squad Arm:
 
 ```bash
 drive create --run q1 --suite <suite> --arm bench-results/arms/<arm>.yaml --prefix q1- --owner bench
 drive create --run q2 --suite <suite> --arm … --prefix q2- --owner bench --chain    # the Chain alone
 python3 scripts/bench/host.py <target> projects q1
 drive seed  --run q1 --project <each project>         # the one seed, to every project
-drive grade --run q1 --project <each project> --wave <each Wave>   # the start: none solved
-drive order --run q1 --project <a project> --wave 1   # … watch, go, pull, merge …
-drive grade --run q1 --project <that project> --wave 1   # after the last merge
+drive grade --run q1 --project <each project> --wave <each Wave>   # the start: none solved, no money
+drive step-open --run q1 --step <a name> --go-by … --go-at … --cap <provider>=<USD> --source <provider>=<source>
+drive arm   --run q1                                  # the Arm's Endpoint Settings
+drive order --run q1 --project <the Chain> --wave 1   # … watch, go, pull, merge …
+drive grade --run q1 --project <the Chain> --wave 1   # after the last merge of link 1
 drive order --run q1 --project <the Chain> --wave 2   # only now: link 1 has its grade
+…                                                     # and so on to the last link
+drive order --run q1 --project <a project> --wave 1   # the other projects, side by side
+drive grade --run q1 --project <that project> --wave 1   # after its last merge
+drive step-close --run q1
+drive report --run q1 --beside <another Arm's run>
 ```
 
-Every project of the run gets the same seed, one commit each. The grades made
-right after it are the start of every Order, the Chain's later links
+For a coding agent alone there are no projects on the forge, no seed to push
+and no Endpoint Settings: after `create`, the start is graded from the
+suite's own seed, a step that counts the sessions is opened (for the open
+model alone, with a source that reads its key: see "The open model alone"
+below), and each Order is one session, at most one Question Round and a
+grade:
+
+```bash
+drive create --run c1 --suite <suite> --arm bench-results/arms/<alone>.yaml --owner bench
+drive grade  --run c1 --project <each project> --wave <each Wave>   # the start
+drive step-open --run c1 --step <a name> --go-by … --go-at … --cap <provider>=<USD> --source <provider>=claude-code --allowance <provider>=0
+drive claude-code    --run c1 --project <the Chain> --wave 1
+drive question-round --run c1 --project <the Chain> --wave 1 --text-file …   # only when it asked
+drive grade          --run c1 --project <the Chain> --wave 1
+drive claude-code    --run c1 --project <the Chain> --wave 2               # only now
+…
+drive step-close --run c1
+```
+
+Every project of a squad Arm gets the same seed, one commit each. The grades
+made right after it are the start of every Order, the Chain's later links
 included; none may read as solved, and an Order whose hidden checks all pass
 on the untouched seed is a defect of the suite. The independent projects do
 not depend on each other and may run side by side; the links of a Chain run
-in order, each after the grade of the one before.
+in order, each after the grade of the one before. When every Arm has run,
+the blind review of the Chain reads their End States ("The blind review of a
+Chain" below), and `report` is written again with every run beside it.
 
 ### The Chain, link by link
 
@@ -644,16 +684,37 @@ architecture: true        # the Architecture Model on or off; likewise
 
 `mixed` puts the strong model on the Planner, the test writers, the
 Cross-check and the reviewer and the cheap one everywhere else; `all-cheap`
-and `all-strong` put one model everywhere. The Arm for Claude Code alone
-names its model, its image, its network and proxy, its key file and
-`max_usd`, the most one session may spend, its Question Round included
-(`kind: claude-code`); `timeout`, the seconds one session may run, round
-included; `effort`, sent to the session when the file names it and not at
-all when it does not; `tools`, the session's tools; and `money`, where the
-sessions' money is read — `reported` (what each session reports for itself,
-the default) or `key` (the key's own usage at the provider, for the open
-model alone). "Claude Code alone, and the blind review" below says what each
-does.
+and `all-strong` put one model everywhere; `custom` names every profile
+under `endpoints` itself. Each of `cheap`, `strong` and an entry of
+`endpoints` holds Endpoint Settings as the panel takes them: a provider's
+name, a model id, and the *name* of a key variable (`api_key_env`), never a
+key.
+
+The Arm for Claude Code alone (`kind: claude-code`) has keys of its own:
+
+```yaml
+name: claude-code
+kind: claude-code
+model: <a model id>                  # required
+image: <the image that holds Claude Code>          # required
+network: <a Docker network that reaches the provider only through the proxy>
+proxy: <the proxy's address>
+env_file: bench-results/<a file that holds this session's key alone>
+max_usd: "3.00"           # required: the most one session may spend, its Question Round included
+timeout: 3600             # the seconds one session may run, its round included; 1800 when left out
+effort: high              # sent to the session; left out, no effort is sent
+tools: Bash,Read,Edit,Write,Glob,Grep    # the session's tools
+money: reported           # or `key`: where the sessions' money is read
+user: "10001:10001"       # the user the container runs as; this when left out
+bare: true                # Claude Code's `--bare`; true when left out
+```
+
+`network` left out is `none`: the session then reaches no provider at all.
+`money` is `reported` (what each session reports for itself, the default) or
+`key` (the key's own usage at the provider, for the open model alone).
+`tools` left out gives Claude Code's file and shell tools and also web
+search and web fetch; a run names its tools without those two. "Claude Code
+alone, and the blind review" below says what each key does.
 
 `docs` and `architecture` are the switch of a squad Arm: true or false, each
 written into every project file of the run as `docs.enabled` and
@@ -734,7 +795,10 @@ step of every run and it is free: it exercises the clone, the Sandbox and
 the checkers without a model. The seeds must give 0 points for `zins`,
 `abgleich` and `termine`, 6 of 31 for `ledger-fix` and 8 of 10 for
 `ledger-refactor`. Any other number means the deployment is not ready to
-measure anything.
+measure anything. In a suite that counts Solved Orders, grade every Wave of
+every project in this way: each such grade is that Order's start, and none
+may read as solved (see "A grade made before the Order was given is the
+start").
 
 **3. A paid step.** Nothing that can spend is done without one:
 
@@ -761,16 +825,20 @@ because they would go on spending with no step open.
 drive commit --run cp1 --project zins --wave 2      # only where the Wave begins with the owner's commit
 drive order  --run cp1 --project zins --wave 1
 drive watch  --run cp1 --project zins --wave 1      # returns when something waits for the owner
-drive events --run cp1 --project zins --wave 1      # read what the Planner said
+drive events --run cp1 --project zins --wave 1      # read what the Planner said; --after <n> from event n on
+drive plan   --run cp1 --project zins --wave 1      # the plan's Tasks and their states
 drive answer --run cp1 --project zins --wave 1 --text "…"
 drive yes    --run cp1 --project zins --wave 1 --text "…"
 drive continue --run cp1 --project zins --wave 1    # sends "continue"; --text sends your own words
+drive say    --run cp1 --project zins --wave 1 --text "…"   # any other message; --kind carry-failure
 drive approve-protected --run cp1 --project zins --wave 1 --task 11 --path pyproject.toml --path conftest.py
 drive go     --run cp1 --project zins --wave 1
 drive pull   --run cp1 --project zins --pull 3      # read it, before its merge
 drive merge  --run cp1 --project zins --wave 1 --pull 3
 drive requeue --run cp1 --project zins --wave 1 --task 12
-drive replan  --run cp1 --project zins --wave 1 --task 12
+drive replan  --run cp1 --project zins --wave 1 --task 12   # --text: the words carried where the product has no re-plan
+drive cancel  --run cp1 --project zins --wave 1 --task 14   # one Task, to tidy the board
+drive stop    --run cp1 --project zins --wave 1 --task 13   # a Stop Request for one running Task
 drive archive --run cp1 --project zins --wave 1     # end a live session that loops or went quiet
 drive reorder --run cp1 --project zins --wave 1     # only after a Planner session that died
 drive cancel-plan --run cp1 --project zins --wave 1
@@ -785,7 +853,8 @@ that wait for the go, a pull request that waits for its merge, a failed Task
 (one already handed to the Planner with `replan` is not named again), a
 Stalled Task, a finished plan, the Money Guard's stop or halt — a provider's
 answer that the account is empty among its causes — or the end of
-`--max-seconds`. A reply of the Planner counts as its last word only when the
+`--max-seconds` (1500 by default). It reads the plan every `--poll` seconds
+(20 by default). A reply of the Planner counts as its last word only when the
 Planner's harness recorded that it called no tool; a message sent while a
 turn still runs is not sent and not logged. `plan` lists the plan's Tasks.
 
@@ -834,7 +903,9 @@ next owner action. `watch` refuses when no step is open.
 and is refused when none is open. What the Planner asked in plain text is
 answered with `yes`, when it proposed Tasks, or with `say`. `yes` and
 `continue` are both a message to the Planner, and so is `say`: the harness
-sends the text as it is and logs the kind of the command the owner chose.
+sends the text as it is and logs the kind of the command the owner chose —
+for `say` the kind `message`, or `carry-failure` with `--kind carry-failure`
+when the owner carries a failure to the Planner in its own words.
 Nothing in the harness tells a yes from a "continue" by its words. Every
 message needs a text (`--text` or `--text-file`) but one: `continue` given no
 text sends the fixed word `continue` — what the Planner's harness itself tells
@@ -866,6 +937,13 @@ the product's cancel of a plan is asked once per session, the archived one
 included, and the harness's own step stands in per session where the product
 has none; it is still one line. `go`, the messages and `answer` are the last
 session's. `watch` and the report read every session too.
+
+`cancel` cancels one Task and `stop` files a Stop Request for one running
+Task; both only tidy the board and are overhead. A plan is ended with
+`cancel-plan` or `give-up`.
+
+Every command also takes `--results <directory>`, where the runs'
+directories lie; it is the checkout's `bench-results/` when left out.
 
 **Exit codes** of every command: 0 done; 1 the product refused the action,
 and the logged line says why; 2 the harness refused before acting, and
@@ -1045,6 +1123,17 @@ between readings were up to 401 s, and one rise between two readings was
 own usage route, which is not billed; a `queue` source reads the queue's own
 tables; a `claude-code` source reads the run's files.
 
+A reading can also be asked for by hand:
+
+```bash
+drive guard --run cp1
+```
+
+reads every figure of the open step once and prints what each provider has
+spent, whether the step is stopped and whether a provider answered that its
+account is empty. Such a reading counts like any other: at a cap, or on an
+empty account, it stops or halts the step there and exits with 3.
+
 **At the cap the step is stopped — with room for what is in flight.** A
 provider's figure is read after the spending, and a Planner turn or a
 Worker's attempt may still run when the figure reaches the cap: in the first
@@ -1174,7 +1263,8 @@ drive grade          --run cc1 --project zins --wave 1
 One fresh, non-interactive session per Order, with the suite's Order for this
 Arm, in a container that gets the Arm's tree and a home directory and nothing
 else. Wave 2 starts from the tree Wave 1 left, with the owner's change written
-in. The session's cost is what it reported for itself. A session that was
+in. The session's cost is what it reported for itself (on the open model
+alone it is an estimate, see "The open model alone"). A session that was
 ended before it reported anything is counted with its whole `max_usd` and
 marked as an estimate, in its result and in the report; one that never
 started is not recorded and can be started again — for a later Wave, from the
