@@ -978,6 +978,115 @@ def test_the_documents_way_to_read_a_pull_request_is_the_harnesss_own_command():
     assert "owner-auth-header" not in text
 
 
+def _bench_document() -> str:
+    return (ROOT / "docs" / "BENCH.md").read_text(encoding="utf-8")
+
+
+def _drive_commands() -> dict:
+    """``{command: [its long options]}`` as `drive`'s own parser has them."""
+    import argparse
+
+    from scripts.bench import drive
+    found = {}
+    for action in drive.parser()._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, command in action.choices.items():
+                found[name] = sorted(option for each in command._actions
+                                     for option in each.option_strings
+                                     if option.startswith("--") and option != "--help")
+    return found
+
+
+def test_the_document_shows_every_command_of_drive_as_it_is_given():
+    """A person who runs a benchmark for the first time reads `docs/BENCH.md`,
+    not the parser: every command of `drive` stands there as a command line,
+    `drive <command> --…`, and every option a command takes is named."""
+    text = _bench_document()
+    commands = _drive_commands()
+    assert len(commands) > 30
+    missing = [name for name in commands
+               if not re.search(rf"drive\s+{re.escape(name)}\s+--", text)]
+    assert not missing, f"commands the document never shows: {missing}"
+    unnamed = sorted({option for options in commands.values() for option in options
+                      if not re.search(rf"{re.escape(option)}(?![\w-])", text)})
+    assert not unnamed, f"options the document never names: {unnamed}"
+
+
+def test_the_document_shows_no_command_that_drive_does_not_have():
+    text = _bench_document()
+    commands = _drive_commands()
+    shown = set(re.findall(r"(?:^|[\s`])drive\s+([a-z][a-z-]*)\s+--", text,
+                           flags=re.MULTILINE))
+    assert shown, "the document shows no command at all"
+    assert not shown - set(commands), f"shown but not in drive: {shown - set(commands)}"
+
+
+def test_the_document_names_every_key_of_an_arm_file():
+    from scripts.bench import arms
+    text = _bench_document()
+    keys = set(arms.SQUAD_KEYS) | set(arms.CLAUDE_CODE_KEYS)
+    unnamed = sorted(key for key in keys
+                     if not re.search(rf"(?m)(`{re.escape(key)}`|^\s*{re.escape(key)}:)",
+                                      text))
+    assert not unnamed, f"Arm keys the document never names: {unnamed}"
+    for shape in arms.SHAPES:
+        assert f"`{shape}`" in text, shape
+
+
+def test_every_key_of_a_suite_file_is_described_where_the_document_says():
+    """The keys a larger suite adds are described in `docs/BENCH.md`; the
+    others at the head of the Standing Suite's `suite.yaml`, and the document
+    says so. A key that stands in neither place is described nowhere."""
+    text = _bench_document()
+    standing = (ROOT / "scripts" / "bench" / "suites" / "standing"
+                / "suite.yaml").read_text(encoding="utf-8")
+    head = "\n".join(line for line in standing.splitlines() if line.startswith("#"))
+    assert "head of the Standing Suite's `suite.yaml`" in " ".join(text.split())
+    keys = set()
+    for name in dir(orders):
+        if name.startswith("_") and name.endswith("_KEYS"):
+            keys |= set(getattr(orders, name))
+    assert {"seed", "frames", "counting", "chain", "may_change", "rule"} <= keys
+    nowhere = sorted(key for key in keys
+                     if f"`{key}`" not in text and f"`{key}`" not in head
+                     and not re.search(rf"(?m)^#\s+{re.escape(key)}\b", head))
+    assert not nowhere, f"suite keys described nowhere: {nowhere}"
+
+
+def test_model_names_stand_only_in_the_rows_of_the_table_of_measured_runs():
+    """Which model a profile uses is a deployment value; the document names
+    models only in the rows of its table of measured runs, not in the prose
+    around it."""
+    import yaml
+    text = _bench_document()
+    prices = yaml.safe_load((ROOT / "config" / "prices.yaml").read_text(encoding="utf-8"))
+    models = {str(model) for model in prices["models"]}
+    assert models
+    start = text.index("### Measured runs of the Standing Suite")
+    end = text.index("\n## ", start)
+    rows = {index for index, line in enumerate(text.splitlines())
+            if line.startswith("| 2026-")
+            and start <= text.index(line) < end}
+    assert rows, "the table of measured runs has rows"
+    outside = "\n".join(line for index, line in enumerate(text.splitlines())
+                         if index not in rows)
+    named = sorted(model for model in models if model in outside)
+    assert not named, f"model ids outside the rows of the measured runs: {named}"
+
+
+def test_the_table_of_measured_runs_names_a_commit_and_its_sources():
+    text = _bench_document()
+    start = text.index("### Measured runs of the Standing Suite")
+    section = text[start:text.index("\n## ", start)]
+    rows = [line for line in section.splitlines() if line.startswith("| 2026-")]
+    assert len(rows) >= 10, "a row for every measured run"
+    assert "| Cut short by |" in section
+    for row in rows:
+        assert re.search(r"`[0-9a-f]{7}`|—", row.split("|")[3]), row
+    for source in ("report.json", "money.json", "grades/"):
+        assert source in section, source
+
+
 class ReadingForge:
     """A forge that is only read: one pull request and its files."""
 
