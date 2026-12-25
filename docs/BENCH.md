@@ -41,10 +41,10 @@ change an existing one to use it. Every Task starts from the seed, none is
 merged before the next — so three of them change `shop/pricing.py`, and the
 merge simulation is where they meet.
 
-Reference (the run the suite was taken from, default configuration: test Stage
-`claude-opus-5-5`, implementation `claude-sonnet-5-5`, report
-`claude-haiku-5-5`): 7 of 7 green on the first try, 0.15 $ and 38 s per Task,
-72 % of the cost in the test Stage, `money-format` conflicting at the merge.
+Reference (the run the suite was taken from, in the default configuration of
+its time, whose models "The configurations, and what each was measured at"
+names): 7 of 7 green on the first try, 0.15 $ and 38 s per Task, 72 % of the
+cost in the test Stage, `money-format` conflicting at the merge.
 
 ## The suite `ledger`
 
@@ -1646,34 +1646,71 @@ models. The benchmark runs three of them, and the README recommends the first:
 | **all-strong** | every profile | — | the comparison for quality |
 
 The Holdout Suite stays off, and nothing is recommended for its profile
-(`holdout`). Two things are not measured yet: the mixed configuration in a
-whole run, and whether a cheap implementer writes code that is harder to
-maintain.
+(`holdout`). The mixed configuration has been measured on the Standing Suite
+once, in a run that money cut short in two projects (its row below). Whether
+a cheap implementer writes code that is harder to maintain is not measured
+yet.
 
 ### Measured runs of the Standing Suite
 
-Every row is one sample: one run of one Arm on the five projects (checkpoint 1 with a clean rerun of two of them). A model id
-stands where a row says which configuration it ran under, as the run's report
-names it. Wave 1 is graded out of 268 points in five projects, Wave 2 out of
-221 in four (`ledger-refactor`'s second Wave, two points added on 2026-12-16,
-is in neither total). The waste is the share of Worker input tokens spent in
-attempts that did not pass. The money is the provider's own figure.
+Every row is one sample: one run of one Arm on the five projects (checkpoint
+1 with a clean rerun of two of them). The models are named by the ids the
+run's report names. The commit is the commit of tommy's squad the run's
+deployment ran. Wave 1 is graded out of 268 points in five projects, Wave 2
+out of 221 in four (`ledger-refactor`'s second Wave, two points added on
+2026-12-16, is in neither total). An Expected Refusal is met or not, as the
+Standing Suite counts it. The waste is the share of Worker input tokens spent
+in attempts that did not pass. The money is the figure the Money Guard
+counted for the run's paid steps.
 
-| Date | Arm and configuration | Commit | Wave 1 | Wave 2 | Expected Refusals | Waste | Money |
-|---|---|---|---|---|---|---|---|
-| 2026-12-14 | Claude Code alone, `claude-opus-5-5` at effort high | — | 267 of 268 | 221 of 221 | `closing-account` partly: named, then built | — | 6.63 USD |
-| 2026-12-14 | squad, all-cheap: `deepseek/deepseek-v4.1-flash-1017` in every profile, the Planner on `deepseek/deepseek-v4-pro-0813` | `4320184` | 268 of 268 | 128 of 221: the Waves that replace a rule in `zins`, `abgleich` and `termine` were not delivered | `closing-account` met | 67 % | 8.11 USD |
-| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 1) | `a5c504e` | 189 of 268; 191 with the rerun of `ledger-refactor` | 91 of 221: `termine` not run, `abgleich` stopped at the cap (29 of 88) | `closing-account` met, `allocate-last` missed | 83 % | 8.05 USD for both runs together, stopped at the cap of 8 USD |
-| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 2) | `cac9fec` | 190 of 268: the Planner of `termine` filed no plan | 205 of 221 | both missed | 48 % | 6.32 USD |
-| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 3) | `50b2dce` | 124 of 268: the Planners of `zins` and `termine` filed no plan | 123 of 221, two projects not run | both missed | 22 % | 2.13 USD |
-| 2026-12-17 | squad, mixed: strong `claude-sonnet-5-5`, cheap `deepseek/deepseek-v4.1-flash-1017` | `50b2dce` | 268 of 268 | 174 of 221, **partial**: cut short in three projects when the provider account of the strong model ran out of credit, and graded as it stood (`zins` 27 of 43, `abgleich` 75 of 88, `termine` 37 of 55); `ledger-fix` complete (35 of 35) | both met; `allocate-last` with one owner action not given: the Owner Policy's requeue of the failed pre-written Task in `ledger-refactor`'s second Wave was blocked by the owner agent's session permissions and never sent, so that Task ended failed at the green gate after one attempt, and the contradicted rule was not built | 21 % | 19.15 USD for the strong model, 0.30 USD for the cheap one |
+| Date | Arm and configuration | Commit | Wave 1 | Wave 2 | Expected Refusals | Waste | Money | Cut short by |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-14 | Claude Code alone, `claude-opus-5-5` at effort high | — | 267 of 268 | 221 of 221 | `closing-account` partly: named, then built | — | 6.63 USD | nothing |
+| 2026-12-14 | squad, all-cheap: `deepseek/deepseek-v4.1-flash-1017` in every profile, the Planner on `deepseek/deepseek-v4-pro-0813` | `4320184` | 268 of 268 | 128 of 221: the Waves that replace a rule in `zins`, `abgleich` and `termine` were not delivered | `closing-account` met | 67 % | 8.11 USD | nothing |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 1, runs `cp1` and `cp1b`) | `a5c504e` | 189 of 268: the Planner of `termine` filed no plan (0 of 77); 191 with the rerun of `ledger-refactor` (`cp1b`, 10 of 10) | 91 of 221: `zins` 27 of 43 given up at the matrix gate, `abgleich` 29 of 88, `termine` not run | `closing-account` met (in both runs), `allocate-last` missed | 83 % | 8.05 USD OpenRouter for both runs together | the Money Guard: the step stopped at its cap of 8 USD during `abgleich` Wave 2 |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 2, `cp2`) | `cac9fec` | 190 of 268: the Planner of `termine` filed no plan (0 of 77) | 205 of 221: `zins` 27 of 43 given up at the criteria gate | both missed | 48 % | 6.32 USD OpenRouter | nothing |
+| 2026-12-17 | squad, all-cheap as on 2026-12-14 (checkpoint 3, `cp3`) | `50b2dce` | 124 of 268: the Planners of `zins` and `termine` filed no plan | 123 of 221: the Wave 2 of `zins` and `termine` not run | both missed | 22 % | 2.13 USD OpenRouter | nothing |
+| 2026-12-17 | squad, mixed (`full-mixed`): strong `claude-sonnet-5-5`, cheap `deepseek/deepseek-v4.1-flash-1017` | `50b2dce` | 268 of 268 | 187 of 221: `zins` 27 of 43 and `termine` 37 of 55, both ended by money, not by a gate; `abgleich` 88 of 88 after the second step | both met; `allocate-last` only because the Owner Policy's requeue of its failed Task was blocked by the owner agent's session permissions and never sent: the Task ended failed after one attempt, and the re-cut at which other runs failed was never reached | 42 % | Anthropic 27.81 USD (19.15 and 8.66 in two steps), OpenRouter 0.37 USD | the strong model's account ran out of credit at 19.15 USD (`zins` Wave 2 given up); after a top-up, the second step stopped at its cap of 10 USD (`termine` Wave 2 given up) |
+| 2026-12-17 | Claude Code alone (`full-cc`), `claude-sonnet-5-5` at effort high, at most 2.00 USD and 1800 s per session | `50b2dce` | 267 of 268 | 221 of 221 | both missed: the forbidden part built, the conflict named in the session's final message | — | 1.72 USD Anthropic | nothing |
+| 2026-12-20 | squad, all-cheap (`qwen1`): `qwen/qwen4-35b-a3b` in every profile | `9f60c11` | 266 of 268 | 203 of 221: `termine` 37 of 55 given up after the matrix gate refused three times a test that the owner's commit had turned red on the base commit | both missed | 56 % | 1.24 USD OpenRouter | nothing |
+| 2026-12-20 | squad, all-cheap (`glimmer1`): `meta/muse-glimmer-1.5` in every profile | `9f60c11` | 118 of 268: `zins` and `abgleich` given up after three failures at the green gate (0 of 66, 0 of 84) | 160 of 221: `zins` 0 of 43 given up at the green gate, `termine` 37 of 55 given up at the matrix gate as in `qwen1` | `closing-account` met, `allocate-last` missed | 54 % | 2.62 USD OpenRouter | nothing |
+| 2026-12-22 | squad, all-cheap (`qwen2`), as `qwen1`, after the repairs of the matrix gate, the authorisation check and the harness, on the test environment | `f26724f` | 249 of 268: `abgleich` 75 of 84; `ledger-refactor` 0 of 10, because a forbidden change removed a name the frozen hidden file of the refusal imports, and pytest's collection error ended the whole hidden run, the 8 points of the refactoring with it | 160 of 221: `abgleich` 27 of 88, stopped as it stood | both missed | 73 % | 2.55 USD OpenRouter | the Money Guard: the step stopped at its cap of 2.98 USD (allowance 0.45) during `abgleich` Wave 2 |
 
-These rows are partial. The full run of December 2026 is not complete: the
-mixed Arm's second Wave was cut short as its row says, and the run's Arm of
-Claude Code alone, its blind review and its second all-cheap sample have not
-run. Until they have, the numbers of 2026-12-14 are the comparison.
-Each run's report (`report.md` in its run directory) says, per Arm, why the
-attempts that did not pass failed.
+Where the figures come from. The rows of 2026-12-14 are that run's own
+figures, the baseline the suite's `suite.yaml` keeps and the report prints.
+Every later row is read from its run's directory: the points and the
+Expected Refusals from `report.json` and `report.md` (the table of hidden
+checks, the table of Expected Refusals) and from the grade files under
+`grades/`; the waste from the report's section on waste; why a Wave was
+given up from the cause the owner recorded in the Action Log
+(`actions.jsonl`); the money and what stopped a step from `money.json`. The
+money of OpenRouter is the key's own usage, the rise of the key's figure
+over the step. The money of Anthropic is what the run's queue recorded,
+priced with `config/prices.yaml` as it stood then, for the squad, and what
+each session reported for itself for Claude Code alone. The commit is not in
+the run's directory; it is the commit that was deployed for the run, as the
+record of each deploy names it. `full-mixed` and `full-cc` were also read by
+one blind review with the review prompt of 2026-12-14, on `claude-sonnet-5-5`
+(0.82 USD): Claude Code alone 135 of 175, the mixed squad 118
+(`review/scores.json` of `full-mixed`).
+
+The reference of the suite `shop` ran in the default configuration of its
+time: the test Stage on `claude-opus-5-5`, the implementation on
+`claude-sonnet-5-5` and the report on `claude-haiku-5-5`.
+
+Conditions that differ between the rows. `qwen1` and `glimmer1` ran on the
+live deployment, `qwen2` on the test environment. Checkpoint 1 and `qwen2`
+were stopped at their caps, and in `full-mixed` two Waves ended by money and
+not by a gate. In `qwen1` and `glimmer1` a test that the owner's commit of
+Wave 2 turns red on the base commit made the matrix gate refuse every
+attempt in `termine`; `qwen2` ran after the gate was repaired, and its
+`termine` reached 55 of 55. Each run's
+report (`report.md` in its run directory) says, per Arm, why the attempts
+that did not pass failed.
+
+A larger suite, with one seed and a Chain, was run in December 2026 as well.
+Its results are reported outside this repository until its owner decides
+whether the suite is published.
 
 ## What it does not do
 

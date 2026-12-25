@@ -1053,6 +1053,34 @@ def test_every_key_of_a_suite_file_is_described_where_the_document_says():
     assert not nowhere, f"suite keys described nowhere: {nowhere}"
 
 
+def test_model_names_stand_only_where_the_document_says_what_runs_were_measured_at():
+    """Which model a profile uses is a deployment value; the document names
+    models only in its section on what each configuration was measured at."""
+    import yaml
+    text = _bench_document()
+    prices = yaml.safe_load((ROOT / "config" / "prices.yaml").read_text(encoding="utf-8"))
+    models = {str(model) for model in prices["models"]}
+    assert models
+    start = text.index("## The configurations, and what each was measured at")
+    end = text.index("\n## ", start + 1)
+    outside = text[:start] + text[end:]
+    named = sorted(model for model in models if model in outside)
+    assert not named, f"model ids outside the measured runs: {named}"
+
+
+def test_the_table_of_measured_runs_names_a_commit_and_its_sources():
+    text = _bench_document()
+    start = text.index("### Measured runs of the Standing Suite")
+    section = text[start:text.index("\n## ", start)]
+    rows = [line for line in section.splitlines() if line.startswith("| 2026-")]
+    assert len(rows) >= 10, "a row for every measured run"
+    assert "| Cut short by |" in section
+    for row in rows:
+        assert re.search(r"`[0-9a-f]{7}`|—", row.split("|")[3]), row
+    for source in ("report.json", "money.json", "grades/"):
+        assert source in section, source
+
+
 class ReadingForge:
     """A forge that is only read: one pull request and its files."""
 
