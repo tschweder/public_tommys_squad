@@ -42,8 +42,7 @@ merged before the next — so three of them change `shop/pricing.py`, and the
 merge simulation is where they meet.
 
 Reference (the run the suite was taken from, in the default configuration of
-its time, whose models "The configurations, and what each was measured at"
-names): 7 of 7 green on the first try, 0.15 $ and 38 s per Task, 72 % of the
+its time): 7 of 7 green on the first try, 0.15 $ and 38 s per Task, 72 % of the
 cost in the test Stage, `money-format` conflicting at the merge.
 
 ## The suite `ledger`
@@ -1687,16 +1686,16 @@ given up from the cause the owner recorded in the Action Log
 money of OpenRouter is the key's own usage, the rise of the key's figure
 over the step. The money of Anthropic is what the run's queue recorded,
 priced with `config/prices.yaml` as it stood then, for the squad, and what
-each session reported for itself for Claude Code alone. The commit is not in
+each session reported for itself for Claude Code alone. For `full-mixed` that
+file priced a cache read of the strong model at 0.20 USD per million tokens,
+twice the provider's list price of 0.10 corrected since, so its Anthropic
+figure is somewhat too high, never too low. The commit is not in
 the run's directory; it is the commit that was deployed for the run, as the
 record of each deploy names it. `full-mixed` and `full-cc` were also read by
-one blind review with the review prompt of 2026-12-14, on `claude-sonnet-5-5`
-(0.82 USD): Claude Code alone 135 of 175, the mixed squad 118
-(`review/scores.json` of `full-mixed`).
-
-The reference of the suite `shop` ran in the default configuration of its
-time: the test Stage on `claude-opus-5-5`, the implementation on
-`claude-sonnet-5-5` and the report on `claude-haiku-5-5`.
+one blind review with the review prompt of 2026-12-14, on the model that is
+the strong model of the mixed squad and the model of Claude Code alone, so it
+judged code of its own model: Claude Code alone 135 of 175, the mixed squad
+118 (`review/scores.json` of `full-mixed`).
 
 Conditions that differ between the rows. `qwen1` and `glimmer1` ran on the
 live deployment, `qwen2` on the test environment. Checkpoint 1 and `qwen2`

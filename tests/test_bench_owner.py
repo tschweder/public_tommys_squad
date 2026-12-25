@@ -1053,19 +1053,25 @@ def test_every_key_of_a_suite_file_is_described_where_the_document_says():
     assert not nowhere, f"suite keys described nowhere: {nowhere}"
 
 
-def test_model_names_stand_only_where_the_document_says_what_runs_were_measured_at():
+def test_model_names_stand_only_in_the_rows_of_the_table_of_measured_runs():
     """Which model a profile uses is a deployment value; the document names
-    models only in its section on what each configuration was measured at."""
+    models only in the rows of its table of measured runs, not in the prose
+    around it."""
     import yaml
     text = _bench_document()
     prices = yaml.safe_load((ROOT / "config" / "prices.yaml").read_text(encoding="utf-8"))
     models = {str(model) for model in prices["models"]}
     assert models
-    start = text.index("## The configurations, and what each was measured at")
-    end = text.index("\n## ", start + 1)
-    outside = text[:start] + text[end:]
+    start = text.index("### Measured runs of the Standing Suite")
+    end = text.index("\n## ", start)
+    rows = {index for index, line in enumerate(text.splitlines())
+            if line.startswith("| 2026-")
+            and start <= text.index(line) < end}
+    assert rows, "the table of measured runs has rows"
+    outside = "\n".join(line for index, line in enumerate(text.splitlines())
+                         if index not in rows)
     named = sorted(model for model in models if model in outside)
-    assert not named, f"model ids outside the measured runs: {named}"
+    assert not named, f"model ids outside the rows of the measured runs: {named}"
 
 
 def test_the_table_of_measured_runs_names_a_commit_and_its_sources():
